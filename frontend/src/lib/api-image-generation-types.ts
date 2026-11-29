@@ -451,8 +451,7 @@ export interface GenerationImageSaveOptions {
   format?: 'original' | 'png' | 'jpeg' | 'webp'
   quality?: number
   resizeEnabled?: boolean
-  maxWidth?: number
-  maxHeight?: number
+  maxPixels?: number
   /** Stored name typed on the generation screen (no extension); the server keeps it unique in the folder. */
   fileName?: string
 }

@@ -12,8 +12,8 @@ export type GeneratedImageSaveOptions = {
   format?: 'original' | ImageOutputFormat;
   quality?: number;
   resizeEnabled?: boolean;
-  maxWidth?: number;
-  maxHeight?: number;
+  /** Total pixel budget (width × height) when resizeEnabled. */
+  maxPixels?: number;
   sourcePathForMetadata?: string;
   sourceMimeType?: string;
   /** Embedded source name for metadata only; never the stored name. */
@@ -116,11 +116,9 @@ export class FileSaver {
 
       // Keep the original bytes and metadata when nothing would change. An explicit jpeg/webp request is
       // still re-encoded at its quality even if the source already has that format; only png is lossless.
-      const exceedsLimit = (limit: number | undefined, size: number | undefined) => (
-        typeof limit === 'number' && Number.isFinite(limit) && (size ?? 0) > limit
-      );
       const resizes = options?.resizeEnabled === true
-        && (exceedsLimit(options.maxWidth, source.width) || exceedsLimit(options.maxHeight, source.height));
+        && typeof options.maxPixels === 'number' && Number.isFinite(options.maxPixels)
+        && (source.width ?? 0) * (source.height ?? 0) > options.maxPixels;
       const keepsSourceEncoding = outputFormat === sourceFormat && (requestedFormat === null || requestedFormat === 'png');
       const needsTransform = !keepsSourceEncoding || resizes || options?.metadataPatch !== undefined;
 
@@ -138,8 +136,7 @@ export class FileSaver {
           originalFileName: options?.originalFileName,
           mimeType: options?.sourceMimeType,
           metadataPatch: options?.metadataPatch,
-          maxWidth: options?.resizeEnabled ? options.maxWidth : undefined,
-          maxHeight: options?.resizeEnabled ? options.maxHeight : undefined,
+          maxPixels: options?.resizeEnabled ? options.maxPixels : undefined,
         });
 
         outputBuffer = rewritten.buffer;

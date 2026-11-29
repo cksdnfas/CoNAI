@@ -9,6 +9,7 @@ import { useI18n } from '@/i18n'
 import { calculateImageSaveOutputSize, resolveImageSaveFormat, type ImageSaveSourceInfo } from '@/lib/image-save-output'
 import type { ImageSaveSettings } from '@conai/shared'
 import { NumberStepperInput } from '@/components/ui/number-stepper-input'
+import { ImagePixelLimitControl } from './image-pixel-limit-control'
 
 interface ImageSaveOptionsModalProps {
   open: boolean
@@ -84,26 +85,11 @@ export function ImageSaveOptionsModal({
             {t({ ko: '저장 전에 크기 조정', en: 'Resize before saving' })}
           </ToggleRow>
 
-          <Field label={t('imageSaveOptionsModal.maxWidth')}>
-            <NumberStepperInput
-
-              min={64}
-              max={16384}
-              variant="settings"
-              value={options.maxWidth}
-              onValueCommit={(nextValue) => onOptionsChange({ maxWidth: Number(nextValue) || 64 })}
-              disabled={!options.resizeEnabled}
-            />
-          </Field>
-
-          <Field label={t('imageSaveOptionsModal.maxHeight')}>
-            <NumberStepperInput
-
-              min={64}
-              max={16384}
-              variant="settings"
-              value={options.maxHeight}
-              onValueCommit={(nextValue) => onOptionsChange({ maxHeight: Number(nextValue) || 64 })}
+          <Field label={t('imageSaveOptionsModal.maxPixels')} className="md:col-span-2">
+            <ImagePixelLimitControl
+              ariaLabel={t('imageSaveOptionsModal.maxPixels')}
+              value={options.maxPixels}
+              onChange={(maxPixels) => onOptionsChange({ maxPixels })}
               disabled={!options.resizeEnabled}
             />
           </Field>

@@ -12,7 +12,7 @@ import { RuntimeJobRunner } from '../../services/runtimeJobs/runtimeJobRunner';
 import { RuntimeJobConflictError } from '../../services/runtimeJobs/runtimeJobStore';
 import { getRequesterAccountId } from '../requester-session-helpers';
 import { settingsService } from '../../services/settingsService';
-import { describeFileNamePatternIssue, validateFileNamePattern, type FileNamePatternRole, type FileNamingSettings, GenerationThrottleSettings, ImageSaveSettings, MetadataExtractionSettings, SimilaritySettings, ThumbnailSettings, VideoOptimizationSettings } from '@conai/shared';
+import { describeFileNamePatternIssue, IMAGE_SAVE_MAX_PIXELS_LIMITS, validateFileNamePattern, type FileNamePatternRole, type FileNamingSettings, GenerationThrottleSettings, ImageSaveSettings, MetadataExtractionSettings, SimilaritySettings, ThumbnailSettings, VideoOptimizationSettings } from '@conai/shared';
 
 const router = Router();
 
@@ -155,10 +155,8 @@ router.put(
     if (!validateStringEnumIfDefined(res, imageSaveSettings.defaultFormat, validFormats, `Invalid format. Must be one of: ${validFormats.join(', ')}`)) return;
     if (!validateNumberInRangeIfDefined(res, imageSaveSettings.quality, 1, 100, 'Quality must be between 1 and 100')) return;
 
-    for (const field of ['maxWidth', 'maxHeight'] as const) {
-      const value = imageSaveSettings[field];
-      if (!validateIntegerInRangeIfDefined(res, value, 64, 16384, `${field} must be an integer between 64 and 16384`)) return;
-    }
+    const { min: minPixels, max: maxPixels } = IMAGE_SAVE_MAX_PIXELS_LIMITS;
+    if (!validateIntegerInRangeIfDefined(res, imageSaveSettings.maxPixels, minPixels, maxPixels, `maxPixels must be an integer between ${minPixels} and ${maxPixels}`)) return;
 
     for (const field of ['resizeEnabled', 'alwaysShowDialog', 'applyToGenerationAttachments', 'applyToEditorSave', 'applyToCanvasSave', 'applyToUpload', 'applyToWorkflowOutputs'] as const) {
       const value = imageSaveSettings[field];

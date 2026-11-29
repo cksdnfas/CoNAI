@@ -536,8 +536,7 @@ router.post('/:slug/queue', asyncHandler(async (req: Request, res: Response) => 
       format: imageSaveSettings.defaultFormat,
       quality: imageSaveSettings.quality,
       resizeEnabled: imageSaveSettings.resizeEnabled,
-      maxWidth: imageSaveSettings.maxWidth,
-      maxHeight: imageSaveSettings.maxHeight,
+      maxPixels: imageSaveSettings.maxPixels,
     };
   }
 

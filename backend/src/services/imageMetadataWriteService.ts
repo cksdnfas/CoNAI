@@ -4,6 +4,7 @@ import { MetadataExtractor } from './metadata';
 import { AIMetadata } from './metadata/types';
 import { buildConaiWebPXmp, buildPrimaryMetadataText, createConaiWebPXmpPayload, ConaiWebPXmpPayload } from './metadata/webpMetadata';
 import { toWindowsLongPathIfNeeded } from '../utils/pathResolver';
+import { fitImageToPixelLimit } from '@conai/shared';
 
 export type ImageOutputFormat = 'png' | 'jpeg' | 'webp';
 
@@ -17,8 +18,8 @@ export interface ImageMetadataWriteOptions {
   originalFileName?: string;
   mimeType?: string;
   metadataPatch?: Partial<AIMetadata>;
-  maxWidth?: number;
-  maxHeight?: number;
+  /** Total pixel budget (width × height); the image is shrunk to fit it at any aspect ratio. */
+  maxPixels?: number;
 }
 
 interface ImageMetadataArtifacts {
@@ -149,20 +150,13 @@ async function buildMetadataArtifacts(
 }
 
 /** Build a format-specific Sharp pipeline for metadata-aware image output. */
-function buildFormatPipeline(input: string | Buffer, options: ImageMetadataWriteOptions): Sharp {
+function buildFormatPipeline(input: string | Buffer, options: ImageMetadataWriteOptions, resizeTo: { width: number; height: number } | null): Sharp {
   let pipeline = typeof input === 'string'
     ? sharp(toWindowsLongPathIfNeeded(input))
     : sharp(input);
 
-  const maxWidth = typeof options.maxWidth === 'number' && Number.isFinite(options.maxWidth) ? Math.max(1, Math.round(options.maxWidth)) : null;
-  const maxHeight = typeof options.maxHeight === 'number' && Number.isFinite(options.maxHeight) ? Math.max(1, Math.round(options.maxHeight)) : null;
-  if (maxWidth || maxHeight) {
-    pipeline = pipeline.resize({
-      width: maxWidth ?? undefined,
-      height: maxHeight ?? undefined,
-      fit: 'inside',
-      withoutEnlargement: true,
-    });
+  if (resizeTo) {
+    pipeline = pipeline.resize({ ...resizeTo, fit: 'fill' });
   }
 
   if (options.format === 'png') {
@@ -196,6 +190,15 @@ function applyMetadataArtifacts(pipeline: Sharp, artifacts: ImageMetadataArtifac
   return nextPipeline;
 }
 
+/** The pixel-budget target size, or null when the image already fits. */
+async function resolvePixelLimitSize(input: Buffer, maxPixels: number | undefined) {
+  if (typeof maxPixels !== 'number' || !Number.isFinite(maxPixels)) return null;
+  const { width, height } = await sharp(input).metadata();
+  if (!width || !height) return null;
+  const target = fitImageToPixelLimit(width, height, maxPixels);
+  return target.width === width && target.height === height ? null : target;
+}
+
 export class ImageMetadataWriteService {
   /** Load one source image into memory first to avoid holding a path-based file handle during save. */
   static async writeFileAsFormatBuffer(inputPath: string, options: ImageMetadataWriteOptions): Promise<ImageMetadataWriteResult> {
@@ -219,7 +222,7 @@ export class ImageMetadataWriteService {
     const pipelineInput = options.metadataPatch && Object.keys(options.metadataPatch).length > 0
       ? await sharp(inputBuffer).toBuffer()
       : inputBuffer;
-    const pipeline = applyMetadataArtifacts(buildFormatPipeline(pipelineInput, options), artifacts);
+    const pipeline = applyMetadataArtifacts(buildFormatPipeline(pipelineInput, options, await resolvePixelLimitSize(pipelineInput, options.maxPixels)), artifacts);
     const { data, info } = await pipeline.toBuffer({ resolveWithObject: true });
 
     return {

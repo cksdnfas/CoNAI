@@ -16,13 +16,7 @@ import { ChatFilledLabel } from './settings-filled-label'
 import { SettingsContents } from './settings-navigation'
 import { SettingsRowsSkeleton } from './settings-rows'
 import { FileNamingSettingsGroup } from './file-naming-settings-group'
-
-const IMAGE_SAVE_SIZE_PRESETS = [
-  { label: '720p', width: 1280, height: 720 },
-  { label: '1080p', width: 1920, height: 1080 },
-  { label: '1440p', width: 2560, height: 1440 },
-  { label: '4K', width: 3840, height: 2160 },
-] as const
+import { ImagePixelLimitControl } from '@/components/media/image-pixel-limit-control'
 
 const DEFAULT_GENERATION_THROTTLE_SETTINGS: GenerationThrottleSettings = {
   novelai: {
@@ -161,8 +155,7 @@ export function ImageSaveTab({
     userQueuePolicy: t({ ko: '사용자 대기열이 있을 때', en: 'When a user queue exists' }),
     format: t({ ko: '기본 포맷', en: 'Default format' }),
     quality: t({ ko: '품질', en: 'Quality' }),
-    maxWidth: t({ ko: '최대 가로', en: 'Max width' }),
-    maxHeight: t({ ko: '최대 세로', en: 'Max height' }),
+    maxPixels: t({ ko: '최대 화소 수', en: 'Max pixel count' }),
     applyMode: t({ ko: '적용 방식', en: 'Apply mode' }),
     thumbnailSize: t({ ko: '썸네일 크기', en: 'Thumbnail size' }),
     thumbnailQuality: t({ ko: '썸네일 품질', en: 'Thumbnail quality' }),
@@ -283,24 +276,8 @@ export function ImageSaveTab({
                   label={<ChatFilledLabel fieldId="imageSave.resizeEnabled">{t({ ko: '저장 전에 크기 조정', en: 'Resize before saving' })}</ChatFilledLabel>}
                 />
 
-                <SettingRow label={t({ ko: '크기 프리셋', en: 'Size presets' })} controlClassName="justify-start sm:justify-end">
-                  {IMAGE_SAVE_SIZE_PRESETS.map((preset) => (
-                    <ToggleChip
-                      key={preset.label}
-                      pressed={imageSaveDraft.resizeEnabled && imageSaveDraft.maxWidth === preset.width && imageSaveDraft.maxHeight === preset.height}
-                      onClick={() => onPatchImageSave({ maxWidth: preset.width, maxHeight: preset.height, resizeEnabled: true })}
-                    >
-                      {preset.label}
-                    </ToggleChip>
-                  ))}
-                </SettingRow>
-
-                <SettingRow label={<ChatFilledLabel fieldId="imageSave.maxWidth">{labels.maxWidth}</ChatFilledLabel>} controlWidth="standard">
-                  <NumberStepperInput min={64} max={16384} variant="settings" aria-label={labels.maxWidth} disabled={!imageSaveDraft.resizeEnabled} value={imageSaveDraft.maxWidth} onValueCommit={(nextValue) => onPatchImageSave({ maxWidth: Number(nextValue) || 64 })} />
-                </SettingRow>
-
-                <SettingRow label={<ChatFilledLabel fieldId="imageSave.maxHeight">{labels.maxHeight}</ChatFilledLabel>} controlWidth="standard">
-                  <NumberStepperInput min={64} max={16384} variant="settings" aria-label={labels.maxHeight} disabled={!imageSaveDraft.resizeEnabled} value={imageSaveDraft.maxHeight} onValueCommit={(nextValue) => onPatchImageSave({ maxHeight: Number(nextValue) || 64 })} />
+                <SettingRow label={<ChatFilledLabel fieldId="imageSave.maxPixels">{labels.maxPixels}</ChatFilledLabel>} controlWidth="wide">
+                  <ImagePixelLimitControl ariaLabel={labels.maxPixels} disabled={!imageSaveDraft.resizeEnabled} value={imageSaveDraft.maxPixels} onChange={(maxPixels) => onPatchImageSave({ maxPixels })} />
                 </SettingRow>
 
                 <SettingRow label={<ChatFilledLabel fieldId="imageSave.alwaysShowDialog">{labels.applyMode}</ChatFilledLabel>} controlWidth="standard">

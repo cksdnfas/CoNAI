@@ -89,8 +89,7 @@ function buildQueueImageSaveOptions() {
     format: imageSaveSettings.defaultFormat,
     quality: imageSaveSettings.quality,
     resizeEnabled: imageSaveSettings.resizeEnabled,
-    maxWidth: imageSaveSettings.maxWidth,
-    maxHeight: imageSaveSettings.maxHeight,
+    maxPixels: imageSaveSettings.maxPixels,
   }
 }
 

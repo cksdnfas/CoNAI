@@ -69,7 +69,7 @@ export const PAGE_SETTINGS_SCOPES = {
   'image-save': { label: { ko: '이미지 저장', en: 'Image saving' }, section: 'media', fields: [
     choice('defaultFormat', '저장 형식', 'Format', ['original', 'png', 'jpeg', 'webp']),
     number('quality', '품질', 'Quality', 1, 100), flag('resizeEnabled', '크기 조절', 'Resize'),
-    number('maxWidth', '최대 너비', 'Maximum width', 64, 16384), number('maxHeight', '최대 높이', 'Maximum height', 64, 16384),
+    number('maxPixels', '최대 화소 수 (가로×세로 픽셀, 4K = 8294400)', 'Maximum pixel count (width × height, 4K = 8294400)', 100_000, 268_000_000),
     flag('alwaysShowDialog', '저장 옵션 항상 확인', 'Always ask for save options'),
     flag('applyToGenerationAttachments', '생성 첨부에 적용', 'Apply to generation attachments'),
     flag('applyToEditorSave', '생성 입력 편집에 적용', 'Apply to input edits'),

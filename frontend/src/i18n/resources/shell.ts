@@ -21,8 +21,7 @@ export const shellResources = {
     "appShell.mainPageNavigation": "주요 페이지 이동",
     "imageSaveOptionsModal.saveImage": "이미지 저장",
     "imageSaveOptionsModal.keepOriginal": "원본 유지",
-    "imageSaveOptionsModal.maxWidth": "최대 가로",
-    "imageSaveOptionsModal.maxHeight": "최대 세로",
+    "imageSaveOptionsModal.maxPixels": "최대 화소 수",
   },
   en: {
     "routeErrorBoundary.anUnknownErrorOccurred": "An unknown error occurred.",
@@ -41,8 +40,7 @@ export const shellResources = {
     "appShell.mainPageNavigation": "Main page navigation",
     "imageSaveOptionsModal.saveImage": "Save image",
     "imageSaveOptionsModal.keepOriginal": "Keep original",
-    "imageSaveOptionsModal.maxWidth": "Max width",
-    "imageSaveOptionsModal.maxHeight": "Max height",
+    "imageSaveOptionsModal.maxPixels": "Max pixel count",
   },
 } as const satisfies ScopedLocaleResources
 

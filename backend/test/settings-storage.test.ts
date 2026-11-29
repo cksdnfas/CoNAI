@@ -133,3 +133,14 @@ test('server and first-paint appearance defaults agree while each settings objec
   assert.equal(second.presetSlots[0].label, 'Slot 1')
   assert.equal(DEFAULT_APPEARANCE_SETTINGS.presetSlots[0].label, 'Slot 1')
 })
+
+test('legacy image-save width × height box becomes a pixel budget', () => {
+  const defaults = getDefaultSettingsFromEnvironment()
+  const loaded = { imageSave: { quality: 70, maxWidth: 3840, maxHeight: 2160 } }
+  assert.equal(hasMissingSettingsFields(loaded, defaults), true, 'the old shape is rewritten')
+  const merged = mergeLoadedSettingsWithDefaults(loaded, defaults)
+  assert.equal(merged.imageSave.maxPixels, 3840 * 2160)
+  assert.equal(merged.imageSave.quality, 70)
+  assert.equal('maxWidth' in merged.imageSave, false)
+  assert.equal(mergeLoadedSettingsWithDefaults({ imageSave: { maxPixels: 1_000_000 } }, defaults).imageSave.maxPixels, 1_000_000)
+})

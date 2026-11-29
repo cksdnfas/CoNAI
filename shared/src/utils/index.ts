@@ -28,4 +28,5 @@ export * from './promptRandomToken';
 export * from './valueNormalization';
 export * from './tokenEstimate';
 export * from './fileNaming';
+export * from './imageSaveSize';
 export * from './timeZone';

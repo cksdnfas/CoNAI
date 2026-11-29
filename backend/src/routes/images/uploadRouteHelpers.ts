@@ -23,8 +23,7 @@ export type UploadImageSaveRequestOptions = {
   format?: 'original' | ImageOutputFormat;
   quality?: number;
   resizeEnabled?: boolean;
-  maxWidth?: number;
-  maxHeight?: number;
+  maxPixels?: number;
   enabled?: boolean;
 };
 
@@ -108,8 +107,7 @@ export function parseUploadImageSaveOptions(body: Request['body']): UploadImageS
     format,
     quality: parseMultipartInteger(body.quality, 85),
     resizeEnabled: parseMultipartBoolean(body.resizeEnabled, false),
-    maxWidth: parseMultipartInteger(body.maxWidth, 1536),
-    maxHeight: parseMultipartInteger(body.maxHeight, 1536),
+    maxPixels: parseMultipartInteger(body.maxPixels, 1920 * 1080),
   };
 }
 
@@ -160,8 +158,7 @@ export async function processImageUploadWithSettings(
       sourcePathForMetadata: file.path,
       originalFileName: file.originalname,
       mimeType: file.mimetype,
-      maxWidth: options.resizeEnabled ? options.maxWidth : undefined,
-      maxHeight: options.resizeEnabled ? options.maxHeight : undefined,
+      maxPixels: options.resizeEnabled ? options.maxPixels : undefined,
     });
 
     outputPath = await writeMediaFileWithUniqueName(

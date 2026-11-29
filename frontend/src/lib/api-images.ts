@@ -573,8 +573,7 @@ export async function uploadMultipleImages(
     format?: 'original' | 'png' | 'jpeg' | 'webp'
     quality?: number
     resizeEnabled?: boolean
-    maxWidth?: number
-    maxHeight?: number
+    maxPixels?: number
   },
 ) {
   const formData = new FormData()
@@ -589,11 +588,8 @@ export async function uploadMultipleImages(
       formData.append('quality', String(imageSaveOptions.quality))
     }
     formData.append('resizeEnabled', String(Boolean(imageSaveOptions.resizeEnabled)))
-    if (typeof imageSaveOptions.maxWidth === 'number') {
-      formData.append('maxWidth', String(imageSaveOptions.maxWidth))
-    }
-    if (typeof imageSaveOptions.maxHeight === 'number') {
-      formData.append('maxHeight', String(imageSaveOptions.maxHeight))
+    if (typeof imageSaveOptions.maxPixels === 'number') {
+      formData.append('maxPixels', String(imageSaveOptions.maxPixels))
     }
   }
 

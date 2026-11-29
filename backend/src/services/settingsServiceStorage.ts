@@ -31,6 +31,7 @@ import {
   WallpaperSchedule,
   WallpaperScheduleEntry,
   WallpaperWidgetInstance,
+  IMAGE_SAVE_MAX_PIXELS_LIMITS,
 } from '@conai/shared';
 import { DEFAULT_ARTIST_LINK_URL_TEMPLATE } from '../constants/settings';
 import {
@@ -490,8 +491,7 @@ export function getDefaultSettingsFromEnvironment(): AppSettings {
       defaultFormat: 'webp',
       quality: 85,
       resizeEnabled: true,
-      maxWidth: 1536,
-      maxHeight: 1536,
+      maxPixels: 1920 * 1080,
       alwaysShowDialog: true,
       applyToGenerationAttachments: true,
       applyToEditorSave: true,
@@ -618,10 +618,7 @@ export function mergeLoadedSettingsWithDefaults(loadedSettings: any, defaults: A
       ...defaults.thumbnail,
       ...loadedSettings.thumbnail,
     },
-    imageSave: {
-      ...defaults.imageSave,
-      ...loadedSettings.imageSave,
-    },
+    imageSave: normalizeImageSaveSettings(defaults.imageSave, loadedSettings.imageSave),
     // An older file has no section; a hand-edited invalid pattern falls back to its default.
     fileNaming: normalizeFileNamingSettings(loadedSettings.fileNaming),
     generationThrottle: {
@@ -646,6 +643,17 @@ export function mergeLoadedSettingsWithDefaults(loadedSettings: any, defaults: A
       ...defaults.llm,
       ...normalizeLlmSettings(loadedSettings.llm),
     },
+  };
+}
+
+/** Older files kept a max width × height box; its area becomes the pixel budget. */
+function normalizeImageSaveSettings(defaults: AppSettings['imageSave'], loaded: any): AppSettings['imageSave'] {
+  const { maxWidth, maxHeight, ...rest } = loaded ?? {};
+  const legacyPixels = Number.isFinite(maxWidth) && Number.isFinite(maxHeight) ? maxWidth * maxHeight : null;
+  return {
+    ...defaults,
+    ...(legacyPixels ? { maxPixels: Math.min(IMAGE_SAVE_MAX_PIXELS_LIMITS.max, Math.max(IMAGE_SAVE_MAX_PIXELS_LIMITS.min, legacyPixels)) } : {}),
+    ...rest,
   };
 }
 

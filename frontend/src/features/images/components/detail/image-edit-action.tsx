@@ -67,8 +67,7 @@ export function ImageEditAction({ image, variant = 'secondary', open, onOpenChan
         format: options.defaultFormat,
         quality: options.quality,
         resizeEnabled: options.resizeEnabled,
-        maxWidth: options.maxWidth,
-        maxHeight: options.maxHeight,
+        maxPixels: options.maxPixels,
       })
       const uploaded = outcome.uploaded[0]
       if (!uploaded?.composite_hash) {

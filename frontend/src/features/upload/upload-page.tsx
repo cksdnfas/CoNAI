@@ -343,7 +343,7 @@ function UploadPageContent() {
     })
   })() : null
   const topScores = (scores: Record<string, number> | undefined, count: number) => Object.entries(scores ?? {}).sort((a, b) => b[1] - a[1]).slice(0, count).map(([name, score]) => ({ name, score: Math.round(score * 1000) / 1000 }))
-  const saveOptionsData = (options: typeof effectiveImageSaveSettings) => ({ applyToUpload: options.applyToUpload, format: options.defaultFormat, quality: options.quality, resize: options.resizeEnabled, maxWidth: options.maxWidth, maxHeight: options.maxHeight })
+  const saveOptionsData = (options: typeof effectiveImageSaveSettings) => ({ applyToUpload: options.applyToUpload, format: options.defaultFormat, quality: options.quality, resize: options.resizeEnabled, maxPixels: options.maxPixels })
   const inspecting = mode === 'inspect' && Boolean(extractFile)
   useChatPageRegistration({
     kind: 'upload', title: t({ ko: '업로드·메타데이터 검사', en: 'Upload and metadata inspection' }), resourceId: chatUploadResourceId,
@@ -379,8 +379,7 @@ function UploadPageContent() {
         format: pageChoice(['original', 'png', 'jpeg', 'webp']),
         quality: pageNumber(1, 100, true),
         resize: { type: 'boolean' },
-        maxWidth: pageNumber(1, 16384, true),
-        maxHeight: pageNumber(1, 16384, true),
+        maxPixels: pageNumber(100_000, 268_000_000, true),
       }, ['processing']), 'save'),
     ] : []),
     apply: (patch) => { const { mode: nextMode, ...metadata } = patch; if (nextMode !== undefined) setMode(nextMode as UploadPageMode); if (Object.keys(metadata).length) { patchRewriteDraft(metadata as Partial<typeof rewriteDraft>); setIsRewritePanelOpen(true) } },
@@ -399,8 +398,7 @@ function UploadPageContent() {
           defaultFormat: typeof args.format === 'string' ? args.format as typeof base.defaultFormat : base.defaultFormat,
           quality: typeof args.quality === 'number' ? args.quality : base.quality,
           resizeEnabled: typeof args.resize === 'boolean' ? args.resize : base.resizeEnabled,
-          maxWidth: typeof args.maxWidth === 'number' ? args.maxWidth : base.maxWidth,
-          maxHeight: typeof args.maxHeight === 'number' ? args.maxHeight : base.maxHeight,
+          maxPixels: typeof args.maxPixels === 'number' ? args.maxPixels : base.maxPixels,
         })
         return
       }

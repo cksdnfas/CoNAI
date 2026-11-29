@@ -1,12 +1,11 @@
 import { readBlobAsDataUrl } from './file-data-url'
-import type { ImageSaveFormat, ImageSaveSettings } from '@conai/shared'
+import { fitImageToPixelLimit, type ImageSaveFormat, type ImageSaveSettings } from '@conai/shared'
 
 export const DEFAULT_IMAGE_SAVE_SETTINGS: ImageSaveSettings = {
   defaultFormat: 'webp',
   quality: 85,
   resizeEnabled: true,
-  maxWidth: 1536,
-  maxHeight: 1536,
+  maxPixels: 1920 * 1080,
   alwaysShowDialog: true,
   applyToGenerationAttachments: true,
   applyToEditorSave: true,
@@ -22,7 +21,7 @@ export type ImageSaveOutputInput = {
 
 export type ImageSaveOutputOptions = Pick<
   ImageSaveSettings,
-  'defaultFormat' | 'quality' | 'resizeEnabled' | 'maxWidth' | 'maxHeight'
+  'defaultFormat' | 'quality' | 'resizeEnabled' | 'maxPixels'
 >
 
 export type ResolvedImageSaveFormat = Exclude<ImageSaveFormat, 'original'> | 'png'
@@ -92,24 +91,13 @@ export function resolveImageSaveFormat(format: ImageSaveFormat, sourceMimeType?:
   return 'png'
 }
 
-/** Calculate the next bounded size while preserving aspect ratio. */
+/** The saved size: shrunk to the pixel budget, aspect ratio kept. */
 export function calculateImageSaveOutputSize(
   width: number,
   height: number,
-  options: Pick<ImageSaveOutputOptions, 'resizeEnabled' | 'maxWidth' | 'maxHeight'>,
+  options: Pick<ImageSaveOutputOptions, 'resizeEnabled' | 'maxPixels'>,
 ) {
-  if (!options.resizeEnabled) {
-    return { width, height }
-  }
-
-  const safeMaxWidth = Math.max(1, options.maxWidth)
-  const safeMaxHeight = Math.max(1, options.maxHeight)
-  const scale = Math.min(1, safeMaxWidth / width, safeMaxHeight / height)
-
-  return {
-    width: Math.max(1, Math.round(width * scale)),
-    height: Math.max(1, Math.round(height * scale)),
-  }
+  return options.resizeEnabled ? fitImageToPixelLimit(width, height, options.maxPixels) : { width, height }
 }
 
 /** Convert one image source using the shared format, quality, and resize options. */

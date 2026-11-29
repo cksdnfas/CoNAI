@@ -30,8 +30,7 @@ export const codexGenerationRequestSchema = z.object({
     format: z.enum(['original', 'png', 'jpeg', 'webp']).optional(),
     quality: z.number().min(1).max(100).optional(),
     resizeEnabled: z.boolean().optional(),
-    maxWidth: z.number().int().positive().optional(),
-    maxHeight: z.number().int().positive().optional(),
+    maxPixels: z.number().int().positive().optional().describe('Total pixel budget (width × height) when resizeEnabled.'),
   }).optional().describe('Post-generation save settings, identical to the UI queue payload.'),
 }).passthrough()
 

@@ -152,7 +152,7 @@ test('maintenance routes are admin-only and search history is per account', { ti
     assert.equal((await call(url, adminId, 'PUT', { quality: 90 }, { 'If-Match': revision })).status, 409)
     const native = await call('/api/settings', adminId)
     assert.equal(native.body.data.imageSave.quality, quality)
-    assert.equal(native.body.data.imageSave.maxWidth, values.maxWidth)
+    assert.equal(native.body.data.imageSave.maxPixels, values.maxPixels)
     assert.equal((await call('/api/settings/image-save', adminId, 'PUT', { quality: 90 }, { 'If-Match': revision })).status, 409, 'a stale native settings draft cannot overwrite a modal save')
     // A change made through the existing settings tab also invalidates an open modal's version.
     assert.equal((await call('/api/settings/image-save', adminId, 'PUT', { quality: 79 })).status, 200)

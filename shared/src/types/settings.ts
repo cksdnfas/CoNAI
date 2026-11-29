@@ -479,8 +479,8 @@ export interface ImageSaveSettings {
   defaultFormat: ImageSaveFormat;
   quality: number;
   resizeEnabled: boolean;
-  maxWidth: number;
-  maxHeight: number;
+  /** Total pixel budget (width × height) a saved image is shrunk to fit, any aspect ratio. */
+  maxPixels: number;
   alwaysShowDialog: boolean;
   applyToGenerationAttachments: boolean;
   applyToEditorSave: boolean;

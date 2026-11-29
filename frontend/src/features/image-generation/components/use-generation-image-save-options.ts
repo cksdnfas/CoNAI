@@ -18,8 +18,7 @@ export function useGenerationImageSaveOptions(enabled = true) {
       format: settings.defaultFormat,
       quality: settings.quality,
       resizeEnabled: settings.resizeEnabled,
-      maxWidth: settings.maxWidth,
-      maxHeight: settings.maxHeight,
+      maxPixels: settings.maxPixels,
       ...(requestFileName ? { fileName: requestFileName } : {}),
     },
   }

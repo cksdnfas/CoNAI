@@ -140,8 +140,7 @@ export function useUploadPageUploadFlow({
           format: options.defaultFormat,
           quality: options.quality,
           resizeEnabled: options.resizeEnabled,
-          maxWidth: options.maxWidth,
-          maxHeight: options.maxHeight,
+          maxPixels: options.maxPixels,
         }
       : undefined
 

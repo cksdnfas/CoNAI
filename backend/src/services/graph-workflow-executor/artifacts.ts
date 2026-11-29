@@ -106,8 +106,7 @@ export async function saveArtifactBuffer(
       sourcePathForMetadata: options?.sourcePathForMetadata,
       originalFileName: options?.originalFileName,
       mimeType: options?.mimeType,
-      maxWidth: imageSaveSettings.resizeEnabled ? imageSaveSettings.maxWidth : undefined,
-      maxHeight: imageSaveSettings.resizeEnabled ? imageSaveSettings.maxHeight : undefined,
+      maxPixels: imageSaveSettings.resizeEnabled ? imageSaveSettings.maxPixels : undefined,
     })
     outputBuffer = rewritten.buffer
     outputMimeType = buildArtifactMimeType(outputFormat)
