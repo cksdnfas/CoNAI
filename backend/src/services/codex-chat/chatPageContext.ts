@@ -272,8 +272,8 @@ function chatPageGuide(page: ChatPageSnapshot) {
     ...(page.kind === 'workflow_runner'
       ? ['Run screen: fill run inputs (image: a library composite_hash) and propose workflow.run; it queues like the Run button, status in data.runs. Reservations (예약) screen: autorun save/pause/resume/run-now/delete are commit cards; run cancel is immediate through page_act; whoever applies a save becomes the run-as account.']
       : []),
-    ...(['nai', 'codex', 'comfyui'].includes(page.kind)
-      ? ['Fill this generation form, then use its registered nai.generate, codex.generate or comfy.generate commit action for a review card of the current inputs. Only use the action actually listed on this screen. Offered generation job/history/workflow reads can inspect progress and results; when submit_generation_job is offered, it also supports queued Codex generation. Linked generation presets keep their restrictions.']
+    ...(['nai', 'codex', 'image_api', 'comfyui'].includes(page.kind)
+      ? ['Fill this generation form, then use its registered nai.generate, codex.generate, imageapi.generate or comfy.generate commit action for a review card of the current inputs. Only use the action actually listed on this screen. Offered generation job/history/workflow reads can inspect progress and results; when submit_generation_job is offered, it also supports queued Codex and image API (OpenAI/Gemini, each image billed) generation. Linked generation presets keep their restrictions.']
       : []),
     ...(isArtStyleChatPage(page)
       ? ['Art styles (그림 스타일): a style is reusable prompts with reference images and is never applied on its own; generation pages copy one into their form with art_style.insert. Image items: { id } held or { composite_hash } from the library.']

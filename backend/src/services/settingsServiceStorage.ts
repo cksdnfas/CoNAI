@@ -515,6 +515,13 @@ export function getDefaultSettingsFromEnvironment(): AppSettings {
         scheduleMode: 'even',
         minStartIntervalSeconds: 1,
       },
+      imageApi: {
+        maxConcurrentJobs: 2,
+        scheduleWindowMinutes: 1,
+        scheduleJobCount: 10,
+        scheduleMode: 'even',
+        minStartIntervalSeconds: 1,
+      },
       reservations: {
         maxConcurrentJobs: 3,
         userQueuePolicy: 'continue_limited',
@@ -630,6 +637,10 @@ export function mergeLoadedSettingsWithDefaults(loadedSettings: any, defaults: A
         ...defaults.generationThrottle.codex,
         ...loadedSettings.generationThrottle?.codex,
       },
+      imageApi: {
+        ...defaults.generationThrottle.imageApi,
+        ...loadedSettings.generationThrottle?.imageApi,
+      },
       reservations: {
         ...defaults.generationThrottle.reservations,
         ...loadedSettings.generationThrottle?.reservations,
@@ -674,6 +685,7 @@ export function hasMissingSettingsFields(loaded: any, defaults: AppSettings): bo
     [defaults.fileNaming, loaded.fileNaming],
     [defaults.generationThrottle.novelai, loaded.generationThrottle?.novelai],
     [defaults.generationThrottle.codex, loaded.generationThrottle?.codex],
+    [defaults.generationThrottle.imageApi, loaded.generationThrottle?.imageApi],
     [defaults.generationThrottle.reservations, loaded.generationThrottle?.reservations],
     [defaults.videoOptimization, loaded.videoOptimization],
     [defaults.llm, loaded.llm],

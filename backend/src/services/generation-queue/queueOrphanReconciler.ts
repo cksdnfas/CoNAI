@@ -10,6 +10,8 @@ import { resolveComfyQueueEndpoint } from './queueComfyEndpoint'
 const COMPENSATING_CANCEL_BACKOFF_MS = [1000, 3000, 9000]
 export const NAI_SUBMIT_AMBIGUOUS_FAILURE_CODE = 'nai_submit_ambiguous'
 export const NAI_SUBMIT_AMBIGUOUS_MESSAGE = 'NovelAI 요청이 접수되었을 수 있어 Anlas가 소모되었을 수 있음. 결과를 확인한 뒤 수동 재시도가 필요해.'
+export const IMAGE_API_SUBMIT_AMBIGUOUS_FAILURE_CODE = 'image_api_submit_ambiguous'
+export const IMAGE_API_SUBMIT_AMBIGUOUS_MESSAGE = '이미지 API 요청이 접수됐을 수 있어 요금이 나갔을 수 있어. 결과를 확인한 뒤 직접 다시 시도해.'
 
 export type CompensateComfySubmitOptions = {
   assignedServer?: ComfyUIServerRecord | null
@@ -147,6 +149,12 @@ async function reconcileOneCandidate(candidate: GenerationQueueReconcileCandidat
   if (candidate.service_type === 'novelai') {
     // 상류 조회 수단이 없다. 미해결로 종결하고 재시도 가드로 이중 과금만 막는다.
     markNaiSubmitAmbiguous(candidate.id)
+    return
+  }
+
+  if (candidate.service_type === 'image_api') {
+    // Paid like NovelAI and with no lookup API: close it unresolved so a retry needs the force flag.
+    GenerationQueueModel.markProviderSubmitState(candidate.id, 'orphan_unresolved', { providerCancelState: 'image_api_unsupported' })
     return
   }
 

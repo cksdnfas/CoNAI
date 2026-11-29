@@ -3,7 +3,8 @@ import { chatProfileOrderSql } from './chatProfileOrder'
 import { createHash } from 'crypto'
 import path from 'path'
 import { WorkflowModel } from '../../models/Workflow'
-import { CHAT_SKILL_LIMITS, isNaiV5Model, NAI_CHARACTER_REFERENCE_TYPES, normalizeSkillSectionPath, type NaiCharacterReference, type NaiCharacterReferenceType } from '@conai/shared'
+import { CHAT_SKILL_LIMITS, isNaiV5Model, NAI_CHARACTER_REFERENCE_TYPES, normalizeSkillSectionPath, type ImageApiProvider, type NaiCharacterReference, type NaiCharacterReferenceType } from '@conai/shared'
+import { parseImageApiGenerationRequest } from '../imageApi/imageApiRequest'
 import { FileStoreService } from '../fileStoreService'
 import { ChatProfileError } from './chatProfileError'
 import { editChatResource } from './chatResourceWrite'
@@ -18,7 +19,7 @@ import { isHiddenWorkflowField } from '../workflowHiddenFieldPolicy'
  * only the exposed fields, and while a profile has any preset the free-form generation and workflow discovery tools
  * are withheld. Editing a preset reaches every linked profile.
  */
-export type ChatGenerationPresetKind = 'nai' | 'comfyui' | 'codex'
+export type ChatGenerationPresetKind = 'nai' | 'comfyui' | 'codex' | 'image_api'
 
 export type ChatNaiPresetSize = { label: string; width: number; height: number }
 
@@ -57,6 +58,19 @@ export type ChatCodexPresetConfig = {
   /** Allowed sizes; one is fixed, two or more are offered to the model as a choice. */
   sizes: ChatNaiPresetSize[]
   /** `reference`: the profile's reference image goes along as a visual reference of the character. */
+  characterReference: 'none' | 'reference'
+}
+
+/** An OpenAI / Gemini image API setup: plain sentences like Codex; the output options stay fixed. */
+export type ChatImageApiPresetConfig = {
+  provider: ImageApiProvider
+  /** Provider model id; '' uses the provider default. */
+  model: string
+  promptPrefix: string
+  promptSuffix: string
+  /** The provider's output options as the queue takes them (size/quality/background/output_format, or aspect_ratio/image_size). */
+  options: Record<string, string>
+  /** `reference`: the profile's reference image goes along as a reference image. */
   characterReference: 'none' | 'reference'
 }
 
@@ -110,6 +124,7 @@ export type ChatGenerationPreset = {
   nai: ChatNaiPresetConfig | null
   comfyui: ChatComfyPresetConfig | null
   codex: ChatCodexPresetConfig | null
+  imageApi?: ChatImageApiPresetConfig | null
   prompting: ChatPresetPrompting
   /** Profiles that link this preset. */
   profiles: Array<{ id: number; name: string }>
@@ -118,7 +133,7 @@ export type ChatGenerationPreset = {
 }
 
 /** `prompting.guideSkill`: `{ skillId, path }` of an existing section or group (null unlinks it); the rest as ChatPresetPrompting. */
-export type ChatGenerationPresetInput = { name?: unknown; instruction?: unknown; kind?: unknown; nai?: unknown; comfyui?: unknown; codex?: unknown; prompting?: unknown }
+export type ChatGenerationPresetInput = { name?: unknown; instruction?: unknown; kind?: unknown; nai?: unknown; comfyui?: unknown; codex?: unknown; imageApi?: unknown; prompting?: unknown }
 
 export const PROFILE_MAX_GENERATION_PRESETS = 8
 const NAME_MAX_LENGTH = 80
@@ -255,15 +270,41 @@ export function normalizeCodexPresetConfig(value: unknown): ChatCodexPresetConfi
   }
 }
 
+const IMAGE_API_OPTION_KEYS = ['size', 'quality', 'background', 'output_format', 'aspect_ratio', 'image_size'] as const
+
+/** Checked with the queue's own request rules, so a saved preset never queues a job the API route would refuse. */
+export function normalizeImageApiPresetConfig(value: unknown): ChatImageApiPresetConfig {
+  const raw = isRecord(value) ? value : {}
+  if (raw.characterReference !== undefined && raw.characterReference !== 'none' && raw.characterReference !== 'reference') throw new ChatProfileError('기준 이미지 사용은 none 또는 reference여야 해.')
+  const rawOptions = isRecord(raw.options) ? raw.options : {}
+  let parsed: ReturnType<typeof parseImageApiGenerationRequest>
+  try {
+    parsed = parseImageApiGenerationRequest({ provider: raw.provider ?? 'openai', model: text(raw.model, 200), prompt: 'preset', ...rawOptions })
+  } catch (error) {
+    throw new ChatProfileError(`이미지 API 프리셋 설정이 올바르지 않아: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const options: Record<string, string> = {}
+  for (const key of IMAGE_API_OPTION_KEYS) if (typeof parsed[key] === 'string') options[key] = parsed[key] as string
+  return {
+    provider: parsed.provider,
+    model: parsed.model ?? '',
+    promptPrefix: text(raw.promptPrefix, TEXT_MAX_LENGTH),
+    promptSuffix: text(raw.promptSuffix, TEXT_MAX_LENGTH),
+    options,
+    characterReference: raw.characterReference === 'reference' ? 'reference' : 'none',
+  }
+}
+
 /** The generation queue service a preset's jobs run on. */
-export function presetGenerationService(preset: Pick<ChatGenerationPreset, 'kind'>): 'novelai' | 'comfyui' | 'codex' {
+export function presetGenerationService(preset: Pick<ChatGenerationPreset, 'kind'>): 'novelai' | 'comfyui' | 'codex' | 'image_api' {
   return preset.kind === 'nai' ? 'novelai' : preset.kind
 }
 
 /** Whether the preset's chat pictures take the profile's reference image. */
-export function presetUsesReference(preset: Pick<ChatGenerationPreset, 'kind' | 'nai' | 'comfyui' | 'codex'>) {
+export function presetUsesReference(preset: Pick<ChatGenerationPreset, 'kind' | 'nai' | 'comfyui' | 'codex' | 'imageApi'>) {
   if (preset.kind === 'nai') return preset.nai?.characterReference !== 'none'
   if (preset.kind === 'codex') return preset.codex?.characterReference === 'reference'
+  if (preset.kind === 'image_api') return preset.imageApi?.characterReference === 'reference'
   return Boolean(preset.comfyui?.referenceField)
 }
 
@@ -362,8 +403,8 @@ function presetName(value: unknown) {
 }
 
 function kindOf(value: unknown): ChatGenerationPresetKind {
-  if (value === 'nai' || value === 'comfyui' || value === 'codex') return value
-  throw new ChatProfileError('프리셋 종류는 nai, comfyui 또는 codex여야 해.')
+  if (value === 'nai' || value === 'comfyui' || value === 'codex' || value === 'image_api') return value
+  throw new ChatProfileError('프리셋 종류는 nai, comfyui, codex 또는 image_api여야 해.')
 }
 
 export function normalizeGenerationPresetIds(value: unknown): number[] {
@@ -537,10 +578,17 @@ function guideSkillFromFile(file: { owner: string; fileId: string }, presets: st
   return { skillId: skill.id, path: kept.length > 1 ? 'guide/' : 'guide' }
 }
 
-function parseConfig(row: PresetRow): Pick<ChatGenerationPreset, 'kind' | 'nai' | 'comfyui' | 'codex'> {
+function parseConfig(row: PresetRow): Pick<ChatGenerationPreset, 'kind' | 'nai' | 'comfyui' | 'codex' | 'imageApi'> {
   let raw: unknown = null
   try { raw = JSON.parse(row.config) } catch { raw = null }
-  const kind: ChatGenerationPresetKind = row.kind === 'comfyui' || row.kind === 'codex' ? row.kind : 'nai'
+  const kind: ChatGenerationPresetKind = row.kind === 'comfyui' || row.kind === 'codex' || row.kind === 'image_api' ? row.kind : 'nai'
+  if (kind === 'image_api') {
+    try {
+      return { kind, nai: null, comfyui: null, codex: null, imageApi: normalizeImageApiPresetConfig(raw) }
+    } catch {
+      return { kind, nai: null, comfyui: null, codex: null, imageApi: { provider: 'openai', model: '', promptPrefix: '', promptSuffix: '', options: {}, characterReference: 'none' } }
+    }
+  }
   if (kind === 'comfyui') {
     try {
       return { kind, nai: null, comfyui: normalizeComfyPresetConfig(raw), codex: null }
@@ -578,7 +626,9 @@ function columnsOf(input: ChatGenerationPresetInput, current: ChatGenerationPres
     ? normalizeNaiPresetConfig(input.nai === undefined && current ? current.nai : input.nai)
     : kind === 'codex'
       ? normalizeCodexPresetConfig(input.codex === undefined && current ? current.codex : input.codex)
-      : normalizeComfyPresetConfig(input.comfyui === undefined && current ? current.comfyui : input.comfyui)
+      : kind === 'image_api'
+        ? normalizeImageApiPresetConfig(input.imageApi === undefined && current ? current.imageApi : input.imageApi)
+        : normalizeComfyPresetConfig(input.comfyui === undefined && current ? current.comfyui : input.comfyui)
   return {
     name: input.name === undefined && current ? current.name : presetName(input.name),
     instruction: input.instruction === undefined && current ? current.instruction : text(input.instruction, INSTRUCTION_MAX_LENGTH),
@@ -666,10 +716,10 @@ export function readGenerationPresetFile(value: unknown): ChatGenerationPresetIn
   const read = items.flatMap((item) => {
     if (!isRecord(item)) return []
     const inner = isRecord(item.preset) ? item.preset : item
-    if (inner.kind !== 'nai' && inner.kind !== 'comfyui' && inner.kind !== 'codex') return []
+    if (inner.kind !== 'nai' && inner.kind !== 'comfyui' && inner.kind !== 'codex' && inner.kind !== 'image_api') return []
     // A guide skill is one of this server's skills: an imported preset keeps the writing settings but not the link.
     const prompting = isRecord(inner.prompting) ? { timing: inner.prompting.timing, guide: inner.prompting.guide, previousImages: inner.prompting.previousImages } : undefined
-    return [{ name: item.name ?? inner.name ?? '생성 프리셋', instruction: item.instruction ?? inner.instruction ?? '', kind: inner.kind, nai: inner.nai, comfyui: inner.comfyui, codex: inner.codex, prompting }]
+    return [{ name: item.name ?? inner.name ?? '생성 프리셋', instruction: item.instruction ?? inner.instruction ?? '', kind: inner.kind, nai: inner.nai, comfyui: inner.comfyui, codex: inner.codex, imageApi: inner.imageApi, prompting }]
   })
   if (read.length === 0) throw new ChatProfileError('가져올 생성 프리셋이 없어. 내보낸 프리셋 JSON을 골라줘.')
   return read.slice(0, 20)

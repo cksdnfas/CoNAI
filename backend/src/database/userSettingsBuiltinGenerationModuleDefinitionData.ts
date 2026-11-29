@@ -1,3 +1,12 @@
+import {
+  GEMINI_IMAGE_ASPECT_RATIOS,
+  GEMINI_IMAGE_SIZES,
+  IMAGE_API_PROVIDERS,
+  OPENAI_IMAGE_BACKGROUNDS,
+  OPENAI_IMAGE_OUTPUT_FORMATS,
+  OPENAI_IMAGE_PRESET_SIZES,
+  OPENAI_IMAGE_QUALITIES,
+} from '@conai/shared';
 import type { BuiltinSystemModuleDefinition } from './userSettingsBuiltinModuleDefinitions';
 
 const NAI_IMAGE_MODEL_OPTIONS = [
@@ -597,5 +606,84 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
       },
     ],
     color: '#26a69a',
+  },
+  {
+    name: '이미지 API 생성',
+    description: 'OpenAI(gpt-image) 또는 나노바나나(Gemini) API로 한 장 생성해 CoNAI 이미지 파이프라인으로 가져와. 실행마다 한 장씩 과금돼.',
+    category: 'generation',
+    exposedInputs: [
+      {
+        key: 'provider', label: '공급자', direction: 'input', data_type: 'text',
+        required: false, multiple: false, default_value: 'openai',
+        description: 'openai: OpenAI Images, gemini: 나노바나나(Gemini). 다른 공급자 옵션은 무시돼.',
+      },
+      {
+        key: 'model', label: '모델', direction: 'input', data_type: 'text',
+        required: false, multiple: false, default_value: '',
+        description: '공급자 모델 ID야. 비우면 공급자 기본 모델을 써.',
+      },
+      {
+        key: 'prompt', label: '프롬프트', direction: 'input', data_type: 'prompt',
+        required: true, multiple: false,
+        description: '자연어 이미지 프롬프트야.',
+      },
+      {
+        key: 'size', label: '크기 (OpenAI)', direction: 'input', data_type: 'text',
+        required: false, multiple: false, default_value: 'auto',
+        description: 'auto 또는 WIDTHxHEIGHT (16의 배수, 최대 3840x2160, 비율 1:3~3:1).',
+      },
+      {
+        key: 'quality', label: '품질 (OpenAI)', direction: 'input', data_type: 'text',
+        required: false, multiple: false, default_value: 'auto',
+      },
+      {
+        key: 'background', label: '배경 (OpenAI)', direction: 'input', data_type: 'text',
+        required: false, multiple: false, default_value: 'auto',
+        description: 'transparent는 png/webp 형식에서만 돼.',
+      },
+      {
+        key: 'output_format', label: '형식 (OpenAI)', direction: 'input', data_type: 'text',
+        required: false, multiple: false, default_value: 'png',
+      },
+      {
+        key: 'aspect_ratio', label: '비율 (나노바나나)', direction: 'input', data_type: 'text',
+        required: false, multiple: false, default_value: '1:1',
+      },
+      {
+        key: 'image_size', label: '해상도 (나노바나나)', direction: 'input', data_type: 'text',
+        required: false, multiple: false, default_value: '1K',
+        description: '0.5K는 gemini-3.1-flash-image에서만 돼.',
+      },
+      {
+        key: 'image', label: '참조 이미지', direction: 'input', data_type: 'image',
+        required: false, multiple: false,
+        description: '첫 번째 참조 이미지로 보내. OpenAI는 참조가 있으면 편집 엔드포인트를 써.',
+      },
+      {
+        key: 'references', label: '추가 참조', direction: 'input', data_type: 'json',
+        required: false, multiple: false, default_value: [],
+        description: '순서 있는 [{label?, data_url}] 배열. PNG/JPEG/WebP data URL, 장당 10 MiB. OpenAI 16장, 나노바나나 14장까지.',
+      },
+    ],
+    outputPorts: [
+      { key: 'image', label: '이미지', direction: 'output', data_type: 'image', required: true, multiple: false },
+      { key: 'image_ref', label: '이미지 참조', direction: 'output', data_type: 'json', required: false, multiple: false },
+      { key: 'metadata', label: '메타데이터', direction: 'output', data_type: 'json', required: false, multiple: false },
+    ],
+    internalFixedValues: { operation_key: 'system.generate_image_api' },
+    uiSchema: [
+      { key: 'provider', label: '공급자', data_type: 'select', default_value: 'openai', options: [...IMAGE_API_PROVIDERS] },
+      { key: 'model', label: '모델', data_type: 'text', default_value: '', placeholder: '공급자 기본 모델' },
+      { key: 'prompt', label: '프롬프트', data_type: 'text', placeholder: '예: a watercolor fox reading under a lamp' },
+      { key: 'size', label: '크기 (OpenAI)', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_PRESET_SIZES] },
+      { key: 'quality', label: '품질 (OpenAI)', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_QUALITIES] },
+      { key: 'background', label: '배경 (OpenAI)', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_BACKGROUNDS] },
+      { key: 'output_format', label: '형식 (OpenAI)', data_type: 'select', default_value: 'png', options: [...OPENAI_IMAGE_OUTPUT_FORMATS] },
+      { key: 'aspect_ratio', label: '비율 (나노바나나)', data_type: 'select', default_value: '1:1', options: [...GEMINI_IMAGE_ASPECT_RATIOS] },
+      { key: 'image_size', label: '해상도 (나노바나나)', data_type: 'select', default_value: '1K', options: [...GEMINI_IMAGE_SIZES] },
+      { key: 'image', label: '참조 이미지', data_type: 'image' },
+      { key: 'references', label: '추가 참조', data_type: 'json', default_value: [] },
+    ],
+    color: '#00897b',
   },
 ];

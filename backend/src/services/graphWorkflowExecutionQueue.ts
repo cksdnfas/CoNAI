@@ -48,7 +48,7 @@ type StartupRecoverySnapshot = InterruptedExecutionRecoverySummary & {
   recoveredAt: string
 }
 
-type ReservationLane = 'novelai' | 'codex' | 'comfyui' | 'other'
+type ReservationLane = 'novelai' | 'codex' | 'image_api' | 'comfyui' | 'other'
 
 export const RUNNING_EXECUTION_RESTART_MESSAGE = 'Backend restarted while this graph execution was running. Re-run is required.'
 const STRANDED_RUNNING_EXECUTION_MESSAGE = 'Execution process is no longer active. Re-run is required.'
@@ -102,6 +102,8 @@ function addReservationLaneForModule(lanes: Set<ReservationLane>, moduleDefiniti
     lanes.add('novelai')
   } else if (operationKey === 'system.generate_image_codex') {
     lanes.add('codex')
+  } else if (operationKey === 'system.generate_image_api') {
+    lanes.add('image_api')
   }
 }
 
@@ -616,6 +618,9 @@ export class GraphWorkflowExecutionQueue {
     }
     if (lane === 'codex') {
       return Math.max(1, generationThrottle.codex.maxConcurrentJobs)
+    }
+    if (lane === 'image_api') {
+      return Math.max(1, generationThrottle.imageApi.maxConcurrentJobs)
     }
     if (lane === 'comfyui') {
       const activeServers = ComfyUIServerModel.findActiveServers()

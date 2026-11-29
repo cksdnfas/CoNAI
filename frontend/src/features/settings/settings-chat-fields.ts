@@ -192,7 +192,7 @@ const VIDEO_OPTIMIZATION: FieldSpec[] = grouped({ ko: '영상 저장', en: 'Vide
   toggle('applyToBackupImports', { ko: '백업 유입 비디오에 적용', en: 'Apply to backup-imported videos' }),
 ])
 
-function pacingSpecs(service: 'novelai' | 'codex', group: TranslationDictionary): FieldSpec[] {
+function pacingSpecs(service: 'novelai' | 'codex' | 'imageApi', group: TranslationDictionary): FieldSpec[] {
   return grouped(group, [
     count(`${service}.maxConcurrentJobs`, { ko: '동시 실행 수', en: 'Concurrent jobs' }, 1, 8),
     count(`${service}.scheduleWindowMinutes`, { ko: '기간(분)', en: 'Window (minutes)' }, 1, 1440),
@@ -209,6 +209,7 @@ const GENERATION_THROTTLE: FieldSpec[] = [
   ]),
   ...pacingSpecs('novelai', { ko: 'NovelAI 생성 텀', en: 'NovelAI pacing' }),
   ...pacingSpecs('codex', { ko: 'Codex 생성 텀', en: 'Codex pacing' }),
+  ...pacingSpecs('imageApi', { ko: '이미지 API 생성 텀', en: 'Image API pacing' }),
 ]
 
 const DEVICES = ['auto', 'cpu', 'cuda']

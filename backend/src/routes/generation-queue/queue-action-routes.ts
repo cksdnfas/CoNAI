@@ -7,6 +7,8 @@ import { ComfyUIServerModel, WorkflowServerModel } from '../../models/ComfyUISer
 import { WorkflowModel } from '../../models/Workflow'
 import { GenerationQueueService } from '../../services/generationQueueService'
 import { parseCodexGenerationRequest } from '../../services/codexGenerationOptions'
+import { parseImageApiGenerationRequest } from '../../services/imageApi/imageApiRequest'
+import { SERVICE_TYPES } from '@conai/shared'
 import { externalizeQueueInputDataUrls } from '../../services/generation-queue/queueInputStore'
 import { ComfyInputValidationError, validateComfyPromptData } from '../../services/prepareComfyPromptData'
 import { WorkflowInputAssetError } from '../../services/workflowInputAssetStore'
@@ -66,9 +68,9 @@ export function createGenerationQueueActionRoutes() {
 
     } = req.body ?? {}
 
-    if (service_type !== 'comfyui' && service_type !== 'novelai' && service_type !== 'codex') {
+    if (!(SERVICE_TYPES as readonly unknown[]).includes(service_type)) {
 
-      sendRouteBadRequest(res, 'service_type must be one of comfyui, novelai, or codex')
+      sendRouteBadRequest(res, `service_type must be one of ${SERVICE_TYPES.join(', ')}`)
 
       return
 
@@ -283,6 +285,14 @@ export function createGenerationQueueActionRoutes() {
         return
       }
     }
+    if (service_type === 'image_api') {
+      try {
+        normalizedRequestPayload = parseImageApiGenerationRequest(request_payload)
+      } catch (error) {
+        sendRouteBadRequest(res, error instanceof Error ? error.message : 'Invalid image API request')
+        return
+      }
+    }
 
     if (service_type === 'comfyui') {
 
@@ -334,7 +344,7 @@ export function createGenerationQueueActionRoutes() {
     }
 
     // Their executors hydrate stored references back into data URLs, so copies share one stored input.
-    if (service_type === 'novelai' || service_type === 'codex') {
+    if (service_type === 'novelai' || service_type === 'codex' || service_type === 'image_api') {
       normalizedRequestPayload = externalizeQueueInputDataUrls(normalizedRequestPayload).value
     }
 

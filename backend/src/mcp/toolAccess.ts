@@ -22,7 +22,7 @@ const SIGNED_IN_TOOLS = new Set([
   'list_plugin_pages', 'run_plugin_action', 'get_plugin_action', 'cancel_plugin_action',
   'list_chat_rooms', 'view_media_frames', 'get_generation_job', 'wait_generation_job', 'read_chat_attachment',
   'get_current_page', 'page_fill', 'page_act', 'read_page_data', 'propose_page_action', 'get_app_guide',
-  'resolve_image_group_path', 'get_codex_generation_options', 'web_search', 'web_read',
+  'resolve_image_group_path', 'get_codex_generation_options', 'get_image_api_generation_options', 'web_search', 'web_read',
   'posts_create', 'posts_update', 'posts_delete', 'posts_restore_revision', 'posts_assess', 'posts_propose_knowledge',
   'post_comment', 'post_comment_edit', 'post_comment_delete',
 ]);

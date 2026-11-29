@@ -125,6 +125,9 @@ export function presetProblem(preset: ChatGenerationPreset): string | null {
 
 /** The fields a preset's caller fills, and the sentence that says which; a ComfyUI preset that cannot run (workflow gone or unreadable, a fixed value outside its dropdown) has a `problem`. */
 export function presetInputShape(preset: ChatGenerationPreset, options: { self?: boolean; canSearch?: boolean } = {}): PresetInputShape {
+  if (preset.kind === 'image_api') {
+    return { shape: { prompt: z.string().min(1).max(4000).describe(isGuided(preset) ? `${CODEX_SCENE_DESCRIPTION} ${GUIDE_FIRST_NOTE}` : CODEX_SCENE_DESCRIPTION) }, fill: 'Fill only prompt.', workflowName: null, problem: null, sceneField: 'prompt' }
+  }
   if (preset.kind === 'codex') {
     const sizes = preset.codex?.sizes ?? []
     const labels = sizes.map((size) => size.label)

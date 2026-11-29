@@ -119,9 +119,9 @@ export class GenerationHistoryService {
   }
 
   /**
-   * Create one lightweight Codex history row.
+   * Create one lightweight history row for a prompt-driven engine (Codex, image API).
    */
-  static async createCodexHistory(data: {
+  static async createPromptHistory(serviceType: 'codex' | 'image_api', data: {
     model?: string;
     prompt: string;
     negativePrompt?: string;
@@ -132,9 +132,9 @@ export class GenerationHistoryService {
     metadata?: Record<string, unknown>;
   }): Promise<number> {
     const historyRecord: Omit<GenerationHistoryRecord, 'id'> = {
-      service_type: 'codex',
+      service_type: serviceType,
       generation_status: 'pending',
-      nai_model: data.model?.trim() || 'codex',
+      nai_model: data.model?.trim() || serviceType,
       positive_prompt: data.prompt,
       negative_prompt: data.negativePrompt,
       assigned_group_id: data.groupId,

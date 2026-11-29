@@ -133,7 +133,7 @@ const nativeActionScopes = {
   'comfy.check': 'organize', 'comfy.suggest_fields': 'read',
   'media.attach': null, 'media.clear': null,
   'nai.characters': null, 'nai.references': null,
-  'nai.generate': 'generate', 'codex.generate': 'generate', 'comfy.generate': 'generate',
+  'nai.generate': 'generate', 'codex.generate': 'generate', 'imageapi.generate': 'generate', 'comfy.generate': 'generate',
   'generation.history_load': 'read',
   'workflow.select': 'read', 'workflow.inputs': 'read', 'workflow.save': 'organize',
   // Workflow runs and autoruns (예약): each applied card calls the same route as its button, as the person.
@@ -263,7 +263,7 @@ for (const id of ['refmod.favorite', 'refmod.adopt']) DIRECT_ACTIONS.add(id)
 for (const id of ['profile.open_folder', 'profile.search']) VIEW_ACTIONS.add(id)
 for (const id of ['profile.folder_create', 'profile.folder_rename', 'profile.folder_move', 'profile.folder_delete', 'profile.move', 'profile.reorder']) COMMIT_ACTIONS.add(id)
 for (const id of ['library.assign_group', 'library.delete', 'group.add_images', 'group.remove_images', 'group.delete_images', 'group.auto_collect_all', 'group.rebuild_folders']) COMMIT_ACTIONS.add(id)
-for (const id of ['nai.generate', 'codex.generate', 'comfy.generate']) COMMIT_ACTIONS.add(id)
+for (const id of ['nai.generate', 'codex.generate', 'imageapi.generate', 'comfy.generate']) COMMIT_ACTIONS.add(id)
 for (const id of ['image_detail.assign_group', 'image_detail.delete']) COMMIT_ACTIONS.add(id)
 for (const id of ['library.filters', 'group.source', 'group.select_images', 'image_detail.open_metadata', 'image_detail.step', 'image_detail.similar']) VIEW_ACTIONS.add(id)
 for (const id of ['image_detail.edit', 'image_detail.sprite']) VIEW_ACTIONS.add(id)

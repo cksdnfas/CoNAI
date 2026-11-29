@@ -7,6 +7,7 @@ import type { GenerationQueueJobRecord } from '../../types/generationQueue'
 import type { CodexGenerationPayload } from '../codexGenerationExecutor'
 import { hydrateQueueInputDataUrls } from './queueInputStore'
 import { codexGenerationRequestSchema } from '../codexGenerationOptions'
+import { parseImageApiGenerationRequest, type ImageApiGenerationRequest } from '../imageApi/imageApiRequest'
 
 export function parseStoredRequestPayload(record: GenerationQueueJobRecord) {
   try {
@@ -129,5 +130,35 @@ export function buildCodexMetadataPatch(payload: CodexGenerationPayload, outputI
     codex_quality: payload.quality,
     codex_background: payload.background,
     codex_output_format: payload.output_format,
+  }
+}
+
+export function parseImageApiQueuePayload(record: GenerationQueueJobRecord) {
+  const payload = hydrateQueueInputDataUrls(parseStoredRequestPayload(record))
+  const prompt = parseCodexWildcardText(payload.prompt)
+  if (!prompt) {
+    throw new Error(`Queue job ${record.id} is missing string request_payload.prompt for image API execution`)
+  }
+  return parseImageApiGenerationRequest({ ...payload, prompt }) as ImageApiGenerationRequest & { imageSaveOptions?: GeneratedImageSaveOptions }
+}
+
+export function buildImageApiMetadataPatch(request: ImageApiGenerationRequest, result: { model: string; text?: string }, actual: { width?: number; height?: number }): Partial<AIMetadata> {
+  return {
+    ai_tool: request.provider,
+    software: request.provider === 'openai' ? 'OpenAI Images API' : 'Gemini API',
+    model: result.model,
+    prompt: request.prompt,
+    positive_prompt: request.prompt,
+    width: actual.width,
+    height: actual.height,
+    image_api_provider: request.provider,
+    image_api_reference_count: request.references?.length ?? 0,
+    image_api_size: request.size,
+    image_api_quality: request.quality,
+    image_api_background: request.background,
+    image_api_output_format: request.output_format,
+    image_api_aspect_ratio: request.aspect_ratio,
+    image_api_image_size: request.image_size,
+    image_api_text: result.text,
   }
 }

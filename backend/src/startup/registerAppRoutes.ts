@@ -25,6 +25,7 @@ import naiRoutes from '../routes/nai';
 import generationHistoryRoutes from '../routes/generation-history.routes';
 import generationQueueRoutes from '../routes/generation-queue.routes';
 import codexChatRoutes from '../routes/codex-chat.routes';
+import imageApiRoutes from '../routes/imageApi.routes';
 import chatProposalRoutes from '../routes/chat-proposals.routes';
 import chatRoutineRoutes from '../routes/chat-routines.routes';
 import filesRoutes from '../routes/files.routes';
@@ -293,6 +294,7 @@ export function registerAppRoutes(app: Express, options: RegisterAppRoutesOption
   app.use('/api/nai', options.uploadLimiter, optionalAuth, naiRoutes);
   app.use('/api/generation-history', options.readOnlyLimiter, optionalAuth, generationHistoryRoutes);
   app.use('/api/generation-queue', requireAuth, generationQueueRoutes);
+  app.use('/api/image-api', requireAuth, imageApiRoutes);
   app.use('/api/codex-chat', requireAuth, codexChatRoutes);
   app.use('/api/chat-proposals', requireAuth, chatProposalRoutes);
   app.use('/api/chat-routines', requireAuth, chatRoutineRoutes);

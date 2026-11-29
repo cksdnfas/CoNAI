@@ -10,7 +10,7 @@ export type { ChatSkillSectionChange, ChatSkillSectionFields } from '@conai/shar
 import type { ChatStreamEvent, ChatTranslationLanguage, CodexReasoningEffort, StoredFileEntry, ChatMessageRouting, ChatPageSnapshot, ChatProposal, ChatTask, ChatChoiceAnswer, ChatFormAnswer, ChatToolDirective, ChatToolDirectiveSnapshot } from '@conai/shared'
 import { JSON_HEADERS, requestRevisionChecked } from './api-codex-chat-core'
 import type { ChatScope } from './api-codex-chat-core'
-import type { ChatBlocksState, ChatDisplayBlock, ChatTypeface } from './api-codex-chat-resources'
+import type { ChatBlocksState, ChatDisplayBlock, ChatGenerationPresetKind, ChatTypeface } from './api-codex-chat-resources'
 import type { ChatLorebookKind, OwnedChatLorebook } from './api-codex-chat-lorebooks'
 import type { ChatFlagSnapshot, ChatOrderKind, ModelUseRole } from './api-codex-chat-account'
 
@@ -966,7 +966,7 @@ export interface ChatComposerPreset {
   name: string
   /** What the preset is for; shown as a tooltip only. */
   instruction: string
-  kind: 'nai' | 'comfyui' | 'codex'
+  kind: ChatGenerationPresetKind
 }
 
 /** What a chat offers to direct a message: its profile's generation presets, and its tools. Both empty: nothing to offer. */

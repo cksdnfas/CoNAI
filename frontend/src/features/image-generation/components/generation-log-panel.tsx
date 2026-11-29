@@ -127,7 +127,7 @@ export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkfl
   }
 
   const providerLabel = (record: GenerationHistoryRecord) => (
-    record.service_type === 'novelai' ? 'NAI' : record.service_type === 'codex' ? 'Codex' : 'ComfyUI'
+    record.service_type === 'novelai' ? 'NAI' : record.service_type === 'codex' ? 'Codex' : record.service_type === 'image_api' ? 'API' : 'ComfyUI'
   )
 
   const openImage = (image: ImageRecord) => {

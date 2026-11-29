@@ -156,7 +156,9 @@ export function GenerationHistoryPanelView({ feed, serviceType, workflowId, publ
       ? 'NAI'
       : serviceType === 'codex'
         ? 'Codex'
-        : workflowId
+        : serviceType === 'image_api'
+          ? 'API'
+          : workflowId
           ? 'ComfyUI Workflow'
           : 'ComfyUI'
   const getHistoryImageHref = useCallback((image: ImageRecord) => {

@@ -1,3 +1,4 @@
+import sharp from 'sharp'
 import { getToken } from '../../utils/nai/auth'
 import { WorkflowModel } from '../../models/Workflow'
 import { HistoryQueryRepository } from '../../repositories/history/HistoryQueryRepository'
@@ -13,6 +14,7 @@ import { executeComfyGeneration, isComfyGenerationCancelledError } from '../comf
 import { resolveComfyAbandonedCancelResult } from '../comfyuiService'
 import { executeNaiGeneration } from '../naiGenerationExecutor'
 import { executeCodexGeneration, removeCodexJobDirectory } from '../codexGenerationExecutor'
+import { generateImageApiImage, ImageApiProviderError, resolveImageApiModel } from '../imageApi/imageApiProviders'
 import { reconcileComfyModelSelectionValues } from '../comfyModelSelectionResolver'
 import { FileDiscoveryService } from '../folderScan/fileDiscoveryService'
 import { ImageUploadService } from '../imageUploadService'
@@ -22,7 +24,9 @@ import type { GenerationQueueJobListRecord, GenerationQueueJobRecord, Generation
 import type { NAIMetadataInputParams } from '../../utils/nai/metadata'
 import {
   buildCodexMetadataPatch,
+  buildImageApiMetadataPatch,
   parseCodexQueuePayload,
+  parseImageApiQueuePayload,
   parseComfyQueuePayload,
   parseNaiQueuePayload,
   resolveFailureMessage,
@@ -40,6 +44,8 @@ import { getUserSettingsDb } from '../../database/userSettingsDb'
 import { requireChatAssetGeneration, requireLocalProfileAssets } from '../codex-chat/chatAssetAccess'
 import {
   handleComfySubmitFailure,
+  IMAGE_API_SUBMIT_AMBIGUOUS_FAILURE_CODE,
+  IMAGE_API_SUBMIT_AMBIGUOUS_MESSAGE,
   markNaiSubmitAmbiguous,
   NAI_SUBMIT_AMBIGUOUS_FAILURE_CODE,
   NAI_SUBMIT_AMBIGUOUS_MESSAGE,
@@ -187,6 +193,11 @@ export async function executeGenerationQueueJob(
 
   if (job.service_type === 'codex') {
     await executeCodexJob(job, context)
+    return
+  }
+
+  if (job.service_type === 'image_api') {
+    await executeImageApiJob(job, context)
     return
   }
 
@@ -693,7 +704,7 @@ async function executeCodexJob(job: GenerationQueueJobRecord, context: QueueJobE
 
   let placeholderHistoryId: number | null = null
   try {
-    placeholderHistoryId = await GenerationHistoryService.createCodexHistory({
+    placeholderHistoryId = await GenerationHistoryService.createPromptHistory('codex', {
       model: payload.model || 'codex',
       prompt: payload.prompt,
       negativePrompt: payload.negative_prompt,
@@ -760,7 +771,7 @@ async function executeCodexJob(job: GenerationQueueJobRecord, context: QueueJobE
           metadata: JSON.stringify({ ...metadata, codex_last_message: result.lastMessage, codex_output_file: output.absolutePath }),
         })
       } else {
-        historyId = await GenerationHistoryService.createCodexHistory({
+        historyId = await GenerationHistoryService.createPromptHistory('codex', {
           model: payload.model || 'codex',
           prompt: payload.prompt,
           negativePrompt: payload.negative_prompt,
@@ -837,5 +848,99 @@ async function executeCodexJob(job: GenerationQueueJobRecord, context: QueueJobE
       await Promise.allSettled(processPromises)
       await removeCodexJobDirectory(codexJobDirectory)
     }
+  }
+}
+
+async function executeImageApiJob(job: GenerationQueueJobRecord, context: QueueJobExecutorContext) {
+  const payload = parseImageApiQueuePayload(job)
+  const model = resolveImageApiModel(payload)
+
+  let historyId: number | null = null
+  try {
+    historyId = await GenerationHistoryService.createPromptHistory('image_api', {
+      model,
+      prompt: payload.prompt,
+      groupId: job.requested_group_id ?? undefined,
+      queueJobId: job.id,
+      requestedByAccountId: job.requested_by_account_id ?? undefined,
+      requestedByAccountType: job.requested_by_account_type ?? undefined,
+      metadata: { image_api_provider: payload.provider },
+    })
+  } catch (historyError) {
+    console.error(`⚠️ Failed to create image API queue history for job ${job.id}:`, historyError)
+  }
+
+  try {
+    context.transitionJob(job.id, 'running', { expectedCurrentStatuses: ['dispatching'] })
+    if (historyId) HistoryCommandService.updateStatus(historyId, 'processing')
+
+    GenerationQueueModel.markProviderSubmitState(job.id, 'in_flight', {
+      providerSubmitStartedAt: new Date().toISOString(),
+      incrementSubmitAttempt: true,
+    })
+    const result = await generateImageApiImage(payload, context.signal)
+    GenerationQueueModel.markProviderSubmitState(job.id, 'accepted')
+
+    // No upstream cancel exists; a cancel requested meanwhile still keeps the image out of the library.
+    if (isQueueCancelRequested(job.id)) {
+      throw new Error(GENERATION_QUEUE_CANCELLATION_MESSAGE)
+    }
+
+    const size = await sharp(result.buffer).metadata().catch(() => null)
+    const metadataPatch = buildImageApiMetadataPatch(payload, result, { width: size?.width, height: size?.height })
+    if (!historyId) {
+      historyId = await GenerationHistoryService.createPromptHistory('image_api', {
+        model,
+        prompt: payload.prompt,
+        groupId: job.requested_group_id ?? undefined,
+        queueJobId: job.id,
+        requestedByAccountId: job.requested_by_account_id ?? undefined,
+        requestedByAccountType: job.requested_by_account_type ?? undefined,
+      })
+    }
+    HistoryCommandService.update(historyId, {
+      metadata: JSON.stringify({ ...metadataPatch, image_api_usage: result.usage }),
+    })
+    await GenerationHistoryService.processAndUploadImage(historyId, result.buffer, 'image_api', {
+      ...payload.imageSaveOptions,
+      sourceMimeType: result.mimeType,
+      metadataPatch,
+    })
+
+    const history = HistoryQueryRepository.findById(historyId)
+    updateQueueRequestDebugMeta(job, {
+      history_ids: [historyId],
+      image_api_provider: payload.provider,
+      image_api_model: model,
+      image_api_usage: result.usage,
+      result_composite_hash: history?.composite_hash ?? null,
+      result_mime_type: result.mimeType,
+    })
+
+    context.transitionJob(job.id, 'completed', { expectedCurrentStatuses: ['running'] })
+    console.log(`✅ Queue job ${job.id} completed via image API (${payload.provider} ${model})`)
+  } catch (error) {
+    const cancelState = GenerationQueueModel.readCancelState(job.id)
+    // A provider answer means nothing was billed twice; a cut connection or timeout may have been billed.
+    if (cancelState?.providerSubmitState === 'in_flight') {
+      if (!(error instanceof ImageApiProviderError) && classifySubmitFailure(error) === 'ambiguous') {
+        GenerationQueueModel.markProviderSubmitState(job.id, 'orphan_unresolved', { providerCancelState: 'image_api_unsupported' })
+        stampQueueFailureCode(error, IMAGE_API_SUBMIT_AMBIGUOUS_FAILURE_CODE, IMAGE_API_SUBMIT_AMBIGUOUS_MESSAGE)
+      } else {
+        GenerationQueueModel.markProviderSubmitState(job.id, 'none', { providerCancelState: 'rejected' })
+      }
+    }
+
+    if (historyId) {
+      const failureMessage = cancelState?.status === 'cancelled' || cancelState?.cancelRequested === true
+        ? 'Cancelled by user'
+        : resolveQueueFailureMessage(error) ?? resolveFailureMessage(error)
+      const history = HistoryQueryRepository.findById(historyId)
+      if (history && history.generation_status !== 'completed') {
+        HistoryCommandService.recordError(historyId, failureMessage)
+      }
+    }
+
+    throw error
   }
 }

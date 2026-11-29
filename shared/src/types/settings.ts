@@ -519,6 +519,8 @@ export interface GenerationReservationSettings {
 export interface GenerationThrottleSettings {
   novelai: GenerationThrottleServiceSettings;
   codex: GenerationThrottleServiceSettings;
+  /** Paid OpenAI/Gemini image APIs (one lane for both providers). */
+  imageApi: GenerationThrottleServiceSettings;
   reservations: GenerationReservationSettings;
 }
 

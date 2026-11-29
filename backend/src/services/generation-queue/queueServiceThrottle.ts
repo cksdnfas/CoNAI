@@ -1,6 +1,6 @@
 import { settingsService } from '../settingsService'
 
-export type ThrottledServiceType = 'novelai' | 'codex'
+export type ThrottledServiceType = 'novelai' | 'codex' | 'image_api'
 
 type ServiceThrottleState = {
   windowStartedAt: number | null
@@ -13,6 +13,7 @@ function createInitialServiceThrottleState(): Record<ThrottledServiceType, Servi
   return {
     novelai: { windowStartedAt: null, startedInWindow: 0, scheduledOffsetsMs: [], scheduleKey: null },
     codex: { windowStartedAt: null, startedInWindow: 0, scheduledOffsetsMs: [], scheduleKey: null },
+    image_api: { windowStartedAt: null, startedInWindow: 0, scheduledOffsetsMs: [], scheduleKey: null },
   }
 }
 
@@ -82,7 +83,7 @@ export class QueueServiceThrottle {
 
   private getServiceThrottleConfig(serviceType: ThrottledServiceType) {
     const generationThrottle = settingsService.loadSettings().generationThrottle
-    return serviceType === 'novelai' ? generationThrottle.novelai : generationThrottle.codex
+    return serviceType === 'novelai' ? generationThrottle.novelai : serviceType === 'codex' ? generationThrottle.codex : generationThrottle.imageApi
   }
 
   private getServiceScheduleDurationMs(serviceType: ThrottledServiceType) {

@@ -48,6 +48,22 @@ export async function buildChatGenerationPresetJob(preset: ChatGenerationPreset,
     };
     return { service_type: 'codex' as const, request_payload: payload, request_summary: summary };
   }
+  if (preset.kind === 'image_api') {
+    const config = preset.imageApi;
+    if (!config) throw new Error('이미지 API 프리셋 설정을 찾을 수 없어.');
+    const useReference = !options.omitReference && (options.forceReference || config.characterReference === 'reference');
+    let references: Array<{ label: string; data_url: string }> | undefined;
+    if (useReference) {
+      const file = reference();
+      if (fs.statSync(file.path).size > CHAT_CODEX_REFERENCE_MAX_BYTES) throw new Error('기준 이미지는 10MB까지 쓸 수 있어.');
+      const buffer = await fs.promises.readFile(file.path);
+      references = [{ label: 'Character reference', data_url: `data:${file.mimeType};base64,${buffer.toString('base64')}` }];
+    }
+    // Natural-language prompts, as for Codex: the fixed parts stay their own paragraphs.
+    const prompt = [config.promptPrefix, String(args.prompt ?? ''), config.promptSuffix].map((part) => part.trim()).filter(Boolean).join('\n\n');
+    const payload: Record<string, unknown> = { provider: config.provider, model: config.model || undefined, prompt, ...config.options, references };
+    return { service_type: 'image_api' as const, request_payload: payload, request_summary: summary };
+  }
   if (preset.kind === 'nai') {
     const config = preset.nai;
     if (!config) throw new Error('NAI 프리셋 설정을 찾을 수 없어.');

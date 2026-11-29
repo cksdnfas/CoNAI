@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import { runtimePaths } from '../config/runtimePaths';
 import { configureAttachedSqliteDatabase } from './sqlitePragmas';
+import { widenServiceTypeCheck } from './serviceTypeCheck';
 
 export const USER_DB_PATH = path.join(runtimePaths.databaseDir, 'user.db');
 
@@ -29,7 +30,7 @@ export function ensureApiGenerationHistoryTable(userSettingsDb: Database.Databas
   userSettingsDb.exec(`
     CREATE TABLE IF NOT EXISTS api_generation_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      service_type TEXT NOT NULL CHECK(service_type IN ('comfyui', 'novelai', 'codex')),
+      service_type TEXT NOT NULL CHECK(service_type IN ('comfyui', 'novelai', 'codex', 'image_api')),
       generation_status TEXT NOT NULL DEFAULT 'pending' CHECK(generation_status IN ('pending', 'processing', 'completed', 'failed')),
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       completed_at DATETIME,
@@ -63,6 +64,7 @@ export function ensureApiGenerationHistoryTable(userSettingsDb: Database.Databas
     )
   `);
 
+  widenServiceTypeCheck(userSettingsDb, 'api_generation_history');
   ensureGraphWorkflowHistoryColumns(userSettingsDb);
 
   const indexes = [

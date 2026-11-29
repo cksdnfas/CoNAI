@@ -41,6 +41,10 @@ const CodexGenerationPanelLazy = lazy(async () => {
   const module = await import('./components/codex-generation-panel')
   return { default: module.CodexGenerationPanel }
 })
+const ImageApiGenerationPanelLazy = lazy(async () => {
+  const module = await import('./components/image-api-generation-panel')
+  return { default: module.ImageApiGenerationPanel }
+})
 
 const GenerationResultAreaLazy = lazy(async () => {
   const module = await import('./components/generation-result-area')
@@ -62,7 +66,7 @@ const WorkflowReservationsPanelLazy = lazy(async () => {
   return { default: module.WorkflowReservationsPanel }
 })
 
-const PROVIDER_TABS: ImageGenerationTab[] = ['nai', 'codex', 'comfyui']
+const PROVIDER_TABS: ImageGenerationTab[] = ['nai', 'codex', 'api', 'comfyui']
 /** Fixed bottom slot the provider panels portal their sticky Generate bar into on narrow screens. */
 const STICKY_ACTION_BAR_SLOT_ID = 'generation-sticky-action-bar'
 
@@ -119,13 +123,15 @@ function ImageGenerationPageContent() {
     : null
   const isComfyResultModePending = activeTab === 'comfyui' && selectedComfyWorkflowId !== null && selectedComfyWorkflowResultMode === null
   const shouldShowArtifactExplorer = selectedComfyWorkflowResultMode === 'artifact_explorer'
-  const shouldShowHistory = activeTab === 'nai' || activeTab === 'codex' || selectedComfyWorkflowResultMode === 'history'
+  const shouldShowHistory = activeTab === 'nai' || activeTab === 'codex' || activeTab === 'api' || selectedComfyWorkflowResultMode === 'history'
   const shouldShowResultPanel = shouldShowHistory || shouldShowArtifactExplorer || isComfyResultModePending
   const historyServiceType = activeTab === 'nai'
     ? 'novelai'
     : activeTab === 'codex'
       ? 'codex'
-      : 'comfyui'
+      : activeTab === 'api'
+        ? 'image_api'
+        : 'comfyui'
   const historyWorkflowId = activeTab === 'comfyui' ? selectedComfyWorkflowId : null
   const useWideSplitPaneScroll = isWideLayout && shouldShowResultPanel
   // 좁은 화면은 편집 먼저: 편집 | 결과 전환, 생성 바는 화면 아래에 고정.
@@ -151,7 +157,9 @@ function ImageGenerationPageContent() {
       ? 'nai'
       : pendingHistorySettingsLoad.serviceType === 'codex'
         ? 'codex'
-        : 'comfyui'
+        : pendingHistorySettingsLoad.serviceType === 'image_api'
+          ? 'api'
+          : 'comfyui'
     const targetWorkflowId = targetTab === 'comfyui' ? pendingHistorySettingsLoad.workflowId : null
     if (activeTab !== targetTab || selectedComfyWorkflowId !== targetWorkflowId) {
       setSearchParams((current) => {
@@ -244,9 +252,11 @@ function ImageGenerationPageContent() {
     ? 'nai'
     : activeTab === 'codex'
       ? 'codex'
-      : activeTab === 'comfyui'
-        ? (selectedComfyWorkflowId !== null ? 'comfy' : 'comfy-home')
-        : null
+      : activeTab === 'api'
+        ? 'image-api'
+        : activeTab === 'comfyui'
+          ? (selectedComfyWorkflowId !== null ? 'comfy' : 'comfy-home')
+          : null
   // Provider tabs on wide screens: the preset's columns hold the form blocks and the result block together.
   const useBlockLayout = isProviderTab && isWideLayout && shouldShowResultPanel
   const useComfyHomeBlockLayout = activeTab === 'comfyui' && selectedComfyWorkflowId === null && isWideLayout
@@ -295,6 +305,17 @@ function ImageGenerationPageContent() {
           blockLayout={blockLayoutProps}
         />
       )
+      : activeTab === 'api'
+        ? (
+          <ImageApiGenerationPanelLazy
+            onHistoryRefresh={handleHistoryRefresh}
+            historyRecords={historyFeed.historyRecords}
+            splitPaneScroll={useWideSplitPaneScroll}
+            compactActionBarContentTargetId={stickyActionBarTargetId}
+            statusPortalTargetId={GENERATION_TOOLBAR_STATUS_SLOT_ID}
+            blockLayout={blockLayoutProps}
+          />
+        )
       : activeTab === 'comfyui'
         ? (
           <ComfyGenerationPanelLazy

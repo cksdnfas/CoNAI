@@ -79,7 +79,7 @@ function resolveCodexRequestedSize(resolvedInputs: Record<string, any>) {
   }
 }
 
-function buildQueueImageSaveOptions() {
+export function buildQueueImageSaveOptions() {
   const imageSaveSettings = settingsService.loadSettings().imageSave
   if (!imageSaveSettings.applyToWorkflowOutputs) {
     return undefined
@@ -166,13 +166,16 @@ function resolveHistoryOriginalPath(historyRecords: Array<{ metadata?: string | 
   return null
 }
 
-async function resolveQueueBackedCodexOutput(params: {
+/** Turns a finished Codex or image API queue job into the node's image, image_ref and metadata outputs. */
+export async function resolveQueueBackedGenerationOutput(params: {
   context: ExecutionContext
   node: GraphWorkflowNode
   moduleDefinition: ParsedModuleDefinition
   completedJobId: number
-  requestedSize: ReturnType<typeof resolveCodexRequestedSize>
+  requestedSize: { width: number | null; height: number | null; aspectRatio: string | null; resolution: string | null }
+  serviceType: 'codex' | 'image_api'
 }) {
+  const engineLabel = params.serviceType === 'codex' ? 'Codex' : 'Image API'
   // PAYLOAD-1/2: 결과 좌표는 `debug_meta` 컬럼에서 온다(029 이전 잡은 모델이 폴백 처리).
   const completedJob = GenerationQueueModel.findListRecordById(params.completedJobId)
   if (!completedJob) {
@@ -184,7 +187,7 @@ async function resolveQueueBackedCodexOutput(params: {
   const historyId = resolveQueueHistoryId(debug)
   const preferredHistoryRecord = historyId ? HistoryQueryRepository.findById(historyId) : null
   const queueHistoryRecords = HistoryQueryRepository.findAll({
-    service_type: 'codex',
+    service_type: params.serviceType,
     queue_job_id: completedJob.id,
     order_by: 'created_at',
     order_direction: 'ASC',
@@ -200,7 +203,7 @@ async function resolveQueueBackedCodexOutput(params: {
   const originalPath = fallbackOriginalPath ?? resolveHistoryOriginalPath(historyRecords, compositeHash)
 
   if (!originalPath) {
-    throw new Error(`Queue job ${completedJob.id} completed but Codex output path could not be resolved`)
+    throw new Error(`Queue job ${completedJob.id} completed but ${engineLabel} output path could not be resolved`)
   }
 
   const absoluteOriginalPath = path.isAbsolute(originalPath) ? originalPath : resolveUploadsPath(originalPath)
@@ -242,7 +245,8 @@ async function resolveQueueBackedCodexOutput(params: {
       historyId,
       compositeHash,
       metadata: {
-        source: 'codex-queue-image',
+        source: `${params.serviceType}-queue-image`,
+        service_type: params.serviceType,
       },
     },
   )
@@ -271,7 +275,7 @@ async function resolveQueueBackedCodexOutput(params: {
       type: 'json',
       value: referenceValue,
       metadata: {
-        kind: 'codex-queue-image-reference',
+        kind: `${params.serviceType}-queue-image-reference`,
         queueJobId: completedJob.id,
       },
     },
@@ -279,7 +283,7 @@ async function resolveQueueBackedCodexOutput(params: {
       type: 'json',
       value: metadataValue,
       metadata: {
-        kind: 'codex-queue-metadata',
+        kind: `${params.serviceType}-queue-metadata`,
         queueJobId: completedJob.id,
       },
     },
@@ -292,7 +296,7 @@ async function resolveQueueBackedCodexOutput(params: {
     executionId: params.context.executionId,
     nodeId: params.node.id,
     eventType: 'node_queue_complete',
-    message: `Queue-backed Codex module completed: ${params.moduleDefinition.name}`,
+    message: `Queue-backed ${engineLabel} module completed: ${params.moduleDefinition.name}`,
     details: {
       queueJobId: completedJob.id,
       historyId,
@@ -413,12 +417,13 @@ export async function executeCodexImageGenerationNode(
       jobId,
       cancellationMessage: `Queue cancellation requested for Codex node job ${jobId}`,
     })
-    await resolveQueueBackedCodexOutput({
+    await resolveQueueBackedGenerationOutput({
       context,
       node,
       moduleDefinition,
       completedJobId: completedJob.id,
       requestedSize,
+      serviceType: 'codex',
     })
   } catch (error) {
     if (error instanceof Error && error.message === GRAPH_EXECUTION_CANCELLED_MESSAGE) {

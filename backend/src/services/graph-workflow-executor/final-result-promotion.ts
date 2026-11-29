@@ -5,6 +5,7 @@ import { resolveUploadsPath, runtimePaths } from '../../config/runtimePaths'
 import { GenerationQueueModel } from '../../models/GenerationQueue'
 import { GraphExecutionArtifactModel } from '../../models/GraphExecutionArtifact'
 import { HistoryQueryRepository } from '../../repositories/history/HistoryQueryRepository'
+import { SERVICE_TYPES } from '@conai/shared'
 import type { ServiceType } from '../../types/generationHistory'
 import { HistoryCommandService } from '../historyCommandService'
 import { GenerationHistoryService } from '../generationHistoryService'
@@ -223,8 +224,8 @@ function inferServiceType(metadata: ArtifactMetadata): ServiceType {
     ?? optionalString(metadata.serviceType)
     ?? optionalString(metadata.service_type)
 
-  if (explicitServiceType === 'novelai' || explicitServiceType === 'codex' || explicitServiceType === 'comfyui') {
-    return explicitServiceType
+  if ((SERVICE_TYPES as readonly string[]).includes(explicitServiceType ?? '')) {
+    return explicitServiceType as ServiceType
   }
 
   const kind = optionalString(metadata.kind)?.toLowerCase() ?? ''

@@ -1,6 +1,6 @@
 import type { TranslationInput, TranslationParams } from '@/i18n'
 
-export type ImageGenerationTab = 'nai' | 'codex' | 'comfyui' | 'workflows' | 'reservations'
+export type ImageGenerationTab = 'nai' | 'codex' | 'api' | 'comfyui' | 'workflows' | 'reservations'
 
 type Translate = (input: TranslationInput, params?: TranslationParams) => string
 
@@ -11,7 +11,7 @@ export const IMAGE_GENERATION_WORKFLOW_PARAM = 'workflow'
 export const IMAGE_GENERATION_GRAPH_PARAM = 'graph'
 export const IMAGE_GENERATION_GRAPH_EDIT_PARAM = 'edit'
 
-export const IMAGE_GENERATION_TAB_ORDER: ImageGenerationTab[] = ['nai', 'codex', 'comfyui', 'workflows', 'reservations']
+export const IMAGE_GENERATION_TAB_ORDER: ImageGenerationTab[] = ['nai', 'codex', 'api', 'comfyui', 'workflows', 'reservations']
 
 export function getImageGenerationTabLabel(tab: ImageGenerationTab, t: Translate) {
   if (tab === 'nai') {
@@ -19,6 +19,9 @@ export function getImageGenerationTabLabel(tab: ImageGenerationTab, t: Translate
   }
   if (tab === 'codex') {
     return 'Codex'
+  }
+  if (tab === 'api') {
+    return 'API'
   }
   if (tab === 'comfyui') {
     return 'ComfyUI'

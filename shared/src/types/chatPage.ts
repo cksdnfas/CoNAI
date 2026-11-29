@@ -28,7 +28,7 @@ export type ChatPageSnapshot = {
   connectionId: string
   path: string
   title: string
-  kind: 'page' | 'nai' | 'codex' | 'comfyui' | 'comfy_author' | 'library' | 'prompt_search' | 'presets' | 'wildcards' | 'metadata' | 'workflow' | 'workflow_runner' | 'groups' | 'files' | 'upload' | 'settings' | 'page_settings' | 'wallpaper' | 'image_detail' | 'image_editor' | 'audio' | 'sprite' | 'posts' | 'extension'
+  kind: 'page' | 'nai' | 'codex' | 'image_api' | 'comfyui' | 'comfy_author' | 'library' | 'prompt_search' | 'presets' | 'wildcards' | 'metadata' | 'workflow' | 'workflow_runner' | 'groups' | 'files' | 'upload' | 'settings' | 'page_settings' | 'wallpaper' | 'image_detail' | 'image_editor' | 'audio' | 'sprite' | 'posts' | 'extension'
   resourceId: string | null
   fields: ChatPageField[]
   workflow?: ChatWorkflowSnapshot

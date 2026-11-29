@@ -118,7 +118,7 @@ export interface QueueJobEventPayload {
   /** Empty for non-audio jobs; omitted only by older event producers. */
   audio_scopes?: Array<{ group_id: string; project_id: string }>
   job_id: number
-  service_type: 'comfyui' | 'novelai' | 'codex'
+  service_type: import('./generationHistory').ServiceType
   status: QueueJobEventStatus
   previous_status: QueueJobEventStatus | null
   workflow_id: number | null

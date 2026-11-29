@@ -232,7 +232,7 @@ export type PluginGenerationPreset = {
   name: string
   /** What the model is told the preset is for. */
   instruction: string
-  kind: 'nai' | 'comfyui' | 'codex'
+  kind: 'nai' | 'comfyui' | 'codex' | 'image_api'
   /** Null unless a NovelAI preset. The preset's NovelAI settings as stored (ChatNaiPresetConfig). */
   nai: {
     model: string; sampler: string; noiseSchedule: string; steps: number; scale: number
@@ -266,6 +266,14 @@ export type PluginGenerationPreset = {
     promptPrefix: string; promptSuffix: string; negativePrompt: string
     /** Allowed sizes; the first is the default. */
     sizes: Array<{ label: string; width: number; height: number }>
+    characterReference: 'none' | 'reference'
+  } | null
+  /** Null unless an image API (OpenAI / Gemini) preset; `options` are the provider's fixed output options. */
+  imageApi?: {
+    provider: 'openai' | 'gemini'
+    model: string
+    promptPrefix: string; promptSuffix: string
+    options: Record<string, string>
     characterReference: 'none' | 'reference'
   } | null
   prompting: {

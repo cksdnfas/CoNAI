@@ -604,6 +604,7 @@ export function SettingsPage() {
   const patchGenerationThrottleDraft = (patch: {
     novelai?: Partial<GenerationThrottleSettings['novelai']>
     codex?: Partial<GenerationThrottleSettings['codex']>
+    imageApi?: Partial<GenerationThrottleSettings['imageApi']>
     reservations?: Partial<GenerationThrottleSettings['reservations']>
   }) => {
     if (!effectiveGenerationThrottleDraft) return
@@ -615,6 +616,10 @@ export function SettingsPage() {
       codex: {
         ...effectiveGenerationThrottleDraft.codex,
         ...patch.codex,
+      },
+      imageApi: {
+        ...effectiveGenerationThrottleDraft.imageApi,
+        ...patch.imageApi,
       },
       reservations: {
         ...effectiveGenerationThrottleDraft.reservations,

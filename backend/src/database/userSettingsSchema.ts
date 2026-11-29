@@ -19,6 +19,7 @@ import { normalizeOpeningHistory, OPENING_HISTORY_MAX_ENTRIES, type ChatOpeningM
 import { migrateLoreEntryIds } from '../services/codex-chat/chatLorebookIds';
 import { ensureGraphWorkflowRevisionSchema } from './graphWorkflowRevisionSchema';
 import { migratePostsKnowledgeModel } from '../services/posts/postsSettings';
+import { widenServiceTypeCheck } from './serviceTypeCheck';
 
 /**
  * A summary written before segments existed becomes the thread's plot, standing on its own: up to where it reached,
@@ -401,7 +402,7 @@ export function createUserSettingsSchema(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS generation_queue_jobs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      service_type TEXT NOT NULL CHECK(service_type IN ('comfyui', 'novelai', 'codex')),
+      service_type TEXT NOT NULL CHECK(service_type IN ('comfyui', 'novelai', 'codex', 'image_api')),
       status TEXT NOT NULL CHECK(status IN ('queued', 'dispatching', 'running', 'completed', 'failed', 'cancelled')) DEFAULT 'queued',
       priority INTEGER NOT NULL DEFAULT 100,
       requested_by_account_id INTEGER,
@@ -1496,86 +1497,10 @@ export function createUserSettingsSchema(db: Database.Database): void {
     db.exec('ALTER TABLE generation_queue_jobs ADD COLUMN submit_attempt_count INTEGER NOT NULL DEFAULT 0');
   }
 
-  const generationQueueTableSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='generation_queue_jobs'").get() as { sql?: string } | undefined;
-  if (generationQueueTableSql?.sql && !generationQueueTableSql.sql.includes("'codex'")) {
-    console.log('  Migrating generation_queue_jobs: widening service_type constraint for Codex');
-    db.exec('BEGIN');
-    try {
-      db.exec('ALTER TABLE generation_queue_jobs RENAME TO generation_queue_jobs_legacy_codex');
-      db.exec(`
-        CREATE TABLE generation_queue_jobs (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          service_type TEXT NOT NULL CHECK(service_type IN ('comfyui', 'novelai', 'codex')),
-          status TEXT NOT NULL CHECK(status IN ('queued', 'dispatching', 'running', 'completed', 'failed', 'cancelled')) DEFAULT 'queued',
-          priority INTEGER NOT NULL DEFAULT 100,
-          requested_by_account_id INTEGER,
-          requested_by_account_type TEXT,
-          workflow_id INTEGER,
-          workflow_name TEXT,
-          requested_group_id INTEGER,
-          requested_server_id INTEGER,
-          requested_server_tag TEXT,
-          assigned_server_id INTEGER,
-          provider_job_id TEXT,
-          request_payload TEXT NOT NULL,
-          request_summary TEXT,
-          failure_code TEXT,
-          failure_message TEXT,
-          cancel_requested INTEGER NOT NULL DEFAULT 0,
-          cancel_requested_at TEXT,
-          cancel_origin TEXT,
-          provider_submit_state TEXT NOT NULL DEFAULT 'none',
-          provider_submit_started_at TEXT,
-          provider_cancel_state TEXT,
-          submit_attempt_count INTEGER NOT NULL DEFAULT 0,
-          queued_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-          started_at DATETIME,
-          completed_at DATETIME,
-          created_date DATETIME DEFAULT CURRENT_TIMESTAMP,
-          updated_date DATETIME DEFAULT CURRENT_TIMESTAMP,
-          FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE SET NULL,
-          FOREIGN KEY (requested_server_id) REFERENCES comfyui_servers(id) ON DELETE SET NULL,
-          FOREIGN KEY (assigned_server_id) REFERENCES comfyui_servers(id) ON DELETE SET NULL
-        )
-      `);
-      db.exec(`
-        INSERT INTO generation_queue_jobs (
-          id, service_type, status, priority,
-          requested_by_account_id, requested_by_account_type,
-          workflow_id, workflow_name, requested_group_id,
-          requested_server_id, requested_server_tag, assigned_server_id,
-          provider_job_id, request_payload, request_summary,
-          failure_code, failure_message, cancel_requested,
-          cancel_requested_at, cancel_origin,
-          provider_submit_state, provider_submit_started_at,
-          provider_cancel_state, submit_attempt_count,
-          queued_at, started_at, completed_at, created_date, updated_date
-        )
-        SELECT
-          id, service_type, status, priority,
-          requested_by_account_id, requested_by_account_type,
-          workflow_id, workflow_name, requested_group_id,
-          requested_server_id, requested_server_tag, assigned_server_id,
-          provider_job_id, request_payload, request_summary,
-          failure_code, failure_message, cancel_requested,
-          cancel_requested_at, cancel_origin,
-          provider_submit_state, provider_submit_started_at,
-          provider_cancel_state, submit_attempt_count,
-          queued_at, started_at, completed_at, created_date, updated_date
-        FROM generation_queue_jobs_legacy_codex
-      `);
-      db.exec('DROP TABLE generation_queue_jobs_legacy_codex');
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
-  }
+  // Older tables predate an engine (codex, image_api): rebuild with the full service_type CHECK.
+  widenServiceTypeCheck(db, 'generation_queue_jobs');
 
   // PAYLOAD-2: debug flag/metadata columns.
-  // Deliberately added *after* the CHECK rebuild so the two CREATE TABLE copies
-  // and the rebuild's INSERT/SELECT column lists stay identical (R-b contract),
-  // and so a legacy rebuild can never drop freshly written debug metadata.
   applyGenerationQueueDebugColumns(db);
 
   // PAYLOAD-3: refcount for content-addressed queue image inputs.

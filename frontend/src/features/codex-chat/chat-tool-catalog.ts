@@ -100,6 +100,7 @@ const TOOLS: Record<string, { group: ChatToolGroupId; label: Copy; ko: string }>
   list_comfyui_servers: { group: 'workflows', label: { ko: 'ComfyUI 서버 목록', en: 'ComfyUI servers' }, ko: '설정된 ComfyUI 서버와 상태, 라우팅 태그를 나열해.' },
   get_generation_routing_options: { group: 'workflows', label: { ko: '생성 라우팅 옵션', en: 'Routing options' }, ko: '어느 서버로 생성이 가는지와 고를 수 있는 대상을 설명해.' },
   get_codex_generation_options: { group: 'workflows', label: { ko: 'Codex 생성 옵션', en: 'Codex generation options' }, ko: 'Codex 이미지 생성의 요청 형식과 모델을 읽어.' },
+  get_image_api_generation_options: { group: 'workflows', label: { ko: '이미지 API 생성 옵션', en: 'Image API generation options' }, ko: 'OpenAI·나노바나나 이미지 생성의 요청 형식과 모델을 읽어.' },
   list_files: { group: 'files', label: { ko: '파일 목록', en: 'List files' }, ko: '채팅 파일 보관함의 폴더와 파일을 둘러봐.' },
   get_file_info: { group: 'files', label: { ko: '파일 정보', en: 'File info' }, ko: '보관함 파일 하나의 이름·크기·종류를 읽어.' },
   search_files: { group: 'files', label: { ko: '파일 검색', en: 'Search files' }, ko: '보관함에서 이름이나 내용에 단어가 들어간 파일을 찾아.' },

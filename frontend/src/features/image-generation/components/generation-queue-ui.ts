@@ -196,6 +196,10 @@ export function getGenerationQueueWorkflowLabel(record: GenerationQueueJobRecord
     return t('image-generation.components.generation.queue.ui.codex.job.value', { id: record.id })
   }
 
+  if (record.service_type === 'image_api') {
+    return t({ ko: 'API 작업 #{id}', en: 'API job #{id}' }, { id: record.id })
+  }
+
   return t('image-generation.components.generation.queue.ui.comfyui.job.value', { id: record.id })
 }
 

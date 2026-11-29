@@ -1,0 +1,152 @@
+import './support/testTemp'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import sharp from 'sharp'
+
+test('image API jobs run through the queue for both providers', { timeout: 60_000 }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'conai-image-api-'))
+  process.env.RUNTIME_BASE_PATH = root
+  for (const part of ['DATABASE', 'UPLOADS', 'LOGS', 'TEMP', 'SAVE', 'CANVAS', 'ARTIFACTS', 'MODELS', 'CUSTOM_NODES', 'RECYCLE_BIN']) {
+    process.env[`RUNTIME_${part}_DIR`] = path.join(root, part.toLowerCase())
+  }
+  const main = await import('../src/database/init')
+  await main.initializeDatabase()
+  const user = await import('../src/database/userSettingsDb')
+  user.initializeUserSettingsDb()
+  ;(await import('../src/database/apiGenerationDb')).initializeApiGenerationDb()
+  const { settingsService } = await import('../src/services/settingsService')
+  const settings = settingsService.loadSettings()
+  t.mock.method(settingsService, 'loadSettings', () => ({ ...settings,
+    tagger: { ...settings.tagger, enabled: false },
+    kaloscope: { ...settings.kaloscope, enabled: false },
+  }))
+  const { saveImageApiKey } = await import('../src/services/imageApi/imageApiKeys')
+  const { parseImageApiGenerationRequest } = await import('../src/services/imageApi/imageApiRequest')
+  const { enqueueGenerationJobs } = await import('../src/services/generation-queue/queueEnqueue')
+  const { externalizeQueueInputDataUrls } = await import('../src/services/generation-queue/queueInputStore')
+  const { executeGenerationQueueJob } = await import('../src/services/generation-queue/queueJobExecutors')
+  const { GenerationQueueModel } = await import('../src/models/GenerationQueue')
+  const { HistoryQueryRepository } = await import('../src/repositories/history/HistoryQueryRepository')
+  const { GenerationQueueService } = await import('../src/services/generationQueueService')
+  t.mock.method(GenerationQueueService, 'requestDispatch', () => {})
+  const { BackgroundQueueService } = await import('../src/services/backgroundQueue')
+  t.after(async () => {
+    await BackgroundQueueService.stopAndDrain()
+    user.closeUserSettingsDb()
+    main.closeDatabase()
+    await new Promise<void>(async (resolve) => (await import('../src/utils/logger')).logger.close(resolve))
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+  })
+
+  const png = await sharp({ create: { width: 64, height: 48, channels: 3, background: '#3366aa' } }).png().toBuffer()
+  const dataUrl = `data:image/png;base64,${png.toString('base64')}`
+  saveImageApiKey('openai', 'sk-test-openai')
+  saveImageApiKey('gemini', 'gm-test-gemini')
+
+  const calls: Array<{ url: string; headers: Record<string, string>; body: any }> = []
+  let respond: (url: string) => Response = () => new Response('{}', { status: 500 })
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
+    const url = String(input)
+    calls.push({ url, headers: init?.headers as Record<string, string>, body: init?.body ? JSON.parse(String(init.body)) : null })
+    return respond(url)
+  })
+
+  const run = async (request: unknown) => {
+    const payload = externalizeQueueInputDataUrls(parseImageApiGenerationRequest(request)).value as Record<string, unknown>
+    const [jobId] = enqueueGenerationJobs({ service_type: 'image_api', request_payload: payload }).jobIds
+    GenerationQueueModel.update(jobId, { status: 'dispatching' })
+    const job = GenerationQueueModel.findById(jobId)!
+    const statuses: string[] = []
+    const context = {
+      transitionJob: (id: number, status: any) => { statuses.push(status); GenerationQueueModel.update(id, { status }); return null },
+      attemptUpstreamCancellation: async () => undefined,
+    }
+    let error: unknown = null
+    await executeGenerationQueueJob(job, null, context as never).catch((caught) => { error = caught })
+    const history = HistoryQueryRepository.findAll({ queue_job_id: jobId })[0] ?? null
+    return { jobId, statuses, error, history, state: GenerationQueueModel.readCancelState(jobId) }
+  }
+
+  await t.test('request contract keeps only the chosen provider options and enforces caps', () => {
+    const openai = parseImageApiGenerationRequest({ provider: 'openai', prompt: 'cat', size: '1536x1024', aspect_ratio: '16:9' })
+    assert.equal(openai.size, '1536x1024')
+    assert.equal('aspect_ratio' in openai, false)
+    assert.throws(() => parseImageApiGenerationRequest({ provider: 'openai', prompt: 'cat', size: '1000x1000' }), /Invalid OpenAI image size/)
+    assert.throws(() => parseImageApiGenerationRequest({ provider: 'openai', prompt: 'cat', background: 'transparent', output_format: 'jpeg' }), /transparent/)
+    assert.throws(() => parseImageApiGenerationRequest({ provider: 'gemini', prompt: 'cat', references: Array.from({ length: 15 }, () => ({ data_url: dataUrl })) }), /at most 14/)
+    const gemini = parseImageApiGenerationRequest({ provider: 'gemini', prompt: 'cat', quality: 'high', image_size: '2K', imageSaveOptions: { fileName: 'mine' } })
+    assert.equal('quality' in gemini, false)
+    assert.equal((gemini.imageSaveOptions as { fileName?: string }).fileName, 'mine')
+  })
+
+  await t.test('OpenAI with a reference uses edits, saves one image and records usage', async () => {
+    calls.length = 0
+    respond = () => Response.json({ data: [{ b64_json: png.toString('base64') }], output_format: 'png', usage: { total_tokens: 42 } })
+    const result = await run({ provider: 'openai', prompt: 'a blue card', references: [{ data_url: dataUrl }], quality: 'low' })
+    assert.equal(result.error, null, String(result.error))
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, 'https://api.openai.com/v1/images/edits')
+    assert.equal(calls[0].headers.Authorization, 'Bearer sk-test-openai')
+    assert.deepEqual([calls[0].body.model, calls[0].body.n, calls[0].body.quality, calls[0].body.images[0].image_url], ['gpt-image-2.6-sunburst', 1, 'low', dataUrl])
+    assert.deepEqual(result.statuses, ['running', 'completed'])
+    assert.equal(result.history?.generation_status, 'completed')
+    assert.ok(result.history?.composite_hash)
+    const metadata = JSON.parse(String(result.history?.metadata))
+    assert.deepEqual([metadata.image_api_provider, metadata.image_api_usage.total_tokens, metadata.width], ['openai', 42, 64])
+  })
+
+  await t.test('Gemini sends interactions input parts and reads the model_output image', async () => {
+    calls.length = 0
+    respond = () => Response.json({ status: 'completed', steps: [
+      { type: 'thought', content: [{ type: 'image', mime_type: 'image/png', data: 'AAAA' }] },
+      { type: 'model_output', content: [{ type: 'text', text: 'here you go' }, { type: 'image', mime_type: 'image/png', data: png.toString('base64') }] },
+    ], usage: { total_tokens: 7 } })
+    const result = await run({ provider: 'gemini', model: 'gemini-3-pro-image', prompt: 'a blue card', references: [{ data_url: dataUrl }], aspect_ratio: '4:3', image_size: '1K' })
+    assert.equal(result.error, null, String(result.error))
+    assert.equal(calls[0].url, 'https://generativelanguage.googleapis.com/v1beta/interactions')
+    assert.equal(calls[0].headers['x-goog-api-key'], 'gm-test-gemini')
+    assert.deepEqual(calls[0].body.response_format, { type: 'image', aspect_ratio: '4:3', image_size: '1K' })
+    assert.deepEqual(calls[0].body.input.map((part: { type: string }) => part.type), ['text', 'image'])
+    assert.equal(calls[0].body.input[1].data, png.toString('base64'))
+    assert.equal(result.history?.generation_status, 'completed')
+    assert.equal(JSON.parse(String(result.history?.metadata)).image_api_text, 'here you go')
+  })
+
+  await t.test('a chat preset keeps only valid options and builds an image_api job', async () => {
+    const { ChatGenerationPresetStore } = await import('../src/services/codex-chat/chatGenerationPresets')
+    const { buildChatGenerationPresetJob } = await import('../src/services/codex-chat/chatGenerationPayload')
+    assert.throws(() => ChatGenerationPresetStore.create({ name: 'bad', kind: 'image_api', imageApi: { provider: 'openai', options: { size: '1000x1000' } } }), /올바르지 않아/)
+    const preset = ChatGenerationPresetStore.create({ name: 'API preset', kind: 'image_api', imageApi: {
+      provider: 'gemini', model: 'gemini-3-pro-image', promptPrefix: 'watercolor', promptSuffix: 'soft light',
+      options: { aspect_ratio: '16:9', image_size: '2K', quality: 'high' }, characterReference: 'none',
+    } })
+    assert.equal(preset.kind, 'image_api')
+    assert.deepEqual(preset.imageApi?.options, { aspect_ratio: '16:9', image_size: '2K' })
+    const job = await buildChatGenerationPresetJob(preset, { prompt: 'a fox in snow' })
+    assert.equal(job.service_type, 'image_api')
+    calls.length = 0
+    respond = () => Response.json({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: png.toString('base64') }] }] })
+    const result = await run(job.request_payload)
+    assert.equal(result.error, null, String(result.error))
+    assert.equal(calls[0].body.model, 'gemini-3-pro-image')
+    assert.equal(calls[0].body.input[0].text, ['watercolor', 'a fox in snow', 'soft light'].join('\n\n'))
+    assert.deepEqual(calls[0].body.response_format, { type: 'image', aspect_ratio: '16:9', image_size: '2K' })
+  })
+
+  await t.test('a provider refusal fails cleanly; a cut connection is marked possibly billed', async () => {
+    respond = () => Response.json({ error: { code: 'moderation_blocked', message: 'blocked' } }, { status: 400 })
+    const refused = await run({ provider: 'openai', prompt: 'x' })
+    assert.match(String((refused.error as Error)?.message), /OpenAI 400 moderation_blocked: blocked/)
+    assert.equal(refused.history?.generation_status, 'failed')
+    assert.equal(refused.state?.providerSubmitState, 'none')
+
+    respond = () => { throw new TypeError('terminated') }
+    const cut = await run({ provider: 'gemini', prompt: 'x' })
+    assert.ok(cut.error)
+    assert.equal(cut.state?.providerSubmitState, 'orphan_unresolved')
+    assert.equal((cut.error as { queueFailureCode?: string }).queueFailureCode, 'image_api_submit_ambiguous')
+  })
+})

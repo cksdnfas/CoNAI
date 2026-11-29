@@ -6,6 +6,7 @@ import { getActiveFileOrBlock, type ImageDownloadType } from '../images/query-fi
 import { getRequesterAccountId, isAdminRequest } from '../requester-session-helpers';
 import { parsePagination, parsePositiveInteger } from '../routeValidation';
 import type { GenerationHistoryFilterOptions, ServiceType } from '../../types/generationHistory';
+import { SERVICE_TYPES } from '@conai/shared';
 
 /** One history page never loads more than this many records. */
 const HISTORY_PAGE_MAX = 200;
@@ -52,7 +53,7 @@ export function applyHistoryAccessScope(req: Request, filters: Record<string, an
 }
 
 function parseHistoryServiceType(value: unknown): ServiceType | null {
-  return value === 'comfyui' || value === 'novelai' || value === 'codex' ? value : null;
+  return typeof value === 'string' && (SERVICE_TYPES as readonly string[]).includes(value) ? value as ServiceType : null;
 }
 
 /**
@@ -90,7 +91,7 @@ export function buildHistoryQueryFilters(query: Request['query'], options: { inc
 
   const filters: any = parsePagination(query, { defaultLimit: 50, maxLimit: HISTORY_PAGE_MAX });
 
-  if (options.includeServiceType && service_type && (service_type === 'comfyui' || service_type === 'novelai' || service_type === 'codex')) {
+  if (options.includeServiceType && parseHistoryServiceType(service_type)) {
     filters.service_type = service_type;
   }
 

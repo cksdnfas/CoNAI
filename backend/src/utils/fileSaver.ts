@@ -3,6 +3,7 @@ import fs from 'fs';
 import sharp from 'sharp';
 import { ImageMetadataWriteService, type ImageOutputFormat } from '../services/imageMetadataWriteService';
 import type { AIMetadata } from '../services/metadata/types';
+import type { ServiceType } from '@conai/shared';
 import { runtimePaths } from '../config/runtimePaths';
 import { getDateFolder, normalizeRelativePath } from './mediaStoragePaths';
 import { exclusiveWrites, writeMediaFileWithUniqueName } from './mediaFileNames';
@@ -96,7 +97,7 @@ export class FileSaver {
    */
   static async saveGeneratedImage(
     imageBuffer: Buffer,
-    serviceType: 'comfyui' | 'novelai' | 'codex',
+    serviceType: ServiceType,
     options?: GeneratedImageSaveOptions,
   ): Promise<SavedGeneratedMedia> {
     try {
@@ -188,7 +189,7 @@ export class FileSaver {
    */
   static async saveGeneratedFile(
     sourceFilePath: string,
-    serviceType: 'comfyui' | 'novelai' | 'codex',
+    serviceType: ServiceType,
     options?: GeneratedImageSaveOptions,
   ): Promise<SavedGeneratedMedia> {
     const sourceMimeType = (options?.sourceMimeType || this.resolveMimeTypeFromPath(sourceFilePath)).toLowerCase();

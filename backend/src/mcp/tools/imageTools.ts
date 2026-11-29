@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { SERVICE_TYPES } from '@conai/shared';
 import { ImageSearchModel } from '../../models/Image/ImageSearchModel';
 import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel';
 import { HistoryQueryRepository } from '../../repositories/history/HistoryQueryRepository';
@@ -155,7 +156,7 @@ export function registerImageTools(server: McpServer, context: McpRequestContext
   server.registerTool(
     'get_generation_history',
     { description: 'Get paged generation history summaries and artifacts. Use get_generation_history_request for reusable settings.' + RATING_RESTRICTED_NOTE, inputSchema: z.object({
-      service_type: z.enum(['comfyui', 'novelai', 'codex']).optional().describe('Filter by service type'),
+      service_type: z.enum(SERVICE_TYPES).optional().describe('Filter by service type'),
       generation_status: z.enum(['pending', 'processing', 'completed', 'failed']).optional().describe('Filter by generation status'),
       history_id: z.number().int().positive().optional().describe('Return one history record by ID'),
       workflow_id: z.number().int().positive().optional().describe('Filter by workflow ID'),

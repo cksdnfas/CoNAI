@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { Images, RefreshCw } from 'lucide-react'
 import { CodexIcon, NovelAIIcon } from '@/components/common/provider-icons'
-import { ToggleChip } from '@/components/ui/chip'
 import { IconButton } from '@/components/ui/icon-button'
 import { RowGroup } from '@/components/ui/row-group'
 import { Select } from '@/components/ui/select'
@@ -33,6 +32,13 @@ const DEFAULT_GENERATION_THROTTLE_SETTINGS: GenerationThrottleSettings = {
     scheduleMode: 'even',
     minStartIntervalSeconds: 1,
   },
+  imageApi: {
+    maxConcurrentJobs: 2,
+    scheduleWindowMinutes: 1,
+    scheduleJobCount: 10,
+    scheduleMode: 'even',
+    minStartIntervalSeconds: 1,
+  },
   reservations: {
     maxConcurrentJobs: 3,
     userQueuePolicy: 'continue_limited',
@@ -42,6 +48,7 @@ const DEFAULT_GENERATION_THROTTLE_SETTINGS: GenerationThrottleSettings = {
 type GenerationThrottleDraftPatch = {
   novelai?: Partial<GenerationThrottleSettings['novelai']>
   codex?: Partial<GenerationThrottleSettings['codex']>
+  imageApi?: Partial<GenerationThrottleSettings['imageApi']>
   reservations?: Partial<GenerationThrottleSettings['reservations']>
 }
 
@@ -235,6 +242,22 @@ export function ImageSaveTab({
               )}
             >
               <ProviderPacingRows value={generationThrottleDraft.codex} fieldPrefix="generationThrottle.codex" maxConcurrent={8} onPatch={(patch) => onPatchGenerationThrottle({ codex: patch })} t={t} />
+            </RowGroup>
+
+            <RowGroup
+              heading={<ProviderHeading icon={<Images className="size-4" />}>{t({ ko: '이미지 API 생성 텀', en: 'Image API pacing' })}</ProviderHeading>}
+              actions={(
+                <IconButton
+                  size="icon-sm"
+                  variant="ghost"
+                  onClick={() => onPatchGenerationThrottle({ imageApi: DEFAULT_GENERATION_THROTTLE_SETTINGS.imageApi })}
+                  label={t({ ko: '이미지 API 생성 텀 초기값으로 되돌리기', en: 'Restore image API pacing defaults' })}
+                >
+                  <RefreshCw className="h-4 w-4" />
+                </IconButton>
+              )}
+            >
+              <ProviderPacingRows value={generationThrottleDraft.imageApi} fieldPrefix="generationThrottle.imageApi" maxConcurrent={8} onPatch={(patch) => onPatchGenerationThrottle({ imageApi: patch })} t={t} />
             </RowGroup>
             </>
             ) : null}

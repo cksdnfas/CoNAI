@@ -7,6 +7,7 @@ import { FileSaver, type GeneratedImageSaveOptions } from '../utils/fileSaver';
 import { runtimePaths } from '../config/runtimePaths';
 import { GeneratedVideoOptimizationService } from './generatedVideoOptimizationService';
 import { db } from '../database/init';
+import type { ServiceType } from '@conai/shared';
 
 type ProcessedGeneratedMedia = {
   originalPath: string;
@@ -64,7 +65,7 @@ export class APIImageProcessor {
    */
   static async processGeneratedImage(
     imageBuffer: Buffer,
-    serviceType: 'comfyui' | 'novelai' | 'codex',
+    serviceType: ServiceType,
     saveOptions?: GeneratedImageSaveOptions,
   ): Promise<{
     originalPath: string;
@@ -90,7 +91,7 @@ export class APIImageProcessor {
    */
   static async processGeneratedFile(
     sourceFilePath: string,
-    serviceType: 'comfyui' | 'novelai' | 'codex',
+    serviceType: ServiceType,
     saveOptions?: GeneratedImageSaveOptions,
   ): Promise<{
     originalPath: string;
@@ -119,7 +120,7 @@ export class APIImageProcessor {
    */
   static async extractMetadataFromBuffer(
     imageBuffer: Buffer,
-    serviceType: 'comfyui' | 'novelai' | 'codex'
+    serviceType: ServiceType
   ): Promise<{
     positive_prompt?: string;
     negative_prompt?: string;
@@ -127,8 +128,8 @@ export class APIImageProcessor {
     height?: number;
     metadata: any;
   }> {
-    // NovelAI/Codex history is now kept minimal, so skip history-side metadata extraction here.
-    if (serviceType === 'novelai' || serviceType === 'codex') {
+    // NovelAI/Codex/image API history is kept minimal, so skip history-side metadata extraction here.
+    if (serviceType !== 'comfyui') {
       return { metadata: {} };
     }
 

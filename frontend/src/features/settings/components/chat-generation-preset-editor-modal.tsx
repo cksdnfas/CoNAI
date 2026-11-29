@@ -36,8 +36,13 @@ import {
   type ChatGenerationPreset,
   type ChatGenerationPresetKind,
   type ChatGenerationPresetInput,
+  type ChatImageApiPresetConfig,
   type ChatNaiPresetConfig,
 } from '@/lib/api-codex-chat'
+import { getImageApiModels } from '@/lib/api-image-api'
+import { SegmentedTabBar } from '@/components/common/segmented-tab-bar'
+import { ImageApiOutputFields } from '@/features/image-generation/components/image-api-output-fields'
+import { DEFAULT_IMAGE_API_FORM, imageApiFormFromPreset, imageApiPresetOptions, type ImageApiFormDraft } from '@/features/image-generation/image-api-draft'
 import { getGenerationCustomDropdownLists, getGenerationWorkflows } from '@/lib/api-image-generation-workflows'
 import { getCodexGenerationModels } from '@/lib/api-image-generation-queue'
 import { CodexModelSelect } from '@/features/image-generation/components/codex-model-select'
@@ -54,7 +59,7 @@ import { useChatResourceDelete } from './use-chat-resource-actions'
 import { EMPTY_PROMPTING, PresetPromptingFields, promptingInputOf } from './chat-generation-preset-prompting'
 import { CHAT_DOCK_INSET, useSettingsEditorChatPage } from './use-settings-editor-chat-page'
 import { ChatFilledLabel } from '@/features/codex-chat/chat-page-context'
-import { getNaiFixedModelSettings, getNaiUcPresetText, type ChatPageField, type ChatPageValue } from '@conai/shared'
+import { getNaiFixedModelSettings, getNaiUcPresetText, IMAGE_API_PROVIDER_LABELS, IMAGE_API_PROVIDERS, type ChatPageField, type ChatPageValue, type ImageApiProvider } from '@conai/shared'
 
 export const EMPTY_NAI_PRESET: ChatNaiPresetConfig = {
   model: 'nai-diffusion-4-5-curated',
@@ -83,15 +88,26 @@ export const EMPTY_CODEX_PRESET: ChatCodexPresetConfig = {
   characterReference: 'none',
 }
 
+export const EMPTY_IMAGE_API_PRESET: ChatImageApiPresetConfig = {
+  provider: 'openai',
+  model: '',
+  promptPrefix: '',
+  promptSuffix: '',
+  options: imageApiPresetOptions(DEFAULT_IMAGE_API_FORM),
+  characterReference: 'none',
+}
+
 const PRESET_KIND_OPTIONS: Array<{ value: ChatGenerationPresetKind; label: string }> = [
   { value: 'nai', label: 'NovelAI' },
   { value: 'comfyui', label: 'ComfyUI' },
   { value: 'codex', label: 'Codex' },
+  { value: 'image_api', label: '이미지 API' },
 ]
 
 function emptyDraft(kind: ChatGenerationPresetKind): ChatGenerationPresetInput {
   if (kind === 'nai') return { name: '', instruction: '', kind, nai: EMPTY_NAI_PRESET, comfyui: null, codex: null, prompting: EMPTY_PROMPTING }
   if (kind === 'codex') return { name: '', instruction: '', kind, nai: null, comfyui: null, codex: EMPTY_CODEX_PRESET, prompting: EMPTY_PROMPTING }
+  if (kind === 'image_api') return { name: '', instruction: '', kind, nai: null, comfyui: null, codex: null, imageApi: EMPTY_IMAGE_API_PRESET, prompting: EMPTY_PROMPTING }
   return { name: '', instruction: '', kind, nai: null, comfyui: { workflowId: 0, serverId: null, serverTag: null, fixedInputs: {}, exposedFieldIds: [] }, codex: null, prompting: EMPTY_PROMPTING }
 }
 
@@ -167,6 +183,62 @@ function CodexPresetFields({ config, onChange }: { config: ChatCodexPresetConfig
         </Field>
         <Field label={<ChatFilledLabel fieldId="negativePrompt">{t({ ko: '네거티브', en: 'Negative prompt' })}</ChatFilledLabel>}>
           <Textarea variant="settings" rows={2} value={config.negativePrompt} onChange={(event) => patch({ negativePrompt: event.target.value })} />
+        </Field>
+      </EditorGroup>
+    </div>
+  )
+}
+
+/** Provider switch for an image API preset; the other provider's options reset to its defaults. */
+function switchImageApiProvider(config: ChatImageApiPresetConfig, provider: ImageApiProvider): ChatImageApiPresetConfig {
+  return provider === config.provider ? config : { ...config, provider, model: '', options: imageApiPresetOptions({ ...DEFAULT_IMAGE_API_FORM, provider }) }
+}
+
+/** The image API setup: provider and model, the fixed output options, the text around the scene, and the reference image. */
+function ImageApiPresetFields({ config, onChange }: { config: ChatImageApiPresetConfig; onChange: (config: ChatImageApiPresetConfig) => void }) {
+  const { t } = useI18n()
+  const patch = (next: Partial<ChatImageApiPresetConfig>) => onChange({ ...config, ...next })
+  const form = imageApiFormFromPreset(config)
+  const patchForm = (next: Partial<ImageApiFormDraft>) => patch({ options: imageApiPresetOptions({ ...form, ...next }) })
+  const modelsQuery = useQuery({ queryKey: ['image-api-models', config.provider], queryFn: () => getImageApiModels(config.provider), staleTime: 60_000, retry: false })
+
+  return (
+    <div className="space-y-4">
+      <EditorGroup label={t({ ko: '생성 설정', en: 'Generation' })}>
+        <SegmentedTabBar
+          size="sm"
+          value={config.provider}
+          ariaLabel={t({ ko: '이미지 API', en: 'Image API' })}
+          items={IMAGE_API_PROVIDERS.map((value) => ({ value, label: IMAGE_API_PROVIDER_LABELS[value] }))}
+          onChange={(value) => onChange(switchImageApiProvider(config, value as ImageApiProvider))}
+        />
+        <Field label={<ChatFilledLabel fieldId="imageApiModel">{t({ ko: '모델', en: 'Model' })}</ChatFilledLabel>}>
+          <CodexModelSelect
+            variant="settings"
+            value={config.model}
+            models={modelsQuery.data?.data.map((model, index) => ({ ...model, isDefault: index === 0 }))}
+            onChange={(model) => patch({ model })}
+            aria-label={t({ ko: '{provider} 모델', en: '{provider} model' }, { provider: IMAGE_API_PROVIDER_LABELS[config.provider] })}
+          />
+        </Field>
+        <div className="@container">
+          <ImageApiOutputFields form={form} onChange={patchForm} />
+        </div>
+        <div className="border-t border-line">
+          <SettingsSwitchRow
+            label={t({ ko: '기준 이미지 참고', en: 'Use the reference image' })}
+            info={t({ ko: '프로필의 기준 이미지를 참조 이미지로 함께 보내.', en: "Sends the profile's reference image along as a reference image." })}
+            checked={config.characterReference === 'reference'}
+            onCheckedChange={(checked) => patch({ characterReference: checked ? 'reference' : 'none' })}
+          />
+        </div>
+      </EditorGroup>
+      <EditorGroup label={t({ ko: '고정 프롬프트', en: 'Fixed prompt' })} info={t({ ko: '모델은 장면만 문장으로 써. 서버가 앞부분, 장면, 뒷부분 순서로 합쳐. 한 번에 한 장씩, 장마다 과금돼.', en: 'The model writes only the scene, in sentences; the server joins before, scene, after. One billed image per call.' })}>
+        <Field label={<ChatFilledLabel fieldId="promptPrefix">{t({ ko: '앞부분 (화풍·매체·표현)', en: 'Before the scene (style, medium, rendering)' })}</ChatFilledLabel>}>
+          <Textarea variant="settings" rows={3} value={config.promptPrefix} onChange={(event) => patch({ promptPrefix: event.target.value })} />
+        </Field>
+        <Field label={<ChatFilledLabel fieldId="promptSuffix">{t({ ko: '뒷부분', en: 'After the scene' })}</ChatFilledLabel>}>
+          <Textarea variant="settings" rows={2} value={config.promptSuffix} onChange={(event) => patch({ promptSuffix: event.target.value })} />
         </Field>
       </EditorGroup>
     </div>
@@ -421,7 +493,7 @@ function GenerationEditor({ open, preset: initial, onClose, onDuplicate, duplica
   const { t } = useI18n()
   const vibesProblem = (value: ChatGenerationPresetInput) => value.kind === 'nai' && value.nai && !supportsNaiVibes(value.nai.model) && value.nai.vibes.length > 0 ? getNaiVibesUnsupportedMessage(t) : null
   const { base: preset, draft, setDraft, dirty, saveMutation } = useChatResourceEditor({
-    initial, draftOf: (row): ChatGenerationPresetInput => row ? { name: row.name, instruction: row.instruction, kind: row.kind, nai: row.nai, comfyui: row.comfyui, codex: row.codex, prompting: promptingInputOf(row.prompting) } : emptyDraft('nai'),
+    initial, draftOf: (row): ChatGenerationPresetInput => row ? { name: row.name, instruction: row.instruction, kind: row.kind, nai: row.nai, comfyui: row.comfyui, codex: row.codex, imageApi: row.imageApi ?? null, prompting: promptingInputOf(row.prompting) } : emptyDraft('nai'),
     write: (base, value) => {
       const problem = vibesProblem(value)
       if (problem) throw new Error(problem)
@@ -470,6 +542,7 @@ function GenerationEditor({ open, preset: initial, onClose, onDuplicate, duplica
         {draft.kind === 'nai' ? <NaiPresetFields config={draft.nai ?? EMPTY_NAI_PRESET} onChange={(nai) => setDraft(current => ({ ...current, nai }))} /> : null}
         {draft.kind === 'comfyui' && draft.comfyui ? <ComfyPresetFields config={draft.comfyui} onChange={(comfyui) => setDraft(current => ({ ...current, comfyui }))} /> : null}
         {draft.kind === 'codex' ? <CodexPresetFields config={draft.codex ?? EMPTY_CODEX_PRESET} onChange={(codex) => setDraft(current => ({ ...current, codex }))} /> : null}
+        {draft.kind === 'image_api' ? <ImageApiPresetFields config={draft.imageApi ?? EMPTY_IMAGE_API_PRESET} onChange={(imageApi) => setDraft(current => ({ ...current, imageApi }))} /> : null}
       </ModalBody>
       <EditorFooter
         onDelete={preset ? () => deleteMutation.mutate({ kind: 'generation', resource: preset }) : undefined}
@@ -509,6 +582,7 @@ function useGenerationPresetChatPage({ open, preset, draft, setDraft, dirty, sav
   const workflowsQuery = useQuery({ queryKey: ['generation-workflows', 'chat-generation-preset'], queryFn: () => getGenerationWorkflows(true), staleTime: 60_000, enabled: open && draft.kind === 'comfyui' })
   const nai = draft.nai
   const codex = draft.kind === 'codex' ? draft.codex ?? EMPTY_CODEX_PRESET : null
+  const imageApi = draft.kind === 'image_api' ? draft.imageApi ?? EMPTY_IMAGE_API_PRESET : null
   const prompting = draft.prompting ?? EMPTY_PROMPTING
   // Fields show what the preset runs with: a model with fixed settings overrides steps, sampler and the negative.
   const fixedSettings = getNaiFixedModelSettings(nai?.model)
@@ -539,6 +613,13 @@ function useGenerationPresetChatPage({ open, preset, draft, setDraft, dirty, sav
       { id: 'negativePrompt', label: t({ ko: '네거티브', en: 'Negative prompt' }), type: 'text' as const, value: codex.negativePrompt },
       { id: 'characterReference', label: t({ ko: '기준 이미지 참고', en: 'Use the reference image' }), type: 'boolean' as const, value: codex.characterReference === 'reference' },
     ] : []),
+    ...(imageApi ? [
+      { id: 'imageApiProvider', label: t({ ko: '공급자 (openai · gemini=나노바나나, 바꾸면 출력 옵션이 기본값으로)', en: 'Provider (openai · gemini = Nano Banana; switching resets the output options)' }), type: 'select' as const, value: imageApi.provider, options: [...IMAGE_API_PROVIDERS] },
+      { id: 'imageApiModel', label: t({ ko: '모델 ID (비우면 공급자 기본값)', en: 'Model ID (empty: provider default)' }), type: 'text' as const, value: imageApi.model },
+      { id: 'promptPrefix', label: t({ ko: '고정 프롬프트 앞부분 (화풍·매체·표현)', en: 'Fixed prompt before the scene (style, medium, rendering)' }), type: 'text' as const, value: imageApi.promptPrefix },
+      { id: 'promptSuffix', label: t({ ko: '고정 프롬프트 뒷부분', en: 'Fixed prompt after the scene' }), type: 'text' as const, value: imageApi.promptSuffix },
+      { id: 'characterReference', label: t({ ko: '기준 이미지 참고', en: 'Use the reference image' }), type: 'boolean' as const, value: imageApi.characterReference === 'reference' },
+    ] : []),
     ...(draft.kind === 'comfyui' && draft.comfyui && workflowsQuery.data?.length ? [
       { id: 'workflowId', label: t({ ko: 'ComfyUI 워크플로', en: 'ComfyUI workflow' }), type: 'select' as const, value: draft.comfyui.workflowId ? String(draft.comfyui.workflowId) : '', options: ['', ...workflowsQuery.data.map((entry) => String(entry.id))] },
     ] : []),
@@ -549,6 +630,7 @@ function useGenerationPresetChatPage({ open, preset, draft, setDraft, dirty, sav
     resourceId: `generation-preset:${preset?.id ?? 'new'}`,
     data: {
       sizes: (nai ?? codex)?.sizes.map((size) => size.label) ?? [],
+      ...(imageApi ? { imageApiOptions: imageApi.options } : {}),
       workflows: (workflowsQuery.data ?? []).map((entry) => ({ id: String(entry.id), name: entry.name })),
       // The guide section (`path` ending in '/': a whole group) is picked in the editor; the chat only reads it.
       guideSkill: prompting.guideSkill,
@@ -587,6 +669,14 @@ function useGenerationPresetChatPage({ open, preset, draft, setDraft, dirty, sav
           for (const key of NAI_TEXT_KEYS) if (patch[key] !== undefined) codexPatch[key] = String(patch[key])
           if (patch.characterReference !== undefined) codexPatch.characterReference = patch.characterReference ? 'reference' : 'none'
           next = { ...next, codex: { ...(next.codex ?? EMPTY_CODEX_PRESET), ...codexPatch } }
+        }
+        if (next.kind === 'image_api') {
+          let config = next.imageApi ?? EMPTY_IMAGE_API_PRESET
+          if (patch.imageApiProvider !== undefined && IMAGE_API_PROVIDERS.includes(patch.imageApiProvider as ImageApiProvider)) config = switchImageApiProvider(config, patch.imageApiProvider as ImageApiProvider)
+          if (patch.imageApiModel !== undefined) config = { ...config, model: String(patch.imageApiModel).trim() }
+          for (const key of ['promptPrefix', 'promptSuffix'] as const) if (patch[key] !== undefined) config = { ...config, [key]: String(patch[key]) }
+          if (patch.characterReference !== undefined) config = { ...config, characterReference: patch.characterReference ? 'reference' : 'none' }
+          next = { ...next, imageApi: config }
         }
         if (next.comfyui && patch.workflowId !== undefined) next = { ...next, comfyui: { ...next.comfyui, workflowId: Number(patch.workflowId) || 0, fixedInputs: {}, exposedFieldIds: [], referenceField: null, promptField: null } }
         return next

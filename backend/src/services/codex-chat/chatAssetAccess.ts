@@ -28,6 +28,6 @@ export function requireChatAssetGeneration(requester: McpRequester, owner: ChatA
   if (!profile) throw new ChatAssetError('프로필을 찾을 수 없어.', 404)
   requireRequesterRight(requester, 'edit')
   if (service === 'comfyui') requireRequesterRight(requester, 'read')
-  if (service !== 'comfyui' && service !== 'novelai' && service !== 'codex') throw new ChatAssetError('자산 생성은 NAI, ComfyUI 또는 Codex 프리셋을 골라줘.')
+  if (service !== 'comfyui' && service !== 'novelai' && service !== 'codex' && service !== 'image_api') throw new ChatAssetError('자산 생성은 NAI, ComfyUI, Codex 또는 이미지 API 프리셋을 골라줘.')
   return profile
 }

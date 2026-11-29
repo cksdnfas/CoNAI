@@ -1,6 +1,7 @@
 // Chat display blocks, tool and generation presets, and skills.
 // Lower layer than api-codex-chat.ts, which re-exports this file: import only from api-codex-chat-core and the modules before this one, never from api-codex-chat.ts.
 
+import type { ImageApiProvider } from '@conai/shared'
 import { requestApiData } from '@/lib/api-request'
 import { buildApiUrl } from '@/lib/api-url'
 import { getDownloadFileName, prepareDownloadTarget, readDownloadBlob, saveDownloadBlob } from '@/lib/download-utils'
@@ -142,10 +143,22 @@ export interface ChatCodexPresetConfig {
   characterReference: 'none' | 'reference'
 }
 
-export type ChatGenerationPresetKind = 'nai' | 'comfyui' | 'codex'
+/** An OpenAI / Gemini image API setup; the model writes the scene in sentences, the output options stay fixed. */
+export interface ChatImageApiPresetConfig {
+  provider: ImageApiProvider
+  /** '' runs the provider's default model. */
+  model: string
+  promptPrefix: string
+  promptSuffix: string
+  /** Request options in the queue's form: size/quality/background/output_format (OpenAI), aspect_ratio/image_size (Gemini). */
+  options: Record<string, string>
+  characterReference: 'none' | 'reference'
+}
+
+export type ChatGenerationPresetKind = 'nai' | 'comfyui' | 'codex' | 'image_api'
 
 /** Short kind labels for chips and option rows. */
-export const CHAT_GENERATION_PRESET_KIND_SHORT: Record<ChatGenerationPresetKind, string> = { nai: 'NAI', comfyui: 'Comfy', codex: 'Codex' }
+export const CHAT_GENERATION_PRESET_KIND_SHORT: Record<ChatGenerationPresetKind, string> = { nai: 'NAI', comfyui: 'Comfy', codex: 'Codex', image_api: 'API' }
 
 /** A generation preset; each one a profile links becomes a generate_image tool, and free-form generation is withheld. */
 export interface ChatGenerationPreset {
@@ -158,6 +171,7 @@ export interface ChatGenerationPreset {
   nai: ChatNaiPresetConfig | null
   comfyui: ChatComfyPresetConfig | null
   codex: ChatCodexPresetConfig | null
+  imageApi?: ChatImageApiPresetConfig | null
   prompting: ChatPresetPrompting
   profiles: Array<{ id: number; name: string }>
   createdDate: string
@@ -192,7 +206,7 @@ export type ChatPresetPromptingInput = Pick<ChatPresetPrompting, 'timing' | 'gui
 
 export const CHAT_PRESET_PREVIOUS_IMAGES_MAX = 4
 
-export type ChatGenerationPresetInput = { name: string; instruction: string; kind: ChatGenerationPresetKind; nai: ChatNaiPresetConfig | null; comfyui: ChatComfyPresetConfig | null; codex?: ChatCodexPresetConfig | null; prompting?: ChatPresetPromptingInput }
+export type ChatGenerationPresetInput = { name: string; instruction: string; kind: ChatGenerationPresetKind; nai: ChatNaiPresetConfig | null; comfyui: ChatComfyPresetConfig | null; codex?: ChatCodexPresetConfig | null; imageApi?: ChatImageApiPresetConfig | null; prompting?: ChatPresetPromptingInput }
 
 /** The file a generation preset exports as; import also takes a bare preset or an array of either. */
 export const CHAT_GENERATION_PRESET_FILE_MARK = 'conai_generation_preset'

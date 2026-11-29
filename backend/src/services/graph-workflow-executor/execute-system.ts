@@ -30,6 +30,7 @@ import {
   executeRandomVideoFromLibrary,
 } from './system-reference-operations'
 import { executeCodexImageGenerationNode } from './system-codex-operations'
+import { executeImageApiGenerationNode } from './system-image-api-operations'
 import { executeNaiImageGenerationNode } from './execute-nai'
 import { executeCallCodexMessageNode } from './system-codex-message-operations'
 import { executeJsonExtractNode } from './system-json-operations'
@@ -75,6 +76,7 @@ const SYSTEM_OPERATION_HANDLERS: Record<string, SystemOperationHandler> = {
   'system.call_codex_message': executeCallCodexMessageNode,
   'system.generate_image_nai': executeNaiImageGenerationNode,
   'system.generate_image_codex': executeCodexImageGenerationNode,
+  'system.generate_image_api': executeImageApiGenerationNode,
   'system.find_similar_images': executeFindSimilarImages,
   'system.load_prompt_from_reference': executeLoadPromptFromReference,
   'system.load_image_from_reference': executeLoadImageFromReference,

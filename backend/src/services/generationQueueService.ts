@@ -6,7 +6,7 @@ import { createGenerationQueueRoutingContext, getGenerationQueueEligibleServerId
 import { attemptQueueUpstreamCancellation, type QueueUpstreamCancellationOptions } from './generation-queue/queueUpstreamCancellation'
 import { queueCancellationRegistry } from './generation-queue/queueCancellationRegistry'
 import { sweepOrphanQueueInputFiles } from './generation-queue/queueInputStore'
-import { NAI_SUBMIT_AMBIGUOUS_FAILURE_CODE, reconcileOrphanedProviderJobs } from './generation-queue/queueOrphanReconciler'
+import { IMAGE_API_SUBMIT_AMBIGUOUS_FAILURE_CODE, NAI_SUBMIT_AMBIGUOUS_FAILURE_CODE, reconcileOrphanedProviderJobs } from './generation-queue/queueOrphanReconciler'
 import { updateQueueRequestDebugMeta } from './generation-queue/queueDebugMeta'
 import {
   executeGenerationQueueJob,
@@ -497,11 +497,12 @@ export class GenerationQueueService {
 
     // CC-3: NovelAI 는 접수 시점에 Anlas 가 빠지므로 모호한 실패의 자동 재시도는 이중 과금이 된다.
     // `orphan_suspected` 로 끝난 NovelAI 취소는 reconciler 가 곧 `orphan_unresolved` 로 판정하므로 같이 막는다.
-    const isAmbiguousNaiSubmit = existing.failure_code === NAI_SUBMIT_AMBIGUOUS_FAILURE_CODE
-      || (existing.service_type === 'novelai'
+    const isAmbiguousPaidSubmit = existing.failure_code === NAI_SUBMIT_AMBIGUOUS_FAILURE_CODE
+      || existing.failure_code === IMAGE_API_SUBMIT_AMBIGUOUS_FAILURE_CODE
+      || ((existing.service_type === 'novelai' || existing.service_type === 'image_api')
         && (existing.provider_submit_state === 'orphan_unresolved' || existing.provider_submit_state === 'orphan_suspected'))
-    if (isAmbiguousNaiSubmit && options?.force !== true) {
-      throw new Error(`Queue job ${id} may already have consumed NovelAI Anlas, so it cannot be retried without an explicit force flag`)
+    if (isAmbiguousPaidSubmit && options?.force !== true) {
+      throw new Error(`Queue job ${id} may already have been billed (${existing.service_type === 'novelai' ? 'NovelAI Anlas' : 'image API'}), so it cannot be retried without an explicit force flag`)
     }
 
     const retrySummary = existing.request_summary
@@ -692,6 +693,7 @@ export class GenerationQueueService {
 
     this.tryStartNovelAiWorker()
     this.tryStartCodexWorker()
+    this.tryStartThrottledServiceWorkers('image_api', 'image_api', 'Image API')
     // ComfyUI dispatch probes servers over HTTP; it runs in its own lane so a slow probe never holds back
     // NovelAI/Codex starts on the next tick.
     this.requestComfyDispatch()

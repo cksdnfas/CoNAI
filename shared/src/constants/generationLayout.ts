@@ -21,6 +21,15 @@ export const GENERATION_LAYOUT_SURFACE_DEFINITIONS = {
       { weight: 60, blocks: ['result', 'recent'] },
     ],
   },
+  /** OpenAI / Gemini image API form: the Codex blocks, the provider switch leads `filename` (or `model` when the file name is hidden). */
+  'image-api': {
+    blocks: ['filename', 'model', 'prompt', 'output', 'images', 'action', 'result', 'recent'],
+    required: ['action', 'result'],
+    columns: [
+      { weight: 40, blocks: ['filename', 'model', 'prompt', 'output', 'images', 'action'] },
+      { weight: 60, blocks: ['result', 'recent'] },
+    ],
+  },
   /**
    * A selected ComfyUI workflow: the file name line sits under the workflow header (back + name). Public workflow
    * pages render no `filename` (visitors never name server files).

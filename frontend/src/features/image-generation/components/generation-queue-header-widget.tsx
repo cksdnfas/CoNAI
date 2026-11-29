@@ -89,6 +89,10 @@ function parseQueueFilter(value: QueueFilterValue) {
     return { serviceType: 'codex' as const, workflowId: undefined }
   }
 
+  if (value === 'image_api') {
+    return { serviceType: 'image_api' as const, workflowId: undefined }
+  }
+
   if (value === 'comfyui') {
     return { serviceType: 'comfyui' as const, workflowId: undefined }
   }

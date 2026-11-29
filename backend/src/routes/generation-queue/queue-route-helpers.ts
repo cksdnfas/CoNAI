@@ -1,3 +1,4 @@
+import { SERVICE_TYPES } from '@conai/shared'
 import type { Request, Response } from 'express'
 import { AuthAccount } from '../../models/AuthAccount'
 import { GenerationQueueModel } from '../../models/GenerationQueue'
@@ -53,11 +54,11 @@ export function parseServiceType(value: unknown): GenerationQueueJobRecord['serv
     return undefined
   }
 
-  if (value !== 'comfyui' && value !== 'novelai' && value !== 'codex') {
+  if (!(SERVICE_TYPES as readonly string[]).includes(value)) {
     throw new Error(`Invalid service_type filter: ${String(value)}`)
   }
 
-  return value
+  return value as GenerationQueueJobRecord['service_type']
 }
 
 export function parsePositiveIntegerQuery(value: unknown, name: string): number | undefined {

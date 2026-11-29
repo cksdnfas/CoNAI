@@ -253,6 +253,7 @@ router.put(
 
     if (!validateServiceThrottle(generationThrottleSettings.novelai, 'NovelAI')) return;
     if (!validateServiceThrottle(generationThrottleSettings.codex, 'Codex')) return;
+    if (!validateServiceThrottle(generationThrottleSettings.imageApi, 'Image API')) return;
     if (!validateReservationThrottle(generationThrottleSettings.reservations)) return;
 
     if (!verifyPageSettingsWrite(res)) return;

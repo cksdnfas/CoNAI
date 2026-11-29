@@ -1,0 +1,78 @@
+/**
+ * Paid image APIs behind the `image_api` generation engine: OpenAI Images and Google Gemini (Nano Banana).
+ * Option lists follow the providers' docs as read on 2026-11-29; the live model list (GET /models) may add more ids.
+ * Every job makes exactly one image: each image is billed, so the UI count becomes separate queue jobs.
+ */
+
+export const IMAGE_API_PROVIDERS = ['openai', 'gemini'] as const
+export type ImageApiProvider = typeof IMAGE_API_PROVIDERS[number]
+
+export const IMAGE_API_PROVIDER_LABELS: Record<ImageApiProvider, string> = {
+  openai: 'OpenAI',
+  gemini: 'Nano Banana',
+}
+
+/** Known image models, default first. gpt-image-1.x and dall-e are shut down or shutting down (2026-12-01). */
+export const IMAGE_API_DEFAULT_MODELS: Record<ImageApiProvider, ReadonlyArray<{ id: string; label: string }>> = {
+  openai: [
+    { id: 'gpt-image-2.6-sunburst', label: 'GPT Image 2.6 Sunburst' },
+    { id: 'gpt-image-2.6-flare', label: 'GPT Image 2.6 Flare' },
+    { id: 'gpt-image-2.5-sunburst', label: 'GPT Image 2.5 Sunburst' },
+    { id: 'gpt-image-2.5-flare', label: 'GPT Image 2.5 Flare' },
+  ],
+  gemini: [
+    { id: 'gemini-nano-banana-2.1', label: 'Nano Banana 2.1' },
+    { id: 'gemini-3.1-flash-image', label: 'Nano Banana 2' },
+    { id: 'gemini-3.1-flash-lite-image', label: 'Nano Banana 2 Lite' },
+    { id: 'gemini-3-pro-image', label: 'Nano Banana Pro' },
+  ],
+}
+
+/** Most reference images one request may carry (OpenAI edits: 16, Gemini: 14). */
+export const IMAGE_API_MAX_REFERENCES: Record<ImageApiProvider, number> = { openai: 16, gemini: 14 }
+
+export const OPENAI_IMAGE_QUALITIES = ['auto', 'low', 'medium', 'high'] as const
+export const OPENAI_IMAGE_BACKGROUNDS = ['auto', 'opaque', 'transparent'] as const
+export const OPENAI_IMAGE_OUTPUT_FORMATS = ['png', 'jpeg', 'webp'] as const
+/** `auto` or WIDTHxHEIGHT: edges divisible by 16, at most 3840x2160, aspect between 1:3 and 3:1. */
+export const OPENAI_IMAGE_PRESET_SIZES = ['auto', '1024x1024', '1536x1024', '1024x1536'] as const
+
+export const GEMINI_IMAGE_ASPECT_RATIOS = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'] as const
+/** Uppercase K is required by the API. 0.5K exists only on gemini-3.1-flash-image. */
+export const GEMINI_IMAGE_SIZES = ['0.5K', '1K', '2K', '4K'] as const
+
+export type OpenAiImageQuality = typeof OPENAI_IMAGE_QUALITIES[number]
+export type OpenAiImageBackground = typeof OPENAI_IMAGE_BACKGROUNDS[number]
+export type OpenAiImageOutputFormat = typeof OPENAI_IMAGE_OUTPUT_FORMATS[number]
+export type GeminiImageAspectRatio = typeof GEMINI_IMAGE_ASPECT_RATIOS[number]
+export type GeminiImageSize = typeof GEMINI_IMAGE_SIZES[number]
+
+/** Checks an OpenAI WIDTHxHEIGHT against the documented limits; `auto` and preset sizes pass. */
+export function isValidOpenAiImageSize(size: string): boolean {
+  if ((OPENAI_IMAGE_PRESET_SIZES as readonly string[]).includes(size)) return true
+  const match = /^(\d{2,4})x(\d{2,4})$/.exec(size)
+  if (!match) return false
+  const width = Number(match[1])
+  const height = Number(match[2])
+  const long = Math.max(width, height)
+  const short = Math.min(width, height)
+  return width % 16 === 0 && height % 16 === 0 && long <= 3840 && short <= 2160 && short > 0 && long / short <= 3
+}
+
+/** OpenAI ratio choices for the size picker; `auto` lets the model pick. */
+export const OPENAI_IMAGE_RATIOS = ['auto', '1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16'] as const
+/** Long-edge tiers; 4K is capped by the 3840x2160 limit, above 2560x1440 is experimental per the docs. */
+export const OPENAI_IMAGE_TIERS = ['1K', '2K', '4K'] as const
+const OPENAI_TIER_LONG_EDGE: Record<typeof OPENAI_IMAGE_TIERS[number], number> = { '1K': 1024, '2K': 2048, '4K': 3840 }
+
+/** WIDTHxHEIGHT for a ratio and tier inside OpenAI's limits (multiples of 16, long ≤ 3840, short ≤ 2160); `auto` stays `auto`. */
+export function resolveOpenAiImageSize(ratio: string, tier: string): string {
+  const match = /^(\d+):(\d+)$/.exec(ratio)
+  const longEdge = OPENAI_TIER_LONG_EDGE[tier as typeof OPENAI_IMAGE_TIERS[number]]
+  if (!match || !longEdge) return 'auto'
+  const rw = Number(match[1])
+  const rh = Number(match[2])
+  const scale = Math.min(longEdge / Math.max(rw, rh), 2160 / Math.min(rw, rh))
+  const snap = (value: number) => Math.max(16, Math.floor(value / 16) * 16)
+  return `${snap(rw * scale)}x${snap(rh * scale)}`
+}

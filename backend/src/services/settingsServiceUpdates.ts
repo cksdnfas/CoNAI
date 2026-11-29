@@ -199,6 +199,10 @@ export function applyGenerationThrottleSettingsUpdate(currentSettings: AppSettin
         ...currentSettings.generationThrottle.codex,
         ...generationThrottleSettings.codex,
       },
+      imageApi: {
+        ...currentSettings.generationThrottle.imageApi,
+        ...generationThrottleSettings.imageApi,
+      },
       reservations: {
         ...currentSettings.generationThrottle.reservations,
         ...generationThrottleSettings.reservations,

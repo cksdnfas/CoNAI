@@ -35,6 +35,7 @@ import { attachGraphImageGrant, buildQueuePayload, resolveQueueBackedOutput } fr
 import { requireGraphImageAuthority } from './graphImageAuthority'
 import { executeNaiModule } from './execute-nai'
 import { executeCodexImageGenerationNode } from './system-codex-operations'
+import { executeImageApiGenerationNode } from './system-image-api-operations'
 import { waitForGraphQueueCompletion } from './queue-wait'
 import { isProfileAllowedForRun } from './workflow-llm-runtime'
 import { buildRuntimeArtifact, completeSystemNode } from './system-module-artifacts'
@@ -315,6 +316,12 @@ export async function executeGenerateWithChatPresetNode(
     await executeCodexImageGenerationNode(context, node, moduleDefinition, {
       prompt: payload.prompt, model: payload.model, negative_prompt: payload.negative_prompt, operation: 'generate', width, height, references: payload.references,
     })
+  } else if (preset.kind === 'image_api') {
+    // As Codex: the job carries a stored reference as image bytes, so it is read under the run's authority here.
+    if (explicitReference === null && referenceHash !== null && preset.imageApi?.characterReference === 'reference') requireGraphImageAuthority(context)
+    const job = await buildChatGenerationPresetJob(preset, { prompt: fullPrompt }, referenceSource, options)
+    if (job.service_type !== 'image_api') throw new Error('이미지 API 프리셋 설정을 찾을 수 없어.')
+    await executeImageApiGenerationNode(context, node, moduleDefinition, job.request_payload)
   } else {
     const config = preset.comfyui
     if (!config) throw new Error('ComfyUI 프리셋 설정을 찾을 수 없어.')

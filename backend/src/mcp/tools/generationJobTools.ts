@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { stringifyRequestJson } from '../../utils/stableRequestJson';
-import type { ChatAssetOwner } from '@conai/shared';
+import { IMAGE_API_MAX_REFERENCES, IMAGE_API_PROVIDERS, SERVICE_TYPES, type ChatAssetOwner, type ServiceType } from '@conai/shared';
 import { chatAssetOwner } from '../../services/codex-chat/chatAssetOwner';
 import { linkChatGeneration, requireActiveChatReply } from '../../services/codex-chat/chatReplyRegistry';
 import { audioCandidatesByQueueJob } from '../../services/audio/audioJobCandidates';
@@ -14,6 +14,9 @@ import { GenerationQueueService } from '../../services/generationQueueService';
 import { enqueueGenerationJobs, type EnqueueGenerationJobsOptions } from '../../services/generation-queue/queueEnqueue';
 import { hasRefModEntryRunKey } from '../../services/generation-queue/queueRefModEntryLink';
 import { codexGenerationRequestSchema, getCodexModelSuggestions, parseCodexGenerationRequest } from '../../services/codexGenerationOptions';
+import { imageApiGenerationRequestSchema, parseImageApiGenerationRequest } from '../../services/imageApi/imageApiRequest';
+import { getImageApiModelOptions } from '../../services/imageApi/imageApiProviders';
+import { hasImageApiKey } from '../../services/imageApi/imageApiKeys';
 import { buildGenerationHistoryRequestSnapshot } from '../../services/generationHistoryRequestSnapshot';
 import { McpArtifactService } from '../../services/mcpArtifactService';
 import { hideRatingRestrictedText, historyWithinContextRating, RATING_RESTRICTED_TEXT, ratingRestrictedHashes } from '../../services/codex-chat/chatContentRating';
@@ -90,7 +93,7 @@ export async function waitForMcpGenerationJob(context: McpRequestContext, jobId:
 }
 
 export type McpGenerationJobInput = {
-  service_type: 'comfyui' | 'novelai' | 'codex';
+  service_type: ServiceType;
   workflow_id?: number;
   server_id?: number;
   server_tag?: string;
@@ -232,12 +235,17 @@ async function enqueueGenerationJob(context: McpRequestContext, input: McpGenera
       serverTag: normalizedServerTag,
     });
     if (Object.keys(payload).length === 0) {
-      throw new Error('request_payload is required for NovelAI and Codex jobs');
+      throw new Error('request_payload is required for NovelAI, Codex and image API jobs');
     }
   }
 
   if (service_type === 'codex') {
     payload = await parseCodexGenerationRequest(payload);
+  }
+  if (service_type === 'image_api') {
+    payload = parseImageApiGenerationRequest(payload);
+    const provider = (payload as { provider: typeof IMAGE_API_PROVIDERS[number] }).provider;
+    if (!hasImageApiKey(provider)) throw new Error(`No ${provider} API key is configured on this server`);
   }
   if (service_type === 'novelai') {
     assertChatNaiSampleCount(context, (payload as Record<string, unknown>).n_samples);
@@ -259,7 +267,7 @@ async function enqueueGenerationJob(context: McpRequestContext, input: McpGenera
   if (options.maxPayloadBytes && Buffer.byteLength(JSON.stringify(payload)) > options.maxPayloadBytes) {
     throw new Error('NAI 기준 이미지가 포함된 작업 입력은 8MB까지 쓸 수 있어.');
   }
-  if (service_type === 'novelai' || service_type === 'codex') {
+  if (service_type !== 'comfyui') {
     payload = externalizeQueueInputDataUrls(payload).value;
   }
 
@@ -310,6 +318,21 @@ export function registerGenerationJobTools(server: McpServer, context: McpReques
   );
 
   server.registerTool(
+    'get_image_api_generation_options',
+    { description: 'Get the image API (OpenAI Images, Gemini/Nano Banana) request schema, configured providers, model ids and limits before submitting service_type image_api. Every image is billed; one job makes one image.', inputSchema: z.object({}) },
+    async () => textResult({
+      providers: Object.fromEntries(await Promise.all(IMAGE_API_PROVIDERS.map(async (provider) => {
+        const models = await getImageApiModelOptions(provider);
+        return [provider, { configured: hasImageApiKey(provider), models, default_model: models[0]?.id, max_references: IMAGE_API_MAX_REFERENCES[provider] }];
+      }))),
+      request_schema: z.toJSONSchema(imageApiGenerationRequestSchema),
+      example: { service_type: 'image_api', request_payload: { provider: 'openai', prompt: 'A blue ceramic teapot on a wooden table, soft daylight', size: '1536x1024', quality: 'medium' } },
+      edit_example: { service_type: 'image_api', request_payload: { provider: 'gemini', prompt: 'Put the character from the first image into the scene of the second', references: [{ data_url: 'data:image/png;base64,...' }, { data_url: 'data:image/png;base64,...' }], aspect_ratio: '16:9', image_size: '2K' } },
+      notes: 'Prompts are natural language, not tag lists. No negative prompt. Options of the other provider are dropped. References switch OpenAI to its edits endpoint. Ask before submitting many jobs: each costs money.',
+    }),
+  );
+
+  server.registerTool(
     'get_generation_history_request',
     { description: 'Read saved generation settings and measured result dimensions; pruned requests may retain only prompts. Reattach sources, masks and references when reusing: bytes and paths are omitted. rating_restricted hides prompts/payload. If missing, find another ID in get_generation_history.', inputSchema: z.object({ history_id: z.number().int().positive() }) },
     async ({ history_id }) => {
@@ -325,12 +348,12 @@ export function registerGenerationJobTools(server: McpServer, context: McpReques
   server.registerTool(
     'submit_generation_job',
     { description: `Queue durable generation; returns a job ID immediately. NovelAI: keep n_samples=1 to avoid extra Anlas cost. ${isChatMcpSource(context.source) ? 'Results attach to your reply automatically; do not wait or poll. ' : 'Use wait_generation_job, not polling. '}On validation failure, fix the named fields before resubmitting.`, inputSchema: z.object({
-      service_type: z.enum(['comfyui', 'novelai', 'codex']),
+      service_type: z.enum(SERVICE_TYPES),
       workflow_id: z.number().int().positive().optional().describe('Required for ComfyUI; get_workflow_details provides marked-field inputs.'),
       server_id: z.number().int().positive().optional().describe('ComfyUI only: one active workflow-eligible server. Excludes server_tag; omit both for automatic queue distribution.'),
       server_tag: z.string().trim().min(1).max(64).optional().describe('ComfyUI only. Route to an active workflow-eligible server with this exact normalized tag. Cannot be combined with server_id.'),
       inputs: z.record(z.string(), z.unknown()).optional().describe(`ComfyUI marked-field inputs, or a NovelAI/Codex payload alias. ${COMFY_SEED_RULE}`),
-      request_payload: z.record(z.string(), z.unknown()).optional().describe('Required for NovelAI/Codex unless supplied via inputs. Codex: schema in get_codex_generation_options. NovelAI needs no lookup: prompt (required, comma-separated Danbooru-style tags), negative_prompt; quality_toggle (default false): true appends model quality tags; uc_preset=none (none/heavy/light/human_focus) prepends model UC tags; unsupported quality/UC presets fail. model=nai-diffusion-4-5-curated; also nai-diffusion-4-5-full, nai-diffusion-5-curated, nai-diffusion-5-full, nai-diffusion-5-full-medium (economy: fixed 14 steps, k_euler_ancestral, Heavy UC; ignores negative_prompt and character uc). width/height: multiples of 64 (832x1216 portrait, 1216x832 landscape, 1024x1024 square); steps=28 (1..50), scale=5 (0..30); sampler=k_euler_ancestral (also k_euler, k_dpmpp_2s_ancestral, k_dpmpp_2m, k_dpmpp_2m_sde, k_dpmpp_sde); noise_schedule: karras/native/exponential/polyexponential; n_samples: keep 1. characters: [{prompt, uc, center_x, center_y}], each character\'s own look/pose tags (prompt keeps shared scene tags). center_x/center_y: 0.1..0.9, default 0.5; uc: per-character negative tags. action: generate/img2img; image: source base64 data URL; enhance: 1x/1.5x/max, requires img2img + image, max requires V5; strength (img2img default 0.3, enhance 0.5), noise=0. character_refs: [{image, type, strength, fidelity?, prefer_same_outfit?}] uses base64 image data URLs and costs 5 Anlas/reference/output. V5 generate/img2img supports character, style, character&style and outfit, strength 0..5, prefer_same_outfit on character types. V4.5 supports the first three types, strength and fidelity 0..1. V5 does not support Vibe Transfer.'),
+      request_payload: z.record(z.string(), z.unknown()).optional().describe('Required for NovelAI/Codex/image_api unless supplied via inputs. Codex: schema in get_codex_generation_options. image_api (OpenAI/Gemini Nano Banana, billed per image): schema in get_image_api_generation_options. NovelAI needs no lookup: prompt (required, comma-separated Danbooru-style tags), negative_prompt; quality_toggle (default false): true appends model quality tags; uc_preset=none (none/heavy/light/human_focus) prepends model UC tags; unsupported quality/UC presets fail. model=nai-diffusion-4-5-curated; also nai-diffusion-4-5-full, nai-diffusion-5-curated, nai-diffusion-5-full, nai-diffusion-5-full-medium (economy: fixed 14 steps, k_euler_ancestral, Heavy UC; ignores negative_prompt and character uc). width/height: multiples of 64 (832x1216 portrait, 1216x832 landscape, 1024x1024 square); steps=28 (1..50), scale=5 (0..30); sampler=k_euler_ancestral (also k_euler, k_dpmpp_2s_ancestral, k_dpmpp_2m, k_dpmpp_2m_sde, k_dpmpp_sde); noise_schedule: karras/native/exponential/polyexponential; n_samples: keep 1. characters: [{prompt, uc, center_x, center_y}], each character\'s own look/pose tags (prompt keeps shared scene tags). center_x/center_y: 0.1..0.9, default 0.5; uc: per-character negative tags. action: generate/img2img; image: source base64 data URL; enhance: 1x/1.5x/max, requires img2img + image, max requires V5; strength (img2img default 0.3, enhance 0.5), noise=0. character_refs: [{image, type, strength, fidelity?, prefer_same_outfit?}] uses base64 image data URLs and costs 5 Anlas/reference/output. V5 generate/img2img supports character, style, character&style and outfit, strength 0..5, prefer_same_outfit on character types. V4.5 supports the first three types, strength and fidelity 0..1. V5 does not support Vibe Transfer.'),
       group_id: z.number().int().positive().optional(),
       group_path: mcpGroupPathSchema,
       priority: z.number().int().min(0).max(100000).default(100),

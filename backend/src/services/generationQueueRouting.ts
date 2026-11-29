@@ -150,7 +150,7 @@ export function getGenerationQueueEligibleServerIds(job: GenerationQueueRoutingJ
 
 /** Build the display lane metadata for queue position and ETA calculations. */
 export function resolveGenerationQueueLaneMeta(record: GenerationQueueJobListRecord, source: GenerationQueueRoutingSource): GenerationQueueLaneMeta {
-  if (record.service_type === 'novelai' || record.service_type === 'codex') {
+  if (record.service_type !== 'comfyui') {
     return {
       laneKey: record.service_type,
       scope: 'service',

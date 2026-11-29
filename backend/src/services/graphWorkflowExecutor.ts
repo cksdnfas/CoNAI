@@ -146,7 +146,7 @@ function isExternalGenerationModule(moduleDefinition: { engine_type: string; int
   }
 
   const operationKey = resolveSystemOperationKey(moduleDefinition)
-  return operationKey === 'system.generate_image_nai' || operationKey === 'system.generate_image_codex'
+  return operationKey === 'system.generate_image_nai' || operationKey === 'system.generate_image_codex' || operationKey === 'system.generate_image_api'
 }
 
 function getNodeThrottleLane(moduleDefinition: { engine_type: string; internal_fixed_values?: Record<string, any>; template_defaults?: Record<string, any> }): GraphNodeThrottleLane | null {

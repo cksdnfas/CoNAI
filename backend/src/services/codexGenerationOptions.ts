@@ -68,7 +68,7 @@ export async function parseCodexGenerationRequest(value: unknown) {
  * The stored-file name typed on the generation screen (`imageSaveOptions.fileName`). Read beside the schema instead
  * of from it: the schema is what tools publish to assistants, and the name is a screen-only choice.
  */
-function rawImageSaveFileName(value: unknown): string | undefined {
+export function rawImageSaveFileName(value: unknown): string | undefined {
   const options = value && typeof value === 'object' ? (value as { imageSaveOptions?: unknown }).imageSaveOptions : undefined
   const fileName = options && typeof options === 'object' ? (options as { fileName?: unknown }).fileName : undefined
   return typeof fileName === 'string' && fileName.trim() ? fileName.slice(0, 1000) : undefined

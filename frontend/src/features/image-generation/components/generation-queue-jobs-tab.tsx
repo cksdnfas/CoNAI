@@ -31,7 +31,7 @@ import { ErrorState } from '@/components/ui/error-state'
 
 const QUEUE_ROW_CLOCK_INTERVAL_MS = 1_000
 
-export type QueueFilterValue = 'all' | 'novelai' | 'codex' | 'comfyui' | `workflow:${number}`
+export type QueueFilterValue = 'all' | 'novelai' | 'codex' | 'image_api' | 'comfyui' | `workflow:${number}`
 
 type QueueJobRowProps = {
   record: GenerationQueueJobRecord
@@ -183,6 +183,7 @@ export function GenerationQueueJobsTab({
           <option value="all">{t('image-generation.components.generation.queue.header.widget.all.queues')}</option>
           <option value="novelai">NAI</option>
           <option value="codex">Codex</option>
+          <option value="image_api">API</option>
           <option value="comfyui">{t('image-generation.components.generation.queue.header.widget.all.comfyui')}</option>
           {workflows.map((workflow) => (
             <option key={workflow.id} value={`workflow:${workflow.id}`}>{workflow.name}</option>

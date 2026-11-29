@@ -3,6 +3,12 @@ import { createGenerationQueueRoutingContext, getGenerationQueueServerCapacity, 
 import { GenerationQueueService } from '../../services/generationQueueService'
 import { settingsService } from '../../services/settingsService'
 import type { GenerationQueueDurationSample, GenerationQueueJobListRecord } from '../../types/generationQueue'
+import type { ThrottledServiceType } from '../../services/generation-queue/queueServiceThrottle'
+
+const SERVICE_LANES: ThrottledServiceType[] = ['novelai', 'codex', 'image_api']
+type PerService<T> = Record<ThrottledServiceType, T>
+const perService = <T>(make: (service: ThrottledServiceType) => T) => Object.fromEntries(SERVICE_LANES.map((service) => [service, make(service)])) as PerService<T>
+const serviceLaneOf = (record: { service_type: string }) => (SERVICE_LANES as string[]).includes(record.service_type) ? record.service_type as ThrottledServiceType : null
 
 export type QueuePositionScope = 'service' | 'server' | 'tag' | 'auto'
 export type QueuePositionEntry = { laneKey: string; position: number; scope: QueuePositionScope; serverId: number | null; serverTag: string | null; eligibleServerIds: number[] }
@@ -11,18 +17,13 @@ export type QueueEtaEntry = { waitSeconds: number | null; totalSeconds: number |
 type QueueEtaCapacityContext = {
   totalComfyCapacity: number
   comfyCapacityByServerId: Map<number, number>
-  novelaiCapacity: number
-  codexCapacity: number
+  serviceCapacity: PerService<number>
 }
 
-type QueueEtaServiceThrottleContext = {
-  novelaiStartDelaySeconds: number[]
-  codexStartDelaySeconds: number[]
-}
+type QueueEtaServiceThrottleContext = PerService<number[]>
 
 type DurationSampleStats = {
-  novelaiDurations: number[]
-  codexDurations: number[]
+  serviceDurations: PerService<number[]>
   comfyDurations: number[]
   comfyDurationsByWorkflowId: Map<number, number[]>
   comfyDurationsByServerId: Map<number, number[]>
@@ -30,8 +31,7 @@ type DurationSampleStats = {
 }
 
 type RunningLaneRecordIndex = {
-  novelai: GenerationQueueJobListRecord[]
-  codex: GenerationQueueJobListRecord[]
+  service: PerService<GenerationQueueJobListRecord[]>
   comfyByServerId: Map<number, GenerationQueueJobListRecord[]>
   comfyAll: GenerationQueueJobListRecord[]
 }
@@ -113,8 +113,7 @@ function getWorkflowServerDurationKey(workflowId: number, serverId: number) {
 
 function buildDurationSampleStats(completedRecords: GenerationQueueDurationSample[]): DurationSampleStats {
   const stats: DurationSampleStats = {
-    novelaiDurations: [],
-    codexDurations: [],
+    serviceDurations: perService(() => []),
     comfyDurations: [],
     comfyDurationsByWorkflowId: new Map(),
     comfyDurationsByServerId: new Map(),
@@ -130,13 +129,9 @@ function buildDurationSampleStats(completedRecords: GenerationQueueDurationSampl
       continue
     }
 
-    if (record.service_type === 'novelai') {
-      pushRecentDuration(stats.novelaiDurations, durationSeconds)
-      continue
-    }
-
-    if (record.service_type === 'codex') {
-      pushRecentDuration(stats.codexDurations, durationSeconds)
+    const serviceLane = serviceLaneOf(record)
+    if (serviceLane) {
+      pushRecentDuration(stats.serviceDurations[serviceLane], durationSeconds)
       continue
     }
 
@@ -171,12 +166,9 @@ function buildDurationSampleStats(completedRecords: GenerationQueueDurationSampl
 }
 
 function resolveReferenceDurationSeconds(record: GenerationQueueJobListRecord, stats: DurationSampleStats, queuePosition: QueuePositionEntry | undefined) {
-  if (record.service_type === 'novelai') {
-    return getMedianDurationSeconds(stats.novelaiDurations)
-  }
-
-  if (record.service_type === 'codex') {
-    return getMedianDurationSeconds(stats.codexDurations)
+  const serviceLane = serviceLaneOf(record)
+  if (serviceLane) {
+    return getMedianDurationSeconds(stats.serviceDurations[serviceLane])
   }
 
   if (record.workflow_id != null) {
@@ -219,37 +211,32 @@ function buildCapacityContext(activeComfyServers: ReturnType<typeof ComfyUIServe
   return {
     totalComfyCapacity: Math.max(totalComfyCapacity, 1),
     comfyCapacityByServerId,
-    novelaiCapacity: Math.max(generationThrottle.novelai.maxConcurrentJobs, 1),
-    codexCapacity: Math.max(generationThrottle.codex.maxConcurrentJobs, 1),
+    serviceCapacity: {
+      novelai: Math.max(generationThrottle.novelai.maxConcurrentJobs, 1),
+      codex: Math.max(generationThrottle.codex.maxConcurrentJobs, 1),
+      image_api: Math.max(generationThrottle.imageApi.maxConcurrentJobs, 1),
+    },
   }
 }
 
 function buildServiceThrottleContext(activeRecords: GenerationQueueJobListRecord[]): QueueEtaServiceThrottleContext {
-  let queuedNovelAiCount = 0
-  let queuedCodexCount = 0
+  const queuedCounts = perService(() => 0)
 
   for (const record of activeRecords) {
     if (record.status !== 'queued' && record.status !== 'dispatching') {
       continue
     }
 
-    if (record.service_type === 'novelai') {
-      queuedNovelAiCount += 1
-    } else if (record.service_type === 'codex') {
-      queuedCodexCount += 1
-    }
+    const serviceLane = serviceLaneOf(record)
+    if (serviceLane) queuedCounts[serviceLane] += 1
   }
 
-  return {
-    novelaiStartDelaySeconds: GenerationQueueService.getThrottledServiceStartDelaySeconds('novelai', queuedNovelAiCount),
-    codexStartDelaySeconds: GenerationQueueService.getThrottledServiceStartDelaySeconds('codex', queuedCodexCount),
-  }
+  return perService((service) => GenerationQueueService.getThrottledServiceStartDelaySeconds(service, queuedCounts[service]))
 }
 
 function buildRunningLaneRecordIndex(activeRecords: GenerationQueueJobListRecord[]): RunningLaneRecordIndex {
   const index: RunningLaneRecordIndex = {
-    novelai: [],
-    codex: [],
+    service: perService(() => []),
     comfyByServerId: new Map(),
     comfyAll: [],
   }
@@ -259,13 +246,9 @@ function buildRunningLaneRecordIndex(activeRecords: GenerationQueueJobListRecord
       continue
     }
 
-    if (record.service_type === 'novelai') {
-      index.novelai.push(record)
-      continue
-    }
-
-    if (record.service_type === 'codex') {
-      index.codex.push(record)
+    const serviceLane = serviceLaneOf(record)
+    if (serviceLane) {
+      index.service[serviceLane].push(record)
       continue
     }
 
@@ -286,12 +269,9 @@ function buildRunningLaneRecordIndex(activeRecords: GenerationQueueJobListRecord
 }
 
 function getRunningLaneRecords(record: GenerationQueueJobListRecord, queuePosition: QueuePositionEntry | undefined, runningIndex: RunningLaneRecordIndex) {
-  if (record.service_type === 'novelai') {
-    return runningIndex.novelai
-  }
-
-  if (record.service_type === 'codex') {
-    return runningIndex.codex
+  const serviceLane = serviceLaneOf(record)
+  if (serviceLane) {
+    return runningIndex.service[serviceLane]
   }
 
   if (queuePosition?.scope === 'server' && queuePosition.serverId !== null) {
@@ -314,12 +294,9 @@ function getRunningLaneRecords(record: GenerationQueueJobListRecord, queuePositi
 }
 
 function getLaneCapacity(record: GenerationQueueJobListRecord, queuePosition: QueuePositionEntry | undefined, capacityContext: QueueEtaCapacityContext) {
-  if (record.service_type === 'novelai') {
-    return capacityContext.novelaiCapacity
-  }
-
-  if (record.service_type === 'codex') {
-    return capacityContext.codexCapacity
+  const serviceLane = serviceLaneOf(record)
+  if (serviceLane) {
+    return capacityContext.serviceCapacity[serviceLane]
   }
 
   if (!queuePosition) {
@@ -366,15 +343,8 @@ function getThrottledServiceStartDelaySeconds(
   queuedStartIndex: number,
   serviceThrottleContext: QueueEtaServiceThrottleContext,
 ) {
-  if (record.service_type === 'novelai') {
-    return serviceThrottleContext.novelaiStartDelaySeconds[queuedStartIndex] ?? 0
-  }
-
-  if (record.service_type === 'codex') {
-    return serviceThrottleContext.codexStartDelaySeconds[queuedStartIndex] ?? 0
-  }
-
-  return 0
+  const serviceLane = serviceLaneOf(record)
+  return serviceLane ? serviceThrottleContext[serviceLane][queuedStartIndex] ?? 0 : 0
 }
 
 function resolveEstimatedStartAt(record: GenerationQueueJobListRecord, waitSeconds: number | null, nowMs: number) {
