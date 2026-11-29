@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, type ReactNode, type UIEvent } from 'react'
-import { VirtuosoMasonry, type ItemContent } from '@virtuoso.dev/masonry'
+import { useCallback, useEffect, useRef, type ReactNode, type UIEvent } from 'react'
+import { VirtualMasonry } from '@/components/common/virtual-masonry'
 import type { ActionMenuEntry } from '@/components/ui/action-menu'
 import type { ImageRecord } from '@/types/image'
 import type { ImageListActivateHandler, ImageListScrollMode, ImageListToggleSelectHandler } from './image-list-types'
@@ -34,52 +34,9 @@ interface ImageListMasonryProps {
   onPreviewIntent?: (image: ImageRecord) => void
 }
 
-interface ImageListMasonryContext {
-  rowGap: number
-  selectedIdSet: ReadonlySet<string>
-  selectionMode: boolean
-  getItemHref?: (image: ImageRecord) => string | undefined
-  getItemId?: (image: ImageRecord) => string
-  onActivate: ImageListActivateHandler
-  selectable?: boolean
-  onToggleSelect?: ImageListToggleSelectHandler
-  renderItemOverlay?: (image: ImageRecord) => ReactNode
-  renderItemPersistentOverlay?: (image: ImageRecord) => ReactNode
-  getItemMenu?: (image: ImageRecord) => ActionMenuEntry[]
-  showDefaultQuickActions?: boolean
-  interactive?: boolean
-  shouldBlurItemPreview?: (image: ImageRecord) => boolean
-  onPreviewIntent?: (image: ImageRecord) => void
-}
-
-const MasonryItemContent: ItemContent<ImageRecord, ImageListMasonryContext> = ({ data: image, context }) => {
-  if (!image) {
-    return null
-  }
-
-  const itemId = String(context.getItemId ? context.getItemId(image) : (image.composite_hash ?? image.id))
-
-  return (
-    <div style={{ paddingBottom: `${context.rowGap}px` }}>
-      <ImageListItem
-        image={image}
-        itemId={itemId}
-        href={context.getItemHref?.(image)}
-        selected={context.selectedIdSet.has(itemId)}
-        selectionMode={context.selectionMode}
-        onActivate={context.onActivate}
-        selectable={context.selectable}
-        onToggleSelect={context.onToggleSelect}
-        renderOverlay={context.renderItemOverlay?.(image)}
-        renderPersistentOverlay={context.renderItemPersistentOverlay?.(image)}
-        menuEntries={context.getItemMenu?.(image)}
-        showDefaultQuickActions={context.showDefaultQuickActions}
-        interactive={context.interactive}
-        blurPreview={context.shouldBlurItemPreview?.(image) ?? false}
-        onPreviewIntent={context.onPreviewIntent}
-      />
-    </div>
-  )
+/** Card height ImageListItem gives the media frame: the image's own aspect ratio, else 4 / 5 with a 240px floor. */
+function estimateImageCardHeight(image: ImageRecord, columnWidth: number) {
+  return image.width && image.height ? columnWidth * image.height / image.width : Math.max(columnWidth * 5 / 4, 240)
 }
 
 /** Render a reusable virtualized masonry layout with responsive column count. */
@@ -131,7 +88,7 @@ export function ImageListMasonry({
     onEndReachedRef.current?.()
   }, [hasMore, isLoadingMore, itemCount])
 
-  /** Mirror VirtuosoGrid endReached for container scrolling since VirtuosoMasonry has no endReached API. */
+  /** Mirror VirtuosoGrid endReached for container scrolling. */
   const handleContainerScrollCapture = useCallback((event: UIEvent<HTMLDivElement>) => {
     const scroller = event.target
     if (!(scroller instanceof HTMLElement) || scroller.parentElement !== event.currentTarget) {
@@ -178,67 +135,48 @@ export function ImageListMasonry({
       : typeof viewportHeight === 'string' && viewportHeight !== '100%'
         ? viewportHeight
         : undefined
-  const masonryContext = useMemo<ImageListMasonryContext>(() => ({
-    rowGap,
-    selectedIdSet,
-    selectionMode,
-    getItemHref,
-    getItemId,
-    onActivate,
-    selectable,
-    onToggleSelect,
-    renderItemOverlay,
-    renderItemPersistentOverlay,
-    getItemMenu,
-    showDefaultQuickActions,
-    interactive,
-    shouldBlurItemPreview,
-    onPreviewIntent,
-  }), [
-    rowGap,
-    selectedIdSet,
-    selectionMode,
-    getItemHref,
-    getItemId,
-    onActivate,
-    selectable,
-    onToggleSelect,
-    renderItemOverlay,
-    renderItemPersistentOverlay,
-    getItemMenu,
-    showDefaultQuickActions,
-    interactive,
-    shouldBlurItemPreview,
-    onPreviewIntent,
-  ])
-
-  /**
-   * VirtuosoMasonry(1.4.x) 는 initialItemCount 를 마운트 때만 읽고, 한 번도 측정되지 않은 컬럼은
-   * 그 초기 개수 안의 인덱스만 그린다. 컬럼 수보다 적은 아이템으로 마운트되면 빈 컬럼이 영구히 죽고,
-   * 이후 배정된 아이템(최신순 prepend 로 밀려난 기존 카드)이 사라진다.
-   * 아이템이 컬럼 수보다 적은 동안만 개수 변화마다 재마운트해 모든 컬럼이 다시 시드되게 한다.
-   */
-  const masonryKey = itemCount < columnCount ? `sparse:${itemCount}:${columnCount}` : 'dense'
+  const getItemKey = (image: ImageRecord) => String(getItemId ? getItemId(image) : (image.composite_hash ?? image.id))
 
   const masonry = (
-    <VirtuosoMasonry<ImageRecord, ImageListMasonryContext>
-      key={masonryKey}
-      data={items}
-      context={masonryContext}
-      useWindowScroll={usesWindowScroll}
+    <VirtualMasonry<ImageRecord>
+      items={items}
       columnCount={columnCount}
-      initialItemCount={Math.min(items.length, Math.max(columnCount * 2, 8))}
+      columnGap={columnGap}
+      rowGap={rowGap}
+      getItemKey={getItemKey}
+      estimateItemHeight={estimateImageCardHeight}
+      useWindowScroll={usesWindowScroll}
       style={{
-        columnGap: `${columnGap}px`,
         height: resolvedContainerHeight,
-        minHeight: usesWindowScroll ? undefined : 0,
+        minHeight: 0,
         // A given height is the viewport: flex: 1 (basis 0) would override it to nothing in an auto-height parent.
-        flex: usesWindowScroll ? undefined : resolvedContainerHeight !== undefined ? 'none' : 1,
-        overflowX: usesWindowScroll ? undefined : 'hidden',
-        overflowY: usesWindowScroll ? undefined : 'auto',
-        paddingRight: usesWindowScroll ? undefined : '4px',
+        flex: resolvedContainerHeight !== undefined ? 'none' : 1,
+        overflowX: 'hidden',
+        overflowY: 'auto',
+        paddingRight: '4px',
       }}
-      ItemContent={MasonryItemContent}
+      renderItem={(image) => {
+        const itemId = getItemKey(image)
+        return (
+          <ImageListItem
+            image={image}
+            itemId={itemId}
+            href={getItemHref?.(image)}
+            selected={selectedIdSet.has(itemId)}
+            selectionMode={selectionMode}
+            onActivate={onActivate}
+            selectable={selectable}
+            onToggleSelect={onToggleSelect}
+            renderOverlay={renderItemOverlay?.(image)}
+            renderPersistentOverlay={renderItemPersistentOverlay?.(image)}
+            menuEntries={getItemMenu?.(image)}
+            showDefaultQuickActions={showDefaultQuickActions}
+            interactive={interactive}
+            blurPreview={shouldBlurItemPreview?.(image) ?? false}
+            onPreviewIntent={onPreviewIntent}
+          />
+        )
+      }}
     />
   )
 

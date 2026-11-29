@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { VirtuosoMasonry, type ItemContent } from '@virtuoso.dev/masonry'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { PostCategory, PostSummary } from '@conai/shared'
 import { EyeOff, FileClock, Images, MessageCircle, MessageSquare, Pin } from 'lucide-react'
+import { VirtualMasonry } from '@/components/common/virtual-masonry'
 import { ActionContextMenu, type ActionMenuEntry } from '@/components/ui/action-menu'
 import { IconButton } from '@/components/ui/icon-button'
 import { Badge } from '@/components/ui/badge'
@@ -125,29 +125,28 @@ export function PostFeed({ posts, categories, onOpen, onTag, menu, menuOnClick =
 
 const CARD_MIN_WIDTH = 260
 const CARD_GAP = 16
+const CARD_ROW_GAP = 20
 const CARD_MAX_COLUMNS = 3
-type CardContext = Omit<ListProps, 'posts'> & { canViewImages: boolean }
+/** Rough card heights before a card renders (cover size is unknown until it loads); measurement replaces them. */
+const CARD_TEXT_ESTIMATE = 80
+const CARD_EXCERPT_ESTIMATE = 120
 
-const PostCard: ItemContent<PostSummary, CardContext> = ({ data: post, context }) => {
-  if (!post) return null
-  const { categories, onOpen, onTag, menu, menuOnClick, canViewImages } = context
+function PostCard({ post, categories, onOpen, onTag, menu, menuOnClick, canViewImages }: Omit<ListProps, 'posts'> & { post: PostSummary; canViewImages: boolean }) {
   const cover = canViewImages ? coverUrl(post.media) : null
   return (
-    <div className="pb-5">
-      <ActionContextMenu entries={menu?.(post) ?? []} openOnClick={menuOnClick}>
-        <div role="button" tabIndex={0} onClick={() => onOpen(post)} onKeyDown={openOnKey(() => onOpen(post))}
-          className="flex cursor-pointer flex-col gap-2 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-          {cover ? <img src={cover} alt="" loading="lazy" className="block h-auto w-full rounded-sm bg-surface-low" /> : (
-            <p className="line-clamp-6 border-l-2 border-line pl-3 text-sm text-muted-foreground">{post.excerpt}</p>
-          )}
-          <PostTitle post={post} className="line-clamp-2" />
-          <PostMeta post={post} categories={categories} />
-          <MatchedComment post={post} />
-          <TagRow tags={post.tags} onTag={onTag} />
-          <PostTopicSummary value={post.topicEvaluation} />
-        </div>
-      </ActionContextMenu>
-    </div>
+    <ActionContextMenu entries={menu?.(post) ?? []} openOnClick={menuOnClick}>
+      <div role="button" tabIndex={0} onClick={() => onOpen(post)} onKeyDown={openOnKey(() => onOpen(post))}
+        className="flex cursor-pointer flex-col gap-2 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
+        {cover ? <img src={cover} alt="" loading="lazy" className="block h-auto w-full rounded-sm bg-surface-low" /> : (
+          <p className="line-clamp-6 border-l-2 border-line pl-3 text-sm text-muted-foreground">{post.excerpt}</p>
+        )}
+        <PostTitle post={post} className="line-clamp-2" />
+        <PostMeta post={post} categories={categories} />
+        <MatchedComment post={post} />
+        <TagRow tags={post.tags} onTag={onTag} />
+        <PostTopicSummary value={post.topicEvaluation} />
+      </div>
+    </ActionContextMenu>
   )
 }
 
@@ -157,23 +156,19 @@ export function PostCards({ posts, categories, onOpen, onTag, menu, menuOnClick 
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const fitColumns = useImageListColumnCount(container, CARD_MIN_WIDTH, CARD_GAP)
   const columnCount = Math.min(CARD_MAX_COLUMNS, fitColumns)
-  // As in ImageListMasonry: VirtuosoMasonry seeds columns only at mount, so remount while posts are fewer than columns.
-  const masonryKey = posts.length < columnCount ? `sparse:${posts.length}:${columnCount}` : 'dense'
-  const cardContext = useMemo<CardContext>(
-    () => ({ categories, onOpen, onTag, menu, menuOnClick, canViewImages }),
-    [canViewImages, categories, menu, menuOnClick, onOpen, onTag],
-  )
   return (
     <div ref={setContainer}>
-      <VirtuosoMasonry<PostSummary, CardContext>
-        key={masonryKey}
-        data={posts}
-        context={cardContext}
-        useWindowScroll
+      <VirtualMasonry<PostSummary>
+        items={posts}
         columnCount={columnCount}
-        initialItemCount={Math.min(posts.length, Math.max(columnCount * 2, 8))}
-        style={{ columnGap: `${CARD_GAP}px` }}
-        ItemContent={PostCard}
+        columnGap={CARD_GAP}
+        rowGap={CARD_ROW_GAP}
+        useWindowScroll
+        getItemKey={(post) => String(post.id)}
+        estimateItemHeight={(post, columnWidth) => (canViewImages && coverUrl(post.media) ? columnWidth * 3 / 4 : CARD_EXCERPT_ESTIMATE) + CARD_TEXT_ESTIMATE}
+        renderItem={(post) => (
+          <PostCard post={post} categories={categories} onOpen={onOpen} onTag={onTag} menu={menu} menuOnClick={menuOnClick} canViewImages={canViewImages} />
+        )}
       />
     </div>
   )

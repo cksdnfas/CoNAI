@@ -25,6 +25,7 @@
     "test:chat-integrity": "tsx --tsconfig tsconfig.test.json --test test/chat-draft-integrity.test.ts test/chat-tail-integrity.test.ts",
     "test:editor-conflicts": "tsx --tsconfig tsconfig.test.json --test test/post-editor-conflict.test.tsx test/native-editor-conflicts.test.ts test/workflow-save-conflicts.test.ts test/comfy-draft-integrity.test.tsx test/text-document-save.test.tsx",
     "test:image-editor": "tsx --tsconfig tsconfig.test.json --test test/image-editor-shortcuts.test.ts",
+    "test:masonry": "tsx --tsconfig tsconfig.test.json --test test/masonry-layout.test.ts",
     "lint": "eslint .",
     "preview": "vite preview"
   },
@@ -40,7 +41,6 @@
     "@milkdown/crepe": "7.22.3",
     "@milkdown/kit": "7.22.3",
     "@tanstack/react-query": "^5.91.3",
-    "@virtuoso.dev/masonry": "^1.4.2",
     "@viselect/vanilla": "^3.9.0",
     "@xyflow/react": "^12.10.1",
     "class-variance-authority": "^0.7.1",

@@ -100,7 +100,7 @@ test('container masonry resumes pagination when a filtered page adds no visible 
     onEndReached: () => { if (hasMore && !loading) requested++ },
   })))
   await render(true)
-  const scroller = document.querySelector('[data-testid="virtuoso-scroller"]')!
+  const scroller = [...document.querySelectorAll('div')].find(element => element.style.overflowY === 'auto')!
   assert.ok(scroller)
   Object.defineProperties(scroller, { scrollHeight: { configurable: true, value: 1600 }, clientHeight: { configurable: true, value: 600 }, scrollTop: { configurable: true, writable: true, value: 950 } })
   const scroll = () => act(async () => { scroller.dispatchEvent(new dom.window.Event('scroll', { bubbles: false })) })
