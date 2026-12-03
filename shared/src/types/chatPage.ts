@@ -23,12 +23,15 @@ export type ChatPageField = {
   hint?: string
 }
 
+/** Page kinds a chat page link may declare; the snapshot validator reads this same list. */
+export const CHAT_PAGE_KINDS = ['page', 'nai', 'codex', 'image_api', 'comfyui', 'comfy_author', 'library', 'prompt_search', 'presets', 'wildcards', 'metadata', 'workflow', 'workflow_runner', 'groups', 'files', 'upload', 'settings', 'page_settings', 'wallpaper', 'image_detail', 'image_editor', 'audio', 'sprite', 'posts', 'extension'] as const
+
 export type ChatPageSnapshot = {
   instanceId: string
   connectionId: string
   path: string
   title: string
-  kind: 'page' | 'nai' | 'codex' | 'image_api' | 'comfyui' | 'comfy_author' | 'library' | 'prompt_search' | 'presets' | 'wildcards' | 'metadata' | 'workflow' | 'workflow_runner' | 'groups' | 'files' | 'upload' | 'settings' | 'page_settings' | 'wallpaper' | 'image_detail' | 'image_editor' | 'audio' | 'sprite' | 'posts' | 'extension'
+  kind: typeof CHAT_PAGE_KINDS[number]
   resourceId: string | null
   fields: ChatPageField[]
   workflow?: ChatWorkflowSnapshot
