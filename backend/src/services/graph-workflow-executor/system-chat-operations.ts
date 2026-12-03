@@ -30,7 +30,6 @@ import { normalizeWorkflowNumericPromptValues } from '../workflowNumericFieldPol
 import { ingestWorkflowInputImage, isLibraryImageRef } from '../workflowInputImages'
 import { GenerationQueueModel } from '../../models/GenerationQueue'
 import { validateComfyPromptData } from '../prepareComfyPromptData'
-import { saveArtifactBuffer } from './artifacts'
 import { attachGraphImageGrant, buildQueuePayload, resolveQueueBackedOutput } from './execute-comfy'
 import { requireGraphImageAuthority } from './graphImageAuthority'
 import { executeNaiModule } from './execute-nai'
@@ -43,7 +42,6 @@ import { throwIfExecutionAborted } from './execution-abort'
 import {
   bufferToDataUrl,
   parsePositiveIntegerish,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
   type RuntimeArtifact,
@@ -80,7 +78,7 @@ function runMayViewImages(context: ExecutionContext, nodeId: string) {
     // A missing permission is the expected fallback; any other failure (a revoked key, an unreadable key file) would
     // silently drop the image, so it is logged.
     if (!message.startsWith('Permission required:')) {
-      writeExecutionLog({ executionId: context.executionId, nodeId, level: 'warn', eventType: 'node_image_authority_failed', message: `Image authority check failed: ${message}`, always: true })
+      console.warn(`⚠️ Graph execution ${context.executionId} node ${nodeId}: image authority check failed: ${message}`)
     }
     return false
   }
@@ -133,23 +131,10 @@ async function profileImageArtifact(context: ExecutionContext, node: GraphWorkfl
   const sourcePath = asset.state === 'file' ? asset.file.path : null
   const mimeType = asset.state === 'file' ? asset.file.mimeType : asset.mimeType
   const buffer = asset.state === 'file' ? await fs.promises.readFile(asset.file.path) : asset.buffer
-  let storagePath: string | undefined
-  let artifactRecordId: number | undefined
-  if (context.debugMode) {
-    const saved = await saveArtifactBuffer(context.executionId, node.id, portKey, 'image', buffer, {
-      mimeType,
-      sourcePathForMetadata: sourcePath ?? undefined,
-      originalFileName: sourcePath ? path.basename(sourcePath) : undefined,
-    })
-    storagePath = saved.storagePath
-    artifactRecordId = saved.artifactRecordId
-  }
   const compositeHash = kind === 'avatar' ? profile.avatarHash : kind === 'background' ? profile.backgroundHash : profile.referenceHash
   return {
     type: 'image',
     value: bufferToDataUrl(buffer, mimeType),
-    storagePath,
-    artifactRecordId,
     metadata: { kind: 'system-chat-profile-image', asset: kind, profile_id: profile.id, composite_hash: sourcePath ? compositeHash : null },
   }
 }
@@ -187,16 +172,16 @@ export async function executeLoadChatProfileNode(
     background_hash: assets.backgroundHash,
   }
   const nodeArtifacts: Record<string, RuntimeArtifact> = {
-    name: buildRuntimeArtifact(context.executionId, node.id, 'name', 'text', profile.name, meta),
-    appearance: buildRuntimeArtifact(context.executionId, node.id, 'appearance', 'prompt', profile.appearance, meta),
-    persona: buildRuntimeArtifact(context.executionId, node.id, 'persona', 'text', buildPersonaPrompt(profile), meta),
-    greeting: buildRuntimeArtifact(context.executionId, node.id, 'greeting', 'text', fillCharacterPlaceholders(profile.greeting, profile), meta),
-    profile: buildRuntimeArtifact(context.executionId, node.id, 'profile', 'json', profileValue, meta),
+    name: buildRuntimeArtifact('text', profile.name, meta),
+    appearance: buildRuntimeArtifact('prompt', profile.appearance, meta),
+    persona: buildRuntimeArtifact('text', buildPersonaPrompt(profile), meta),
+    greeting: buildRuntimeArtifact('text', fillCharacterPlaceholders(profile.greeting, profile), meta),
+    profile: buildRuntimeArtifact('json', profileValue, meta),
   }
   for (const [portKey, artifact] of Object.entries(images)) {
     if (artifact) nodeArtifacts[portKey] = artifact
   }
-  completeSystemNode(context, node, moduleDefinition, 'system.load_chat_profile', nodeArtifacts)
+  completeSystemNode(context, node, nodeArtifacts)
 }
 
 type ComfyPresetJob = Extract<Awaited<ReturnType<typeof buildChatGenerationPresetJob>>, { service_type: 'comfyui' }>
@@ -231,13 +216,6 @@ async function runComfyPresetJob(
   }, {
     withinTransaction: ({ jobIds }) => jobIds.forEach((id) => GenerationQueueModel.markGraphOrigin(id)),
   }).jobIds
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_queue_registered',
-    message: `Queue-backed chat preset registered: ${moduleDefinition.name}`,
-    details: { queueJobId: jobId, workflowId: workflow.id, requestedServerId: routing.requestedServerId, requestedServerTag: routing.requestedServerTag },
-  })
   const completedJob = await waitForGraphQueueCompletion({
     context,
     nodeId: node.id,
@@ -420,9 +398,9 @@ export async function executeSearchLorebookNode(
     content: render(entry.content),
   }))
   const meta = { kind: 'system-search-lorebook', lorebook_id: lorebookId, profile_id: profile?.id ?? null, matched: matched.length }
-  completeSystemNode(context, node, moduleDefinition, 'system.search_lorebook', {
-    text: buildRuntimeArtifact(context.executionId, node.id, 'text', 'text', entries.map((entry) => entry.content).join('\n\n'), meta),
-    entries: buildRuntimeArtifact(context.executionId, node.id, 'entries', 'json', entries, meta),
+  completeSystemNode(context, node, {
+    text: buildRuntimeArtifact('text', entries.map((entry) => entry.content).join('\n\n'), meta),
+    entries: buildRuntimeArtifact('json', entries, meta),
   })
 }
 
@@ -497,8 +475,8 @@ export async function executePostToChatRoomNode(
     content,
     composite_hash: compositeHash,
   }
-  completeSystemNode(context, node, moduleDefinition, 'system.post_to_chat_room', {
-    message: buildRuntimeArtifact(context.executionId, node.id, 'message', 'json', message, { kind: 'system-post-to-chat-room', room_id: thread.id }),
+  completeSystemNode(context, node, {
+    message: buildRuntimeArtifact('json', message, { kind: 'system-post-to-chat-room', room_id: thread.id }),
   })
 }
 
@@ -527,10 +505,9 @@ export async function executePostToBoardNode(
     tags: optionalText(resolvedInputs.tags),
     status: resolvedInputs.status === 'draft' ? 'draft' : 'published',
   }, 'workflow')
-  writeExecutionLog({ executionId: context.executionId, nodeId: node.id, eventType: 'node_post_to_board', message: `Post ${post.id} written`, details: { postId: post.id, status: post.status } })
   const output = { id: post.id, title: post.title, status: post.status, author: post.author.name, category_id: post.categoryId }
-  completeSystemNode(context, node, moduleDefinition, 'system.post_to_board', {
-    post: buildRuntimeArtifact(context.executionId, node.id, 'post', 'json', output, { kind: 'system-post-to-board', post_id: post.id }),
+  completeSystemNode(context, node, {
+    post: buildRuntimeArtifact('json', output, { kind: 'system-post-to-board', post_id: post.id }),
   })
 }
 
@@ -544,7 +521,6 @@ export async function executeWakeChatRoomNode(
   moduleDefinition: ParsedModuleDefinition,
   resolvedInputs: Record<string, any>,
 ) {
-  const operationKey = 'system.wake_chat_room'
   const message = optionalText(resolvedInputs.message)
   if (!message) throw new Error('보낼 지시를 넣어줘.')
   const runAs = resolveAutomationRunAs(runRequester(context), [])
@@ -569,7 +545,6 @@ export async function executeWakeChatRoomNode(
     ? null
     : Math.max(0, Math.min(10, Math.floor(Number(resolvedInputs.chain_limit) || 0)))
   const wait = resolvedInputs.wait !== false && resolvedInputs.wait !== 'false'
-  writeExecutionLog({ executionId: context.executionId, nodeId: node.id, eventType: 'node_chat_wake_sent', message: `Chat room ${threadId} woken`, details: { operationKey, threadId, wait } })
 
   let text = ''
   let replies: Array<{ id: number; speaker_profile_id: number | null; content: string; status: string }> = []
@@ -587,7 +562,6 @@ export async function executeWakeChatRoomNode(
     } catch (error) {
       // The room was still answering: nothing was sent, the run goes on with empty replies.
       if (!(error instanceof ChatWakeBusyError)) throw error
-      writeExecutionLog({ executionId: context.executionId, nodeId: node.id, level: 'warn', eventType: 'node_chat_wake_skipped', message: error.message, details: { operationKey, threadId }, always: true })
       status = 'skipped'
     }
   } else {
@@ -597,9 +571,9 @@ export async function executeWakeChatRoomNode(
   }
 
   const meta = { kind: 'system-wake-chat-room', room_id: threadId, status }
-  completeSystemNode(context, node, moduleDefinition, operationKey, {
-    text: buildRuntimeArtifact(context.executionId, node.id, 'text', 'text', text, meta),
-    replies: buildRuntimeArtifact(context.executionId, node.id, 'replies', 'json', { status, room_id: threadId, replies }, meta),
-    room_id: buildRuntimeArtifact(context.executionId, node.id, 'room_id', 'number', threadId, meta),
+  completeSystemNode(context, node, {
+    text: buildRuntimeArtifact('text', text, meta),
+    replies: buildRuntimeArtifact('json', { status, room_id: threadId, replies }, meta),
+    room_id: buildRuntimeArtifact('number', threadId, meta),
   })
 }

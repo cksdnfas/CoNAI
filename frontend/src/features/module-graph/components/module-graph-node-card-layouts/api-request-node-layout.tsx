@@ -61,7 +61,7 @@ export function ApiRequestNodeLayout(props: ModuleGraphNodeLayoutProps) {
 
   return (
     <>
-      <NodeOutputRows id={id} data={data} ports={visibleOutputPorts} />
+      <NodeOutputRows id={id} ports={visibleOutputPorts} />
       <NodeRowDivider />
       {inputRow('url')}
       {inputRow('method')}

@@ -13,6 +13,7 @@ import { buildGraphEditorSnapshot, buildGraphPayload, getModuleNodeDisplayLabel,
 import { deriveWorkflowExposedInputsFromNodes } from './module-graph-workflow-inputs'
 import { applyNodeImageReplacements, moveNodeImageDataUrlsToLibrary, type NodeImageReplacement } from './module-graph-image-values'
 import { buildGraphWorkflowTargetGroupKey, readGenerationTargetGroupPath } from '@/features/groups/generation-target-group-store'
+import { useGenerationFileName } from '@/features/image-generation/generation-file-name-store'
 
 /** Own graph save and execution actions for the module-graph page. */
 export function useModuleGraphExecutionActions({
@@ -20,47 +21,40 @@ export function useModuleGraphExecutionActions({
   edges,
   workflowName,
   workflowDescription,
-  workflowDebugMode,
   draftWorkflowFolderId,
   selectedGraphId,
   selectedGraphRecord,
   editorBaseRevisionRef,
   selectedNode,
-  selectedExecution,
   selectedWorkflowValidationIssues,
   workflowRunInputValues,
   workflowView,
   isDirty,
   onWorkflowNameResolved,
   onGraphSelected,
-  onExecutionSelected,
   onNodeSelected,
   onEdgeCleared,
   onSnapshotSaved,
   onNodeImagesMoved,
   refetchGraphWorkflows,
   refetchGraphExecutions,
-  refetchExecutionDetail,
   showSnackbar,
 }: {
   nodes: ModuleGraphNode[]
   edges: ModuleGraphEdge[]
   workflowName: string
   workflowDescription: string
-  workflowDebugMode: boolean
   draftWorkflowFolderId: number | null
   selectedGraphId: number | null
   selectedGraphRecord: GraphWorkflowRecord | null
   editorBaseRevisionRef: RefObject<{ id: number; revision: number } | null>
   selectedNode: ModuleGraphNode | null
-  selectedExecution: GraphExecutionRecord | null
   selectedWorkflowValidationIssues: Array<{ severity: 'error' | 'warning' | 'info'; nodeLabel: string; title: string }>
   workflowRunInputValues: Record<string, unknown>
   workflowView: 'browse' | 'edit'
   isDirty: boolean
   onWorkflowNameResolved: (name: string) => void
   onGraphSelected: (graphId: number) => void
-  onExecutionSelected: (executionId: number | null) => void
   onNodeSelected: (nodeId: string) => void
   onEdgeCleared: () => void
   onSnapshotSaved: (snapshot: string) => void
@@ -68,10 +62,10 @@ export function useModuleGraphExecutionActions({
   onNodeImagesMoved: (replacements: NodeImageReplacement[]) => void
   refetchGraphWorkflows: () => Promise<unknown>
   refetchGraphExecutions: () => Promise<unknown>
-  refetchExecutionDetail: () => Promise<unknown>
   showSnackbar: (input: { message: string; tone: 'info' | 'error' }) => void
 }) {
   const { t, formatNumber } = useI18n()
+  const { requestFileName } = useGenerationFileName()
   const [isSavingGraph, setIsSavingGraph] = useState(false)
   const [executingGraphId, setExecutingGraphId] = useState<number | null>(null)
   const [cancellingExecutionId, setCancellingExecutionId] = useState<number | null>(null)
@@ -98,7 +92,6 @@ export function useModuleGraphExecutionActions({
     const nodeDerivedWorkflowExposedInputs = deriveWorkflowExposedInputsFromNodes(savedNodes)
     const graph = buildGraphPayload(savedNodes, edges, {
       exposed_inputs: nodeDerivedWorkflowExposedInputs,
-      debug_mode: workflowDebugMode,
     })
     const description = workflowDescription.trim() || undefined
     const payload = {
@@ -149,7 +142,6 @@ export function useModuleGraphExecutionActions({
       edges,
       workflowMetadata: {
         exposed_inputs: nodeDerivedWorkflowExposedInputs,
-        debug_mode: workflowDebugMode,
       },
     })
 
@@ -159,7 +151,6 @@ export function useModuleGraphExecutionActions({
     if (selectedGraphId !== graphId) {
       onGraphSelected(graphId)
     }
-    onExecutionSelected(null)
     onSnapshotSaved(savedSnapshot)
     await refetchGraphWorkflows()
 
@@ -168,7 +159,7 @@ export function useModuleGraphExecutionActions({
       created,
       name: resolvedName,
     }
-  }, [draftWorkflowFolderId, edges, editorBaseRevisionRef, formatNumber, nodes, onExecutionSelected, onGraphSelected, onNodeImagesMoved, onSnapshotSaved, onWorkflowNameResolved, refetchGraphWorkflows, selectedGraphId, selectedGraphRecord?.name, showSnackbar, t, workflowDebugMode, workflowDescription, workflowName])
+  }, [draftWorkflowFolderId, edges, editorBaseRevisionRef, formatNumber, nodes, onGraphSelected, onNodeImagesMoved, onSnapshotSaved, onWorkflowNameResolved, refetchGraphWorkflows, selectedGraphId, selectedGraphRecord?.name, showSnackbar, t, workflowDescription, workflowName])
 
   /** Share identical in-flight saves; serialize a newer draft behind the earlier save. */
   const persistCurrentGraph = useCallback(async (options?: { silent?: boolean }) => {
@@ -182,7 +173,6 @@ export function useModuleGraphExecutionActions({
         edges,
         workflowMetadata: {
           exposed_inputs: deriveWorkflowExposedInputsFromNodes(nodes),
-          debug_mode: workflowDebugMode,
         },
       }),
     })
@@ -200,7 +190,7 @@ export function useModuleGraphExecutionActions({
     } finally {
       if (pendingSaveRef.current?.promise === promise) pendingSaveRef.current = null
     }
-  }, [draftWorkflowFolderId, edges, nodes, saveCurrentGraph, selectedGraphId, workflowDebugMode, workflowDescription, workflowName])
+  }, [draftWorkflowFolderId, edges, nodes, saveCurrentGraph, selectedGraphId, workflowDescription, workflowName])
 
   /** Save the current graph workflow draft and show one user-facing result message. */
   const handleSaveGraph = useCallback(async () => {
@@ -231,7 +221,7 @@ export function useModuleGraphExecutionActions({
   }, [isSavingGraph, persistCurrentGraph, showSnackbar, t])
 
   /** Queue a full workflow execution for one saved graph. */
-  const handleExecuteGraph = useCallback(async (graphId: number, inputValues?: Record<string, unknown>) => {
+  const handleExecuteGraph = useCallback(async (graphId: number, inputValues?: Record<string, unknown>, { count = 1, fileName }: { count?: number; fileName?: string } = {}) => {
     if (executingGraphId !== null) {
       return false
     }
@@ -243,11 +233,12 @@ export function useModuleGraphExecutionActions({
       const result = await executeGraphWorkflow(graphId, {
         ...(inputValues ? { input_values: inputValues } : {}),
         ...(outputGroupPath ? { output_group_path: outputGroupPath } : {}),
+        ...(fileName ? { file_name: fileName } : {}),
+        ...(count > 1 ? { count } : {}),
       })
-      onExecutionSelected(result.executionId)
       await refetchGraphExecutions()
       showSnackbar({
-        message: t({ ko: '워크플로우 실행 요청을 등록했어. 실행 #{id}가 백그라운드 큐에서 처리돼.', en: 'Workflow run requested. Run #{id} will be processed in the background queue.' }, { id: result.executionId }),
+        message: count > 1 ? t({ ko: '워크플로우 실행 {count}개를 등록했어. 백그라운드 큐에서 차례로 처리돼.', en: 'Queued {count} workflow runs. They are processed in the background queue.' }, { count: formatNumber(count) }) : t({ ko: '워크플로우 실행 요청을 등록했어. 실행 #{id}가 백그라운드 큐에서 처리돼.', en: 'Workflow run requested. Run #{id} will be processed in the background queue.' }, { id: result.executionId }),
         tone: 'info',
       })
       return true
@@ -257,7 +248,7 @@ export function useModuleGraphExecutionActions({
     } finally {
       setExecutingGraphId(null)
     }
-  }, [executingGraphId, onExecutionSelected, onGraphSelected, refetchGraphExecutions, showSnackbar, t])
+  }, [executingGraphId, formatNumber, onGraphSelected, refetchGraphExecutions, showSnackbar, t])
 
   /** Queue execution up to one selected node, auto-saving the graph first when needed. */
   const handleExecuteNodeById = useCallback(async (nodeId: string, forceRerun = false) => {
@@ -303,7 +294,6 @@ export function useModuleGraphExecutionActions({
           }
         : undefined
       const result = await executeGraphNode(graphId, nodeId, payload)
-      onExecutionSelected(result.executionId)
       await refetchGraphExecutions()
       const nodeDisplayLabel = getModuleNodeDisplayLabel(node)
       showSnackbar({
@@ -321,7 +311,7 @@ export function useModuleGraphExecutionActions({
     } finally {
       setExecutingGraphId(null)
     }
-  }, [executingGraphId, isDirty, nodes, onEdgeCleared, onExecutionSelected, onNodeSelected, persistCurrentGraph, refetchGraphExecutions, selectedGraphId, showSnackbar, t, workflowRunInputValues, workflowView])
+  }, [executingGraphId, isDirty, nodes, onEdgeCleared, onNodeSelected, persistCurrentGraph, refetchGraphExecutions, selectedGraphId, showSnackbar, t, workflowRunInputValues, workflowView])
 
   /** Execute the currently selected node, optionally forcing a full rerun path. */
   const handleExecuteSelectedNode = useCallback(async (forceRerun = false) => {
@@ -334,7 +324,7 @@ export function useModuleGraphExecutionActions({
   }, [handleExecuteNodeById, selectedNode, showSnackbar, t])
 
   /** Run the currently selected saved workflow after validation and required-input checks. */
-  const handleRunSelectedWorkflow = useCallback(async () => {
+  const handleRunSelectedWorkflow = useCallback(async (count = 1) => {
     if (selectedGraphRecord === null) {
       showSnackbar({ message: t({ ko: '먼저 워크플로우를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
       return false
@@ -361,8 +351,8 @@ export function useModuleGraphExecutionActions({
       return false
     }
 
-    return await handleExecuteGraph(selectedGraphRecord.id, workflowRunInputValues)
-  }, [handleExecuteGraph, selectedGraphRecord, selectedWorkflowValidationIssues, showSnackbar, t, workflowRunInputValues])
+    return await handleExecuteGraph(selectedGraphRecord.id, workflowRunInputValues, { count, fileName: requestFileName })
+  }, [handleExecuteGraph, requestFileName, selectedGraphRecord, selectedWorkflowValidationIssues, showSnackbar, t, workflowRunInputValues])
 
   /** Editor "시험 실행": save the draft when needed, then run the whole graph with the inputs tab's values. */
   const handleTestRunCurrentGraph = useCallback(async () => {
@@ -423,36 +413,20 @@ export function useModuleGraphExecutionActions({
     await handleExecuteGraph(graphId)
   }, [executingGraphId, handleExecuteGraph, isDirty, persistCurrentGraph, selectedGraphId, showSnackbar, t, workflowView])
 
-  /** Cancel one run (a row's, or the selected one) and refresh both list and detail views. */
-  const handleCancelSelectedExecution = useCallback(async (target?: GraphExecutionRecord) => {
-    const executionId = target?.id ?? selectedExecutionIdValue(selectedExecution)
-    if (!executionId) {
-      showSnackbar({ message: t({ ko: '먼저 실행 하나를 선택해줘.', en: 'Select a run first.' }), tone: 'error' })
-      return
-    }
-
+  /** Cancel one run and refresh the run list. */
+  const handleCancelSelectedExecution = useCallback(async (target: GraphExecutionRecord) => {
+    const executionId = target.id
     try {
       setCancellingExecutionId(executionId)
       const result = await cancelGraphExecution(executionId)
-      await Promise.all([refetchGraphExecutions(), refetchExecutionDetail()])
+      await refetchGraphExecutions()
       showSnackbar({ message: result.message, tone: result.success ? 'info' : 'error' })
     } catch (error) {
       showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '실행 취소에 실패했어.', en: 'Failed to cancel the run.' }), tone: 'error' })
     } finally {
       setCancellingExecutionId(null)
     }
-  }, [refetchExecutionDetail, refetchGraphExecutions, selectedExecution, showSnackbar, t])
-
-  /** Retry one failed or cancelled run (a row's, or the selected one) by rerunning its workflow with the current inputs. */
-  const handleRetrySelectedExecution = useCallback(async (target?: GraphExecutionRecord) => {
-    const execution = target ?? selectedExecution
-    if (!execution || (execution.status !== 'failed' && execution.status !== 'cancelled')) {
-      showSnackbar({ message: t({ ko: '실패하거나 취소된 실행을 먼저 선택해줘.', en: 'Select a failed or cancelled run first.' }), tone: 'error' })
-      return
-    }
-
-    await handleExecuteGraph(execution.graph_workflow_id, execution.graph_workflow_id === selectedGraphId ? workflowRunInputValues : undefined)
-  }, [handleExecuteGraph, selectedExecution, selectedGraphId, showSnackbar, t, workflowRunInputValues])
+  }, [refetchGraphExecutions, showSnackbar, t])
 
   return {
     isSavingGraph,
@@ -465,7 +439,6 @@ export function useModuleGraphExecutionActions({
     handleRerunSelectedGraph,
     handleTestRunCurrentGraph,
     handleCancelSelectedExecution,
-    handleRetrySelectedExecution,
   }
 }
 
@@ -477,8 +450,4 @@ function resolveWorkflowDisplayName(name: string, fallbackName?: string | null) 
 
   const trimmedFallbackName = fallbackName?.trim()
   return trimmedFallbackName && trimmedFallbackName.length > 0 ? trimmedFallbackName : 'Workflow Draft'
-}
-
-function selectedExecutionIdValue(selectedExecution: GraphExecutionRecord | null) {
-  return selectedExecution?.id ?? null
 }

@@ -38,11 +38,11 @@ export async function executeReadRuntimeStatusNode(
   const idleIds = queueWaiting > 0 ? [] : list.filter((server) => server.idle).map((server) => server.id)
 
   const meta = { kind: 'system-runtime-status', operationKey }
-  completeSystemNode(context, node, moduleDefinition, operationKey, {
-    has_idle: buildRuntimeArtifact(context.executionId, node.id, 'has_idle', 'boolean', idleIds.length > 0, meta),
-    idle_count: buildRuntimeArtifact(context.executionId, node.id, 'idle_count', 'number', idleIds.length, meta),
-    queue_waiting: buildRuntimeArtifact(context.executionId, node.id, 'queue_waiting', 'number', queueWaiting, meta),
-    idle_server_ids: buildRuntimeArtifact(context.executionId, node.id, 'idle_server_ids', 'json', idleIds, meta),
-    servers: buildRuntimeArtifact(context.executionId, node.id, 'servers', 'json', list, meta),
+  completeSystemNode(context, node, {
+    has_idle: buildRuntimeArtifact('boolean', idleIds.length > 0, meta),
+    idle_count: buildRuntimeArtifact('number', idleIds.length, meta),
+    queue_waiting: buildRuntimeArtifact('number', queueWaiting, meta),
+    idle_server_ids: buildRuntimeArtifact('json', idleIds, meta),
+    servers: buildRuntimeArtifact('json', list, meta),
   })
 }

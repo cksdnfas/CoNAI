@@ -1,14 +1,15 @@
 import { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
-import { GraphExecutionModel } from '../../models/GraphExecution'
-import { GraphExecutionArtifactModel } from '../../models/GraphExecutionArtifact'
-import { GraphExecutionFinalResultModel } from '../../models/GraphExecutionFinalResult'
+import { GraphExecutionModel, parseGraphExecutionOutputs } from '../../models/GraphExecution'
 import { GraphWorkflowModel } from '../../models/GraphWorkflow'
 import { GraphWorkflowExecutor } from '../../services/graphWorkflowExecutor'
 import { decorateGraphExecutionRecord } from '../../services/graphWorkflowViewService'
 import type { GraphWorkflowDocument, GraphWorkflowExposedInput } from '../../types/moduleGraph'
 import type { McpRequestContext } from '../context'
 import { McpArtifactService } from '../../services/mcpArtifactService'
+import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel'
+import { ImageSafetyService } from '../../services/imageSafetyService'
+import { mediaWithinContextRating } from '../../services/codex-chat/chatContentRating'
 import { mcpGroupPathSchema, resolveMcpTargetGroup } from './mcpTargetGroup'
 import { errorResult, textResult } from '../toolResults'
 import { GRAPH_IMAGE_AUTHORITY_INPUT, withMcpGraphImageAuthority } from '../../services/graph-workflow-executor/graphImageAuthority'
@@ -103,21 +104,17 @@ async function compactGraphExecution(executionId: number, context: McpRequestCon
       created_date: decorated.created_date,
       updated_date: decorated.updated_date,
     },
-    final_results: GraphExecutionFinalResultModel.findByExecution(executionId).map((result) => ({
-      id: result.id,
-      execution_id: result.execution_id,
-      final_node_id: result.final_node_id,
-      source_artifact_id: result.source_artifact_id,
-      source_node_id: result.source_node_id,
-      source_port_key: result.source_port_key,
-      artifact_type: result.artifact_type,
-      created_date: result.created_date,
+    // What the final-result nodes produced. Library media carries a download descriptor when this caller may fetch it.
+    outputs: await Promise.all(parseGraphExecutionOutputs(execution.outputs).map(async (output) => {
+      const hash = output.composite_hash
+      const metadata = hash ? MediaMetadataModel.findByHash(hash) : null
+      const canDownload = hash && context.baseUrl && metadata && !ImageSafetyService.isHidden(metadata.rating_score)
+        && await mediaWithinContextRating(context, hash)
+      const download = canDownload
+        ? await McpArtifactService.createMediaDescriptor(hash, context.baseUrl as string, context.requester).catch(() => null)
+        : null
+      return download ? { ...output, download } : output
     })),
-    artifacts: context.baseUrl && !context.requester
-      ? (await Promise.all(GraphExecutionArtifactModel.findByExecution(executionId)
-          .map((artifact) => McpArtifactService.createGraphDescriptor(artifact.id, context.baseUrl as string))))
-          .filter(Boolean)
-      : [],
   }
 }
 
@@ -166,7 +163,7 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
 
   server.registerTool(
     'execute_graph_workflow',
-    { description: 'Execute a graph workflow synchronously; returns execution status, final results and available artifacts. On input errors, read get_graph_workflow_details and correct values before retrying.', inputSchema: z.object({
+    { description: 'Execute a graph workflow synchronously; returns execution status and outputs (what its final-result nodes produced: library media by composite_hash, text and numbers inline). On input errors, read get_graph_workflow_details and correct values before retrying.', inputSchema: z.object({
       workflow_id: z.number().int().describe('Graph workflow ID'),
       input_values: z.record(z.string(), z.unknown()).default({}).describe('Values keyed by exposed input ID; omitted inputs use defaults. Image/mask values must be {composite_hash: "library hash"}, never files or data URLs.'),
       group_id: z.number().int().positive().optional().describe('Default image group for final results. A final-result node with its own group path overrides it.'),
@@ -191,7 +188,7 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
 
   server.registerTool(
     'get_graph_workflow_execution',
-    { description: 'Get graph execution status, final results and available artifacts. If missing, verify the execution_id returned by execute_graph_workflow.', inputSchema: z.object({ execution_id: z.number().int().describe('Graph workflow execution ID') }) },
+    { description: 'Get graph execution status and outputs (what its final-result nodes produced). If missing, verify the execution_id returned by execute_graph_workflow.', inputSchema: z.object({ execution_id: z.number().int().describe('Graph workflow execution ID') }) },
     async ({ execution_id }) => {
       try {
         const result = await compactGraphExecution(execution_id, context)

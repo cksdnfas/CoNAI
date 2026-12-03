@@ -15,7 +15,7 @@ import { ModuleGraphPortHandle } from './module-graph-port-handle'
 import { NodeNumberControl, NodeSelectControl, NodeSwitchControl, NodeTextControl, NodeWidgetContext, stopNodeEvent } from './module-graph-node-controls'
 import { NodeOptionSourceSelect } from './module-graph-node-option-source'
 import { CharacterSettingIdInput, isCharacterSettingInput } from './module-graph-character-setting-input'
-import { getModuleOperationKey, normalizeModulePortDescription, type ModuleGraphConditionalOutputState, type ModuleGraphNode } from '../module-graph-shared'
+import { getModuleOperationKey, normalizeModulePortDescription, type ModuleGraphNode } from '../module-graph-shared'
 
 type Translate = ReturnType<typeof useI18n>['t']
 
@@ -67,22 +67,15 @@ export function buildPortTooltip(t: Translate, port: ModulePortDefinition) {
 export function NodeOutputRow({
   nodeId,
   port,
-  outputState,
 }: {
   nodeId: string
   port: ModulePortDefinition
-  outputState?: ModuleGraphConditionalOutputState | null
 }) {
   const { t } = useI18n()
   return (
-    <div className={cn('relative flex min-h-7 items-center justify-end gap-2 pr-3 pl-6 text-xs', outputState === 'inactive' && 'opacity-55')}>
-      {outputState ? (
-        <span className={cn('rounded-sm px-1 text-2xs font-medium', outputState === 'active' ? 'bg-success-soft text-success-soft-foreground' : 'bg-surface-high text-muted-foreground')}>
-          {outputState === 'active' ? t({ ko: '활성', en: 'Active' }) : t({ ko: '꺼짐', en: 'Off' })}
-        </span>
-      ) : null}
+    <div className="relative flex min-h-7 items-center justify-end gap-2 pr-3 pl-6 text-xs">
       <span className="min-w-0 truncate font-medium text-foreground">{port.label}</span>
-      <ModuleGraphPortHandle nodeId={nodeId} port={port} side="output" color={outputState === 'inactive' ? 'var(--muted-foreground)' : undefined} tooltip={buildPortTooltip(t, port)} />
+      <ModuleGraphPortHandle nodeId={nodeId} port={port} side="output" tooltip={buildPortTooltip(t, port)} />
     </div>
   )
 }

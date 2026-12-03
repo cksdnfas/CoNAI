@@ -1,33 +1,26 @@
-import { GraphExecutionArtifactModel } from '../models/GraphExecutionArtifact'
-import { GraphExecutionFinalResultModel } from '../models/GraphExecutionFinalResult'
-import { GraphExecutionLogModel } from '../models/GraphExecutionLog'
 import { GraphExecutionModel } from '../models/GraphExecution'
-import { GraphExecutionNodeIoModel } from '../models/GraphExecutionNodeIo'
 import { GraphWorkflowModel } from '../models/GraphWorkflow'
 import { ModuleDefinitionModel } from '../models/ModuleDefinition'
-import { getIncomingArtifacts, loadRuntimeArtifactsByNode, resolveNodeInputs } from './graph-workflow-executor/artifacts'
+import { getIncomingArtifacts, resolveNodeInputs } from './graph-workflow-executor/artifacts'
 import { requireGraphImageAuthority } from './graph-workflow-executor/graphImageAuthority'
+import { setGraphNodeRunState } from './graph-workflow-executor/node-progress'
+import { beginGraphRun, endGraphRun, findReusableGraphNodeOutputs } from './graph-workflow-executor/reuse-cache'
+import { HistoryCommandService } from './historyCommandService'
 import { materializeLibraryImageInputs } from './workflowInputImages'
 import { executeComfyModule } from './graph-workflow-executor/execute-comfy'
 import { executeCustomJsModule } from './graph-workflow-executor/execute-custom-js'
 import { executeNaiModule } from './graph-workflow-executor/execute-nai'
 import { executeCodexImageGenerationNode } from './graph-workflow-executor/system-codex-operations'
 import { executeSystemModule } from './graph-workflow-executor/execute-system'
-import { compactCompletedGraphExecutionArtifacts, persistCompactGraphExecutionNodeIo } from './graphWorkflowExecutionCompactor'
-import { requestGraphWorkflowOutputRetentionPrune } from './graphWorkflowOutputRetentionService'
 import { normalizeMiniMaxDirectorLegacyGraphEdges } from './moduleDefinitions/minimaxDirectorPorts'
 import {
   applyWorkflowRuntimeInputs,
   buildRuntimeInputSignature,
   parseGraphWorkflowRecord,
   parseModuleDefinition,
-  parseJson,
   GraphWorkflowStoppedError,
   getExecutionGraphIndex,
-  isWorkflowDebugModeEnabled,
   resolveSystemOperationKey,
-  setExecutionDebugMode,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
   type RuntimeArtifact,
@@ -40,11 +33,7 @@ import {
   unregisterExecutionAbortHandle,
   GraphAbortError,
 } from './graph-workflow-executor/execution-abort'
-import {
-  runReadyGraphNodes,
-  GraphExecutionNoRunnableNodesError,
-  type GraphNodeThrottleLane,
-} from './graph-workflow-executor/node-scheduler'
+import { runReadyGraphNodes, type GraphNodeThrottleLane } from './graph-workflow-executor/node-scheduler'
 
 /** Execute a saved module graph workflow from validation through node engines. */
 type GraphExecutionPlan = {
@@ -53,7 +42,6 @@ type GraphExecutionPlan = {
   runtimeInputSignature?: string | null
   runtimeInputValues?: Record<string, unknown>
   forceRerun?: boolean
-  reusedFromExecutionId?: number | null
   reusedNodeIds?: string[]
   outputGroupId?: number | null
 }
@@ -191,95 +179,27 @@ function markNodeOutputsSkipped(
   }
 }
 
-function markNodeSkippedForInactiveBranch(
-  context: ExecutionContext,
-  nodeId: string,
-  moduleDefinition: { output_ports: Array<{ key: string }> },
-  reasons: ReturnType<typeof findInactiveBranchInputReasons>,
-) {
-  markNodeOutputsSkipped(context, nodeId, moduleDefinition)
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId,
-    eventType: 'node_skipped_inactive_branch',
-    message: `Node skipped because an upstream IF branch path is inactive: ${nodeId}`,
-    details: {
-      disabledInputs: reasons.map((edge) => ({
-        sourceNodeId: edge.source_node_id,
-        sourcePortKey: edge.source_port_key,
-        targetPortKey: edge.target_port_key,
-        reason: edge.reason,
-      })),
-      disabledOutputKeys: moduleDefinition.output_ports.map((port) => port.key),
-    },
-    // The frontend derives skip/branch UI state from this row, so persist it outside debug mode too.
-    always: true,
-  })
-}
-
-/** Find the latest completed execution whose plan matches the current partial-run reuse requirements. */
-async function findReusableExecution(params: {
+/** A failed run leaves one failed row in the generation history, so the workflow's log lists it beside its results. */
+export function recordFailedGraphRun(run: {
+  executionId: number
   workflowId: number
-  graphVersion: number
-  runtimeInputSignature: string
-  targetNodeId?: string
-  reusableNodeIds: string[]
-  forceRerun?: boolean
+  workflowName: string
+  errorMessage: string
+  requestedByAccountId?: number | null
 }) {
-  if (params.forceRerun || !params.targetNodeId || params.reusableNodeIds.length === 0) {
-    return { reusedFromExecutionId: null, reusedNodeIds: [] as string[], artifactsByNode: new Map<string, Record<string, RuntimeArtifact>>() }
+  try {
+    HistoryCommandService.create({
+      service_type: 'comfyui',
+      generation_status: 'failed',
+      graph_workflow_id: run.workflowId,
+      graph_execution_id: run.executionId,
+      workflow_name: run.workflowName,
+      error_message: run.errorMessage,
+      requested_by_account_id: run.requestedByAccountId ?? undefined,
+    })
+  } catch (error) {
+    console.warn(`⚠️ Failed to record failed graph execution ${run.executionId} in history:`, error instanceof Error ? error.message : error)
   }
-
-  const candidateExecutions = GraphExecutionModel.findByWorkflow(params.workflowId, 20)
-    .filter((execution) => execution.status === 'completed' && execution.graph_version === params.graphVersion)
-
-  for (const execution of candidateExecutions) {
-    const executionPlan = execution.execution_plan
-      ? parseJson<GraphExecutionPlan>(execution.execution_plan, { orderedNodeIds: [] })
-      : { orderedNodeIds: [] }
-
-    if ((executionPlan.runtimeInputSignature ?? null) !== params.runtimeInputSignature) {
-      continue
-    }
-
-    const artifacts = GraphExecutionArtifactModel.findByExecution(execution.id)
-    const artifactGroups = artifacts.reduce<Record<string, typeof artifacts>>((acc, artifact) => {
-      if (!acc[artifact.node_id]) {
-        acc[artifact.node_id] = []
-      }
-      acc[artifact.node_id].push(artifact)
-      return acc
-    }, {})
-
-    const artifactsByNode = new Map<string, Record<string, RuntimeArtifact>>()
-    const reusedNodeIds: string[] = []
-
-    for (const nodeId of params.reusableNodeIds) {
-      const nodeArtifacts = artifactGroups[nodeId]
-      if (!nodeArtifacts || nodeArtifacts.length === 0) {
-        continue
-      }
-
-      const hydratedArtifacts = await loadRuntimeArtifactsByNode(nodeArtifacts)
-      if (!hydratedArtifacts) {
-        continue
-      }
-
-      artifactsByNode.set(nodeId, hydratedArtifacts)
-      reusedNodeIds.push(nodeId)
-    }
-
-    if (reusedNodeIds.length > 0) {
-      return {
-        reusedFromExecutionId: execution.id,
-        reusedNodeIds,
-        artifactsByNode,
-      }
-    }
-  }
-
-  return { reusedFromExecutionId: null, reusedNodeIds: [] as string[], artifactsByNode: new Map<string, Record<string, RuntimeArtifact>>() }
 }
 
 export class GraphWorkflowExecutor {
@@ -291,6 +211,8 @@ export class GraphWorkflowExecutor {
     shouldCancel?: () => boolean
     /** 최종 결과를 넣을 기본 이미지 그룹 */
     outputGroupId?: number | null
+    /** The stored-file name typed on the run screen. */
+    fileName?: string
     /** The account that started the run (null: scheduled, or no accounts configured). */
     requestedByAccountId?: number | null
   }) {
@@ -322,37 +244,35 @@ export class GraphWorkflowExecutor {
     const forceRerun = options?.forceRerun === true
     const orderedNodeIds = buildExecutionOrder(workflow.graph, targetNodeId)
     const runtimeInputSignature = buildRuntimeInputSignature(runtimeInputValues)
-    const volatileAffectedNodeIds = targetNodeId
-      ? collectVolatileAffectedNodeIds({ graph: workflow.graph, orderedNodeIds, moduleByNodeId })
-      : new Set<string>()
-    const reusableNodeIds = targetNodeId ? orderedNodeIds.filter((nodeId) => nodeId !== targetNodeId && !volatileAffectedNodeIds.has(nodeId)) : []
-    const reusedArtifacts = await findReusableExecution({
-      workflowId: workflow.id,
-      graphVersion: workflow.version,
-      runtimeInputSignature,
-      targetNodeId,
-      reusableNodeIds,
-      forceRerun,
-    })
+    // Only a selected-node run reuses earlier outputs. Random nodes and everything downstream of them always run again.
+    let reusedArtifactsByNode = new Map<string, Record<string, RuntimeArtifact>>()
+    if (targetNodeId && !forceRerun) {
+      const volatileAffectedNodeIds = collectVolatileAffectedNodeIds({ graph: workflow.graph, orderedNodeIds, moduleByNodeId })
+      reusedArtifactsByNode = findReusableGraphNodeOutputs(
+        workflow.id,
+        workflow.version,
+        runtimeInputSignature,
+        orderedNodeIds.filter((nodeId) => nodeId !== targetNodeId && !volatileAffectedNodeIds.has(nodeId)),
+      )
+    }
     const executionPlan: GraphExecutionPlan = {
       orderedNodeIds,
       targetNodeId: targetNodeId ?? null,
       runtimeInputSignature,
       runtimeInputValues,
       forceRerun,
-      reusedFromExecutionId: reusedArtifacts.reusedFromExecutionId,
-      reusedNodeIds: reusedArtifacts.reusedNodeIds,
+      reusedNodeIds: [...reusedArtifactsByNode.keys()],
       outputGroupId: options?.outputGroupId ?? null,
     }
+    const runSummary = { orderedNodeIds, targetNodeId: targetNodeId ?? null }
 
     const executionPlanJson = JSON.stringify(executionPlan)
     let executionId: number
     if (options?.executionId !== undefined) {
       executionId = options.executionId
       if (!GraphExecutionModel.update(executionId, { execution_plan: executionPlanJson })) {
-        // The workflow may have been deleted while looking up reusable results, before an abort handle existed.
-        if (options.shouldCancel?.()) return { executionId, status: 'cancelled' as const, orderedNodeIds, targetNodeId: targetNodeId ?? null,
-          artifacts: [], final_results: [], node_io: [], logs: [] }
+        // The workflow may have been deleted between the queue claiming this run and it starting.
+        if (options.shouldCancel?.()) return { executionId, status: 'cancelled' as const, ...runSummary }
         throw new Error('Execution not found')
       }
     } else {
@@ -365,9 +285,9 @@ export class GraphWorkflowExecutor {
       })
     }
 
-    const debugMode = isWorkflowDebugModeEnabled(workflow)
     let failedNodeIdHint: string | null = null
     let terminalStatusWritten = false
+    let completedOutputs: Map<string, Record<string, RuntimeArtifact>> | null = null
     const abortHandle = createExecutionAbortHandle(executionId)
 
     // 종료 상태는 실행당 한 번만 쓴다. 드레인을 넘긴 고아 노드나 큐 백스톱이 확정된 결과를 되돌리지 못하게 한다.
@@ -385,36 +305,18 @@ export class GraphWorkflowExecutor {
       return GraphExecutionModel.updateStatusIfActive(executionId, status, errorMessage ?? null, failedNodeId ?? null)
     }
 
+    // No await sits between the reuse lookup above and this, so the reused files cannot be removed in between.
+    beginGraphRun(workflow.id)
     try {
-      // Register the debug flag as the first statement inside the try, so the finally below always
-      // releases it even when the execution_start log write or the graph index build throws.
-      setExecutionDebugMode(executionId, debugMode)
       // 실행 컨텍스트는 지역 변수라 외부에서 도달할 수 없다. abort 핸들만 레지스트리에 올려 두고 finally 에서 해제한다.
       registerExecutionAbortHandle(abortHandle)
-
-      writeExecutionLog({
-        executionId,
-        eventType: 'execution_start',
-        message: targetNodeId ? `Node execution started: ${workflow.name} -> ${targetNodeId}` : `Graph execution started: ${workflow.name}`,
-        details: {
-          workflowId: workflow.id,
-          version: workflow.version,
-          orderedNodeIds,
-          targetNodeId: targetNodeId ?? null,
-          runtimeInputKeys: Object.keys(runtimeInputValues),
-          runtimeInputSignature,
-          forceRerun,
-          reusedFromExecutionId: reusedArtifacts.reusedFromExecutionId,
-          reusedNodeIds: reusedArtifacts.reusedNodeIds,
-        },
-      })
 
       const context: ExecutionContext = {
         executionId,
         workflow,
         modulesById,
-        artifactsByNode: reusedArtifacts.artifactsByNode,
-        debugMode,
+        // A copy: this run must not change what is kept for reuse unless it completes.
+        artifactsByNode: new Map(reusedArtifactsByNode),
         disabledOutputPorts: new Set<string>(),
         skippedNodeIds: new Set<string>(),
         signal: abortHandle.signal,
@@ -423,6 +325,7 @@ export class GraphWorkflowExecutor {
         // 기존 폴링 소비처(queue-wait, codexMessageService)를 그대로 살리려고 signal 과 OR 로 합성한다.
         shouldCancel: () => abortHandle.signal.aborted || options?.shouldCancel?.() === true,
         outputGroupId: options?.outputGroupId ?? null,
+        fileName: options?.fileName,
         requestedByAccountId: options?.requestedByAccountId ?? null,
       }
 
@@ -438,35 +341,6 @@ export class GraphWorkflowExecutor {
           const moduleDefinition = moduleByNodeId.get(nodeId)
           return moduleDefinition ? getNodeThrottleLane(moduleDefinition) : null
         },
-        onNodeSettled: (nodeId, error) => {
-          if (!(error instanceof GraphAbortError)) {
-            return
-          }
-
-          writeExecutionLog({
-            executionId,
-            nodeId,
-            level: 'warn',
-            eventType: 'node_aborted',
-            message: `Node aborted: ${nodeId}`,
-            details: {
-              abortKind: error.reason.kind,
-              abortSourceNodeId: error.reason.nodeId ?? null,
-            },
-            // The frontend shows an "aborted" node badge from this row, so persist it outside debug mode too.
-            always: true,
-          })
-        },
-        onDrainTimeout: (drainingNodeIds) => {
-          writeExecutionLog({
-            executionId,
-            level: 'warn',
-            eventType: 'execution_abort_drain_timeout',
-            message: `Aborted graph nodes did not settle before the drain timeout: ${drainingNodeIds.join(', ')}`,
-            details: { drainingNodeIds },
-            always: true,
-          })
-        },
         executeNode: async (nodeId) => {
           try {
             const node = nodeById.get(nodeId)
@@ -479,53 +353,18 @@ export class GraphWorkflowExecutor {
               throw new Error(`Module ${node.module_id} not found during execution`)
             }
 
-            if (node.disabled === true) {
+            if (node.disabled === true || findInactiveBranchInputReasons(context, node.id).length > 0) {
               markNodeOutputsSkipped(context, node.id, moduleDefinition)
-              writeExecutionLog({
-                executionId,
-                nodeId: node.id,
-                eventType: 'node_skipped_disabled',
-                message: `Node skipped because it is disabled: ${node.id}`,
-                details: {
-                  disabledOutputKeys: moduleDefinition.output_ports.map((port) => port.key),
-                },
-                // The frontend derives skip UI state from this row, so persist it outside debug mode too.
-                always: true,
-              })
+              setGraphNodeRunState(executionId, node.id, 'skipped')
               return
             }
 
-            const inactiveBranchInputReasons = findInactiveBranchInputReasons(context, node.id)
-            if (inactiveBranchInputReasons.length > 0) {
-              markNodeSkippedForInactiveBranch(context, node.id, moduleDefinition, inactiveBranchInputReasons)
+            if (reusedArtifactsByNode.has(node.id)) {
+              setGraphNodeRunState(executionId, node.id, 'reused')
               return
             }
 
-            if (reusedArtifacts.artifactsByNode.has(node.id)) {
-              writeExecutionLog({
-                executionId,
-                nodeId: node.id,
-                eventType: 'node_reused',
-                message: `Node reused cached artifacts: ${node.id}`,
-                details: {
-                  reusedFromExecutionId: reusedArtifacts.reusedFromExecutionId,
-                  artifactPorts: Object.keys(reusedArtifacts.artifactsByNode.get(node.id) || {}),
-                },
-              })
-              return
-            }
-
-            writeExecutionLog({
-              executionId,
-              nodeId: node.id,
-              eventType: 'node_start',
-              message: `Node start: ${node.id}`,
-              details: {
-                moduleId: moduleDefinition.id,
-                moduleName: moduleDefinition.name,
-                engineType: moduleDefinition.engine_type,
-              },
-            })
+            setGraphNodeRunState(executionId, node.id, 'running')
 
             const incomingArtifacts = await getIncomingArtifacts(context, node.id)
             const resolvedInputs = await materializeLibraryImageInputs(
@@ -534,17 +373,6 @@ export class GraphWorkflowExecutor {
               resolveNodeInputs(node, moduleDefinition, incomingArtifacts),
               () => { requireGraphImageAuthority(context) },
             )
-
-            writeExecutionLog({
-              executionId,
-              nodeId: node.id,
-              eventType: 'node_inputs_resolved',
-              message: `Resolved inputs for ${node.id}`,
-              details: {
-                inputKeys: Object.keys(resolvedInputs),
-                upstreamKeys: Object.keys(incomingArtifacts),
-              },
-            })
 
             validateRequiredInputs(node, moduleDefinition, resolvedInputs)
 
@@ -562,102 +390,51 @@ export class GraphWorkflowExecutor {
               throw new Error(`Unsupported module engine type: ${moduleDefinition.engine_type}`)
             }
 
-            writeExecutionLog({
-              executionId,
-              nodeId: node.id,
-              eventType: 'node_complete',
-              message: `Node complete: ${node.id}`,
-              details: {
-                artifactPorts: Object.keys(context.artifactsByNode.get(node.id) || {}),
-              },
-            })
+            setGraphNodeRunState(executionId, node.id, 'completed')
           } catch (error) {
             // With parallel nodes, the first failure's message is what gets persisted; keep its hint.
             // Siblings killed by that first failure raise GraphAbortError, so they must not steal the hint.
             if (failedNodeIdHint === null && !(error instanceof GraphAbortError)) {
               failedNodeIdHint = nodeId
             }
+            setGraphNodeRunState(executionId, nodeId, error instanceof GraphAbortError ? 'aborted' : 'failed')
             throw error
           }
         },
       })
 
-      persistCompactGraphExecutionNodeIo(context)
-      const compactionResult = await compactCompletedGraphExecutionArtifacts(context)
+      completedOutputs = context.artifactsByNode
       finalizeExecutionStatus('completed')
-      writeExecutionLog({
-        executionId,
-        eventType: 'execution_complete',
-        message: targetNodeId ? `Node execution completed: ${workflow.name} -> ${targetNodeId}` : `Graph execution completed: ${workflow.name}`,
-        details: {
-          orderedNodeIds,
-          targetNodeId: targetNodeId ?? null,
-          reusedFromExecutionId: reusedArtifacts.reusedFromExecutionId,
-          reusedNodeIds: reusedArtifacts.reusedNodeIds,
-          compaction: compactionResult,
-        },
-      })
-      requestGraphWorkflowOutputRetentionPrune(workflow.id)
-
-      return {
-        executionId,
-        status: 'completed' as const,
-        orderedNodeIds,
-        targetNodeId: targetNodeId ?? null,
-        artifacts: GraphExecutionArtifactModel.findByExecution(executionId),
-        final_results: GraphExecutionFinalResultModel.findByExecution(executionId),
-        node_io: GraphExecutionNodeIoModel.findByExecution(executionId),
-        logs: GraphExecutionLogModel.findByExecution(executionId),
-      }
+      return { executionId, status: 'completed' as const, ...runSummary }
     } catch (error) {
-      const failedNodeId = failedNodeIdHint ?? GraphExecutionLogModel.findByExecution(executionId)
-        .filter((log) => log.node_id)
-        .at(-1)?.node_id ?? null
-
-      const errorMessage = error instanceof Error ? error.message : 'Unknown execution error'
       if (isGraphCancellationError(error) || error instanceof GraphWorkflowStoppedError) {
         const stoppedReason = error instanceof GraphWorkflowStoppedError ? error.reason ?? null : null
-        writeExecutionLog({
-          executionId,
-          nodeId: failedNodeId,
-          level: 'warn',
-          eventType: error instanceof GraphWorkflowStoppedError ? 'execution_stopped' : 'execution_cancelled',
-          message: error instanceof GraphWorkflowStoppedError
-            ? stoppedReason ? `Execution stopped: ${stoppedReason}` : 'Execution stopped'
-            : 'Execution cancelled',
-          details: error instanceof GraphWorkflowStoppedError ? { reason: stoppedReason } : undefined,
-        })
-        finalizeExecutionStatus('cancelled', stoppedReason, failedNodeId)
-        return {
-          executionId,
-          status: 'cancelled' as const,
-          orderedNodeIds,
-          targetNodeId: targetNodeId ?? null,
-          artifacts: GraphExecutionArtifactModel.findByExecution(executionId),
-          final_results: GraphExecutionFinalResultModel.findByExecution(executionId),
-          logs: GraphExecutionLogModel.findByExecution(executionId),
-        }
+        finalizeExecutionStatus('cancelled', stoppedReason, failedNodeIdHint)
+        return { executionId, status: 'cancelled' as const, ...runSummary }
       }
 
-      writeExecutionLog({
-        executionId,
-        nodeId: failedNodeId,
-        level: 'error',
-        eventType: 'execution_failed',
-        message: errorMessage,
-        details: error instanceof GraphExecutionNoRunnableNodesError
-          ? { noRunnableNodes: error.diagnostic }
-          : undefined,
-        always: error instanceof GraphExecutionNoRunnableNodesError,
-      })
-      finalizeExecutionStatus('failed', errorMessage, failedNodeId)
+      const errorMessage = error instanceof Error ? error.message : 'Unknown execution error'
+      if (finalizeExecutionStatus('failed', errorMessage, failedNodeIdHint)) {
+        recordFailedGraphRun({
+          executionId,
+          workflowId: workflow.id,
+          workflowName: workflow.name,
+          errorMessage,
+          requestedByAccountId: options?.requestedByAccountId,
+        })
+      }
       throw error
     } finally {
-      // The debug flag lives in a module-level set; clear it so finished execution ids do not leak.
-      setExecutionDebugMode(executionId, false)
-      // The abort registry is module-level too; release it in the same place so no execution id leaks.
+      // The abort registry is module-level; release it here so no execution id leaks.
       unregisterExecutionAbortHandle(executionId)
+      endGraphRun({
+        workflowId: workflow.id,
+        executionId,
+        graphVersion: workflow.version,
+        inputSignature: runtimeInputSignature,
+        outputs: completedOutputs,
+      })
+      GraphExecutionModel.pruneFinished(workflow.id)
     }
   }
 }
-

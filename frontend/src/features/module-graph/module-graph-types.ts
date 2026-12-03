@@ -1,41 +1,20 @@
 import type { Edge, Node } from '@xyflow/react'
 import type {
+  GraphExecutionOutput,
   ModuleDefinitionRecord,
-  ModulePortDataType,
 } from '@/lib/api-module-graph'
 
-export type NodeArtifactGroupPreview = {
-  portKey: string
-  portLabel: string
-  portType: ModulePortDataType | null
-  artifactCount: number
-  latestArtifactLabel: string | null
-  latestArtifactPreviewUrl: string | null
-  latestArtifactTextPreview: string | null
-  latestArtifactTextValue: string | null
-}
-
-export type ModuleGraphConditionalOutputState = 'active' | 'inactive'
-export type ModuleGraphExecutionStatus = 'idle' | 'running' | 'completed' | 'failed' | 'blocked' | 'skipped'
-export type ModuleGraphExecutionSkipReason = 'disabled' | 'inactive-branch' | 'source-node-skipped' | 'source-output-disabled' | 'unknown'
+export type ModuleGraphExecutionStatus = 'idle' | 'running' | 'completed' | 'failed' | 'skipped'
 
 export type ModuleGraphNodeData = {
   module: ModuleDefinitionRecord
   label?: string
   disabled?: boolean
   inputValues: Record<string, unknown>
-  plannedExecutionOrder?: number | null
-  activationHint?: 'conditional-input' | null
   executionStatus?: ModuleGraphExecutionStatus
-  executionSkipReason?: ModuleGraphExecutionSkipReason | null
-  executionArtifactCount?: number
   executionReuseState?: 'reused' | null
-  conditionalOutputStates?: Record<string, ModuleGraphConditionalOutputState> | null
-  latestArtifactLabel?: string | null
-  latestArtifactPreviewUrl?: string | null
-  latestArtifactTextPreview?: string | null
-  latestArtifactTextValue?: string | null
-  executionOutputGroups?: NodeArtifactGroupPreview[]
+  /** A final-result node's outputs from the newest finished run. */
+  resultOutputs?: GraphExecutionOutput[]
   connectedInputKeys?: string[]
   connectedOutputKeys?: string[]
 }

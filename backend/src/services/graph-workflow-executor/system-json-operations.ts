@@ -100,17 +100,17 @@ export function executeJsonExtractNode(
   const extractedText = stringifyJsonExtraction(extractedValue)
 
   const nodeArtifacts = {
-    text: buildRuntimeArtifact(context.executionId, node.id, 'text', 'text', extractedText, {
+    text: buildRuntimeArtifact('text', extractedText, {
       kind: 'system-json-extract-text',
       operationKey: 'system.json_extract',
       path: pathParts.join('.'),
     }),
-    json: buildRuntimeArtifact(context.executionId, node.id, 'json', 'json', extractedValue, {
+    json: buildRuntimeArtifact('json', extractedValue, {
       kind: 'system-json-extract-json',
       operationKey: 'system.json_extract',
       path: pathParts.join('.'),
     }),
   }
 
-  completeSystemNode(context, node, moduleDefinition, 'system.json_extract', nodeArtifacts)
+  completeSystemNode(context, node, nodeArtifacts)
 }

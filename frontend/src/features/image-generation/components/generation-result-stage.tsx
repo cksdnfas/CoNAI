@@ -31,6 +31,16 @@ import {
   getGenerationQueueWaitLabel,
 } from './generation-queue-ui'
 
+/** Work in progress shown on the stage. */
+export type GenerationStageProgress = {
+  title: string | null
+  detail: string | null
+  /** Null: no known percentage yet. */
+  percent: number | null
+  /** Runs in progress or waiting, this one included. */
+  count: number
+}
+
 type GenerationResultStageProps = {
   items: ImageRecord[]
   selected: ImageRecord | null
@@ -38,6 +48,8 @@ type GenerationResultStageProps = {
   isLoading: boolean
   activeJob: GenerationQueueJobRecord | null
   activeJobCount: number
+  /** Progress of work that is not a provider queue job (a module-graph run); takes the job's place. */
+  runProgress?: GenerationStageProgress | null
   /** Shortens the stage on narrow layouts. */
   compact?: boolean
   allowReuse?: boolean
@@ -50,12 +62,8 @@ type GenerationResultStageProps = {
   toolbarStart?: ReactNode
 }
 
-/**
- * Progress for the requester's running or queued job on this provider.
- * `inline` is a bare gauge under the media (the stage/ETA text moves to its tooltip) so it never covers video controls;
- * the floating card is only used on an empty stage.
- */
-function StageJobProgress({ job, jobCount, inline = false }: { job: GenerationQueueJobRecord; jobCount: number; inline?: boolean }) {
+/** Progress for the requester's running or queued job on this provider. */
+function StageJobProgress({ job, jobCount, inline }: { job: GenerationQueueJobRecord; jobCount: number; inline?: boolean }) {
   const { t, formatNumber } = useI18n()
   const isRunning = job.status === 'running'
   const nowMs = useNow(1000, isRunning)
@@ -67,11 +75,21 @@ function StageJobProgress({ job, jobCount, inline = false }: { job: GenerationQu
     ? getGenerationQueueRemainingLabel(job, t, formatNumber, nowMs)
     : getGenerationQueueWaitLabel(job, t, formatNumber) ?? getGenerationQueueLaneLabel(job, t, formatNumber)
 
+  return <StageProgress progress={{ title, detail, percent: isRunning ? percent : null, count: jobCount }} inline={inline} />
+}
+
+/**
+ * `inline` is a bare gauge under the media (the stage/ETA text moves to its tooltip) so it never covers video controls;
+ * the floating card is only used on an empty stage.
+ */
+function StageProgress({ progress: { title, detail, percent, count }, inline = false }: { progress: GenerationStageProgress; inline?: boolean }) {
+  const { formatNumber } = useI18n()
+
   if (inline) {
-    const label = [title, jobCount > 1 ? `+${formatNumber(jobCount - 1)}` : null, detail].filter(Boolean).join(' · ')
+    const label = [title, count > 1 ? `+${formatNumber(count - 1)}` : null, detail].filter(Boolean).join(' · ')
     return (
       <Tip content={label || null}>
-        <Progress size="sm" value={isRunning ? percent : null} aria-label={label || undefined} />
+        <Progress size="sm" value={percent} aria-label={label || undefined} />
       </Tip>
     )
   }
@@ -81,11 +99,11 @@ function StageJobProgress({ job, jobCount, inline = false }: { job: GenerationQu
       <div className="flex items-center justify-between gap-3 text-xs">
         <span className="min-w-0 truncate font-medium text-foreground">
           {title}
-          {jobCount > 1 ? <span className="ml-1.5 text-muted-foreground">+{formatNumber(jobCount - 1)}</span> : null}
+          {count > 1 ? <span className="ml-1.5 text-muted-foreground">+{formatNumber(count - 1)}</span> : null}
         </span>
         {detail ? <span className="shrink-0 tabular-nums text-muted-foreground">{detail}</span> : null}
       </div>
-      <Progress size="sm" value={isRunning ? percent : null} aria-label={title ?? undefined} />
+      <Progress size="sm" value={percent} aria-label={title ?? undefined} />
     </div>
   )
 }
@@ -137,6 +155,7 @@ export function GenerationResultStage({
   isLoading,
   activeJob,
   activeJobCount,
+  runProgress = null,
   compact = false,
   allowReuse = true,
   shouldBlur,
@@ -160,6 +179,10 @@ export function GenerationResultStage({
     handlePointerLeave,
     handleItemClick,
   } = useHorizontalDragScroll(items.length)
+  const hasProgress = Boolean(runProgress || activeJob)
+  const progress = (inline: boolean) => runProgress
+    ? <StageProgress progress={runProgress} inline={inline} />
+    : activeJob ? <StageJobProgress job={activeJob} jobCount={activeJobCount} inline={inline} /> : null
   const selectedId = selected ? String(selected.id) : null
   const isBlurred = selected ? shouldBlur?.(selected) ?? false : false
   const isVideo = selected ? getImageListMediaKind(selected) === 'video' : false
@@ -364,7 +387,7 @@ export function GenerationResultStage({
                 className={cn('bg-checker max-w-full object-contain', compact ? 'max-h-[62vh]' : 'max-h-full', isBlurred && 'blur-(--theme-sensitive-blur) saturate-55')}
               />
             )
-          ) : activeJob ? null : (
+          ) : hasProgress ? null : (
             <EmptyState
               className="h-full"
               icon={ImageIcon}
@@ -372,9 +395,9 @@ export function GenerationResultStage({
             />
           )}
 
-          {activeJob && !selected ? (
+          {hasProgress && !selected ? (
             <div className="pointer-events-none absolute inset-3 flex items-center justify-center">
-              <StageJobProgress job={activeJob} jobCount={activeJobCount} />
+              {progress(false)}
             </div>
           ) : null}
         </div>
@@ -383,7 +406,7 @@ export function GenerationResultStage({
       {/* Fixed-height slot: the gauge coming and going must not resize the media above it. */}
       {selected ? (
         <div className="flex h-1 shrink-0 items-center">
-          {activeJob ? <StageJobProgress job={activeJob} jobCount={activeJobCount} inline /> : null}
+          {progress(true)}
         </div>
       ) : null}
       {extraSounds ? (

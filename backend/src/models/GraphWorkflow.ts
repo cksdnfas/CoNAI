@@ -41,8 +41,7 @@ const GRAPH_WORKFLOW_VERSION_SUMMARY_COLUMNS = `
       created_date,
       CASE WHEN json_valid(graph_json) THEN COALESCE(json_array_length(graph_json, '$.nodes'), 0) ELSE 0 END AS node_count,
       CASE WHEN json_valid(graph_json) THEN COALESCE(json_array_length(graph_json, '$.edges'), 0) ELSE 0 END AS edge_count,
-      CASE WHEN json_valid(graph_json) THEN COALESCE(json_array_length(graph_json, '$.metadata.exposed_inputs'), 0) ELSE 0 END AS exposed_input_count,
-      CASE WHEN json_valid(graph_json) AND json_extract(graph_json, '$.metadata.debug_mode') IN (1, 'true') THEN 1 ELSE 0 END AS debug_mode`
+      CASE WHEN json_valid(graph_json) THEN COALESCE(json_array_length(graph_json, '$.metadata.exposed_inputs'), 0) ELSE 0 END AS exposed_input_count`
 
 /**
  * Module ids that mark an explicit final-result node.
@@ -69,7 +68,6 @@ type GraphWorkflowVersionSummaryRow = {
   node_count: number
   edge_count: number
   exposed_input_count: number
-  debug_mode: number
 }
 
 // 그래프에서 파생된 캐시(예: 예약 실행 레인)가 저장 편집을 놓치지 않도록 쓰기마다 올리는 리비전 값.
@@ -109,7 +107,6 @@ function summarizeVersionRow(
     node_count: nodeCount,
     edge_count: edgeCount,
     exposed_input_count: exposedInputCount,
-    debug_mode: row.debug_mode === 1,
     previous_version: previousRecord?.version ?? null,
     node_delta: previousRecord ? nodeCount - previousNodeCount : 0,
     edge_delta: previousRecord ? edgeCount - previousEdgeCount : 0,

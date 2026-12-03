@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, BookmarkPlus, Server } from 'lucide-react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Heading } from '@/components/ui/heading'
@@ -14,17 +13,15 @@ import { cn } from '@/lib/utils'
 import { collectWorkflowNodeDraftIssues, hasWorkflowFieldValue } from '../image-generation-drafts'
 import type { ComfyUIServerTestState, SelectedImageDraft, WorkflowFieldDraftValue } from '../image-generation-shared'
 import { GenerationControllerFieldStack } from './shared-generation-controller'
-import { GenerateActionBar, GenerateActionBarIconButton, GenerateActionDock } from './generate-action-bar'
-import { usePortalTargetById } from './generation-toolbar-status'
+import { GenerateActionBar, GenerateActionBarIconButton } from './generate-action-bar'
 import { IMAGE_GENERATION_TARGET_GROUP_KEY } from '@/features/groups/generation-target-group-store'
 import { WorkflowFieldGroupList } from './workflow-field-group-list'
-import { LibraryLoadRow } from './library-load-row'
+import { WorkflowFormShell } from './workflow-form-shell'
 import { selectedImageToFile } from './image-attachment-picker'
 import { appendSnapRefSimplePictures } from './snapref-simple-utils'
 import { uploadWorkflowInputAsset } from '@/lib/api-workflow-input-assets'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { getErrorMessage } from '@/lib/error-message'
-import { appendPromptText } from './prompt-text-segment-helpers'
 import { formatWorkflowFieldLabel } from './workflow-field-disclosure-card'
 import { floatingDropdownMenuClassName, getFloatingDropdownStyle, resolveFloatingDropdownRect, type FloatingDropdownRect } from './floating-dropdown-utils'
 import {
@@ -32,9 +29,6 @@ import {
   isComfyWorkflowModalServer,
   isComfyWorkflowServerRoutable,
 } from './comfy-workflow-routing'
-import { GenerationBlockLayout, StackedPluginBlocks } from '../layout/generation-block-layout'
-import { useGenerationLayoutSurface } from '../layout/generation-layout-context'
-import { stackedLayoutBlocks } from '../layout/generation-layout-ops'
 
 type WorkflowTargetOption = {
   value: string
@@ -208,7 +202,10 @@ type ComfyWorkflowControllerPanelProps = {
   blockLayout?: { result: ReactNode }
   /** The `filename` layout block (the stored name of results); omitted on public pages, whose visitors never name server files. */
   fileNameField?: ReactNode
-  onBack: () => void
+  /** Where the form's own header goes back to; the owner may instead pass `workflowPicker`, which takes the header. */
+  onBack?: () => void
+  /** Replaces the back arrow and the plain title (the generation page's workflow picker). */
+  workflowPicker?: ReactNode
   onSelectTarget: (target: string) => void
   onQueueRegistrationCountChange: (value: string) => void
   onFieldChange: (fieldId: string, value: WorkflowFieldDraftValue) => void
@@ -254,6 +251,7 @@ export function ComfyWorkflowControllerPanel({
   blockLayout,
   fileNameField,
   onBack,
+  workflowPicker,
   onSelectTarget,
   onQueueRegistrationCountChange,
   onFieldChange,
@@ -277,9 +275,6 @@ export function ComfyWorkflowControllerPanel({
   const selectedServer = selectedTarget.startsWith('server:')
     ? routingSummary.serverById.get(Number(selectedTarget.slice('server:'.length))) ?? null
     : null
-  const useStickyActionBar = Boolean(compactActionBarContentTargetId) && !splitPaneScroll
-  const compactActionBarPortalTarget = usePortalTargetById(compactActionBarContentTargetId)
-
   const selectedTag = selectedTarget.startsWith('tag:') ? selectedTarget.slice('tag:'.length) : null
   const selectedTagRoutableCount = selectedTag
     ? routingSummary.tagRoutableCounts.get(selectedTag) ?? 0
@@ -291,14 +286,10 @@ export function ComfyWorkflowControllerPanel({
       : selectedServer
         ? isComfyWorkflowServerRoutable(selectedServer, serverTests[selectedServer.id])
         : false
-  // "캐릭터 불러오기": tags go into a marked text field, images into a marked image field (one) or a SnapRef node (several).
+  // "캐릭터·스타일 불러오기": tags go into a marked text field, images into a marked image field (one) or a SnapRef node (several).
   const characterTextTargets = workflowFields.filter((field) => field.type === 'text' || field.type === 'textarea').map((field) => ({ id: field.id, label: formatWorkflowFieldLabel(field) }))
   const snapRefFieldIds = new Set(workflowFields.filter((field) => field.type === 'node' && field.node_editor === 'snapref_simple').map((field) => field.id))
   const characterImageTargets = workflowFields.filter((field) => field.type === 'image' || snapRefFieldIds.has(field.id)).map((field) => ({ id: field.id, label: formatWorkflowFieldLabel(field), multiple: snapRefFieldIds.has(field.id) }))
-  // "스타일 불러오기" uses the same fields; a field named like a negative prompt starts as the negative target and last as a positive one.
-  const negativeLike = (target: { id: string; label: string }) => /negative|부정|네거티브/i.test(`${target.id} ${target.label}`)
-  const stylePositiveTargets = [...characterTextTargets.filter((target) => !negativeLike(target)), ...characterTextTargets.filter(negativeLike)]
-  const styleNegativeTargetId = characterTextTargets.find(negativeLike)?.id ?? null
   /** Loaded images into their field: an image field takes the first; a SnapRef node gets them uploaded and appended. */
   const loadImages = async (fieldId: string, images: SelectedImageDraft[]) => {
     if (!images.length) return
@@ -435,9 +426,9 @@ export function ComfyWorkflowControllerPanel({
   ) : null
   const resetLabel = t({ ko: '워크플로우 설정 초기화', en: 'Reset workflow settings' })
 
-  const inlineActionBar = (
+  const actionBar = (variant: 'inline' | 'sticky') => (
     <GenerateActionBar
-      variant="inline"
+      variant={variant}
       generateLabel={generateLabel}
       generatingLabel={generatingLabel}
       onGenerate={onGenerateSelected}
@@ -453,6 +444,7 @@ export function ComfyWorkflowControllerPanel({
           options={targetOptions}
           ready={routingCanGenerate}
           disabled={isGenerating}
+          menuMinWidth={variant === 'sticky' ? 180 : undefined}
           onChange={onSelectTarget}
         />
       ) : null}
@@ -460,176 +452,75 @@ export function ComfyWorkflowControllerPanel({
     />
   )
 
-  const desktopHeaderContent = (
+  const header = (
     <div>
-      <div className="flex items-center gap-3">
-        <IconButton
-          variant="ghost"
-          size="icon-sm"
-          onClick={onBack}
-          label={t({ ko: '워크플로우 목록으로 돌아가기', en: 'Back to workflow list' })}
-        >
-          <ArrowLeft />
-        </IconButton>
+      {workflowPicker ?? (
+        <div className="flex items-center gap-3">
+          <IconButton
+            variant="ghost"
+            size="icon-sm"
+            onClick={onBack}
+            label={t({ ko: '워크플로우 목록으로 돌아가기', en: 'Back to workflow list' })}
+          >
+            <ArrowLeft />
+          </IconButton>
 
-        <div className="min-w-0 flex-1">
-          <Heading level={3} as="div" className="truncate" title={workflowDescription || undefined}>{workflowName}</Heading>
+          <div className="min-w-0 flex-1">
+            <Heading level={3} as="div" className="truncate" title={workflowDescription || undefined}>{workflowName}</Heading>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   )
-
-  const compactActionBarContent = (
-    <GenerateActionBar
-      variant="sticky"
-      generateLabel={generateLabel}
-      generatingLabel={generatingLabel}
-      onGenerate={onGenerateSelected}
-      generateDisabled={generateDisabled}
-      isGenerating={isGenerating}
-      repeat={queueRepeat}
-      secondaryActions={saveModuleAction}
-      onReset={workflowFields.length === 0 ? undefined : onResetDraft}
-      resetLabel={resetLabel}
-      leading={serverRouting && servers.length > 0 ? (
-        <WorkflowTargetSelect
-          value={selectedTarget}
-          options={targetOptions}
-          ready={routingCanGenerate}
-          disabled={isGenerating}
-          menuMinWidth={180}
-          onChange={onSelectTarget}
-        />
-      ) : null}
-      targetGroupStorageKey={IMAGE_GENERATION_TARGET_GROUP_KEY}
-    />
-  )
-
-  // Narrow screens follow the preset's order of the name row and the fields; the generate bar keeps its own slot.
-  const { preset: layoutPreset } = useGenerationLayoutSurface('comfy')
-  // The load buttons share the file name's line; without a shown file name (hidden, public page) they top the fields.
-  const fileNameShown = Boolean(fileNameField) && !layoutPreset.hidden.includes('filename')
-  const loadRow = (leading?: ReactNode) => (
-    <LibraryLoadRow
-      leading={leading}
-      textTargets={characterTextTargets}
-      stylePositiveTargets={stylePositiveTargets}
-      styleNegativeTargets={characterTextTargets}
-      defaultStyleNegativeTargetId={styleNegativeTargetId}
-      referenceTargets={characterImageTargets}
-      onCharacterLoad={({ appearance, textTargetId, references, referenceTarget }) => {
-        if (appearance && textTargetId) {
-          const current = workflowDraft[textTargetId]
-          onFieldChange(textTargetId, appendPromptText(typeof current === 'string' || Array.isArray(current) ? current : '', appearance))
-        }
-        if (referenceTarget) void loadImages(referenceTarget.id, references)
-      }}
-      onStyleLoad={({ positive, negative, positiveTargetId, negativeTargetId, references, referenceTarget }) => {
-        // Both prompts may go into the same field: append to what the first one wrote.
-        const written: Record<string, WorkflowFieldDraftValue> = {}
-        for (const [fieldId, text] of [[positiveTargetId, positive], [negativeTargetId, negative]] as const) {
-          if (!fieldId || !text) continue
-          const current = written[fieldId] ?? workflowDraft[fieldId]
-          written[fieldId] = appendPromptText(typeof current === 'string' || Array.isArray(current) ? current : '', text)
-        }
-        for (const [fieldId, value] of Object.entries(written)) onFieldChange(fieldId, value)
-        if (referenceTarget) void loadImages(referenceTarget.id, references)
-      }}
-    />
-  )
-  const fileNameRow = fileNameShown ? loadRow(fileNameField) : null
-
-  const fieldsContent = (
-    <div className="space-y-6">
-      {notice}
-      {serverRouting && servers.length === 0 ? (
-        <EmptyState
-          size="compact"
-          title={t({ ko: '활성 ComfyUI 서버가 없어', en: 'No active ComfyUI servers' })}
-          action={onOpenCreateServer ? <Button size="sm" onClick={onOpenCreateServer}>{t({ ko: '서버 등록', en: 'Register server' })}</Button> : undefined}
-        />
-      ) : null}
-
-      {readinessIssues.length > 0 ? (
-        // From md up it pins to the top of whichever container scrolls so the reason Generate is blocked stays in view; on phones it stays in the flow so it never covers the form.
-        <div className={cn('md:sticky md:z-sticky', splitPaneScroll || blockLayout ? 'md:top-0' : 'md:top-[calc(var(--theme-shell-header-height)+0.5rem)]')}>
-          <Alert variant="destructive">
-            <AlertTitle>{t({ ko: '실행 준비 필요', en: 'Run readiness needs attention' })}</AlertTitle>
-            <AlertDescription>
-              <ul className="list-disc space-y-1 pl-4">
-                {readinessIssues.map((issue) => (
-                  <li key={issue}>{issue}</li>
-                ))}
-              </ul>
-              {onRevealFieldIssues && (missingRequiredFields.length > 0 || workflowNodeIssues.length > 0) ? (
-                <Button type="button" size="sm" variant="secondary" className="mt-2" onClick={onRevealFieldIssues}>
-                  {t({ ko: '문제 필드로 이동', en: 'Go to invalid field' })}
-                </Button>
-              ) : null}
-            </AlertDescription>
-          </Alert>
-        </div>
-      ) : null}
-
-      <section className="space-y-3">
-        {fileNameShown ? null : loadRow()}
-        {workflowFields.length > 0 ? (
-          <GenerationControllerFieldStack>
-            <WorkflowFieldGroupList
-              fields={workflowFields}
-              values={workflowDraft}
-              loraOptions={loraOptions}
-              isRefreshingOptions={isRefreshingDropdownLists}
-              onRefreshOptions={onRefreshDropdownLists}
-              fieldIssues={fieldIssues}
-              comfyServerId={selectedServer?.id}
-              refModExportOnly={refModExportOnly}
-              onChange={onFieldChange}
-              onImageChange={onImageChange}
-            />
-          </GenerationControllerFieldStack>
-        ) : (
-          <EmptyState size="compact" title={t({ ko: '노출된 입력 필드 없음', en: 'No exposed input fields' })} />
-        )}
-      </section>
-    </div>
-  )
-
-  const stackedBlocks = stackedLayoutBlocks(layoutPreset)
-  const workflowAfterFields = stackedBlocks.indexOf('workflow') > stackedBlocks.indexOf('fields')
-  // The name row follows the preset too: above the workflow header when it comes first, else on top of the fields.
-  const fileNameAt = !fileNameRow || !stackedBlocks.includes('filename') ? null
-    : !workflowAfterFields && stackedBlocks.indexOf('filename') < stackedBlocks.indexOf('workflow') ? 'header' : 'fields'
-
-  if (blockLayout) {
-    return (
-      <GenerationBlockLayout surface="comfy" blocks={{ filename: fileNameRow, workflow: desktopHeaderContent, fields: fieldsContent, action: inlineActionBar, result: blockLayout.result }} />
-    )
-  }
 
   return (
-    <section className={cn(splitPaneScroll ? 'flex min-h-0 flex-1 flex-col gap-6' : 'space-y-6')}>
-      {workflowAfterFields ? null : (
-          <div className="shrink-0 space-y-3">
-            {fileNameAt === 'header' ? fileNameRow : null}
-            {desktopHeaderContent}
-          </div>
-        )}
-
-      <div className={cn(
-        'space-y-6',
-        splitPaneScroll && 'ring-room-scroll min-h-0 flex-1 overflow-y-auto pr-2 pb-1',
-      )}>
-        {fileNameAt === 'fields' ? fileNameRow : null}
-        {fieldsContent}
-        {workflowAfterFields ? desktopHeaderContent : null}
-        <StackedPluginBlocks surface="comfy" />
-
-        {useStickyActionBar && compactActionBarPortalTarget ? createPortal(compactActionBarContent, compactActionBarPortalTarget) : null}
-      </div>
-
-      {/* 생성 버튼·서버·결과 그룹은 필드 아래에 고정해 스크롤 위치와 상관없이 바로 누를 수 있게 한다. */}
-      {useStickyActionBar ? null : <GenerateActionDock>{inlineActionBar}</GenerateActionDock>}
-    </section>
+    <WorkflowFormShell
+      header={header}
+      fileNameField={fileNameField}
+      textTargets={characterTextTargets}
+      imageTargets={characterImageTargets}
+      readText={(fieldId) => {
+        const current = workflowDraft[fieldId]
+        return typeof current === 'string' || Array.isArray(current) ? current : ''
+      }}
+      writeText={onFieldChange}
+      onLoadImages={(fieldId, images) => void loadImages(fieldId, images)}
+      notice={(
+        <>
+          {notice}
+          {serverRouting && servers.length === 0 ? (
+            <EmptyState
+              size="compact"
+              title={t({ ko: '활성 ComfyUI 서버가 없어', en: 'No active ComfyUI servers' })}
+              action={onOpenCreateServer ? <Button size="sm" onClick={onOpenCreateServer}>{t({ ko: '서버 등록', en: 'Register server' })}</Button> : undefined}
+            />
+          ) : null}
+        </>
+      )}
+      readinessIssues={readinessIssues}
+      onRevealFieldIssues={missingRequiredFields.length > 0 || workflowNodeIssues.length > 0 ? onRevealFieldIssues : undefined}
+      fields={workflowFields.length > 0 ? (
+        <GenerationControllerFieldStack>
+          <WorkflowFieldGroupList
+            fields={workflowFields}
+            values={workflowDraft}
+            loraOptions={loraOptions}
+            isRefreshingOptions={isRefreshingDropdownLists}
+            onRefreshOptions={onRefreshDropdownLists}
+            fieldIssues={fieldIssues}
+            comfyServerId={selectedServer?.id}
+            refModExportOnly={refModExportOnly}
+            onChange={onFieldChange}
+            onImageChange={onImageChange}
+          />
+        </GenerationControllerFieldStack>
+      ) : (
+        <EmptyState size="compact" title={t({ ko: '노출된 입력 필드 없음', en: 'No exposed input fields' })} />
+      )}
+      actionBar={actionBar}
+      blockLayout={blockLayout}
+      splitPaneScroll={splitPaneScroll}
+      compactActionBarContentTargetId={compactActionBarContentTargetId}
+    />
   )
 }

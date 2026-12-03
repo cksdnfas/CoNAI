@@ -284,13 +284,13 @@ export function executeTextMergeNode(
   })
 
   const nodeArtifacts = {
-    text: buildRuntimeArtifact(context.executionId, node.id, 'text', 'text', mergedText, {
+    text: buildRuntimeArtifact('text', mergedText, {
       kind: 'system-text-merge',
       operationKey: 'system.merge_text',
     }),
   }
 
-  completeSystemNode(context, node, moduleDefinition, 'system.merge_text', nodeArtifacts)
+  completeSystemNode(context, node, nodeArtifacts)
 }
 
 /** Execute the expandable random text choice system node. */
@@ -307,7 +307,7 @@ export function executeRandomTextChoiceNode(
     : outputType === 'text' ? '' : null
 
   const nodeArtifacts = {
-    text: buildRuntimeArtifact(context.executionId, node.id, 'text', outputType, selectedValue, {
+    text: buildRuntimeArtifact(outputType, selectedValue, {
       kind: 'system-random-text-choice',
       operationKey: 'system.random_text_choice',
       outputType,
@@ -315,7 +315,7 @@ export function executeRandomTextChoiceNode(
     }),
   }
 
-  completeSystemNode(context, node, moduleDefinition, 'system.random_text_choice', nodeArtifacts)
+  completeSystemNode(context, node, nodeArtifacts)
 }
 
 /** Execute a prompt wildcard transform node and emit tool-specific prompt outputs. */
@@ -332,24 +332,24 @@ export function executeWildcardTransformNode(
   const comfyuiText = WildcardService.parseWildcards(sourceText, 'comfyui', 'positive', resolver)
 
   const nodeArtifacts = {
-    general: buildRuntimeArtifact(context.executionId, node.id, 'general', 'prompt', generalText, {
+    general: buildRuntimeArtifact('prompt', generalText, {
       kind: 'system-wildcard-transform',
       operationKey: 'system.apply_wildcards',
       tool: 'general',
     }),
-    nai: buildRuntimeArtifact(context.executionId, node.id, 'nai', 'prompt', naiText, {
+    nai: buildRuntimeArtifact('prompt', naiText, {
       kind: 'system-wildcard-transform',
       operationKey: 'system.apply_wildcards',
       tool: 'nai',
     }),
-    comfyui: buildRuntimeArtifact(context.executionId, node.id, 'comfyui', 'prompt', comfyuiText, {
+    comfyui: buildRuntimeArtifact('prompt', comfyuiText, {
       kind: 'system-wildcard-transform',
       operationKey: 'system.apply_wildcards',
       tool: 'comfyui',
     }),
   }
 
-  completeSystemNode(context, node, moduleDefinition, 'system.apply_wildcards', nodeArtifacts)
+  completeSystemNode(context, node, nodeArtifacts)
 }
 
 /** Execute a regex-capable text transform node for text or JSON-like inputs. */
@@ -372,11 +372,11 @@ export function executeRegexTextTransformNode(
   })
 
   const nodeArtifacts = {
-    text: buildRuntimeArtifact(context.executionId, node.id, 'text', 'text', transformedText, {
+    text: buildRuntimeArtifact('text', transformedText, {
       kind: 'system-text-transform',
       operationKey: 'system.regex_text_transform',
     }),
   }
 
-  completeSystemNode(context, node, moduleDefinition, 'system.regex_text_transform', nodeArtifacts)
+  completeSystemNode(context, node, nodeArtifacts)
 }

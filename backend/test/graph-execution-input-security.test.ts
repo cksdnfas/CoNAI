@@ -9,6 +9,9 @@ import { initializeDatabase, closeDatabase } from '../src/database/init'
 import { initializeUserSettingsDb, closeUserSettingsDb, getUserSettingsDb } from '../src/database/userSettingsDb'
 import { GraphWorkflowModel } from '../src/models/GraphWorkflow'
 import { createGraphWorkflowExecutionRoutes } from '../src/routes/graph-workflows/execution-routes'
+import { buildQueueImageSaveOptions } from '../src/services/graph-workflow-executor/queue-image-save-options'
+import { GraphWorkflowExecutionQueue } from '../src/services/graphWorkflowExecutionQueue'
+import { encodeQueuedExecutionMetadata, parseQueuedExecutionMetadata } from '../src/services/graphWorkflowExecutionQueueMetadata'
 
 test('graph execution rejects supplied media paths before creating a run', async (t) => {
   initializeAuthDb()
@@ -69,4 +72,27 @@ test('graph execution rejects supplied media paths before creating a run', async
   // JSON configuration can still have a non-media path; valid media references are accepted.
   assert.equal((await post(routes[0], { config: { path: 'layout/section' }, image: { composite_hash: 'a'.repeat(48) } })).status, 201)
   assert.equal((await post(routes[1], { image: { dataUrl: 'data:image/png;base64,eA==' } })).status, 201)
+
+  // The run screen's repeat count and file name reach the queue, kept inside their limits.
+  const queued = t.mock.method(GraphWorkflowExecutionQueue, 'enqueueMany', (_id: number, count: number) => Array.from({ length: count }, (_, index) => ({ executionId: index + 1, status: 'queued' as const })))
+  const run = async (body: Record<string, unknown>) => {
+    const response = await fetch(origin + routes[0], { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const { data } = await response.json() as { data: { executionId: number; executionIds: number[] } }
+    const [, , , , , meta] = queued.mock.calls.at(-1)!.arguments as unknown[]
+    return { data, fileName: (meta as { fileName?: string }).fileName }
+  }
+  const three = await run({ count: 3, file_name: '  cover ' })
+  assert.deepEqual([three.data.executionId, three.data.executionIds, three.fileName], [1, [1, 2, 3], 'cover'])
+  assert.equal((await run({ count: 99 })).data.executionIds.length, 32)
+  const plain = await run({ count: '2', file_name: '   ' })
+  assert.deepEqual([plain.data.executionIds, plain.fileName], [[1], undefined])
+  assert.equal((await run({ file_name: 'x'.repeat(2000) })).fileName?.length, 1000)
+})
+
+test('a waiting run keeps its file name, and its images are queued under it', async () => {
+  const stored = encodeQueuedExecutionMetadata({ inputValues: { a: 1 }, outputGroupId: 7, fileName: 'cover' })
+  const { fileName, outputGroupId } = parseQueuedExecutionMetadata(stored)
+  assert.deepEqual([fileName, outputGroupId], ['cover', 7])
+  assert.equal(buildQueueImageSaveOptions({ fileName: 'cover' })?.fileName, 'cover')
+  assert.equal('fileName' in (buildQueueImageSaveOptions({}) ?? {}), false)
 })

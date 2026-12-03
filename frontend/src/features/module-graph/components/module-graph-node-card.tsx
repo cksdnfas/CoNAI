@@ -23,7 +23,7 @@ import {
 import { hasMeaningfulValue } from './module-graph-field-shared'
 import { useModuleGraphCanvasContext, useModuleGraphExecutionLock, useModuleGraphNodeActions, useModuleGraphVariantModules } from './module-graph-canvas-context'
 import { NODE_CONTROL_CLASS, stopNodeEvent } from './module-graph-node-controls'
-import { NodeArtifactOutputs } from './module-graph-node-card-layouts/node-artifact-outputs'
+import { NodeResultPreview } from './module-graph-node-card-layouts/node-result-preview'
 import { ModuleGraphNodeBody } from './module-graph-node-layout-renderer'
 
 type NodeStatus = { tone: 'success' | 'destructive' | 'warning' | 'muted' | 'info'; label: string; detail: string } | null
@@ -36,23 +36,13 @@ function useNodeStatus(data: ModuleGraphNode['data'], missingRequiredCount: numb
     return { tone: 'muted', label: t({ ko: '꺼짐', en: 'Off' }), detail: t({ ko: '실행할 때 건너뛰고 출력도 꺼져.', en: 'Skipped when running; its outputs are off.' }) }
   }
   if (executionStatus === 'failed') {
-    return { tone: 'destructive', label: t({ ko: '실패', en: 'Failed' }), detail: t({ ko: '선택한 실행에서 여기서 멈췄어.', en: 'The selected run stopped here.' }) }
-  }
-  if (executionStatus === 'blocked') {
-    return { tone: 'warning', label: t({ ko: '차단됨', en: 'Blocked' }), detail: t({ ko: '앞 노드가 실패해서 실행되지 않았어.', en: 'An earlier node failed, so this one did not run.' }) }
+    return { tone: 'destructive', label: t({ ko: '실패', en: 'Failed' }), detail: t({ ko: '가장 최근 실행이 여기서 멈췄어.', en: 'The latest run stopped here.' }) }
   }
   if (executionStatus === 'skipped') {
-    const reason = data.executionSkipReason === 'disabled'
-      ? t({ ko: '꺼져 있어서 건너뛰었어.', en: 'Skipped because it was off.' })
-      : data.executionSkipReason === 'source-node-skipped'
-        ? t({ ko: '앞 노드가 건너뛰어져서 실행되지 않았어.', en: 'An earlier node was skipped.' })
-        : data.executionSkipReason === 'source-output-disabled'
-          ? t({ ko: '연결된 앞 출력이 꺼져 있었어.', en: 'A connected earlier output was off.' })
-          : t({ ko: 'IF 분기가 이쪽으로 오지 않았어.', en: 'The IF branch did not lead here.' })
-    return { tone: 'muted', label: t({ ko: '건너뜀', en: 'Skipped' }), detail: reason }
+    return { tone: 'muted', label: t({ ko: '건너뜀', en: 'Skipped' }), detail: t({ ko: '가장 최근 실행에서 건너뛰었어.', en: 'Skipped in the latest run.' }) }
   }
   if (executionStatus === 'running') {
-    return { tone: 'info', label: t({ ko: '실행 중', en: 'Running' }), detail: t({ ko: '선택한 실행이 지금 이 노드를 처리하고 있어.', en: 'The selected run is working on this node.' }) }
+    return { tone: 'info', label: t({ ko: '실행 중', en: 'Running' }), detail: t({ ko: '가장 최근 실행이 지금 이 노드를 처리하고 있어.', en: 'The latest run is working on this node.' }) }
   }
   if (missingRequiredCount > 0) {
     return { tone: 'warning', label: t({ ko: '입력 {count}개 필요', en: '{count} inputs needed' }, { count: missingRequiredCount }), detail: t({ ko: '필수 입력이 비어 있거나 연결되지 않았어.', en: 'Required inputs are empty or not linked.' }) }
@@ -61,7 +51,7 @@ function useNodeStatus(data: ModuleGraphNode['data'], missingRequiredCount: numb
     return {
       tone: 'success',
       label: data.executionReuseState === 'reused' ? t({ ko: '완료 (캐시)', en: 'Done (cached)' }) : t({ ko: '완료', en: 'Done' }),
-      detail: data.executionReuseState === 'reused' ? t({ ko: '이전 결과를 다시 썼어.', en: 'Reused an earlier result.' }) : t({ ko: '선택한 실행에서 완료됐어.', en: 'Finished in the selected run.' }),
+      detail: data.executionReuseState === 'reused' ? t({ ko: '이전 결과를 다시 썼어.', en: 'Reused an earlier result.' }) : t({ ko: '가장 최근 실행에서 완료됐어.', en: 'Finished in the latest run.' }),
     }
   }
   return null
@@ -88,7 +78,7 @@ function ModuleGraphNodeCardComponent({ id, data, selected, dragging }: NodeProp
   const variantModules = useModuleGraphVariantModules()
   const executionLocked = useModuleGraphExecutionLock()
   const { canEdit } = useFeaturePermissions()
-  const { drag, debugMode, liftedLink } = useModuleGraphCanvasContext()
+  const { drag, liftedLink } = useModuleGraphCanvasContext()
   const updateNodeInternals = useUpdateNodeInternals()
   const { module } = data
   const visual = getModuleNodeKindVisual(module)
@@ -256,11 +246,6 @@ function ModuleGraphNodeCardComponent({ id, data, selected, dragging }: NodeProp
             {variants.map((entry) => <option key={entry.variant.id} value={entry.variant.id}>{t(entry.variant.label)}</option>)}
           </Select>
         ) : null}
-        {debugMode && data.plannedExecutionOrder ? (
-          <Tip content={t({ ko: '실행 순서', en: 'Run order' })}>
-            <span className="shrink-0 font-mono text-2xs text-muted-foreground">#{data.plannedExecutionOrder}</span>
-          </Tip>
-        ) : null}
         {status ? (
           <Tip content={`${status.label}\n${status.detail}`} className="whitespace-pre-line text-left">
             <span role="img" aria-label={status.label} className={cn('size-2 shrink-0 rounded-full', STATUS_DOT_CLASS[status.tone])} />
@@ -278,12 +263,7 @@ function ModuleGraphNodeCardComponent({ id, data, selected, dragging }: NodeProp
         />
       </div>
 
-      <NodeArtifactOutputs
-        data={data}
-        moduleName={nodeLabel}
-        isFinalResult={isFinalResultModule(module)}
-        visibleOutputPortKeys={new Set(visibleOutputPorts.map((port) => port.key))}
-      />
+      {isFinalResultModule(module) && data.resultOutputs?.length ? <NodeResultPreview outputs={data.resultOutputs} title={nodeLabel} /> : null}
     </div>
   )
 }

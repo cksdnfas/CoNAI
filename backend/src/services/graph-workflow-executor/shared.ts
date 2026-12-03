@@ -1,5 +1,4 @@
 import crypto from 'crypto'
-import { GraphExecutionLogModel } from '../../models/GraphExecutionLog'
 import { hydrateMiniMaxDirectorModulePorts } from '../moduleDefinitions/minimaxDirectorPorts'
 import { type GraphAbortReason } from './execution-abort'
 export { normalizeOptionalString, parsePositiveIntegerish } from '../../utils/valueNormalization'
@@ -35,7 +34,6 @@ export type RuntimeArtifact = {
   type: ModulePortDataType | 'file'
   value: any
   storagePath?: string
-  artifactRecordId?: number
   metadata?: Record<string, unknown>
 }
 
@@ -50,7 +48,6 @@ export type ExecutionContext = {
   workflow: ParsedGraphWorkflow
   modulesById: Map<number, ParsedModuleDefinition>
   artifactsByNode: Map<string, Record<string, RuntimeArtifact>>
-  debugMode: boolean
   disabledOutputPorts?: Set<string>
   skippedNodeIds?: Set<string>
   /** 실행 단위 abort 신호. 모든 노드 엔진이 공유한다. */
@@ -64,6 +61,8 @@ export type ExecutionContext = {
   graphIndex?: ExecutionGraphIndex
   /** 실행 단위 기본 결과 그룹. 최종 결과 노드의 그룹 경로가 비었을 때 쓴다. */
   outputGroupId?: number | null
+  /** The stored-file name typed on the run screen; images the run's nodes generate are saved under it. */
+  fileName?: string
   /** The account that started the run; null for scheduled runs and while no accounts are configured. */
   requestedByAccountId?: number | null
 }
@@ -98,8 +97,6 @@ export function getExecutionGraphIndex(context: ExecutionContext): ExecutionGrap
   return context.graphIndex
 }
 
-const debugEnabledExecutionIds = new Set<number>()
-
 const GRAPH_EXECUTION_STOPPED_MESSAGE = '__GRAPH_EXECUTION_STOPPED__'
 
 /** Signal an intentional workflow stop requested by a system node. */
@@ -108,55 +105,6 @@ export class GraphWorkflowStoppedError extends Error {
     super(GRAPH_EXECUTION_STOPPED_MESSAGE)
     this.name = 'GraphWorkflowStoppedError'
   }
-}
-
-/** Persist a structured execution log row for graph runs. */
-export function writeExecutionLog(params: {
-  executionId: number
-  nodeId?: string | null
-  level?: 'info' | 'warn' | 'error'
-  eventType: string
-  message: string
-  details?: Record<string, unknown> | string | null
-  always?: boolean
-}) {
-  if (!params.always && !debugEnabledExecutionIds.has(params.executionId)) {
-    return
-  }
-
-  GraphExecutionLogModel.create({
-    execution_id: params.executionId,
-    node_id: params.nodeId ?? null,
-    level: params.level ?? 'info',
-    event_type: params.eventType,
-    message: params.message,
-    details:
-      params.details === undefined || params.details === null
-        ? null
-        : typeof params.details === 'string'
-          ? params.details
-          : JSON.stringify(params.details),
-  })
-}
-
-/** Enable or disable detailed debug persistence for one workflow execution. */
-export function setExecutionDebugMode(executionId: number, enabled: boolean) {
-  if (enabled) {
-    debugEnabledExecutionIds.add(executionId)
-    return
-  }
-
-  debugEnabledExecutionIds.delete(executionId)
-}
-
-/** Check whether detailed workflow logs and debug artifacts should be stored. */
-export function isExecutionDebugModeEnabled(executionId: number) {
-  return debugEnabledExecutionIds.has(executionId)
-}
-
-/** Resolve the workflow-level debug flag from saved graph metadata. */
-export function isWorkflowDebugModeEnabled(workflow: ParsedGraphWorkflow) {
-  return workflow.graph.metadata?.debug_mode === true
 }
 
 /** Parse a stored definition column: empty means `fallback`, malformed throws so a corrupt graph fails instead of running empty. */

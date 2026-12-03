@@ -20,7 +20,6 @@ import { normalizeOptionalId, normalizeOptionalNumber, runNodeLlmRequest, workfl
 import { requireWorkflowProfile, runWorkflowLlmText } from './workflow-llm-runtime'
 import {
   normalizeOptionalString,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
 } from './shared'
@@ -34,13 +33,6 @@ const TRANSLATION_LANGUAGES: Record<string, string> = {
 }
 
 function logRequestStarted(context: ExecutionContext, node: GraphWorkflowNode, moduleDefinition: ParsedModuleDefinition, operationKey: string, details: Record<string, unknown>) {
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_progress',
-    message: `LLM node request started: ${moduleDefinition.name}`,
-    details: { operationKey, ...details },
-  })
 }
 
 export async function executeTranslateTextNode(
@@ -70,8 +62,8 @@ export async function executeTranslateTextNode(
     signal: context.signal,
   }))
 
-  completeSystemNode(context, node, moduleDefinition, operationKey, {
-    text: buildRuntimeArtifact(context.executionId, node.id, 'text', 'text', result.text, { kind: 'system-llm-text', operationKey, providerName: result.providerName, model: result.model }),
+  completeSystemNode(context, node, {
+    text: buildRuntimeArtifact('text', result.text, { kind: 'system-llm-text', operationKey, providerName: result.providerName, model: result.model }),
   })
 }
 
@@ -130,11 +122,11 @@ export async function executeJudgeTextNode(
   }
   const meta = { kind: 'system-llm-judge', operationKey, providerName: connection.providerName, model: result.model }
 
-  completeSystemNode(context, node, moduleDefinition, operationKey, {
-    yes: buildRuntimeArtifact(context.executionId, node.id, 'yes', 'boolean', yes, meta),
-    choice: buildRuntimeArtifact(context.executionId, node.id, 'choice', 'text', json.choice, meta),
-    probability: buildRuntimeArtifact(context.executionId, node.id, 'probability', 'number', probability, meta),
-    json: buildRuntimeArtifact(context.executionId, node.id, 'json', 'json', json, meta),
+  completeSystemNode(context, node, {
+    yes: buildRuntimeArtifact('boolean', yes, meta),
+    choice: buildRuntimeArtifact('text', json.choice, meta),
+    probability: buildRuntimeArtifact('number', probability, meta),
+    json: buildRuntimeArtifact('json', json, meta),
   })
 }
 
@@ -169,9 +161,9 @@ export async function executeChatProfileReplyNode(
   }))
   const meta = { kind: 'system-llm-text', operationKey, providerName: result.providerName, model: result.model }
 
-  completeSystemNode(context, node, moduleDefinition, operationKey, {
-    text: buildRuntimeArtifact(context.executionId, node.id, 'text', 'text', result.text, meta),
-    metadata: buildRuntimeArtifact(context.executionId, node.id, 'metadata', 'json', { ...result.metadata, profile_name: profile.name, message_count: messages.length }, { ...meta, kind: 'system-llm-metadata' }),
+  completeSystemNode(context, node, {
+    text: buildRuntimeArtifact('text', result.text, meta),
+    metadata: buildRuntimeArtifact('json', { ...result.metadata, profile_name: profile.name, message_count: messages.length }, { ...meta, kind: 'system-llm-metadata' }),
   })
 }
 
@@ -212,7 +204,7 @@ export async function executeDraftAppearanceTagsNode(
   }))
   if (result.text.length > APPEARANCE_DRAFT_MAX_LENGTH) throw new Error('외형 태그 결과가 너무 길어')
 
-  completeSystemNode(context, node, moduleDefinition, operationKey, {
-    tags: buildRuntimeArtifact(context.executionId, node.id, 'tags', 'prompt', result.text, { kind: 'system-llm-text', operationKey, providerName: result.providerName, model: result.model }),
+  completeSystemNode(context, node, {
+    tags: buildRuntimeArtifact('prompt', result.text, { kind: 'system-llm-text', operationKey, providerName: result.providerName, model: result.model }),
   })
 }

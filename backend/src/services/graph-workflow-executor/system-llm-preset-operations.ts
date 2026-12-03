@@ -3,7 +3,6 @@ import { settingsService } from '../settingsService'
 import { buildRuntimeArtifact } from './system-module-artifacts'
 import {
   normalizeOptionalString,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
   type RuntimeArtifact,
@@ -46,18 +45,6 @@ export async function executeLoadLlmPresetNode(
     throw new Error('LLM 프리셋 이름이 필요해')
   }
 
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_progress',
-    message: `LLM preset load started: ${moduleDefinition.name}`,
-    details: {
-      operationKey: 'system.load_llm_preset',
-      presetType,
-      presetName,
-    },
-  })
-
   const preset = settingsService.findLlmPresetByName(presetType, presetName)
   if (!preset) {
     throw new Error(`${PRESET_TYPE_LABELS[presetType]} 프리셋을 찾을 수 없어: ${presetName}`)
@@ -67,9 +54,6 @@ export async function executeLoadLlmPresetNode(
   const nodeArtifacts: Record<string, RuntimeArtifact> = presetType === 'structuredOutputJsonPresets'
     ? {
         json: buildRuntimeArtifact(
-          context.executionId,
-          node.id,
-          'json',
           'json',
           parseStructuredOutputJsonPreset(content, preset.name),
           {
@@ -81,7 +65,7 @@ export async function executeLoadLlmPresetNode(
         ),
       }
     : {
-        text: buildRuntimeArtifact(context.executionId, node.id, 'text', 'text', content, {
+        text: buildRuntimeArtifact('text', content, {
           kind: 'system-llm-preset-text',
           operationKey: 'system.load_llm_preset',
           presetType,
@@ -90,17 +74,4 @@ export async function executeLoadLlmPresetNode(
       }
 
   context.artifactsByNode.set(node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_complete',
-    message: `LLM preset loaded: ${moduleDefinition.name}`,
-    details: {
-      operationKey: 'system.load_llm_preset',
-      presetType,
-      presetName: preset.name,
-      outputKeys: Object.keys(nodeArtifacts),
-    },
-  })
 }

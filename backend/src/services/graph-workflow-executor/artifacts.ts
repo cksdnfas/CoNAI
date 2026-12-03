@@ -1,14 +1,12 @@
 import fs from 'fs'
 import path from 'path'
-import { GraphExecutionArtifactModel } from '../../models/GraphExecutionArtifact'
-import { runtimePaths } from '../../config/runtimePaths'
 import { ImageMetadataWriteService, type ImageOutputFormat } from '../imageMetadataWriteService'
 import { settingsService } from '../settingsService'
 import { createTrustedGraphMedia } from './trustedGraphMedia'
 import { applyMiniMaxDirectorPortInputs } from '../moduleDefinitions/minimaxDirectorPorts'
-import { isGraphExecutionAborted, throwIfGraphExecutionAborted } from './execution-abort'
+import { throwIfGraphExecutionAborted } from './execution-abort'
+import { getGraphExecutionTempDir } from './reuse-cache'
 import {
-  type GraphExecutionArtifactRecord,
   type GraphWorkflowEdge,
   type GraphWorkflowNode,
   type ModulePortDataType,
@@ -16,8 +14,6 @@ import {
 import {
   bufferToDataUrl,
   getExecutionGraphIndex,
-  isExecutionDebugModeEnabled,
-  parseJson,
   resolveSystemOperationKey,
   sanitizeFileSegment,
   type ExecutionContext,
@@ -70,7 +66,7 @@ type SaveArtifactBufferOptions = {
   originalFileName?: string
 }
 
-/** Persist a binary graph artifact into temp storage and the artifact table. */
+/** Write one binary node output into the run's temp folder; the folder goes when the run's outputs are no longer reusable. */
 export async function saveArtifactBuffer(
   executionId: number,
   nodeId: string,
@@ -79,10 +75,10 @@ export async function saveArtifactBuffer(
   buffer: Buffer,
   options?: SaveArtifactBufferOptions,
 ) {
-  // abort 이후의 아티팩트 INSERT 는 terminal 로 확정된 실행을 오염시키는 late write 다.
+  // abort 이후의 파일 쓰기는 terminal 로 확정된 실행에 남는 late write 다.
   throwIfGraphExecutionAborted(executionId, nodeId)
 
-  const executionDir = path.join(runtimePaths.tempDir, 'graph-executions', String(executionId))
+  const executionDir = getGraphExecutionTempDir(executionId)
   await fs.promises.mkdir(executionDir, { recursive: true })
 
   const imageSaveSettings = settingsService.loadSettings().imageSave
@@ -114,52 +110,7 @@ export async function saveArtifactBuffer(
 
   await fs.promises.writeFile(filePath, outputBuffer)
 
-  const artifactRecordId = GraphExecutionArtifactModel.create({
-    execution_id: executionId,
-    node_id: nodeId,
-    port_key: portKey,
-    artifact_type: artifactType,
-    storage_path: filePath,
-    metadata: JSON.stringify({ size: outputBuffer.length, mimeType: outputMimeType }),
-  })
-
-  return {
-    storagePath: filePath,
-    artifactRecordId,
-  }
-}
-
-/** Persist a graph artifact row that references an already-saved file without copying or re-encoding it. */
-export async function saveArtifactFileReference(
-  executionId: number,
-  nodeId: string,
-  portKey: string,
-  artifactType: ModulePortDataType | 'file',
-  storagePath: string,
-  options?: {
-    mimeType?: string
-    metadata?: Record<string, unknown>
-  },
-) {
-  const stats = await fs.promises.stat(storagePath)
-  const artifactRecordId = GraphExecutionArtifactModel.create({
-    execution_id: executionId,
-    node_id: nodeId,
-    port_key: portKey,
-    artifact_type: artifactType,
-    storage_path: storagePath,
-    metadata: JSON.stringify({
-      size: stats.size,
-      mimeType: options?.mimeType || 'application/octet-stream',
-      referencedExistingFile: true,
-      ...(options?.metadata ?? {}),
-    }),
-  })
-
-  return {
-    storagePath,
-    artifactRecordId,
-  }
+  return { storagePath: filePath, mimeType: outputMimeType }
 }
 
 type SaveCanonicalMediaArtifactReferenceOptions = {
@@ -171,7 +122,7 @@ type SaveCanonicalMediaArtifactReferenceOptions = {
   metadata?: Record<string, unknown>
 }
 
-/** Persist a graph artifact descriptor for canonical generated media without copying the file. */
+/** Describe generated media that already sits in the library, so a node can pass it on without copying the file. */
 export async function saveCanonicalMediaArtifactReference(
   executionId: number,
   nodeId: string,
@@ -180,10 +131,13 @@ export async function saveCanonicalMediaArtifactReference(
   storagePath: string,
   options?: SaveCanonicalMediaArtifactReferenceOptions,
 ) {
-  // abort 이후의 아티팩트 INSERT 는 terminal 로 확정된 실행을 오염시키는 late write 다.
   throwIfGraphExecutionAborted(executionId, nodeId)
+  const stats = await fs.promises.stat(storagePath)
 
   const metadata = {
+    size: stats.size,
+    mimeType: options?.mimeType || 'application/octet-stream',
+    referencedExistingFile: true,
     kind: 'canonical-generated-media',
     originalFileName: options?.originalFileName ?? path.basename(storagePath),
     queueJobId: options?.queueJobId ?? null,
@@ -193,22 +147,7 @@ export async function saveCanonicalMediaArtifactReference(
     canonicalPath: storagePath,
     ...(options?.metadata ?? {}),
   }
-  const savedArtifact = await saveArtifactFileReference(
-    executionId,
-    nodeId,
-    portKey,
-    artifactType,
-    storagePath,
-    {
-      mimeType: options?.mimeType,
-      metadata,
-    },
-  )
-
-  return {
-    ...savedArtifact,
-    metadata,
-  }
+  return { storagePath, metadata }
 }
 
 /** Look up the source artifact feeding a graph edge. */
@@ -313,28 +252,6 @@ function resolveArtifactMimeType(storagePath: string, metadata: Record<string, u
   return inferMimeTypeFromPath(storagePath, fallbackMimeType)
 }
 
-function optionalMetadataString(value: unknown) {
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
-}
-
-function resolveFileReferenceCompositeHash(metadata: Record<string, unknown>) {
-  return optionalMetadataString(metadata.actualCompositeHash)
-    ?? optionalMetadataString(metadata.actual_composite_hash)
-    ?? optionalMetadataString(metadata.compositeHash)
-    ?? optionalMetadataString(metadata.composite_hash)
-}
-
-function buildFileReferenceValue(storagePath: string, metadata: Record<string, unknown>, artifactType: ModulePortDataType | 'file') {
-  const mimeType = resolveArtifactMimeType(storagePath, metadata, artifactType)
-  return {
-    storagePath,
-    fileName: path.basename(storagePath),
-    mimeType,
-    originalFileName: typeof metadata.originalFileName === 'string' ? metadata.originalFileName : undefined,
-    compositeHash: resolveFileReferenceCompositeHash(metadata),
-  }
-}
-
 async function resolveArtifactForTarget(context: ExecutionContext, edge: GraphWorkflowEdge, artifact: RuntimeArtifact): Promise<RuntimeArtifact> {
   if (!isBinaryArtifactType(artifact.type) || !artifact.storagePath || typeof artifact.value === 'string') {
     return artifact
@@ -412,72 +329,4 @@ export function resolveNodeInputs(
   }
 
   return applyMiniMaxDirectorPortInputs(resolvedInputs, moduleDefinition)
-}
-
-/** Create the standard metadata artifact row for a node execution. */
-export function saveMetadataArtifact(executionId: number, nodeId: string, metadataValue: Record<string, unknown>) {
-  // 디버그 메타데이터는 실패시켜야 할 만큼 중요하지 않다. abort 이후에는 조용히 쓰지 않는다.
-  if (isGraphExecutionAborted(executionId) || !isExecutionDebugModeEnabled(executionId)) {
-    return
-  }
-
-  GraphExecutionArtifactModel.create({
-    execution_id: executionId,
-    node_id: nodeId,
-    port_key: 'metadata',
-    artifact_type: 'json',
-    metadata: JSON.stringify(metadataValue),
-  })
-}
-
-/** Hydrate one stored artifact row back into a runtime artifact usable by downstream nodes. */
-async function loadRuntimeArtifactFromRecord(artifact: GraphExecutionArtifactRecord): Promise<RuntimeArtifact | null> {
-  const parsedMetadata = artifact.metadata ? parseJson<Record<string, unknown> | string>(artifact.metadata, {}) : {}
-
-  if (artifact.artifact_type === 'image' || artifact.artifact_type === 'video' || artifact.artifact_type === 'audio' || artifact.artifact_type === 'mask' || artifact.artifact_type === 'file') {
-    if (!artifact.storage_path) {
-      return null
-    }
-
-    try {
-      await fs.promises.access(artifact.storage_path, fs.constants.R_OK)
-      const metadata = normalizeArtifactMetadata(parsedMetadata)
-      return {
-        type: artifact.artifact_type,
-        value: buildFileReferenceValue(artifact.storage_path, metadata, artifact.artifact_type),
-        storagePath: artifact.storage_path,
-        artifactRecordId: artifact.id,
-        metadata,
-      }
-    } catch {
-      return null
-    }
-  }
-
-  const value = parsedMetadata && typeof parsedMetadata === 'object' && !Array.isArray(parsedMetadata) && 'value' in parsedMetadata
-    ? parsedMetadata.value
-    : parsedMetadata
-
-  return {
-    type: artifact.artifact_type,
-    value,
-    artifactRecordId: artifact.id,
-    metadata: parsedMetadata && typeof parsedMetadata === 'object' && !Array.isArray(parsedMetadata) ? parsedMetadata : undefined,
-  }
-}
-
-/** Hydrate every artifact for one reused node; return null when any required artifact is unavailable. */
-export async function loadRuntimeArtifactsByNode(artifacts: GraphExecutionArtifactRecord[]) {
-  const nodeArtifacts: Record<string, RuntimeArtifact> = {}
-
-  for (const artifact of artifacts) {
-    const runtimeArtifact = await loadRuntimeArtifactFromRecord(artifact)
-    if (!runtimeArtifact) {
-      return null
-    }
-
-    nodeArtifacts[artifact.port_key] = runtimeArtifact
-  }
-
-  return nodeArtifacts
 }

@@ -8,7 +8,6 @@ import { saveArtifactBuffer } from './artifacts'
 import { buildRuntimeArtifact } from './system-module-artifacts'
 import {
   bufferToDataUrl,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
 } from './shared'
@@ -99,25 +98,13 @@ export async function executeLoadPromptFromReference(
   }
 
   const nodeArtifacts = {
-    prompt: buildRuntimeArtifact(context.executionId, node.id, 'prompt', 'prompt', promptText, {
+    prompt: buildRuntimeArtifact('prompt', promptText, {
       kind: 'system-load-prompt-from-reference',
       composite_hash: metadata.composite_hash,
     }),
   }
 
   context.artifactsByNode.set(node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_complete',
-    message: `System module completed: ${moduleDefinition.name}`,
-    details: {
-      engine: 'system',
-      operationKey: 'system.load_prompt_from_reference',
-      compositeHash: metadata.composite_hash,
-    },
-  })
 }
 
 /** Load one referenced library image into a graph image artifact. */
@@ -146,23 +133,11 @@ export async function executeLoadImageFromReference(
 
   const shouldMaterializeImage = hasConnectedOutput(context, node, 'image')
   const mimeType = activeFile.mime_type || 'image/png'
-  let storagePath: string | null = null
-  let artifactRecordId: number | null = null
   let imageDataUrl: string | null = null
 
   if (shouldMaterializeImage) {
     const imageBuffer = await fs.promises.readFile(activeFile.original_file_path)
     imageDataUrl = bufferToDataUrl(imageBuffer, mimeType)
-
-    if (context.debugMode) {
-      const savedArtifact = await saveArtifactBuffer(context.executionId, node.id, 'image', 'image', imageBuffer, {
-        mimeType,
-        sourcePathForMetadata: activeFile.original_file_path,
-        originalFileName: path.basename(activeFile.original_file_path),
-      })
-      storagePath = savedArtifact.storagePath
-      artifactRecordId = savedArtifact.artifactRecordId
-    }
   }
 
   const referenceValue = {
@@ -181,8 +156,6 @@ export async function executeLoadImageFromReference(
       image: {
         type: 'image' as const,
         value: imageDataUrl,
-        storagePath: storagePath ?? undefined,
-        artifactRecordId: artifactRecordId ?? undefined,
         metadata: {
           kind: 'system-load-image-from-reference',
           composite_hash: metadata.composite_hash,
@@ -190,26 +163,13 @@ export async function executeLoadImageFromReference(
         },
       },
     } : {}),
-    image_ref: buildRuntimeArtifact(context.executionId, node.id, 'image_ref', 'json', referenceValue, {
+    image_ref: buildRuntimeArtifact('json', referenceValue, {
       kind: 'system-image-reference',
       composite_hash: metadata.composite_hash,
     }),
   }
 
   context.artifactsByNode.set(node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_complete',
-    message: `System module completed: ${moduleDefinition.name}`,
-    details: {
-      engine: 'system',
-      operationKey: 'system.load_image_from_reference',
-      compositeHash: metadata.composite_hash,
-      storagePath,
-    },
-  })
 }
 
 /** Load one random library image into a graph image artifact. */
@@ -232,23 +192,11 @@ export async function executeRandomImageFromLibrary(
 
   const shouldMaterializeImage = hasConnectedOutput(context, node, 'image')
   const mimeType = activeFile.mime_type || 'image/png'
-  let storagePath: string | null = null
-  let artifactRecordId: number | null = null
   let imageDataUrl: string | null = null
 
   if (shouldMaterializeImage) {
     const imageBuffer = await fs.promises.readFile(activeFile.original_file_path)
     imageDataUrl = bufferToDataUrl(imageBuffer, mimeType)
-
-    if (context.debugMode) {
-      const savedArtifact = await saveArtifactBuffer(context.executionId, node.id, 'image', 'image', imageBuffer, {
-        mimeType,
-        sourcePathForMetadata: activeFile.original_file_path,
-        originalFileName: path.basename(activeFile.original_file_path),
-      })
-      storagePath = savedArtifact.storagePath
-      artifactRecordId = savedArtifact.artifactRecordId
-    }
   }
 
   const referenceValue = {
@@ -282,8 +230,6 @@ export async function executeRandomImageFromLibrary(
       image: {
         type: 'image' as const,
         value: imageDataUrl,
-        storagePath: storagePath ?? undefined,
-        artifactRecordId: artifactRecordId ?? undefined,
         metadata: {
           kind: 'system-random-image-from-library',
           composite_hash: metadata.composite_hash,
@@ -291,30 +237,17 @@ export async function executeRandomImageFromLibrary(
         },
       },
     } : {}),
-    image_ref: buildRuntimeArtifact(context.executionId, node.id, 'image_ref', 'json', referenceValue, {
+    image_ref: buildRuntimeArtifact('json', referenceValue, {
       kind: 'system-random-image-reference',
       composite_hash: metadata.composite_hash,
     }),
-    metadata: buildRuntimeArtifact(context.executionId, node.id, 'metadata', 'json', metadataValue, {
+    metadata: buildRuntimeArtifact('json', metadataValue, {
       kind: 'system-random-image-metadata',
       composite_hash: metadata.composite_hash,
     }),
   }
 
   context.artifactsByNode.set(node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_complete',
-    message: `System module completed: ${moduleDefinition.name}`,
-    details: {
-      engine: 'system',
-      operationKey: 'system.random_image_from_library',
-      compositeHash: metadata.composite_hash,
-      storagePath,
-    },
-  })
 }
 
 /** Load one random library video into a graph file artifact. */
@@ -338,7 +271,7 @@ export async function executeRandomVideoFromLibrary(
   const videoBuffer = await fs.promises.readFile(activeFile.original_file_path)
   const mimeType = activeFile.mime_type || 'video/mp4'
   const videoDataUrl = bufferToDataUrl(videoBuffer, mimeType)
-  const { storagePath, artifactRecordId } = await saveArtifactBuffer(context.executionId, node.id, 'video', 'file', videoBuffer, {
+  const { storagePath } = await saveArtifactBuffer(context.executionId, node.id, 'video', 'file', videoBuffer, {
     mimeType,
     sourcePathForMetadata: activeFile.original_file_path,
     originalFileName: path.basename(activeFile.original_file_path),
@@ -381,35 +314,21 @@ export async function executeRandomVideoFromLibrary(
       type: 'file' as const,
       value: videoDataUrl,
       storagePath,
-      artifactRecordId,
       metadata: {
         kind: 'system-random-video-from-library',
         composite_hash: metadata.composite_hash,
         mimeType,
       },
     },
-    video_ref: buildRuntimeArtifact(context.executionId, node.id, 'video_ref', 'json', referenceValue, {
+    video_ref: buildRuntimeArtifact('json', referenceValue, {
       kind: 'system-random-video-reference',
       composite_hash: metadata.composite_hash,
     }),
-    metadata: buildRuntimeArtifact(context.executionId, node.id, 'metadata', 'json', metadataValue, {
+    metadata: buildRuntimeArtifact('json', metadataValue, {
       kind: 'system-random-video-metadata',
       composite_hash: metadata.composite_hash,
     }),
   }
 
   context.artifactsByNode.set(node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_complete',
-    message: `System module completed: ${moduleDefinition.name}`,
-    details: {
-      engine: 'system',
-      operationKey: 'system.random_video_from_library',
-      compositeHash: metadata.composite_hash,
-      storagePath,
-    },
-  })
 }

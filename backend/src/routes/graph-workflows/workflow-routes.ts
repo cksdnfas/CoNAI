@@ -2,7 +2,6 @@ import { requireEdit, requireDelete } from '../../middleware/authMiddleware';
 import { Router, type Request, type Response } from 'express'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
 import { GraphExecutionModel } from '../../models/GraphExecution'
-import { GraphExecutionFinalResultModel } from '../../models/GraphExecutionFinalResult'
 import { GraphWorkflowModel } from '../../models/GraphWorkflow'
 import { GraphWorkflowScheduleModel } from '../../models/GraphWorkflowSchedule'
 import { ModuleDefinitionModel } from '../../models/ModuleDefinition'
@@ -13,7 +12,6 @@ import {
   parseStoredGraphWorkflow,
 } from '../../services/graphWorkflowViewService'
 import { GraphWorkflowExecutionQueue } from '../../services/graphWorkflowExecutionQueue'
-import { getGraphWorkflowOutputRetentionState } from '../../services/graphWorkflowOutputRetentionService'
 import { asyncHandler } from '../../middleware/asyncHandler'
 import { sendRouteBadRequest } from '../routeValidation'
 import type {
@@ -260,7 +258,7 @@ export function createGraphWorkflowCrudRoutes() {
   // Each workflow's newest library image result (workflow id → composite hash), for the faces in pickers and autorun lists.
   router.get('/covers', asyncHandler(async (_req: Request, res: Response) => {
     try {
-      return res.json({ success: true, data: GraphExecutionFinalResultModel.findLatestImageCovers() } as ModuleGraphResponse)
+      return res.json({ success: true, data: GraphExecutionModel.findLatestImageCovers() } as ModuleGraphResponse)
     } catch (error) {
       console.error('Error getting graph workflow covers:', error)
       return res.status(500).json({ success: false, error: 'Failed to get graph workflow covers' } as ModuleGraphResponse)
@@ -280,8 +278,7 @@ export function createGraphWorkflowCrudRoutes() {
     }
 
     try {
-      const includeOutputs = req.query.include_outputs !== 'false'
-      return res.json({ success: true, data: buildGraphWorkflowBrowseContent(folderId, { includeOutputs }) } as ModuleGraphResponse)
+      return res.json({ success: true, data: buildGraphWorkflowBrowseContent(folderId) } as ModuleGraphResponse)
     } catch (error) {
       console.error('Error getting graph workflow browse content:', error)
       return res.status(500).json({ success: false, error: 'Failed to get graph workflow browse content' } as ModuleGraphResponse)
@@ -303,7 +300,6 @@ export function createGraphWorkflowCrudRoutes() {
       const executionSummary = GraphExecutionModel.summarizeWorkflowRuntime(id)
       const queueState = GraphWorkflowExecutionQueue.getWorkflowRuntimeQueueState(id)
       const retryPolicy = GraphWorkflowScheduleModel.summarizeRuntimePolicyByWorkflowId(id)
-      const retentionState = getGraphWorkflowOutputRetentionState(id)
       const health: GraphWorkflowRuntimeHealthRecord = {
         workflow_id: id,
         queue: {
@@ -321,7 +317,6 @@ export function createGraphWorkflowCrudRoutes() {
           cancellation_requested_count: queueState.cancellation_requested_count,
         },
         retry_policy: retryPolicy,
-        retention: retentionState,
         recovery: {
           last_startup_recovery_at: queueState.last_startup_recovery?.recoveredAt ?? null,
           startup_queued_backlog: queueState.last_startup_recovery?.queuedBacklog ?? 0,

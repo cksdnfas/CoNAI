@@ -1,12 +1,11 @@
-import { GraphExecutionFinalResultModel } from '../../models/GraphExecutionFinalResult'
-import { type GraphWorkflowNode } from '../../types/moduleGraph'
+import { GraphExecutionModel } from '../../models/GraphExecution'
+import { type GraphExecutionOutput, type GraphWorkflowNode } from '../../types/moduleGraph'
 import { assignGeneratedMediaToGroup } from '../generationTargetGroupService'
 import { GroupPathService } from '../groupPathService'
 import { HistoryCommandService } from '../historyCommandService'
 import { throwIfExecutionAborted } from './execution-abort'
-import { replacePromotedFinalResultSourceWithCanonicalMedia, tryPromoteFinalResultArtifactToGenerationHistory } from './final-result-promotion'
+import { tryPromoteFinalResultArtifactToGenerationHistory } from './final-result-promotion'
 import {
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
 } from './shared'
@@ -48,32 +47,8 @@ export async function executeFinalResultNode(
 
   const sourceEdge = incomingEdges[0]
   const sourceArtifact = context.artifactsByNode.get(sourceEdge.source_node_id)?.[sourceEdge.source_port_key]
-  if (!sourceArtifact?.artifactRecordId) {
-    const warningDetails = {
-      engine: 'system',
-      operationKey: 'system.final_result',
-      sourceNodeId: sourceEdge.source_node_id,
-      sourcePortKey: sourceEdge.source_port_key,
-      skippedReason: 'source_artifact_not_persisted',
-    }
-
+  if (!sourceArtifact) {
     context.artifactsByNode.set(node.id, {})
-    writeExecutionLog({
-      executionId: context.executionId,
-      nodeId: node.id,
-      level: 'warn',
-      eventType: 'final_result_source_artifact_missing',
-      message: 'Final result node ran, but the source output was not persisted',
-      details: warningDetails,
-      always: true,
-    })
-    writeExecutionLog({
-      executionId: context.executionId,
-      nodeId: node.id,
-      eventType: 'node_engine_complete',
-      message: `System module completed without persisted final result: ${moduleDefinition.name}`,
-      details: warningDetails,
-    })
     return
   }
 
@@ -88,19 +63,11 @@ export async function executeFinalResultNode(
     sourceNodeId: sourceEdge.source_node_id,
     sourcePortKey: sourceEdge.source_port_key,
     sourceArtifact,
+    fileName: context.fileName,
   })
-  const canonicalReplacementResult = await replacePromotedFinalResultSourceWithCanonicalMedia(sourceArtifact, promotionResult)
 
-  // 승격을 기다리는 동안 취소됐다면 최종 결과도 그룹 배정도 남기지 않는다. 이 검사부터 두 쓰기까지는 await 가 없다.
+  // 승격을 기다리는 동안 취소됐다면 결과 기록도 그룹 배정도 남기지 않는다. 이 검사부터 쓰기까지는 await 가 없다.
   throwIfExecutionAborted(context, node.id)
-  const finalResultId = GraphExecutionFinalResultModel.create({
-    execution_id: context.executionId,
-    final_node_id: node.id,
-    source_artifact_id: sourceArtifact.artifactRecordId,
-    source_node_id: sourceEdge.source_node_id,
-    source_port_key: sourceEdge.source_port_key,
-    artifact_type: sourceArtifact.type,
-  })
 
   // 그룹 배정은 위 취소 검사를 통과한 뒤 여기서만 한다. 승격된 history 행은 그룹 없이 만들어지므로 그룹도 여기서 기록한다.
   const promotedHistoryId = promotionResult.reason === 'promoted' && 'historyId' in promotionResult && typeof promotionResult.historyId === 'number'
@@ -109,47 +76,29 @@ export async function executeFinalResultNode(
   if (targetGroup.groupId && promotedHistoryId) {
     HistoryCommandService.update(promotedHistoryId, { assigned_group_id: targetGroup.groupId })
   }
-  const groupAssignedCount = targetGroup.groupId && promotionResult.compositeHash
-    ? assignGeneratedMediaToGroup(targetGroup.groupId, [promotionResult.compositeHash])
-    : 0
-
-  context.artifactsByNode.set(node.id, {})
-
-  if (promotionResult.reason === 'promotion_failed') {
-    writeExecutionLog({
-      executionId: context.executionId,
-      nodeId: node.id,
-      level: 'warn',
-      eventType: 'final_result_promotion_failed',
-      message: 'Final result was saved, but generation history promotion failed',
-      details: {
-        engine: 'system',
-        operationKey: 'system.final_result',
-        sourceNodeId: sourceEdge.source_node_id,
-        sourcePortKey: sourceEdge.source_port_key,
-        sourceArtifactId: sourceArtifact.artifactRecordId,
-        errorMessage: 'errorMessage' in promotionResult ? promotionResult.errorMessage : null,
-      },
-      always: true,
-    })
+  if (targetGroup.groupId && promotionResult.compositeHash) {
+    assignGeneratedMediaToGroup(targetGroup.groupId, [promotionResult.compositeHash])
   }
 
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_complete',
-    message: `System module completed: ${moduleDefinition.name}`,
-    details: {
-      engine: 'system',
-      operationKey: 'system.final_result',
-      sourceNodeId: sourceEdge.source_node_id,
-      sourcePortKey: sourceEdge.source_port_key,
-      sourceArtifactId: sourceArtifact.artifactRecordId,
-      finalResultId,
-      artifactType: sourceArtifact.type,
-      promotion: promotionResult,
-      canonicalReplacement: canonicalReplacementResult,
-      targetGroup: targetGroup.groupId ? { ...targetGroup, assignedNow: groupAssignedCount } : null,
-    },
-  })
+  const output: GraphExecutionOutput = {
+    node_id: node.id,
+    source_node_id: sourceEdge.source_node_id,
+    source_port_key: sourceEdge.source_port_key,
+    type: sourceArtifact.type,
+  }
+  if (promotionResult.compositeHash) {
+    output.composite_hash = promotionResult.compositeHash
+    output.history_id = 'historyId' in promotionResult && typeof promotionResult.historyId === 'number' ? promotionResult.historyId : null
+    output.mime_type = promotionResult.mimeType
+  } else if (promotionResult.reason === 'promotion_failed') {
+    output.error = ('errorMessage' in promotionResult ? promotionResult.errorMessage : null) || 'Could not save the result to the library'
+  } else if (sourceArtifact.storagePath) {
+    // Only images and videos have a library to go to; other files end with the run.
+    output.error = 'This kind of file is not kept after the run'
+  } else {
+    output.value = sourceArtifact.value
+  }
+  GraphExecutionModel.setOutput(context.executionId, output)
+
+  context.artifactsByNode.set(node.id, {})
 }

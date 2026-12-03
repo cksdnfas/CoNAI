@@ -14,7 +14,7 @@ const PAGE_SIZE = 200;
 
 /**
  * Tables that never hold a reference worth keeping media for: job bookkeeping, generation history (already
- * pruned when its media is gone), execution logs and request captures. Skipping them keeps the scan short.
+ * pruned when its media is gone), workflow runs and request captures. Skipping them keeps the scan short.
  */
 const EXCLUDED_TABLES = new Set([
   'runtime_jobs',
@@ -22,9 +22,6 @@ const EXCLUDED_TABLES = new Set([
   'generation_queue_idempotency',
   'api_generation_history',
   'graph_executions',
-  'graph_execution_logs',
-  'graph_execution_node_io',
-  'graph_execution_artifacts',
   'chat_request_captures',
   'stored_file_entries',
   'chat_file_attachments',

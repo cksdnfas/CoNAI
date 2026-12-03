@@ -331,73 +331,6 @@ export function createUserSettingsSchema(db: Database.Database): void {
     )
   `);
 
-  // 15. Graph execution artifacts table (future intermediate image/text/blob tracking)
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS graph_execution_artifacts (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      execution_id INTEGER NOT NULL,
-      node_id TEXT NOT NULL,
-      port_key TEXT NOT NULL,
-      artifact_type TEXT NOT NULL,
-      storage_path TEXT,
-      metadata TEXT,
-      created_date DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (execution_id) REFERENCES graph_executions(id) ON DELETE CASCADE
-    )
-  `);
-
-  // 16. Graph execution logs table (node-level timeline/logging)
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS graph_execution_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      execution_id INTEGER NOT NULL,
-      node_id TEXT,
-      level TEXT NOT NULL CHECK(level IN ('info', 'warn', 'error')) DEFAULT 'info',
-      event_type TEXT NOT NULL,
-      message TEXT NOT NULL,
-      details TEXT,
-      created_date DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (execution_id) REFERENCES graph_executions(id) ON DELETE CASCADE
-    )
-  `);
-
-  // 17. Graph execution final results table (explicit workflow-declared final outputs)
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS graph_execution_final_results (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      execution_id INTEGER NOT NULL,
-      final_node_id TEXT NOT NULL,
-      source_artifact_id INTEGER NOT NULL,
-      source_node_id TEXT NOT NULL,
-      source_port_key TEXT NOT NULL,
-      artifact_type TEXT NOT NULL,
-      created_date DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (execution_id) REFERENCES graph_executions(id) ON DELETE CASCADE,
-      FOREIGN KEY (source_artifact_id) REFERENCES graph_execution_artifacts(id) ON DELETE CASCADE,
-      UNIQUE (execution_id, final_node_id)
-    )
-  `);
-
-  // 17-1. Graph execution compact node IO table (ComfyUI-style wiring/ref ledger)
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS graph_execution_node_io (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      execution_id INTEGER NOT NULL,
-      node_id TEXT NOT NULL,
-      direction TEXT NOT NULL CHECK(direction IN ('input', 'output')),
-      port_key TEXT NOT NULL,
-      source_node_id TEXT,
-      source_port_key TEXT,
-      output_index INTEGER NOT NULL DEFAULT 1,
-      artifact_type TEXT,
-      ref_kind TEXT,
-      ref_value TEXT,
-      summary TEXT,
-      created_date DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (execution_id) REFERENCES graph_executions(id) ON DELETE CASCADE
-    )
-  `);
-
   // 18. Image generation queue jobs table (durable queue source of truth)
   db.exec(`
     CREATE TABLE IF NOT EXISTS generation_queue_jobs (
@@ -1431,6 +1364,58 @@ export function createUserSettingsSchema(db: Database.Database): void {
     console.log('  Migrating graph_executions: adding requested_by_account_id column');
     db.exec('ALTER TABLE graph_executions ADD COLUMN requested_by_account_id INTEGER');
   }
+  // What the run's final-result nodes produced (JSON array); the run row is the only record a run leaves.
+  if (!hasColumn('graph_executions', 'outputs')) {
+    console.log('  Migrating graph_executions: adding outputs column');
+    db.exec('ALTER TABLE graph_executions ADD COLUMN outputs TEXT');
+  }
+  // A run used to leave rows in four more tables (every node output, logs, wiring). Carry what the final-result nodes
+  // produced onto the run rows, then drop them. These are leaf tables: dropping them touches no other table's rows.
+  const tableExists = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+  if (tableExists('graph_execution_final_results') && tableExists('graph_execution_artifacts')) {
+    const legacyResults = db.prepare(`
+      SELECT fr.execution_id, fr.final_node_id, fr.source_node_id, fr.source_port_key, fr.artifact_type, ga.storage_path, ga.metadata
+      FROM graph_execution_final_results fr
+      INNER JOIN graph_execution_artifacts ga ON ga.id = fr.source_artifact_id
+      INNER JOIN graph_executions ge ON ge.id = fr.execution_id
+      WHERE ge.outputs IS NULL
+      ORDER BY fr.id
+    `).all() as Array<{ execution_id: number; final_node_id: string; source_node_id: string; source_port_key: string; artifact_type: string; storage_path: string | null; metadata: string | null }>;
+    const outputsByExecution = new Map<number, Array<Record<string, unknown>>>();
+    for (const row of legacyResults) {
+      let metadata: Record<string, unknown> = {};
+      try {
+        const parsed = row.metadata ? JSON.parse(row.metadata) as unknown : null;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metadata = parsed as Record<string, unknown>;
+      } catch {
+        // Not JSON: the result carries no hash or value.
+      }
+      const compositeHash = ['actualCompositeHash', 'actual_composite_hash', 'compositeHash', 'composite_hash']
+        .map((key) => metadata[key])
+        .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+      const output: Record<string, unknown> = {
+        node_id: row.final_node_id,
+        source_node_id: row.source_node_id,
+        source_port_key: row.source_port_key,
+        type: row.artifact_type,
+      };
+      if (compositeHash) output.composite_hash = compositeHash.trim();
+      else if (row.storage_path) output.error = 'This kind of file is not kept after the run';
+      else output.value = metadata.value;
+      outputsByExecution.set(row.execution_id, [...(outputsByExecution.get(row.execution_id) ?? []), output]);
+    }
+    if (outputsByExecution.size > 0) {
+      console.log(`  Migrating graph_executions: carrying over final results of ${outputsByExecution.size} runs`);
+      const setOutputs = db.prepare('UPDATE graph_executions SET outputs = ? WHERE id = ?');
+      for (const [executionId, outputs] of outputsByExecution) setOutputs.run(JSON.stringify(outputs), executionId);
+    }
+  }
+  for (const table of ['graph_execution_final_results', 'graph_execution_node_io', 'graph_execution_logs', 'graph_execution_artifacts']) {
+    if (tableExists(table)) {
+      console.log(`  Migrating: dropping ${table}`);
+      db.exec(`DROP TABLE ${table}`);
+    }
+  }
 
   // Migrate graph_workflow_schedules table
   if (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='graph_workflow_schedules'").get() && !hasColumn('graph_workflow_schedules', 'failure_policy')) {
@@ -1603,20 +1588,7 @@ export function createUserSettingsSchema(db: Database.Database): void {
     // 부분 유니크 인덱스가 "실행 중인지 먼저 확인하고 시작" 의 TOCTOU 창을 DB 제약으로 대체한다.
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_runtime_jobs_singleton_live ON runtime_jobs(singleton_key) WHERE singleton_key IS NOT NULL AND status IN ('queued', 'running')",
     'CREATE INDEX IF NOT EXISTS idx_runtime_jobs_cleanup ON runtime_jobs(status, completed_at)',
-    'CREATE INDEX IF NOT EXISTS idx_runtime_jobs_heartbeat ON runtime_jobs(status, heartbeat_at)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_artifacts_execution_id ON graph_execution_artifacts(execution_id)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_artifacts_execution_created ON graph_execution_artifacts(execution_id, created_date DESC, id DESC)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_artifacts_created_id ON graph_execution_artifacts(created_date DESC, id DESC)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_artifacts_node_port ON graph_execution_artifacts(node_id, port_key)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_logs_execution_id ON graph_execution_logs(execution_id)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_logs_node_id ON graph_execution_logs(node_id)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_logs_level ON graph_execution_logs(level)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_final_results_execution_id ON graph_execution_final_results(execution_id)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_final_results_execution_created ON graph_execution_final_results(execution_id, created_date DESC, id DESC)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_final_results_created_id ON graph_execution_final_results(created_date DESC, id DESC)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_final_results_source_artifact_id ON graph_execution_final_results(source_artifact_id)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_node_io_execution_node ON graph_execution_node_io(execution_id, node_id)',
-    'CREATE INDEX IF NOT EXISTS idx_graph_execution_node_io_execution_direction ON graph_execution_node_io(execution_id, direction)'
+    'CREATE INDEX IF NOT EXISTS idx_runtime_jobs_heartbeat ON runtime_jobs(status, heartbeat_at)'
   ];
 
   indexes.forEach(sql => db.exec(sql));

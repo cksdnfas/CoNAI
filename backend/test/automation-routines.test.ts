@@ -408,7 +408,7 @@ test('automation routines: run-as schedules, timing, chat wakes, routines and no
     const executionId = GraphExecutionModel.create({ graph_workflow_id: workflowId, graph_version: 1, requested_by_account_id: requester } as any)
     const context = {
       executionId, workflow: { id: workflowId, name: 'Night shift', graph: nodeGraph }, modulesById: new Map(), artifactsByNode: new Map(),
-      debugMode: false, signal: new AbortController().signal, abort: () => {}, getAbortReason: () => null, requestedByAccountId: requester,
+      signal: new AbortController().signal, abort: () => {}, getAbortReason: () => null, requestedByAccountId: requester,
     } as any
     await handler(context, nodeGraph.nodes[0] as any, parseModuleDefinition(moduleFor(operationKey)), inputs)
     const artifacts = context.artifactsByNode.get('n') as Record<string, { value: any }>

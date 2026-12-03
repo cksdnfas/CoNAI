@@ -8,7 +8,6 @@ import { requireGraphImageAuthority } from './graphImageAuthority'
 import { reconcileComfyModelSelectionValues } from '../comfyModelSelectionResolver'
 import { resolveWorkflowPromptValues } from '../workflowPromptValueResolver'
 import { normalizeWorkflowNumericPromptValues } from '../workflowNumericFieldPolicy'
-import { settingsService } from '../settingsService'
 import { WorkflowModel } from '../../models/Workflow'
 import { ComfyUIServerModel, WorkflowServerModel } from '../../models/ComfyUIServer'
 import { HistoryQueryRepository } from '../../repositories/history/HistoryQueryRepository'
@@ -21,21 +20,21 @@ import { createMcpQueueImageGrant, createTrustedQueueImageGrant, MCP_QUEUE_IMAGE
 import { releaseUnclaimedGraphInputs, storeGraphQueueInputFile, type WorkflowInputAssetRef } from '../workflowInputAssetStore'
 import { getTrustedGraphMedia } from './trustedGraphMedia'
 import { ImageUploadService } from '../imageUploadService'
-import { saveArtifactBuffer, saveCanonicalMediaArtifactReference, saveMetadataArtifact, shouldMaterializeRuntimeArtifactValue } from './artifacts'
+import { saveArtifactBuffer, saveCanonicalMediaArtifactReference, shouldMaterializeRuntimeArtifactValue } from './artifacts'
 import { resolveComfyGraphOutputDescriptor, resolveComfyOutputMimeType } from './comfyArtifactOutput'
 import { createGraphCancelHooks, throwIfExecutionAborted } from './execution-abort'
 import {
   bufferToDataUrl,
   normalizeOptionalString,
   parsePositiveIntegerish,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
   type RuntimeArtifact,
 } from './shared'
 import { type GraphWorkflowNode } from '../../types/moduleGraph'
 import { type MarkedField } from '../../types/workflow'
-import { GRAPH_EXECUTION_CANCELLED_MESSAGE, waitForGraphQueueCompletion } from './queue-wait'
+import { buildQueueImageSaveOptions } from './queue-image-save-options'
+import { waitForGraphQueueCompletion } from './queue-wait'
 
 const GRAPH_COMFY_TARGET_MODE_KEY = 'execution_target_mode'
 const GRAPH_COMFY_TARGET_TAG_KEY = 'execution_target_tag'
@@ -95,7 +94,7 @@ function resolveSourceWorkflowId(moduleDefinition: ParsedModuleDefinition) {
 }
 
 export function buildQueuePayload(promptData: Record<string, unknown>, context: ExecutionContext) {
-  const imageSaveSettings = settingsService.loadSettings().imageSave
+  const imageSaveOptions = buildQueueImageSaveOptions(context)
   const payload: Record<string, unknown> = {
     // PAYLOAD-3: materialized upstream artifacts arrive here as base64 data URLs. Storing them
     // once and keeping a reference keeps graph-enqueued jobs off the multi-MB row path too;
@@ -103,18 +102,11 @@ export function buildQueuePayload(promptData: Record<string, unknown>, context: 
     prompt_data: externalizeQueueInputDataUrls(promptData).value,
     _debug: {
       graph_execution_id: context.executionId,
-      workflow_debug_mode: context.debugMode,
-      detailed_snapshots: context.debugMode,
     },
   }
 
-  if (imageSaveSettings.applyToWorkflowOutputs) {
-    payload.imageSaveOptions = {
-      format: imageSaveSettings.defaultFormat,
-      quality: imageSaveSettings.quality,
-      resizeEnabled: imageSaveSettings.resizeEnabled,
-      maxPixels: imageSaveSettings.maxPixels,
-    }
+  if (imageSaveOptions) {
+    payload.imageSaveOptions = imageSaveOptions
   }
 
   return payload
@@ -294,11 +286,7 @@ export async function resolveQueueBackedOutput(params: {
       type: artifactType,
       value: outputValue,
       storagePath: referencedArtifact.storagePath,
-      artifactRecordId: referencedArtifact.artifactRecordId,
-      metadata: {
-        mimeType: outputDescriptor.mimeType,
-        ...referencedArtifact.metadata,
-      },
+      metadata: referencedArtifact.metadata,
     },
     metadata: {
       type: 'json' as const,
@@ -308,27 +296,7 @@ export async function resolveQueueBackedOutput(params: {
       },
     },
   }
-
-  saveMetadataArtifact(params.context.executionId, params.node.id, metadataValue)
   params.context.artifactsByNode.set(params.node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: params.context.executionId,
-    nodeId: params.node.id,
-    eventType: 'node_queue_complete',
-    message: `Queue-backed ComfyUI module completed: ${params.moduleDefinition.name}`,
-    details: {
-      queueJobId: completedJob.id,
-      historyId,
-      providerJobId: completedJob.provider_job_id ?? null,
-      assignedServerId: completedJob.assigned_server_id ?? null,
-      requestedServerId: completedJob.requested_server_id ?? null,
-      requestedServerTag: completedJob.requested_server_tag ?? null,
-      compositeHash,
-      storagePath: referencedArtifact.storagePath,
-      referenceKind: 'canonical-generated-media',
-    },
-  })
 }
 
 async function executeQueueBackedComfyModule(context: ExecutionContext, node: GraphWorkflowNode, moduleDefinition: ParsedModuleDefinition, resolvedInputs: Record<string, any>) {
@@ -389,21 +357,6 @@ async function executeQueueBackedComfyModule(context: ExecutionContext, node: Gr
     releaseUnclaimedGraphInputs(graphCopies)
   }
 
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_queue_registered',
-    message: `Queue-backed ComfyUI module registered: ${moduleDefinition.name}`,
-    details: {
-      queueJobId: jobId,
-      workflowId: workflow.id,
-      workflowName: workflow.name,
-      requestedServerId: target.requestedServerId,
-      requestedServerTag: target.requestedServerTag,
-      executionTargetMode: target.mode,
-    },
-  })
-
   const completedJob = await waitForGraphQueueCompletion({
     context,
     nodeId: node.id,
@@ -454,15 +407,6 @@ async function executeDirectComfyModule(context: ExecutionContext, node: GraphWo
   const promptId = await comfyService.submitPrompt(substitutedWorkflow)
   // 서비스의 취소 훅은 옵션이 없으면 완전한 no-op 이라, 훅을 넘기지 않으면 최대 1시간(1800 × 2s) 폴링이 취소 불가였다.
   const cancelHooks = createGraphCancelHooks(context, async () => {
-    writeExecutionLog({
-      executionId: context.executionId,
-      nodeId: node.id,
-      level: 'warn',
-      eventType: 'node_comfy_cancel_requested',
-      message: `ComfyUI prompt cancellation requested for graph node ${node.id}`,
-      details: { promptId },
-      always: true,
-    })
 
     try {
       await comfyService.cancelPrompt(promptId)
@@ -503,7 +447,7 @@ async function executeDirectComfyModule(context: ExecutionContext, node: GraphWo
     explicitKind: primaryOutput.kind,
   })
   const artifactType = outputDescriptor.artifactType
-  const { storagePath, artifactRecordId } = await saveArtifactBuffer(
+  const { storagePath } = await saveArtifactBuffer(
     context.executionId,
     node.id,
     primaryOutputPort.key,
@@ -548,7 +492,6 @@ async function executeDirectComfyModule(context: ExecutionContext, node: GraphWo
       type: artifactType,
       value: outputValue,
       storagePath,
-      artifactRecordId,
       metadata: {
         module: moduleDefinition.name,
         mimeType: outputDescriptor.mimeType,
@@ -564,38 +507,11 @@ async function executeDirectComfyModule(context: ExecutionContext, node: GraphWo
       },
     },
   }
-
-  saveMetadataArtifact(context.executionId, node.id, metadataValue)
   context.artifactsByNode.set(node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_complete',
-    message: `ComfyUI module completed: ${moduleDefinition.name}`,
-    details: {
-      artifact_ports: Object.keys(nodeArtifacts),
-      artifactType,
-      outputKind: primaryOutput.kind,
-      mimeType,
-      storagePath,
-      executionPath: 'direct',
-    },
-  })
 }
 
 /** Execute a ComfyUI-backed module node and persist its outputs. */
 export async function executeComfyModule(context: ExecutionContext, node: GraphWorkflowNode, moduleDefinition: ParsedModuleDefinition, resolvedInputs: Record<string, any>) {
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_start',
-    message: `ComfyUI module start: ${moduleDefinition.name}`,
-    details: {
-      engine: 'comfyui',
-      workflow_id: moduleDefinition.source_workflow_id,
-    },
-  })
 
   if (resolveSourceWorkflowId(moduleDefinition)) {
     await executeQueueBackedComfyModule(context, node, moduleDefinition, resolvedInputs)

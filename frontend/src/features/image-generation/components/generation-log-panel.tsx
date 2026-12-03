@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react'
-import { Ban, ChevronDown, CircleX, ClipboardCopy, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react'
+import { Ban, Check, ChevronDown, CircleX, ClipboardCopy, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { SegmentedControl } from '@/components/common/segmented-control'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -33,6 +33,39 @@ export function getGenerationLogStatus(record: GenerationHistoryRecord): Generat
   return record.queue_status === 'cancelled' ? 'cancelled' : 'failed'
 }
 
+/** A run without a history row of its own: one in progress, or a finished one whose results are text. */
+export type GenerationLogRun = {
+  id: number
+  status: 'running' | 'completed' | 'cancelled'
+  title: string | null
+  createdAt: string | null
+  startedAt?: string | null
+  completedAt?: string | null
+  thumbnailUrl?: string | null
+  /** One line beside the time. */
+  summary?: string | null
+  /** Shown when the row is opened; a row without it does not open. */
+  detail?: ReactNode
+}
+
+type LogRow =
+  | { kind: 'history'; key: string; created: Date | null; status: GenerationLogStatus; record: GenerationHistoryRecord; image: ImageRecord }
+  | { kind: 'run'; key: string; created: Date | null; status: GenerationLogRun['status']; run: GenerationLogRun }
+
+const rowTime = (row: LogRow) => row.created?.getTime() ?? 0
+
+/** History rows with the extra runs slotted in by time; both lists come newest first and history keeps its order. */
+function mergeLogRows(history: LogRow[], runs: LogRow[]) {
+  if (runs.length === 0) return history
+  const merged: LogRow[] = []
+  let next = 0
+  for (const row of history) {
+    while (next < runs.length && rowTime(runs[next]) >= rowTime(row)) merged.push(runs[next++])
+    merged.push(row)
+  }
+  return merged.concat(runs.slice(next))
+}
+
 const NO_RECORDS: GenerationHistoryRecord[] = []
 const NO_IDS: number[] = []
 const noop = () => {}
@@ -52,17 +85,21 @@ type GenerationLogPanelProps = {
   onBack?: () => void
   headerLeading?: ReactNode
   shouldBlur?: (image: ImageRecord) => boolean
+  /** Hide "clear history" and "clean failed": they act on the whole service scope, not on the feed's filter. */
+  hideScopeActions?: boolean
+  /** Runs the feed has no row for, newest first. */
+  runs?: GenerationLogRun[]
 }
 
 /** Generation log: one hairline row per run; failed and cancelled rows open to the full error, timing and a rerun. */
-export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkflowSlug, splitPaneScroll = false, onBack, headerLeading, shouldBlur }: GenerationLogPanelProps) {
+export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkflowSlug, splitPaneScroll = false, onBack, headerLeading, shouldBlur, hideScopeActions = false, runs }: GenerationLogPanelProps) {
   const { t, formatNumber, formatDate, formatDateTime } = useI18n()
   const { showSnackbar } = useSnackbar()
   const imageViewModal = useImageViewModal()
   const reuse = useGenerationHistoryReuse()
   const { historyQuery, historyRecords, refreshHistory, isAdmin, isPublicView, isHistoryLoading } = feed
   const [filter, setFilter] = useState<'all' | 'failed'>('all')
-  const [openId, setOpenId] = useState<number | null>(null)
+  const [openKey, setOpenKey] = useState<string | null>(null)
   const { inFlight, cleanupFailed } = useMemo(() => getHistoryRecordStatusSummary(historyRecords), [historyRecords])
   const {
     isCleaningFailed,
@@ -86,19 +123,23 @@ export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkfl
     downloadableHistoryIds: NO_IDS,
   })
 
-  const rows = useMemo(
-    () => historyRecords.map((record) => ({ record, status: getGenerationLogStatus(record), image: mapHistoryRecordToImageRecord(record) })),
-    [historyRecords],
-  )
+  const rows = useMemo(() => mergeLogRows(
+    historyRecords.map((record) => ({
+      kind: 'history' as const,
+      key: `h${record.id}`,
+      created: record.created_at ? parseServerDate(record.created_at) : null,
+      status: getGenerationLogStatus(record),
+      record,
+      image: mapHistoryRecordToImageRecord(record),
+    })),
+    (runs ?? []).map((run) => ({ kind: 'run' as const, key: `r${run.id}`, created: run.createdAt ? parseServerDate(run.createdAt) : null, status: run.status, run })),
+  ), [historyRecords, runs])
   const visibleRows = useMemo(() => {
     const filtered = filter === 'failed' ? rows.filter((row) => row.status === 'failed' || row.status === 'cancelled') : rows
-    const dated = filtered.map((row) => {
-      const created = row.record.created_at ? parseServerDate(row.record.created_at) : null
-      return { ...row, created, day: created ? formatDate(created) : '' }
-    })
+    const dated = filtered.map((row) => ({ ...row, day: row.created ? formatDate(row.created) : '' }))
     return dated.map((row, index) => ({ ...row, dayHeading: index === 0 || row.day !== dated[index - 1].day ? row.day : null }))
   }, [filter, formatDate, rows])
-  const resultImages = useMemo(() => rows.map((row) => row.image).filter((image) => Boolean(image.composite_hash)), [rows])
+  const resultImages = useMemo(() => rows.flatMap((row) => (row.kind === 'history' && row.image.composite_hash ? [row.image] : [])), [rows])
 
   const formatSeconds = (seconds: number) => seconds < 60
     ? t({ ko: '{s}초', en: '{s}s' }, { s: formatNumber(seconds) })
@@ -155,6 +196,29 @@ export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkfl
     }
   }
 
+  const toneOf = (status: GenerationLogStatus) => (status === 'failed' ? 'text-destructive' : status === 'running' ? 'text-primary' : 'text-muted-foreground')
+  const rowLead = (status: GenerationLogStatus, thumbnailUrl?: string | null, blurred = false) => (thumbnailUrl ? (
+    <span className="size-11 overflow-hidden rounded-sm bg-surface-container">
+      <img src={thumbnailUrl} alt="" loading="lazy" className={cn('size-full object-cover', blurred && 'blur-md saturate-50')} />
+    </span>
+  ) : (
+    <span className={cn('flex size-11 items-center justify-center rounded-sm bg-surface-container', toneOf(status))}>
+      {status === 'running' ? <Loader2 className="size-4 animate-spin" /> : status === 'cancelled' ? <Ban className="size-4" /> : status === 'completed' ? <Check className="size-4" /> : <CircleX className="size-4" />}
+    </span>
+  ))
+  const rowTrailing = (status: GenerationLogStatus, opens: boolean, isOpen: boolean) => (
+    <span className={cn('flex items-center gap-1 text-xs', toneOf(status))}>
+      {status === 'running'
+        ? t({ ko: '진행 중', en: 'Running' })
+        : status === 'completed'
+          ? t({ ko: '완료', en: 'Done' })
+          : status === 'cancelled'
+            ? t({ ko: '취소', en: 'Cancelled' })
+            : t({ ko: '실패', en: 'Failed' })}
+      {opens ? <ChevronDown className={cn('size-4 transition-transform', isOpen && 'rotate-180')} /> : null}
+    </span>
+  )
+
   if (!feed.canViewResults) return <ImagePermissionNotice />
 
   return (
@@ -189,6 +253,7 @@ export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkfl
         handleClearHistory={handleClearHistory}
         handleCleanupFailed={handleCleanupFailed}
         refreshHistory={refreshHistory}
+        hideScopeActions={hideScopeActions}
       />
 
       {historyQuery.isError ? (
@@ -205,14 +270,42 @@ export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkfl
       ) : null}
 
       <div className={cn(splitPaneScroll && 'ring-room-scroll min-h-0 flex-1 overflow-y-auto pr-3 pb-1')}>
-        {visibleRows.map(({ record, status, image, created, dayHeading }) => {
+        {visibleRows.map((row) => {
+          const { key, status, created, dayHeading } = row
+          const heading = dayHeading ? <div className="pt-3 pb-1 text-xs text-muted-foreground first:pt-0">{dayHeading}</div> : null
+          const time = created ? formatDateTime(created, { timeStyle: 'medium' }) : null
+          if (row.kind === 'run') {
+            const { run } = row
+            const isOpen = Boolean(run.detail) && openKey === key
+            const ran = status === 'completed' ? secondsBetween(run.startedAt ?? run.createdAt, run.completedAt) : null
+            const lead = rowLead(status, run.thumbnailUrl)
+            const main = (
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-semibold">{run.title}</span>
+                <span className="mt-0.5 block truncate text-xs text-muted-foreground">{[time, ran !== null ? formatSeconds(ran) : null, run.summary].filter(Boolean).join(' · ')}</span>
+              </span>
+            )
+            return (
+              <Fragment key={key}>
+                {heading}
+                {run.detail ? (
+                  <ListRow asChild interactive size="lg" leading={lead} trailing={rowTrailing(status, true, isOpen)} selected={isOpen}>
+                    <button type="button" aria-expanded={isOpen} onClick={() => setOpenKey(isOpen ? null : key)}>{main}</button>
+                  </ListRow>
+                ) : (
+                  <ListRow size="lg" leading={lead} trailing={rowTrailing(status, false, false)} selected={false}>{main}</ListRow>
+                )}
+                {isOpen ? <div className="space-y-2 border-b border-line pt-2 pr-2 pb-3 pl-16">{run.detail}</div> : null}
+              </Fragment>
+            )
+          }
+          const { record, image } = row
           const isProblem = status === 'failed' || status === 'cancelled'
-          const isOpen = isProblem && openId === record.id
+          const isOpen = isProblem && openKey === key
           const error = record.error_message?.trim() || null
           const title = record.workflow_name?.trim() || record.nai_model || null
           const width = image.width
           const height = image.height
-          const time = created ? formatDateTime(created, { timeStyle: 'medium' }) : null
           const duration = status === 'completed' ? secondsBetween(record.created_at, record.completed_at) : null
           const waitSeconds = secondsBetween(record.queue_queued_at, record.queue_started_at)
           const runSeconds = secondsBetween(record.queue_started_at, record.queue_completed_at)
@@ -223,32 +316,13 @@ export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkfl
           const subLine = isProblem
             ? (status === 'cancelled' ? t({ ko: '취소됨', en: 'Cancelled' }) : error?.split('\n')[0]) ?? null
             : [time, duration !== null ? formatSeconds(duration) : status === 'running' ? t({ ko: '생성 중', en: 'Generating' }) : null].filter(Boolean).join(' · ')
-          const statusLabel = status === 'running'
-            ? t({ ko: '진행 중', en: 'Running' })
-            : status === 'completed'
-              ? t({ ko: '완료', en: 'Done' })
-              : status === 'cancelled'
-                ? t({ ko: '취소', en: 'Cancelled' })
-                : t({ ko: '실패', en: 'Failed' })
           const load = reuse.getMenuActions(record.id).load
 
-          const lead = image.thumbnail_url ? (
-            <span className="size-11 overflow-hidden rounded-sm bg-surface-container">
-              <img src={image.thumbnail_url} alt="" loading="lazy" className={cn('size-full object-cover', shouldBlur?.(image) && 'blur-md saturate-50')} />
-            </span>
-          ) : (
-            <span className={cn(
-              'flex size-11 items-center justify-center rounded-sm bg-surface-container',
-              status === 'failed' ? 'text-destructive' : status === 'running' ? 'text-primary' : 'text-muted-foreground',
-            )}
-            >
-              {status === 'running' ? <Loader2 className="size-4 animate-spin" /> : status === 'cancelled' ? <Ban className="size-4" /> : <CircleX className="size-4" />}
-            </span>
-          )
+          const lead = rowLead(status, image.thumbnail_url, Boolean(image.thumbnail_url && shouldBlur?.(image)))
           const main = (
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 items-baseline gap-2">
-                <span className="truncate font-semibold">{[providerLabel(record), title].filter(Boolean).join(' · ')}</span>
+                <span className="truncate font-semibold">{[record.graph_workflow_id != null ? null : providerLabel(record), title].filter(Boolean).join(' · ')}</span>
                 {width && height ? <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatNumber(width)}×{formatNumber(height)}</span> : null}
               </span>
               {subLine ? (
@@ -258,19 +332,14 @@ export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkfl
               ) : null}
             </span>
           )
-          const trailing = (
-            <span className={cn('flex items-center gap-1 text-xs', status === 'failed' ? 'text-destructive' : status === 'running' ? 'text-primary' : 'text-muted-foreground')}>
-              {statusLabel}
-              {isProblem ? <ChevronDown className={cn('size-4 transition-transform', isOpen && 'rotate-180')} /> : null}
-            </span>
-          )
+          const trailing = rowTrailing(status, isProblem, isOpen)
 
           return (
-            <Fragment key={record.id}>
-              {dayHeading ? <div className="pt-3 pb-1 text-xs text-muted-foreground first:pt-0">{dayHeading}</div> : null}
+            <Fragment key={key}>
+              {heading}
               {isProblem ? (
                 <ListRow asChild interactive size="lg" leading={lead} trailing={trailing} selected={isOpen}>
-                  <button type="button" aria-expanded={isOpen} onClick={() => setOpenId(isOpen ? null : record.id)}>{main}</button>
+                  <button type="button" aria-expanded={isOpen} onClick={() => setOpenKey(isOpen ? null : key)}>{main}</button>
                 </ListRow>
               ) : image.composite_hash ? (
                 <ListRow asChild interactive size="lg" leading={lead} trailing={trailing}>
@@ -304,7 +373,7 @@ export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkfl
                         <RotateCcw className={cn(isRetrying && 'animate-spin')} />
                       </IconButton>
                     ) : null}
-                    {isPublicView ? null : (
+                    {isPublicView || record.graph_execution_id != null ? null : (
                       <IconButton size="icon-sm" variant="ghost" onClick={load.onSelect} disabled={load.disabled} label={load.label}>
                         <SlidersHorizontal />
                       </IconButton>

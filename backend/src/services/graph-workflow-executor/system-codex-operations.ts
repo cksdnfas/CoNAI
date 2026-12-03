@@ -6,13 +6,11 @@ import { HistoryQueryRepository } from '../../repositories/history/HistoryQueryR
 import { GenerationQueueModel } from '../../models/GenerationQueue'
 import { type GraphWorkflowNode } from '../../types/moduleGraph'
 import { ImageUploadService } from '../imageUploadService'
-import { settingsService } from '../settingsService'
-import { saveCanonicalMediaArtifactReference, saveMetadataArtifact, shouldMaterializeRuntimeArtifactValue } from './artifacts'
+import { saveCanonicalMediaArtifactReference, shouldMaterializeRuntimeArtifactValue } from './artifacts'
 import {
   bufferToDataUrl,
   normalizeOptionalString,
   parsePositiveIntegerish,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
   type RuntimeArtifact,
@@ -22,6 +20,7 @@ import { enqueueGenerationJobs } from '../generation-queue/queueEnqueue'
 import { externalizeQueueInputDataUrls } from '../generation-queue/queueInputStore'
 import { assertCodexAvailable } from '../codexGenerationExecutor'
 import { parseCodexGenerationRequest } from '../codexGenerationOptions'
+import { buildQueueImageSaveOptions } from './queue-image-save-options'
 import { GRAPH_EXECUTION_CANCELLED_MESSAGE, waitForGraphQueueCompletion } from './queue-wait'
 import { throwIfExecutionAborted } from './execution-abort'
 
@@ -76,20 +75,6 @@ function resolveCodexRequestedSize(resolvedInputs: Record<string, any>) {
     height,
     aspectRatio: aspectRatio === 'random' ? 'random' : chosenAspect.value,
     resolution: String(resolution),
-  }
-}
-
-export function buildQueueImageSaveOptions() {
-  const imageSaveSettings = settingsService.loadSettings().imageSave
-  if (!imageSaveSettings.applyToWorkflowOutputs) {
-    return undefined
-  }
-
-  return {
-    format: imageSaveSettings.defaultFormat,
-    quality: imageSaveSettings.quality,
-    resizeEnabled: imageSaveSettings.resizeEnabled,
-    maxPixels: imageSaveSettings.maxPixels,
   }
 }
 
@@ -268,7 +253,6 @@ export async function resolveQueueBackedGenerationOutput(params: {
       type: artifactType,
       value: outputValue,
       storagePath: referencedArtifact.storagePath,
-      artifactRecordId: referencedArtifact.artifactRecordId,
       metadata: referencedArtifact.metadata,
     },
     image_ref: {
@@ -288,27 +272,7 @@ export async function resolveQueueBackedGenerationOutput(params: {
       },
     },
   }
-
-  saveMetadataArtifact(params.context.executionId, params.node.id, metadataValue)
   params.context.artifactsByNode.set(params.node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: params.context.executionId,
-    nodeId: params.node.id,
-    eventType: 'node_queue_complete',
-    message: `Queue-backed ${engineLabel} module completed: ${params.moduleDefinition.name}`,
-    details: {
-      queueJobId: completedJob.id,
-      historyId,
-      compositeHash,
-      storagePath: referencedArtifact.storagePath,
-      referenceKind: 'canonical-generated-media',
-      requestedWidth: params.requestedSize.width,
-      requestedHeight: params.requestedSize.height,
-      requestedAspectRatio: params.requestedSize.aspectRatio,
-      requestedResolution: params.requestedSize.resolution,
-    },
-  })
 }
 
 /** Execute one Codex image-generation module through the shared generation queue and pass its result to downstream nodes. */
@@ -338,7 +302,7 @@ export async function executeCodexImageGenerationNode(
   const model = normalizeOptionalString(resolvedInputs.model)
   const requestedSize = resolveCodexRequestedSize(resolvedInputs)
   const count = Math.min(CODEX_MAX_COUNT, Math.max(CODEX_DEFAULT_COUNT, parsePositiveIntegerish(resolvedInputs.count) ?? CODEX_DEFAULT_COUNT))
-  const imageSaveOptions = buildQueueImageSaveOptions()
+  const imageSaveOptions = buildQueueImageSaveOptions(context)
   const requestPayload = await parseCodexGenerationRequest({
     prompt,
     model: model ?? undefined,
@@ -355,27 +319,6 @@ export async function executeCodexImageGenerationNode(
 
   await assertCodexAvailable('Codex 이미지 생성')
 
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_start',
-    message: `Codex module start: ${moduleDefinition.name}`,
-    details: {
-      engine: 'codex',
-      executionPath: 'generation_queue',
-      model,
-      requestedSize: requestedSize.size,
-      requestedAspectRatio: requestedSize.aspectRatio,
-      requestedResolution: requestedSize.resolution,
-      hasNegativePrompt: Boolean(negativePrompt),
-      operation,
-      hasImageInput: Boolean(inputImage),
-      hasMaskInput: Boolean(maskImage),
-      count,
-      hasImageSaveOptions: Boolean(imageSaveOptions),
-    },
-  })
-
   try {
     // Checked before the inputs are stored: externalizing and enqueueing below are synchronous.
     throwIfExecutionAborted(context, node.id)
@@ -387,29 +330,12 @@ export async function executeCodexImageGenerationNode(
         ...requestPayload,
         _debug: {
           graph_execution_id: context.executionId,
-          workflow_debug_mode: context.debugMode,
         },
       }).value,
       request_summary: `${context.workflow.name} · ${node.label || moduleDefinition.name}`,
     }, {
       withinTransaction: ({ jobIds }) => jobIds.forEach((id) => GenerationQueueModel.markGraphOrigin(id)),
     }).jobIds
-
-    writeExecutionLog({
-      executionId: context.executionId,
-      nodeId: node.id,
-      eventType: 'node_queue_registered',
-      message: `Queue-backed Codex module registered: ${moduleDefinition.name}`,
-      details: {
-        queueJobId: jobId,
-        requestedSize: requestedSize.size,
-        requestedAspectRatio: requestedSize.aspectRatio,
-        requestedResolution: requestedSize.resolution,
-        operation,
-        count,
-        hasImageSaveOptions: Boolean(imageSaveOptions),
-      },
-    })
 
     const completedJob = await waitForGraphQueueCompletion({
       context,

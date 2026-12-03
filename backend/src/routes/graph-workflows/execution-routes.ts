@@ -1,14 +1,9 @@
-import { requireAuth, requireEdit } from '../../middleware/authMiddleware';
+import { requireAuth } from '../../middleware/authMiddleware';
 import { Router, type Request, type Response } from 'express'
 import { GraphWorkflowModel } from '../../models/GraphWorkflow'
 import { GraphExecutionModel } from '../../models/GraphExecution'
-import { GraphExecutionArtifactModel } from '../../models/GraphExecutionArtifact'
-import { GraphExecutionFinalResultModel } from '../../models/GraphExecutionFinalResult'
-import { GraphExecutionLogModel } from '../../models/GraphExecutionLog'
-import { GraphExecutionNodeIoModel } from '../../models/GraphExecutionNodeIo'
 import { GraphWorkflowExecutionQueue } from '../../services/graphWorkflowExecutionQueue'
 import { decorateGraphExecutionRecord, decorateGraphExecutionRecords } from '../../services/graphWorkflowViewService'
-import { cleanupEmptyGraphExecutions } from '../../services/graphWorkflowOutputManagementService'
 import { asyncHandler } from '../../middleware/asyncHandler'
 import { routeParam } from '../routeParam'
 import { sendRouteBadRequest } from '../routeValidation'
@@ -20,6 +15,7 @@ import { ComfyInputValidationError, validateComfyPromptData } from '../../servic
 import type { GraphWorkflowDocument } from '../../types/moduleGraph'
 import { GRAPH_IMAGE_AUTHORITY_INPUT } from '../../services/graph-workflow-executor/graphImageAuthority'
 import { assertNoApiFilePaths } from '../../services/graph-workflow-executor/apiFileInput'
+import { getGraphNodeRunStates } from '../../services/graph-workflow-executor/node-progress'
 
 /**
  * 실행 단위 기본 결과 그룹(output_group_id | output_group_path)을 해석한다.
@@ -36,6 +32,18 @@ function resolveExecutionOutputGroup(req: Request, res: Response): { groupId: nu
     return undefined
   }
   return { groupId: resolved.groupId }
+}
+
+const MAX_EXECUTION_REPEAT_COUNT = 32
+
+/** How many times to queue the run; a body without a usable count runs once. */
+function parseExecutionRepeatCount(value: unknown) {
+  return typeof value === 'number' && Number.isInteger(value) ? Math.min(MAX_EXECUTION_REPEAT_COUNT, Math.max(1, value)) : 1
+}
+
+/** The stored-file name typed on the run screen, cut to the length the generation queue accepts. */
+function parseExecutionFileName(value: unknown) {
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, 1000) : undefined
 }
 
 /** Apply the same upload-value boundary to supplied graph media and Director inputs before enqueue. */
@@ -57,8 +65,6 @@ function validateGraphMediaInputs(graph: GraphWorkflowDocument, inputValues?: Re
   }
 }
 
-/** Upper bound for one batch preview request; the page only previews the newest completed runs. */
-const MAX_EXECUTION_PREVIEW_IDS = 24
 const DEFAULT_EXECUTION_LIST_LIMIT = 20
 const MAX_EXECUTION_LIST_LIMIT = 200
 
@@ -140,44 +146,6 @@ export function createGraphWorkflowExecutionRoutes() {
     }
   }))
 
-  /**
-   * WF-4: batch artifact preview for the module-graph page.
-   *
-   * 종전에는 완료된 실행 8건마다 `GET /executions/:id` 를 병렬로 때려 로그/node_io 까지 전부
-   * 받아왔다(N+1). 여기서는 한 번의 요청으로 아티팩트와 최종 결과만 모아 준다. 로그·node_io 가
-   * 필요한 최신 실행 1건은 기존 상세 라우트를 그대로 쓴다.
-   * `/executions/:executionId` 보다 먼저 등록해야 `previews` 가 실행 id 로 파싱되지 않는다.
-   */
-  router.get('/executions/previews', asyncHandler(async (req: Request, res: Response) => {
-    const rawIds = typeof req.query.execution_ids === 'string' ? req.query.execution_ids : ''
-    const executionIds = Array.from(new Set(
-      rawIds
-        .split(',')
-        .map((value) => Number(value.trim()))
-        .filter((value) => Number.isInteger(value) && value > 0),
-    )).slice(0, MAX_EXECUTION_PREVIEW_IDS)
-
-    if (executionIds.length === 0) {
-      return sendRouteBadRequest(res, 'execution_ids is required')
-    }
-
-    try {
-      const executions = decorateGraphExecutionRecords(GraphExecutionModel.findByIds(executionIds))
-      const resolvedIds = executions.map((execution) => execution.id)
-      return res.json({
-        success: true,
-        data: {
-          executions,
-          artifacts: GraphExecutionArtifactModel.findByExecutionIds(resolvedIds),
-          final_results: GraphExecutionFinalResultModel.findByExecutionIds(resolvedIds),
-        },
-      } as ModuleGraphResponse)
-    } catch (error) {
-      console.error('Error getting graph execution previews:', error)
-      return res.status(500).json({ success: false, error: 'Failed to get graph execution previews' } as ModuleGraphResponse)
-    }
-  }))
-
   router.get('/executions/:executionId/progress', asyncHandler(async (req: Request, res: Response) => {
     const executionId = parseGraphRouteInteger(req.params.executionId)
     if (isNaN(executionId)) return sendRouteBadRequest(res, 'Invalid execution ID')
@@ -187,7 +155,7 @@ export function createGraphWorkflowExecutionRoutes() {
     try { plan = execution.execution_plan ? JSON.parse(execution.execution_plan) : null } catch { /* Match the detail view's empty-plan fallback. */ }
     return res.json({ success: true, data: {
       execution: { execution_plan: plan ? JSON.stringify({ orderedNodeIds: plan.orderedNodeIds, reusedNodeIds: plan.reusedNodeIds }) : null },
-      logs: GraphExecutionLogModel.findNodeProgress(executionId),
+      nodes: getGraphNodeRunStates(executionId),
     } })
   }))
 
@@ -203,11 +171,7 @@ export function createGraphWorkflowExecutionRoutes() {
         return res.status(404).json({ success: false, error: 'Execution not found' } as ModuleGraphResponse)
       }
 
-      const artifacts = GraphExecutionArtifactModel.findByExecution(executionId)
-      const finalResults = GraphExecutionFinalResultModel.findByExecution(executionId)
-      const logs = GraphExecutionLogModel.findByExecution(executionId)
-      const nodeIo = GraphExecutionNodeIoModel.findByExecution(executionId)
-      return res.json({ success: true, data: { execution: decorateGraphExecutionRecord(execution), artifacts, final_results: finalResults, logs, node_io: nodeIo } } as ModuleGraphResponse)
+      return res.json({ success: true, data: { execution: decorateGraphExecutionRecord(execution) } } as ModuleGraphResponse)
     } catch (error) {
       console.error('Error getting graph execution:', error)
       return res.status(500).json({ success: false, error: 'Failed to get graph execution' } as ModuleGraphResponse)
@@ -231,8 +195,12 @@ export function createGraphWorkflowExecutionRoutes() {
       if (!outputGroup) {
         return
       }
-      const result = GraphWorkflowExecutionQueue.enqueue(id, inputValues, undefined, false, { outputGroupId: outputGroup.groupId, requestedByAccountId: getRequesterAccountId(req) })
-      return res.status(201).json({ success: true, data: result } as ModuleGraphResponse)
+      const runs = GraphWorkflowExecutionQueue.enqueueMany(id, parseExecutionRepeatCount(req.body?.count), inputValues, undefined, false, {
+        outputGroupId: outputGroup.groupId,
+        fileName: parseExecutionFileName(req.body?.file_name),
+        requestedByAccountId: getRequesterAccountId(req),
+      })
+      return res.status(201).json({ success: true, data: { ...runs[0], executionIds: runs.map((run) => run.executionId) } } as ModuleGraphResponse)
     } catch (error) {
       if (error instanceof ComfyInputValidationError) return sendRouteBadRequest(res, error.message)
       console.error('Error executing graph workflow:', error)
@@ -297,25 +265,6 @@ export function createGraphWorkflowExecutionRoutes() {
     } catch (error) {
       console.error('Error cancelling graph execution:', error)
       return res.status(500).json({ success: false, error: 'Failed to cancel graph execution' } as ModuleGraphResponse)
-    }
-  }))
-
-  router.post('/executions/cleanup-empty', requireEdit, asyncHandler(async (req: Request, res: Response) => {
-    const executionIds: number[] = Array.isArray(req.body?.execution_ids)
-      ? Array.from(new Set<number>(req.body.execution_ids
-        .map((value: unknown) => Number(value))
-        .filter((value: number) => Number.isFinite(value))))
-      : []
-
-    if (executionIds.length === 0) {
-      return sendRouteBadRequest(res, 'execution_ids is required')
-    }
-
-    try {
-      return res.json({ success: true, data: cleanupEmptyGraphExecutions(executionIds) } as ModuleGraphResponse)
-    } catch (error) {
-      console.error('Error cleaning up empty graph executions:', error)
-      return res.status(500).json({ success: false, error: 'Failed to clean up empty graph executions' } as ModuleGraphResponse)
     }
   }))
 

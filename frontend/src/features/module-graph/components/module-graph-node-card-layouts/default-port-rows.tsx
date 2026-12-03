@@ -19,7 +19,7 @@ export function DefaultModulePortRows({
 }) {
   return (
     <>
-      <NodeOutputRows id={id} data={data} ports={visibleOutputPorts} />
+      <NodeOutputRows id={id} ports={visibleOutputPorts} />
       {visibleOutputPorts.length > 0 && inputPorts.length > 0 ? <NodeRowDivider /> : null}
       {beforeInputs}
       {inputPorts.map((port) => (
@@ -36,11 +36,11 @@ export function DefaultModulePortRows({
   )
 }
 
-export function NodeOutputRows({ id, data, ports }: { id: string; data: ModuleGraphNodeLayoutProps['data']; ports: ModulePortDefinition[] }) {
+export function NodeOutputRows({ id, ports }: { id: string; ports: ModulePortDefinition[] }) {
   return (
     <>
       {ports.map((port) => (
-        <NodeOutputRow key={port.key} nodeId={id} port={port} outputState={data.conditionalOutputStates?.[port.key] ?? null} />
+        <NodeOutputRow key={port.key} nodeId={id} port={port} />
       ))}
     </>
   )

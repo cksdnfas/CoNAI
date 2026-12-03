@@ -2,7 +2,6 @@ import { type GraphWorkflowNode } from '../../types/moduleGraph'
 import { buildRuntimeArtifact, completeSystemNode } from './system-module-artifacts'
 import {
   GraphWorkflowStoppedError,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
 } from './shared'
@@ -140,13 +139,13 @@ function completeBooleanLogicNode(
   value: boolean,
 ) {
   const nodeArtifacts = {
-    result: buildRuntimeArtifact(context.executionId, node.id, 'result', 'boolean', value, {
+    result: buildRuntimeArtifact('boolean', value, {
       kind: 'system-logic-operation',
       operationKey,
     }),
   }
 
-  completeSystemNode(context, node, moduleDefinition, operationKey, nodeArtifacts)
+  completeSystemNode(context, node, nodeArtifacts)
 }
 
 /** Execute a boolean AND operation. */
@@ -312,14 +311,14 @@ export function executeLogicConditionSelectNode(
   const condition = normalizeBooleanValue(resolvedInputs.condition, '조건 선택 조건')
   const value = condition ? resolvedInputs.true_value : resolvedInputs.false_value
   const nodeArtifacts = {
-    value: buildRuntimeArtifact(context.executionId, node.id, 'value', 'any', value, {
+    value: buildRuntimeArtifact('any', value, {
       kind: 'system-logic-operation',
       operationKey: 'system.logic_condition_select',
       selectedBranch: condition ? 'true' : 'false',
     }),
   }
 
-  completeSystemNode(context, node, moduleDefinition, 'system.logic_condition_select', nodeArtifacts)
+  completeSystemNode(context, node, nodeArtifacts)
 }
 
 /** Branch workflow data by testing one input value and forwarding that same value through the selected path. */
@@ -363,13 +362,13 @@ export function executeLogicIfBranchNode(
   context.disabledOutputPorts?.add(`${node.id}:${inactivePort}`)
 
   const nodeArtifacts = {
-    [selectedPort]: buildRuntimeArtifact(context.executionId, node.id, selectedPort, 'any', resolvedInputs.value, {
+    [selectedPort]: buildRuntimeArtifact('any', resolvedInputs.value, {
       kind: 'system-logic-operation',
       operationKey: 'system.logic_if_branch',
       selectedBranch: result ? 'true' : 'false',
       mode: normalizedMode,
     }),
-    result: buildRuntimeArtifact(context.executionId, node.id, 'result', 'boolean', result, {
+    result: buildRuntimeArtifact('boolean', result, {
       kind: 'system-logic-operation',
       operationKey: 'system.logic_if_branch',
       selectedBranch: result ? 'true' : 'false',
@@ -377,7 +376,7 @@ export function executeLogicIfBranchNode(
     }),
   }
 
-  completeSystemNode(context, node, moduleDefinition, 'system.logic_if_branch', nodeArtifacts)
+  completeSystemNode(context, node, nodeArtifacts)
 }
 
 /** Stop workflow execution when any trigger value reaches this node. */
@@ -388,18 +387,6 @@ export function executeWorkflowStopNode(
   resolvedInputs: Record<string, any>,
 ) {
   const reason = normalizeTextValue(resolvedInputs.reason).trim()
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    level: 'warn',
-    eventType: 'workflow_stop_requested',
-    message: reason ? `Workflow stop requested: ${reason}` : 'Workflow stop requested',
-    details: {
-      operationKey: 'system.workflow_stop',
-      reason: reason || null,
-    },
-  })
 
   throw new GraphWorkflowStoppedError(reason || undefined)
 }

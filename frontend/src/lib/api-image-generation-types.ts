@@ -113,6 +113,9 @@ export interface GenerationHistoryRecord {
   workflow_name?: string | null
   workflow_deleted?: number | boolean
   queue_job_id?: number | null
+  /** A graph workflow run's failure row: it has no image and no queue job. */
+  graph_workflow_id?: number | null
+  graph_execution_id?: number | null
   requested_by_account_id?: number | null
   requested_by_account_type?: 'admin' | 'guest' | null
   server_id?: number | null

@@ -1,12 +1,10 @@
-import { useEffect, useState } from 'react'
-import { CircleQuestionMark } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
-import { DisclosureButton } from '@/components/ui/disclosure-button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import type { WorkflowMarkedField } from '@/lib/api-image-generation-types'
 import type { SelectedImageDraft, WorkflowFieldDraftValue } from '../image-generation-shared'
+import { WORKFLOW_FIELD_DISCLOSURE_SURFACE_CLASS, WorkflowFieldDisclosure } from './workflow-field-disclosure'
 import { WorkflowFieldInput } from './workflow-field-input'
 import { validateMiniMaxH3DirectorNodeValue } from './minimax-h3-director-dasiwa-utils'
 
@@ -15,18 +13,6 @@ export function formatWorkflowFieldLabel(field: Pick<WorkflowMarkedField, 'id' |
   const label = field.label || field.id
   const repeated = /^(.+)-\1$/.exec(label)
   return repeated ? repeated[1] : label
-}
-
-/** Flat field block (DESIGN_PRESET "Flat"): a plain disclosure row over the field, no surface of its own. */
-export const WORKFLOW_FIELD_DISCLOSURE_SURFACE_CLASS = 'min-w-0'
-/** Body under the disclosure header, separated by spacing instead of a divider. */
-export const WORKFLOW_FIELD_DISCLOSURE_CONTENT_CLASS = 'pb-1'
-
-/** Selector for the fields marked by the last failed generate validation (see `data-workflow-field-invalid`). */
-export const WORKFLOW_FIELD_INVALID_SELECTOR = '[data-workflow-field-invalid="true"]'
-
-function buildWorkflowFieldErrorId(fieldId: string) {
-  return `workflow-field-error-${fieldId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
 }
 
 type WorkflowFieldDisclosureCardProps = {
@@ -46,82 +32,41 @@ type WorkflowFieldDisclosureCardProps = {
 
 /** Render one runtime workflow field inside a collapsible card. */
 export function WorkflowFieldDisclosureCard({ field, value, grouped = false, loraOptions, isRefreshingOptions = false, onRefreshOptions, issueMessage, comfyServerId, refModExportOnly, onChange, onImageChange }: WorkflowFieldDisclosureCardProps) {
-  const { t } = useI18n()
-  const [isExpanded, setIsExpanded] = useState(field.default_collapsed !== true)
-  const fieldLabel = formatWorkflowFieldLabel(field)
   const isDirectorField = field.type === 'node' && field.node_editor === 'minimax_h3_director_dasiwa'
   const hasNodeIssues = isDirectorField
     && typeof value === 'object'
     && value !== null
     && !Array.isArray(value)
     && validateMiniMaxH3DirectorNodeValue(value, { refModExportOnly }).length > 0
-  const isInvalid = Boolean(issueMessage)
-  const errorMessageId = buildWorkflowFieldErrorId(field.id)
-
-  useEffect(() => {
-    setIsExpanded(field.default_collapsed !== true)
-  }, [field.default_collapsed, field.id])
-
-  useEffect(() => {
-    // 검증 실패 필드는 접혀 있어도 펼쳐서 바로 고칠 수 있게 한다.
-    if (issueMessage) {
-      setIsExpanded(true)
-    }
-  }, [issueMessage])
 
   return (
-    <div
-      className={cn(WORKFLOW_FIELD_DISCLOSURE_SURFACE_CLASS, grouped && 'py-1')}
-      data-workflow-field-invalid={isInvalid ? 'true' : undefined}
+    <WorkflowFieldDisclosure
+      fieldId={field.id}
+      label={formatWorkflowFieldLabel(field)}
+      required={field.required}
+      description={field.description}
+      grouped={grouped}
+      defaultCollapsed={field.default_collapsed === true}
+      hasInnerIssue={hasNodeIssues}
+      issueMessage={issueMessage}
     >
-      <DisclosureButton align="start" open={isExpanded} onClick={() => setIsExpanded((current) => !current)}>
-        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <span className={cn('min-w-0 truncate font-medium', isInvalid || hasNodeIssues ? 'text-destructive' : 'text-foreground')}>{fieldLabel}</span>
-          {field.required ? (
-            <Tip content={t('image-generation.components.workflow.field.disclosure.card.required')}>
-              <span
-                className="size-1.5 shrink-0 rounded-full bg-primary"
-                role="img"
-                aria-label={t('image-generation.components.workflow.field.disclosure.card.required')}
-              />
-            </Tip>
-          ) : null}
-          {field.description ? (
-            <Tip content={field.description}>
-              <span
-                className="inline-flex cursor-help text-muted-foreground"
-                role="img"
-                aria-label={t('image-generation.components.workflow.field.disclosure.card.description', { label: fieldLabel })}
-              >
-                <CircleQuestionMark className="size-3.5" />
-              </span>
-            </Tip>
-          ) : null}
-        </span>
-      </DisclosureButton>
-      {issueMessage ? (
-        <p id={errorMessageId} className="-mt-1 pb-2 pl-7 text-xs text-destructive">{issueMessage}</p>
-      ) : null}
-
-      {isExpanded ? (
-        <div className={WORKFLOW_FIELD_DISCLOSURE_CONTENT_CLASS}>
-          <WorkflowFieldInput
-            field={field}
-            value={value}
-            hideLabel
-            loraOptions={loraOptions}
-            isRefreshingOptions={isRefreshingOptions}
-            onRefreshOptions={onRefreshOptions}
-            invalid={isInvalid}
-            errorMessageId={errorMessageId}
-            comfyServerId={comfyServerId}
-            refModExportOnly={refModExportOnly}
-            onChange={onChange}
-            onImageChange={onImageChange}
-          />
-        </div>
-      ) : null}
-    </div>
+      {({ invalid, errorMessageId }) => (
+        <WorkflowFieldInput
+          field={field}
+          value={value}
+          hideLabel
+          loraOptions={loraOptions}
+          isRefreshingOptions={isRefreshingOptions}
+          onRefreshOptions={onRefreshOptions}
+          invalid={invalid}
+          errorMessageId={errorMessageId}
+          comfyServerId={comfyServerId}
+          refModExportOnly={refModExportOnly}
+          onChange={onChange}
+          onImageChange={onImageChange}
+        />
+      )}
+    </WorkflowFieldDisclosure>
   )
 }
 

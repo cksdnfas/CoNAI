@@ -1,7 +1,6 @@
 import { type GraphWorkflowNode } from '../../types/moduleGraph'
 import {
   resolveSystemOperationKey,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
 } from './shared'
@@ -114,18 +113,6 @@ export async function executeSystemModule(
   resolvedInputs: Record<string, any>,
 ) {
   const operationKey = resolveSystemOperationKey(moduleDefinition)
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_start',
-    message: `System module start: ${moduleDefinition.name}`,
-    details: {
-      engine: 'system',
-      operationKey,
-      inputKeys: Object.keys(resolvedInputs),
-    },
-  })
 
   if (!operationKey) {
     throw new Error(`System module ${moduleDefinition.name} is missing operation_key`)

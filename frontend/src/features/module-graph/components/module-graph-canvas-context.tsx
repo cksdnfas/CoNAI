@@ -27,8 +27,6 @@ export type ModuleGraphCanvasContextValue = {
   /** Lift the link plugged into one input so it can be dropped somewhere else (mouse only). */
   pickUpInput: (nodeId: string, handleId: string, point: { x: number; y: number }) => void
   canPickUp: boolean
-  /** Run order numbers and the cache badge only show in debug mode. */
-  debugMode: boolean
   /** "nodeId␀portKey" → label of the node feeding that input. */
   inputSources: ReadonlyMap<string, string>
   liftedLink: ModuleGraphLiftedLink | null
@@ -39,7 +37,6 @@ const NOOP_CANVAS_CONTEXT: ModuleGraphCanvasContextValue = {
   dropTarget: null,
   pickUpInput: () => {},
   canPickUp: false,
-  debugMode: false,
   inputSources: new Map(),
   liftedLink: null,
 }

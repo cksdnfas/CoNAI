@@ -1,7 +1,5 @@
 import { getUserSettingsDb } from '../database/userSettingsDb'
-import { GraphExecutionArtifactModel } from '../models/GraphExecutionArtifact'
-import { GraphExecutionFinalResultModel } from '../models/GraphExecutionFinalResult'
-import { GraphExecutionModel } from '../models/GraphExecution'
+import { GraphExecutionModel, parseGraphExecutionOutputs } from '../models/GraphExecution'
 import { GraphWorkflowFolderModel } from '../models/GraphWorkflowFolder'
 import { GraphWorkflowModel, getGraphWorkflowRevision } from '../models/GraphWorkflow'
 import { GraphWorkflowScheduleModel, getGraphWorkflowScheduleWriteRevision } from '../models/GraphWorkflowSchedule'
@@ -31,6 +29,7 @@ const GRAPH_EXECUTION_LIST_COLUMNS = `
       completed_at,
       failed_node_id,
       error_message,
+      outputs,
       created_date,
       updated_date`
 
@@ -94,11 +93,12 @@ export function parseStoredGraphWorkflow(record: any) {
   }
 }
 
-/** Decorate execution rows with runtime queue state in one queue pass. */
+/** Decorate execution rows with runtime queue state in one queue pass, and hand out `outputs` parsed. */
 export function decorateGraphExecutionRecords(records: any[]) {
   const runtimeStateById = GraphWorkflowExecutionQueue.getExecutionRuntimeStateMap(records.map((record) => record.id))
   return records.map((record) => ({
     ...record,
+    outputs: parseGraphExecutionOutputs(record.outputs),
     ...(runtimeStateById.get(record.id) ?? { queue_position: null, cancel_requested: false }),
   }))
 }
@@ -168,12 +168,8 @@ function findGraphExecutionListRows(workflowIds: number[], limit: number): Graph
   `).all(...workflowIds, limit) as GraphExecutionRecord[]
 }
 
-type GraphWorkflowBrowseContentOptions = {
-  includeOutputs?: boolean
-}
-
-/** Build folder- or root-scoped browse content for workflow outputs. */
-export function buildGraphWorkflowBrowseContent(folderId: number | null, options: GraphWorkflowBrowseContentOptions = {}) {
+/** Build folder- or root-scoped browse content: the workflows, their schedules and their recent runs. */
+export function buildGraphWorkflowBrowseContent(folderId: number | null) {
   const folderScopeIds = folderId !== null ? GraphWorkflowFolderModel.getSubtreeFolderIds(folderId) : []
   // WF-1: 브라우즈 응답도 그래프 문서를 싣지 않는다. 전체 그래프가 필요한 화면은 by-id 로 받는다.
   const workflows = folderId !== null
@@ -182,32 +178,6 @@ export function buildGraphWorkflowBrowseContent(folderId: number | null, options
   const workflowIds = workflows.map((workflow) => workflow.id)
   const schedules = decorateGraphWorkflowScheduleRecords(GraphWorkflowScheduleModel.findByWorkflowIds(workflowIds))
   const executions = decorateGraphExecutionRecords(findGraphExecutionListRows(workflowIds, 300))
-  const executionIds = executions.map((execution) => execution.id)
-  const includeOutputs = options.includeOutputs !== false
-  const artifacts = includeOutputs ? GraphExecutionArtifactModel.findByExecutionIds(executionIds) : []
-  const finalResults = includeOutputs ? GraphExecutionFinalResultModel.findByExecutionIds(executionIds) : []
-  const artifactCountMap = includeOutputs
-    ? null
-    : GraphExecutionArtifactModel.countByExecutionIds(executionIds)
-  const finalResultCountMap = includeOutputs
-    ? null
-    : GraphExecutionFinalResultModel.countByExecutionIds(executionIds)
-  const artifactCountByExecution = includeOutputs
-    ? artifacts.reduce<Record<number, number>>((acc, artifact) => {
-      acc[artifact.execution_id] = (acc[artifact.execution_id] ?? 0) + 1
-      return acc
-    }, {})
-    : Object.fromEntries(artifactCountMap ?? [])
-  const finalResultCountByExecution = includeOutputs
-    ? finalResults.reduce<Record<number, number>>((acc, result) => {
-      acc[result.execution_id] = (acc[result.execution_id] ?? 0) + 1
-      return acc
-    }, {})
-    : Object.fromEntries(finalResultCountMap ?? [])
-  const emptyExecutions = executions.filter((execution) => (
-    (artifactCountByExecution[execution.id] ?? 0) === 0
-    && (finalResultCountByExecution[execution.id] ?? 0) === 0
-  ))
 
   return {
     scope: {
@@ -216,16 +186,10 @@ export function buildGraphWorkflowBrowseContent(folderId: number | null, options
       workflow_count: workflows.length,
       execution_count: executions.length,
       schedule_count: schedules.length,
-      artifact_count: artifacts.length,
-      final_result_count: finalResults.length,
-      empty_execution_count: emptyExecutions.length,
     },
     workflows,
     schedules,
     executions,
-    artifacts,
-    final_results: finalResults,
-    empty_executions: emptyExecutions,
   }
 }
 
@@ -235,7 +199,6 @@ type GraphWorkflowReservationSnapshot = {
   workflows: GraphWorkflowNameRecord[]
   schedules: ReturnType<typeof decorateGraphWorkflowScheduleRecords>
   executionRows: GraphExecutionRecord[]
-  emptyExecutionIds: Set<number>
 }
 
 let reservationSnapshot: GraphWorkflowReservationSnapshot | null = null
@@ -245,7 +208,7 @@ let reservationSnapshot: GraphWorkflowReservationSnapshot | null = null
  *
  * 모델 쓰기 카운터와 행 리비전, 다른 DB 연결의 data_version을 함께 검사한다.
  * 실행 테이블은 행 수·최대 id·최신 updated_date 를 읽어 변화를 감지한다.
- * 두 테이블은 보존 정책(`graphWorkflowOutputRetentionService`)이 수백 행 규모로 유지하므로
+ * 실행 행은 워크플로우마다 최근 것만 남기므로(`GraphExecutionModel.pruneFinished`)
  * 이 프로브는 사실상 상수 비용이다. 프로브가 변화를 놓치더라도
  * `RESERVATION_SNAPSHOT_MAX_AGE_MS` 상한이 정합을 보장한다.
  */
@@ -277,19 +240,8 @@ function buildReservationSnapshot(revision: string): GraphWorkflowReservationSna
   const workflowIds = workflows.map((workflow) => workflow.id)
   const schedules = decorateGraphWorkflowScheduleRecords(GraphWorkflowScheduleModel.findByWorkflowIds(workflowIds))
   const executionRows = findGraphExecutionListRows(workflowIds, 300)
-  const executionIds = executionRows.map((execution) => execution.id)
-  const artifactCountByExecution = GraphExecutionArtifactModel.countByExecutionIds(executionIds)
-  const finalResultCountByExecution = GraphExecutionFinalResultModel.countByExecutionIds(executionIds)
-  const emptyExecutionIds = new Set(
-    executionRows
-      .filter((execution) => (
-        (artifactCountByExecution.get(execution.id) ?? 0) === 0
-        && (finalResultCountByExecution.get(execution.id) ?? 0) === 0
-      ))
-      .map((execution) => execution.id),
-  )
 
-  return { revision, builtAt: Date.now(), workflows, schedules, executionRows, emptyExecutionIds }
+  return { revision, builtAt: Date.now(), workflows, schedules, executionRows }
 }
 
 /** Reset the shared reservation snapshot (tests and contract verification). */
@@ -318,7 +270,6 @@ export function buildGraphWorkflowReservationContent() {
 
   const snapshot = reservationSnapshot as GraphWorkflowReservationSnapshot
   const executions = decorateGraphExecutionRecords(snapshot.executionRows)
-  const emptyExecutions = executions.filter((execution) => snapshot.emptyExecutionIds.has(execution.id))
 
   return {
     scope: {
@@ -326,11 +277,9 @@ export function buildGraphWorkflowReservationContent() {
       workflow_count: snapshot.workflows.length,
       schedule_count: snapshot.schedules.length,
       execution_count: executions.length,
-      empty_execution_count: emptyExecutions.length,
     },
     workflows: snapshot.workflows,
     schedules: snapshot.schedules,
     executions,
-    empty_executions: emptyExecutions,
   }
 }

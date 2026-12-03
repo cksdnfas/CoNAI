@@ -4,19 +4,11 @@ import type { LibraryImageRef } from '@/lib/library-image-ref'
 import type {
   CreateComfyModuleFromWorkflowPayload,
   CreateEnvelope,
-  GraphExecutionArtifactRecord,
-  GraphExecutionFinalResultRecord,
-  GraphExecutionLogRecord,
-  GraphExecutionNodeIoRecord,
-  GraphExecutionPreviewBatchRecord,
+  GraphNodeRunState,
   GraphExecutionRecord,
   GraphExecutionStatus,
-  GraphWorkflowArtifactCopyResult,
-  GraphWorkflowArtifactDeleteResult,
-  GraphWorkflowBrowseContentRecord,
   GraphWorkflowDeleteResult,
   GraphWorkflowDocument,
-  GraphWorkflowEmptyExecutionCleanupResult,
   GraphWorkflowExportPayload,
   GraphWorkflowFolderRecord,
   GraphWorkflowImportResult,
@@ -34,26 +26,17 @@ import type {
 } from './api-module-graph-types'
 
 export type {
+  GraphNodeRunState,
   CreateCodexModuleFromSnapshotPayload,
   CreateComfyModuleFromWorkflowPayload,
   CreateNaiModuleFromSnapshotPayload,
-  GraphExecutionArtifactRecord,
-  GraphExecutionFinalResultRecord,
-  GraphExecutionLogLevel,
-  GraphExecutionLogRecord,
-  GraphExecutionNodeIoDirection,
-  GraphExecutionNodeIoRecord,
-  GraphExecutionPreviewBatchRecord,
+  GraphExecutionOutput,
   GraphExecutionRecord,
   GraphExecutionStatus,
   GraphExecutionTriggerType,
-  GraphWorkflowArtifactCopyResult,
-  GraphWorkflowArtifactDeleteResult,
-  GraphWorkflowBrowseContentRecord,
   GraphWorkflowDeleteResult,
   GraphWorkflowDocument,
   GraphWorkflowEdge,
-  GraphWorkflowEmptyExecutionCleanupResult,
   GraphWorkflowExposedInput,
   GraphWorkflowExportPayload,
   GraphWorkflowFolderRecord,
@@ -263,11 +246,12 @@ export async function deleteGraphWorkflow(workflowId: number) {
   })
 }
 
-/** Enqueue a saved graph workflow for background execution. */
-export async function executeGraphWorkflow(workflowId: number, payload?: { input_values?: Record<string, unknown>; output_group_path?: string }) {
+/** Enqueue a saved graph workflow for background execution, `count` times; `file_name` is the stored name of its images. */
+export async function executeGraphWorkflow(workflowId: number, payload?: { input_values?: Record<string, unknown>; output_group_path?: string; file_name?: string; count?: number }) {
   return requestApiData<{
     executionId: number
     status: GraphExecutionStatus
+    executionIds: number[]
   }>(`/api/graph-workflows/${workflowId}/execute`, {
     method: 'POST',
     headers: {
@@ -404,19 +388,6 @@ export async function deleteGraphWorkflowSchedule(scheduleId: number) {
   })
 }
 
-/** Load folder-scoped browse content for generated workflow outputs and empty runs. */
-export async function getGraphWorkflowBrowseContent(folderId?: number | null, options?: { includeOutputs?: boolean }) {
-  const searchParams = new URLSearchParams()
-  if (typeof folderId === 'number') {
-    searchParams.set('folder_id', String(folderId))
-  }
-  if (options?.includeOutputs === false) {
-    searchParams.set('include_outputs', 'false')
-  }
-
-  return requestApiData<GraphWorkflowBrowseContentRecord>(`/api/graph-workflows/browse-content${searchParams.size > 0 ? `?${searchParams.toString()}` : ''}`)
-}
-
 /**
  * Load the reservation-tab snapshot (WF-2).
  * 예약 탭 폴링이 워크플로우 그래프 전체를 다시 받지 않도록, 서버가 라벨/일정/실행만 담아 돌려준다.
@@ -430,62 +401,6 @@ export const GRAPH_WORKFLOW_COVERS_QUERY_KEY = ['graph-workflow-covers'] as cons
 /** Each workflow's newest library image result: workflow id → composite hash (workflows without one are left out). */
 export async function getGraphWorkflowCovers() {
   return requestApiData<Record<string, string>>('/api/graph-workflows/covers')
-}
-
-/** Copy selected generated workflow artifacts into one watched folder target. */
-export async function copyGraphWorkflowArtifactsToFolder(payload: {
-  folder_id: number
-  source_paths: string[]
-}) {
-  return requestApiData<GraphWorkflowArtifactCopyResult>('/api/graph-workflows/artifacts/copy-to-folder', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-  })
-}
-
-/** Delete output-less finished executions in bulk. */
-export async function cleanupGraphWorkflowEmptyExecutions(payload: {
-  execution_ids: number[]
-}) {
-  return requestApiData<GraphWorkflowEmptyExecutionCleanupResult>('/api/graph-workflows/executions/cleanup-empty', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-  })
-}
-
-/** Delete raw workflow artifacts that should no longer appear in management lists. */
-export async function deleteGraphWorkflowArtifacts(payload: {
-  artifact_ids: number[]
-}) {
-  return requestApiData<GraphWorkflowArtifactDeleteResult>('/api/graph-workflows/artifacts/delete', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-  })
-}
-
-/** Delete all generated outputs or technical artifacts in one workflow browse scope. */
-export async function deleteGraphWorkflowArtifactsInScope(payload: {
-  folder_id: number | null
-  kind: 'outputs' | 'artifacts'
-  artifact_type?: string | null
-  search?: string | null
-}) {
-  return requestApiData<GraphWorkflowArtifactDeleteResult>('/api/graph-workflows/artifacts/delete-scope', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-  })
 }
 
 /** Whole-workflow run counts returned beside one page of the execution list. */
@@ -535,48 +450,12 @@ export async function getGraphWorkflowExecutions(workflowId: number, options: { 
   }
 }
 
-export interface GraphExecutionStatusRecord {
-  id: number
-  status: GraphExecutionRecord['status']
-  updated_date: string
-  completed_at?: string | null
-  error_message?: string | null
-  failed_node_id?: string | null
-  queue_position?: number | null
-  cancel_requested?: boolean
-}
-
-/** Load one graph execution's lightweight status only. */
-export async function getGraphExecutionStatus(executionId: number) {
-  return requestApiData<GraphExecutionStatusRecord>(`/api/graph-workflows/executions/${executionId}/status`)
-}
-
-/**
- * Load artifacts and final results for several executions in one request (WF-4).
- * 미리보기 8건을 병렬 상세 요청으로 긁던 N+1 을 배치 1회로 바꾼다. 로그/node_io 는 포함하지 않는다.
- */
-export async function getGraphExecutionPreviews(executionIds: number[]) {
-  const searchParams = new URLSearchParams({ execution_ids: executionIds.join(',') })
-  return requestApiData<GraphExecutionPreviewBatchRecord>(`/api/graph-workflows/executions/previews?${searchParams.toString()}`)
-}
-
-/** The node progress card excludes log bodies, artifacts and node IO. */
+/** Node states of one run, from server memory: empty for runs older than the kept window or from before a restart. */
 export interface GraphExecutionProgress {
   execution: Pick<GraphExecutionRecord, 'execution_plan'>
-  logs: Array<{ node_id: string; event_type: string }>
+  nodes: Record<string, GraphNodeRunState>
 }
 
 export function getGraphExecutionProgress(executionId: number, signal?: AbortSignal) {
   return requestApiData<GraphExecutionProgress>(`/api/graph-workflows/executions/${executionId}/progress`, { signal })
-}
-
-/** Load a graph execution with its stored artifacts. */
-export async function getGraphExecution(executionId: number) {
-  return requestApiData<{
-    execution: GraphExecutionRecord
-    artifacts: GraphExecutionArtifactRecord[]
-    final_results: GraphExecutionFinalResultRecord[]
-    logs: GraphExecutionLogRecord[]
-    node_io: GraphExecutionNodeIoRecord[]
-  }>(`/api/graph-workflows/executions/${executionId}`)
 }

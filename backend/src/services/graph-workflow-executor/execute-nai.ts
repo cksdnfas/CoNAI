@@ -8,32 +8,17 @@ import { FileDiscoveryService } from '../folderScan/fileDiscoveryService'
 import { ImageUploadService } from '../imageUploadService'
 import { enqueueGenerationJobs } from '../generation-queue/queueEnqueue'
 import { externalizeQueueInputDataUrls } from '../generation-queue/queueInputStore'
-import { settingsService } from '../settingsService'
-import { saveCanonicalMediaArtifactReference, saveMetadataArtifact, shouldMaterializeRuntimeArtifactValue } from './artifacts'
+import { saveCanonicalMediaArtifactReference, shouldMaterializeRuntimeArtifactValue } from './artifacts'
 import { throwIfExecutionAborted } from './execution-abort'
+import { buildQueueImageSaveOptions } from './queue-image-save-options'
 import { GRAPH_EXECUTION_CANCELLED_MESSAGE, waitForGraphQueueCompletion } from './queue-wait'
 import {
   bufferToDataUrl,
   normalizeOptionalString,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
   type RuntimeArtifact,
 } from './shared'
-
-function buildQueueImageSaveOptions() {
-  const imageSaveSettings = settingsService.loadSettings().imageSave
-  if (!imageSaveSettings.applyToWorkflowOutputs) {
-    return undefined
-  }
-
-  return {
-    format: imageSaveSettings.defaultFormat,
-    quality: imageSaveSettings.quality,
-    resizeEnabled: imageSaveSettings.resizeEnabled,
-    maxPixels: imageSaveSettings.maxPixels,
-  }
-}
 
 async function resolveQueueBackedNaiOutput(params: {
   context: ExecutionContext
@@ -128,7 +113,6 @@ async function resolveQueueBackedNaiOutput(params: {
       type: 'image',
       value: imageValue,
       storagePath: referencedArtifact.storagePath,
-      artifactRecordId: referencedArtifact.artifactRecordId,
       metadata: referencedArtifact.metadata,
     },
     image_ref: {
@@ -155,41 +139,14 @@ async function resolveQueueBackedNaiOutput(params: {
       },
     },
   }
-
-  saveMetadataArtifact(params.context.executionId, params.node.id, metadataValue)
   params.context.artifactsByNode.set(params.node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: params.context.executionId,
-    nodeId: params.node.id,
-    eventType: 'node_queue_complete',
-    message: `Queue-backed NAI module completed: ${params.moduleDefinition.name}`,
-    details: {
-      queueJobId: completedJob.id,
-      historyId: firstHistory.id,
-      compositeHash,
-      storagePath: referencedArtifact.storagePath,
-      referenceKind: 'canonical-generated-media',
-    },
-  })
 }
 
 /** Execute a NovelAI-backed module node and persist its outputs. */
 export async function executeNaiModule(context: ExecutionContext, node: GraphWorkflowNode, moduleDefinition: ParsedModuleDefinition, resolvedInputs: Record<string, any>) {
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_start',
-    message: `NAI module start: ${moduleDefinition.name}`,
-    details: {
-      engine: 'nai',
-      model: resolvedInputs.model,
-      action: resolvedInputs.action,
-    },
-  })
 
   const requestInput = resolvedInputs as NAIMetadataInputParams
-  const imageSaveOptions = buildQueueImageSaveOptions()
+  const imageSaveOptions = buildQueueImageSaveOptions(context)
 
   try {
     // Checked before the inputs are stored: externalizing and enqueueing below are synchronous.
@@ -204,24 +161,12 @@ export async function executeNaiModule(context: ExecutionContext, node: GraphWor
         imageSaveOptions,
         _debug: {
           graph_execution_id: context.executionId,
-          workflow_debug_mode: context.debugMode,
         },
       }).value,
       request_summary: `${context.workflow.name} · ${node.label || moduleDefinition.name}`,
     }, {
       withinTransaction: ({ jobIds }) => jobIds.forEach((id) => GenerationQueueModel.markGraphOrigin(id)),
     }).jobIds
-
-    writeExecutionLog({
-      executionId: context.executionId,
-      nodeId: node.id,
-      eventType: 'node_queue_registered',
-      message: `Queue-backed NAI module registered: ${moduleDefinition.name}`,
-      details: {
-        queueJobId: jobId,
-        hasImageSaveOptions: Boolean(imageSaveOptions),
-      },
-    })
 
     const completedJob = await waitForGraphQueueCompletion({
       context,

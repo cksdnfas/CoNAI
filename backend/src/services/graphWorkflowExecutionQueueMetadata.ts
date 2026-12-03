@@ -4,6 +4,8 @@ export type QueuedExecutionMetadata = {
   forceRerun?: boolean
   /** 최종 결과를 넣을 기본 이미지 그룹(대기 중에도 DB 행에 남아 재시작 복구된다) */
   outputGroupId?: number | null
+  /** The stored-file name typed on the run screen. */
+  fileName?: string
 }
 
 const QUEUED_EXECUTION_METADATA_KIND = 'graph_execution_queue_job'
@@ -19,6 +21,7 @@ export function encodeQueuedExecutionMetadata(job: QueuedExecutionMetadata) {
     targetNodeId: job.targetNodeId,
     forceRerun: job.forceRerun,
     outputGroupId: job.outputGroupId ?? undefined,
+    fileName: job.fileName,
   } satisfies PersistedQueuedExecutionMetadata)
 }
 

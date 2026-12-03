@@ -56,7 +56,7 @@ test('every surface default is already normal and holds each of its blocks once'
   }
   assert.ok(isGenerationLayoutRequiredBlock('comfy', 'fields'))
   assert.ok(!isGenerationLayoutRequiredBlock('codex', 'images'))
-  assert.ok(!isGenerationLayoutRequiredBlock('workflow-browse', 'outputs'))
+  assert.ok(!isGenerationLayoutRequiredBlock('comfy-home', 'management'))
 })
 
 test('moving blocks between columns and placing the filmstrip', () => {
@@ -89,8 +89,8 @@ test('other surfaces move their own blocks; hidden ones leave the narrow stack',
   preset = setLayoutBlockHidden(preset, 'output', true)
   assert.deepEqual(stackedLayoutBlocks(preset), ['filename', 'model', 'prompt', 'action', 'images', 'result', 'recent'])
 
-  const browse = moveLayoutBlock('workflow-browse', createDefaultGenerationLayoutPreset('workflow-browse'), 'outputs', { column: 0, index: 0 })
-  assert.deepEqual(browse.columns[0].blocks, ['outputs', 'list'])
+  const home = moveLayoutBlock('comfy-home', createDefaultGenerationLayoutPreset('comfy-home'), 'management', { column: 0, index: 0 })
+  assert.deepEqual(home.columns[0].blocks, ['management', 'workflows'])
 })
 
 test('a saved layout from before the file name block shows it on top of the generate column', () => {

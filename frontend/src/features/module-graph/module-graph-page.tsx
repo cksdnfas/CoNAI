@@ -4,31 +4,33 @@ import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { useSearchParams } from 'react-router-dom'
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { History, PackageCheck } from 'lucide-react'
-import { SegmentedControl } from '@/components/common/segmented-control'
-import { TextTabs } from '@/components/common/text-tabs'
-import { ErrorState } from '@/components/ui/error-state'
 import { LoadingState } from '@/components/ui/loading-state'
 import { EmptyState } from '@/components/ui/empty-state'
 import { useSnackbar } from '@/components/ui/snackbar-context'
-import { GenerationHistoryPanelView } from '@/features/image-generation/components/generation-history-panel'
+import { libraryThumbnailUrl } from '@/lib/api-sprite'
+import { countStateFromQuery, formatCountDisplay } from '@/lib/count-display'
+import { GenerationLogPanel, type GenerationLogRun } from '@/features/image-generation/components/generation-log-panel'
+import { GenerationNarrowSplit, type GenerationNarrowView } from '@/features/image-generation/components/generation-narrow-split'
+import { GenerationResultArea } from '@/features/image-generation/components/generation-result-area'
 import { useGenerationHistoryFeed } from '@/features/image-generation/components/use-generation-history-feed'
-import { GenerationBlockLayout } from '@/features/image-generation/layout/generation-block-layout'
+import { useGenerationLayout } from '@/features/image-generation/layout/generation-layout-context'
+import { resolveRecentStripPlacement } from '@/features/image-generation/layout/generation-layout-ops'
 import { IMAGE_GENERATION_GRAPH_EDIT_PARAM, IMAGE_GENERATION_GRAPH_PARAM, parseImageGenerationWorkflowId } from '@/features/image-generation/image-generation-tabs'
 import { useI18n } from '@/i18n'
-import type { GraphWorkflowSummaryRecord } from '@/lib/api-module-graph'
-import { cn } from '@/lib/utils'
+import type { GraphExecutionRecord, GraphWorkflowSummaryRecord } from '@/lib/api-module-graph'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
 import { pageAction, pageChoice, pageObject } from '@/features/codex-chat/page-action-helpers'
 import { WorkflowListPanel } from './components/workflow-list-panel'
 import { WorkflowRunnerPanel } from './components/workflow-runner-panel'
-import { WorkflowActiveRunCard, WorkflowRunHistory, isActiveGraphExecution } from './components/workflow-run-history'
+import { listRunsOutsideHistory } from './components/graph-execution-panel-helpers'
+import { RunOutputList } from './components/module-graph-node-card-layouts/node-result-preview'
+import { WorkflowActiveRunCard, isActiveGraphExecution } from './components/workflow-active-run-card'
 import { ModuleWorkflowEditorView } from './components/module-workflow-editor-view'
 import { NodeInspectorPanel } from './components/node-inspector-panel'
 import { WorkflowSettingsPanel } from './components/workflow-settings-panel'
 import { WorkflowInputFields } from './components/workflow-input-fields'
 import { getModuleNodeDisplayLabel } from './module-graph-shared'
-import { deriveWorkflowExposedInputsFromNodes } from './module-graph-workflow-inputs'
+import { buildWorkflowRunInputDefaults, deriveWorkflowExposedInputsFromNodes } from './module-graph-workflow-inputs'
 import { GRAPH_FIT_VIEW_OPTIONS } from './module-graph-viewport'
 import { useModuleGraphPageState } from './use-module-graph-page-state'
 import { useModuleGraphPageQueries } from './use-module-graph-page-queries'
@@ -40,30 +42,19 @@ import { useModuleGraphPageActions } from './use-module-graph-page-actions'
 import type { GraphNavigationRevision } from './use-module-graph-browse-actions'
 import { useWorkflowChatPage } from './use-workflow-chat-page'
 import { useModuleGraphHistory } from './use-module-graph-history'
-
-const ModuleWorkflowOutputManagementPanelLazy = lazy(async () => {
-  const module = await import('./components/module-workflow-output-management-panel')
-  return { default: module.ModuleWorkflowOutputManagementPanel }
-})
+import { useGraphRunStageProgress } from './use-graph-run-progress'
 
 const ModuleGraphWorkspaceModalsLazy = lazy(async () => {
   const module = await import('./components/module-graph-workspace-modals')
   return { default: module.ModuleGraphWorkspaceModals }
 })
 
-/** Fixed bottom slot the runner's Run bar is portalled into on narrow screens (like the provider tabs' sticky bar). */
+/** Fixed bottom slot the generate bar is portalled into on narrow screens (like the provider tabs' sticky bar). */
 const WORKFLOW_STICKY_RUN_BAR_SLOT_ID = 'workflow-sticky-run-bar'
 
 type ModuleWorkflowWorkspaceProps = {
   /** Wide layout: the host gives this workspace the remaining height; columns and the editor scroll inside it. */
   isWideLayout: boolean
-}
-
-type NarrowView = 'edit' | 'result'
-type ResultsTab = 'results' | 'runs'
-
-function WorkflowPageFallback() {
-  return <div className="min-h-[16rem] animate-pulse rounded-sm bg-fill" />
 }
 
 function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceProps) {
@@ -72,8 +63,7 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
   const { showSnackbar } = useSnackbar()
   const reactFlow = useReactFlow()
   const [searchParams, setSearchParams] = useSearchParams()
-  const [narrowView, setNarrowView] = useState<NarrowView>('edit')
-  const [resultsTab, setResultsTab] = useState<ResultsTab>('results')
+  const [narrowView, setNarrowView] = useState<GenerationNarrowView>('edit')
   const [quickCreateRequest, setQuickCreateRequest] = useState(0)
   // "Edit in the panel" from a node: the dock opens on the node tab and scrolls to that field.
   const [panelFocus, setPanelFocus] = useState<{ key: string | null; nonce: number } | null>(null)
@@ -84,8 +74,6 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     setWorkflowName,
     workflowDescription,
     setWorkflowDescription,
-    workflowDebugMode,
-    setWorkflowDebugMode,
     selectedFolderId,
     setSelectedFolderId,
     draftWorkflowFolderId,
@@ -96,8 +84,6 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     setDraftChildFolderDescription,
     selectedGraphId,
     setSelectedGraphId,
-    selectedExecutionId,
-    setSelectedExecutionId,
     selectedNodeId,
     setSelectedNodeId,
     selectedEdgeId,
@@ -136,22 +122,13 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     graphWorkflowsQuery,
     graphWorkflowFoldersQuery,
     graphExecutionsQuery,
-    executionDetailQuery,
-    browseContentQuery,
     modules,
     executionList,
     executionListMeta,
-    isLoadingMoreExecutions,
-    loadMoreExecutions,
     selectedGraphWorkflow,
     refreshGraphWorkflows,
     reactFlowColorMode,
-  } = useModuleGraphPageQueries({
-    selectedGraphId,
-    selectedExecutionId,
-    selectedFolderId,
-    workflowView,
-  })
+  } = useModuleGraphPageQueries({ selectedGraphId })
 
   const {
     currentSnapshot,
@@ -159,9 +136,6 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     shouldBlockGraphExit,
     selectedGraphRecord,
     selectedFolderRecord,
-    latestArtifactPreviewByNode,
-    previewArtifactsByExecution,
-    selectedExecution,
     selectedNode,
     selectedEdge,
     editorValidationIssues,
@@ -170,7 +144,6 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
   } = useModuleGraphPageViewModel({
     workflowName,
     workflowDescription,
-    workflowDebugMode,
     nodes,
     edges,
     workflowView,
@@ -180,11 +153,8 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     graphWorkflowFolders: graphWorkflowFoldersQuery.data ?? [],
     selectedFolderId,
     modules,
-    executionList,
-    selectedExecutionId,
     selectedNodeId,
     selectedEdgeId,
-    executionDetail: executionDetailQuery.data,
     settings: settingsQuery.data,
     workflowExposedInputs,
     workflowRunInputValues,
@@ -227,14 +197,10 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
   }, [restoreCurrentUrl])
 
   useModuleGraphWorkspaceSync({
-    selectedGraphId,
+    workflowView,
     nodes,
     executionList,
-    selectedExecutionId,
-    executionDetail: executionDetailQuery.data,
-    latestArtifactPreviewByNode,
     edges,
-    setSelectedExecutionId,
     setWorkflowRunInputValues,
     setWorkflowExposedInputs,
     setNodes,
@@ -296,7 +262,6 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     handleRunSelectedWorkflow,
     handleTestRunCurrentGraph,
     handleCancelSelectedExecution,
-    handleRetrySelectedExecution,
   } = useModuleGraphPageActions({
     confirmMessage: unsavedChangesConfirmMessage,
     reactFlow,
@@ -319,10 +284,8 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     selectedEdgeId,
     workflowName,
     workflowDescription,
-    workflowDebugMode,
     draftWorkflowFolderId,
     selectedGraphId,
-    selectedExecution,
     selectedWorkflowValidationIssues,
     workflowRunInputValues,
     setNodes,
@@ -330,12 +293,10 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     setSelectedFolderId,
     setDraftWorkflowFolderId,
     setSelectedGraphId,
-    setSelectedExecutionId,
     setSelectedNodeId,
     setSelectedEdgeId,
     setWorkflowName,
     setWorkflowDescription,
-    setWorkflowDebugMode,
     setWorkflowExposedInputs,
     setWorkflowRunInputValues,
     setLastSavedSnapshot,
@@ -347,7 +308,6 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     refetchGraphWorkflowFolders: graphWorkflowFoldersQuery.refetch,
     refetchGraphWorkflows: refreshGraphWorkflows,
     refetchGraphExecutions: graphExecutionsQuery.refetch,
-    refetchExecutionDetail: executionDetailQuery.refetch,
     enterWorkflowEditor,
     showSnackbar,
   })
@@ -363,7 +323,7 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
 
   useWorkflowChatPage({
     enabled: workflowView === 'edit' && !modulesQuery.isLoading && !isSavingGraph && executingGraphId === null && !isWorkflowSaveModalOpen && executionList[0]?.status !== 'running' && executionList[0]?.status !== 'queued',
-    dirty: isDirty, currentSnapshot, editorSessionId, selectedGraphId, name: workflowName, description: workflowDescription, debugMode: workflowDebugMode,
+    dirty: isDirty, currentSnapshot, editorSessionId, selectedGraphId, name: workflowName, description: workflowDescription,
     nodes, edges, modules, runInputs: workflowRunInputValues, setNodes, setEdges,
     setName: setWorkflowName, setDescription: setWorkflowDescription, setRunInputs: setWorkflowRunInputValues, setExposedInputs: setWorkflowExposedInputs, setSelectedNodeId, setSelectedEdgeId,
     canSave: canEdit, save: handleSaveGraph,
@@ -400,10 +360,7 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
           if (!(await handleCreateWorkflow({ requestId }))) restoreUrlAfterFailure()
           return
         }
-        if (!edit) {
-          setSelectedGraphId(null)
-          setSelectedExecutionId(null)
-        }
+        if (!edit) setSelectedGraphId(null)
         return
       }
 
@@ -426,7 +383,7 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     } finally {
       if (isApplyingUrlRef.current === requestId) isApplyingUrlRef.current = null
     }
-  }, [enterWorkflowEditor, handleCreateWorkflow, handleLeaveWorkflowEditor, handleLoadGraph, restoreCurrentUrl, selectedGraphId, setSelectedExecutionId, setSelectedGraphId, setWorkflowView, workflowView])
+  }, [enterWorkflowEditor, handleCreateWorkflow, handleLeaveWorkflowEditor, handleLoadGraph, restoreCurrentUrl, selectedGraphId, setSelectedGraphId, setWorkflowView, workflowView])
 
   useEffect(() => {
     if (isHydratedRef.current || modulesQuery.isLoading) return
@@ -460,24 +417,40 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
 
   // ------------------------------------------------------------------ derived bits
   const nodeLabelOverrides = useMemo(() => Object.fromEntries(nodes.map((node) => [node.id, getModuleNodeDisplayLabel(node)])), [nodes])
-  const executionListPaging = useMemo(() => ({
-    meta: executionListMeta,
-    isLoadingMore: isLoadingMoreExecutions,
-    onLoadMore: loadMoreExecutions,
-  }), [executionListMeta, isLoadingMoreExecutions, loadMoreExecutions])
-  const activeExecution = useMemo(() => executionList.find((execution) => isActiveGraphExecution(execution.status)) ?? null, [executionList])
+  const activeExecutions = useMemo(() => executionList.filter((execution) => isActiveGraphExecution(execution.status)), [executionList])
+  // The running one, else the next in line (the list is newest first).
+  const activeExecution = activeExecutions.find((execution) => execution.status === 'running') ?? activeExecutions.at(-1) ?? null
+  const runProgress = useGraphRunStageProgress(activeExecution, selectedGraphRecord, nodeLabelOverrides, activeExecutions.length)
+  const { presetOf } = useGenerationLayout()
   const editorExposedInputs = useMemo(() => deriveWorkflowExposedInputsFromNodes(nodes), [nodes])
   const graphs = graphWorkflowsQuery.data ?? []
   const folders = graphWorkflowFoldersQuery.data ?? []
   const runCount = executionListMeta?.total ?? executionList.length
 
+  // One feed of the workflow's runs: the result area beside the inputs and the editor dock's log read the same rows.
   const resultsFeed = useGenerationHistoryFeed({
     refreshNonce: 0,
     serviceType: 'comfyui',
     graphWorkflowId: selectedGraphId,
-    enabled: workflowView === 'browse' && selectedGraphId !== null,
+    enabled: selectedGraphId !== null,
   })
-  const resultsTotal = resultsFeed.historyQuery.data?.pages[0]?.total
+
+  // The feed has a row per failed run and per new media file; every other finished run gets its row here.
+  const workflowTitle = selectedGraphRecord?.name ?? null
+  const finishedLogRuns = useMemo<GenerationLogRun[]>(() => listRunsOutsideHistory(executionList).map(({ execution, outputs, summary }) => {
+    const thumbnailHash = outputs.find((output) => !output.error && output.composite_hash)?.composite_hash
+    return {
+      id: execution.id,
+      status: execution.status === 'cancelled' ? 'cancelled' : 'completed',
+      title: workflowTitle,
+      createdAt: execution.created_date,
+      startedAt: execution.started_at,
+      completedAt: execution.completed_at,
+      thumbnailUrl: thumbnailHash ? libraryThumbnailUrl(thumbnailHash) : null,
+      summary,
+      detail: outputs.length > 0 ? <RunOutputList outputs={outputs} labels={nodeLabelOverrides} /> : null,
+    }
+  }), [executionList, nodeLabelOverrides, workflowTitle])
 
   // A finished run lands in the results list: refresh it when the active run goes away.
   const previousActiveExecutionIdRef = useRef<number | null>(null)
@@ -507,7 +480,6 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     edges,
     workflowName,
     workflowDescription,
-    workflowDebugMode,
     isDirty,
     isSavingGraph,
     reactFlowColorMode,
@@ -528,7 +500,6 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     onRemoveNodeById: handleRemoveNodeById,
     onWorkflowNameChange: setWorkflowName,
     onWorkflowDescriptionChange: setWorkflowDescription,
-    onWorkflowDebugModeChange: setWorkflowDebugMode,
     onSaveGraph: handleSaveGraph,
     onNodeLabelChange: handleNodeLabelChange,
     onNodeVariantChange: handleNodeVariantChange,
@@ -582,29 +553,17 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
   })
 
   const openGraph = (graph: GraphWorkflowSummaryRecord) => {
-    setResultsTab('results')
     setNarrowView('edit')
     void handleLoadGraph(graph, { silent: true })
   }
 
-  const runHistory = (
-    <WorkflowRunHistory
+  const renderActiveRunCard = (execution: GraphExecutionRecord) => (
+    <WorkflowActiveRunCard
+      execution={execution}
       selectedGraph={selectedGraphRecord}
       nodeLabelOverrides={nodeLabelOverrides}
-      executionList={executionList}
-      executionListPaging={executionListPaging}
-      executionListIsError={graphExecutionsQuery.isError}
-      executionListError={graphExecutionsQuery.error instanceof Error ? graphExecutionsQuery.error.message : t('module-graph.module.graph.page.failed.to.load.the.execution.list')}
-      previewArtifactsByExecution={previewArtifactsByExecution}
-      selectedExecutionId={selectedExecutionId}
-      executionDetail={executionDetailQuery.data}
-      executionDetailIsError={executionDetailQuery.isError}
-      executionDetailError={executionDetailQuery.error instanceof Error ? executionDetailQuery.error.message : t('module-graph.module.graph.page.failed.to.load.execution.details')}
-      cancellingExecutionId={cancellingExecutionId}
-      isExecutingGraph={executingGraphId !== null}
-      onSelectExecution={setSelectedExecutionId}
-      onCancelExecution={(execution) => void handleCancelSelectedExecution(execution)}
-      onRetryExecution={(execution) => void handleRetrySelectedExecution(execution)}
+      isCancelling={cancellingExecutionId === execution.id}
+      onCancel={(target) => void handleCancelSelectedExecution(target)}
     />
   )
 
@@ -666,8 +625,6 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
               nodes={nodes}
               selectedNode={selectedNode}
               selectedEdge={selectedEdge}
-              selectedExecutionId={selectedExecutionId}
-              selectedExecutionArtifacts={executionDetailQuery.data?.artifacts}
               onNodeLabelChange={handleNodeLabelChange}
               onNodeValueChange={handleNodeValueChange}
               onNodeValueClear={handleNodeValueClear}
@@ -695,7 +652,6 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
               inputDefinitions={editorExposedInputs}
               inputValues={workflowRunInputValues}
               onInputValueChange={handleWorkflowRunInputChange}
-              onInputValueClear={handleWorkflowRunInputClear}
               onInputImageChange={handleWorkflowRunInputImageChange}
             />
           ) : (
@@ -703,22 +659,13 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
           )}
           runsPanel={selectedGraphId !== null ? (
             <div className="space-y-3">
-              {activeExecution ? (
-                <WorkflowActiveRunCard
-                  execution={activeExecution}
-                  selectedGraph={selectedGraphRecord}
-                  nodeLabelOverrides={nodeLabelOverrides}
-                  isCancelling={cancellingExecutionId === activeExecution.id}
-                  onCancel={(execution) => void handleCancelSelectedExecution(execution)}
-                />
-              ) : null}
-              {runHistory}
+              {activeExecution ? renderActiveRunCard(activeExecution) : null}
+              <GenerationLogPanel feed={resultsFeed} serviceType="comfyui" headerLeading={<span />} hideScopeActions runs={finishedLogRuns} />
             </div>
           ) : (
             <EmptyState size="compact" title={t({ ko: '아직 실행 기록이 없어', en: 'No runs yet' })} />
           )}
           workflowSaveModal={workflowSaveModal}
-          workflowDebugMode={workflowDebugMode}
           validationIssues={editorValidationIssues}
           onValidationIssueSelect={focusValidationIssue}
           onBack={() => void handleLeaveWorkflowEditor()}
@@ -729,7 +676,6 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
           onUndo={history.undo}
           onRedo={history.redo}
           onFitView={() => void reactFlow.fitView({ ...GRAPH_FIT_VIEW_OPTIONS, duration: 200 })}
-          onWorkflowDebugModeToggle={() => setWorkflowDebugMode((enabled) => !enabled)}
           onTestRun={() => void handleTestRunCurrentGraph()}
           onRevert={selectedGraphId !== null ? () => {
             void handleLoadGraph({ id: selectedGraphId } as GraphWorkflowSummaryRecord, { openEditor: true })
@@ -747,171 +693,124 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     )
   }
 
-  // ------------------------------------------------------------------ browse: list or runner | results
-  const leftColumn = selectedGraphId !== null ? (
-    selectedGraphRecord ? (
-      <WorkflowRunnerPanel
-        selectedGraph={selectedGraphRecord}
-        graphs={graphs}
-        folders={folders}
-        inputDefinitions={workflowExposedInputs}
-        inputValues={workflowRunInputValues}
-        isExecuting={executingGraphId !== null}
-        canExecute={selectedWorkflowCanExecute}
-        validationIssues={selectedWorkflowValidationIssues}
-        recentRuns={executionList}
-        splitPaneScroll={isWideLayout}
-        stickyBarTargetId={isWideLayout ? undefined : WORKFLOW_STICKY_RUN_BAR_SLOT_ID}
-        onInputValueChange={handleWorkflowRunInputChange}
-        onInputValueClear={handleWorkflowRunInputClear}
-        onInputImageChange={handleWorkflowRunInputImageChange}
-        onRefreshRuns={graphExecutionsQuery.refetch}
-        onExecute={async () => {
-          setResultsTab('results')
-          const started = await handleRunSelectedWorkflow()
-          if (started && !isWideLayout) setNarrowView('result')
-          return started
-        }}
-        onBack={() => {
-          setSelectedGraphId(null)
-          setSelectedExecutionId(null)
-        }}
-        onSwitchGraph={openGraph}
-        onEdit={() => handleEditSelectedWorkflow()}
-        onDuplicate={() => void handleDuplicateSelectedWorkflow()}
-        onExport={() => void handleExportSelectedWorkflow()}
-        onMove={() => setIsBrowseManageModalOpen(true)}
-        onDelete={() => void handleDeleteSelectedWorkflow()}
-        onValidationIssueSelect={focusValidationIssue}
-      />
-    ) : (
-      <LoadingState variant="inline" label={t({ ko: '워크플로를 불러오는 중…', en: 'Loading the workflow…' })} />
-    )
-  ) : (
-    <WorkflowListPanel
-      graphs={graphs}
-      folders={folders}
-      selectedFolderId={selectedFolderId}
-      onSelectFolder={setSelectedFolderId}
-      onOpenGraph={openGraph}
-      onEditGraph={(graph) => handleEditSelectedWorkflow(graph)}
-      onDuplicateGraph={(graph) => void handleDuplicateSelectedWorkflow(graph)}
-      onExportGraph={(graph) => void handleExportSelectedWorkflow(graph)}
-      onMoveGraph={(graph) => {
-        void handleLoadGraph(graph, { silent: true }).then((loaded) => {
-          if (loaded) setIsBrowseManageModalOpen(true)
-        })
-      }}
-      onDeleteGraph={(graph) => void handleDeleteSelectedWorkflow(graph)}
-      onCreateWorkflow={() => void handleCreateWorkflow()}
-      onCreateFolder={() => {
-        setSelectedFolderId(null)
-        setIsBrowseManageModalOpen(true)
-      }}
-      onImportWorkflow={(file) => void handleImportWorkflowFile(file)}
-      onFolderSettings={(folder) => {
-        setSelectedFolderId(folder.id)
-        setIsBrowseManageModalOpen(true)
-      }}
-      onDeleteFolder={(folder) => void handleDeleteSelectedFolder(folder.id)}
-      className={cn(isWideLayout && 'min-h-0 flex-1')}
-    />
-  )
-
-  const rightColumn = selectedGraphId !== null ? (
-    <div className={cn(isWideLayout ? 'flex min-h-0 flex-1 flex-col gap-3 ring-room-clip' : 'space-y-3')}>
-      <TextTabs
-        value={resultsTab}
-        onChange={setResultsTab}
-        ariaLabel={t({ ko: '결과', en: 'Results' })}
-        items={[
-          { value: 'results', label: t({ ko: '결과', en: 'Results' }), icon: PackageCheck, count: resultsTotal !== undefined ? formatNumber(resultsTotal) : null },
-          { value: 'runs', label: t({ ko: '실행 기록', en: 'Runs' }), icon: History, count: runCount ? formatNumber(runCount) : null },
-        ]}
-        className="shrink-0"
-      />
-      {activeExecution ? (
-        <div className="shrink-0">
-          <WorkflowActiveRunCard
-            execution={activeExecution}
-            selectedGraph={selectedGraphRecord}
-            nodeLabelOverrides={nodeLabelOverrides}
-            isCancelling={cancellingExecutionId === activeExecution.id}
-            onCancel={(execution) => void handleCancelSelectedExecution(execution)}
-          />
-        </div>
-      ) : null}
-      {resultsTab === 'results' ? (
-        <GenerationHistoryPanelView
-          feed={resultsFeed}
-          serviceType="comfyui"
-          splitPaneScroll={isWideLayout}
-          headerLeading={<span />}
-          hideScopeActions
-        />
-      ) : (
-        <div className={cn(isWideLayout && 'ring-room-scroll min-h-0 flex-1 overflow-y-auto pr-1 pb-1')}>{runHistory}</div>
-      )}
-    </div>
-  ) : (
-    <div className={cn(isWideLayout && 'ring-room-scroll min-h-0 flex-1 overflow-y-auto pr-1 pb-1')}>
-      {browseContentQuery.isError ? (
-        <ErrorState title={browseContentQuery.error instanceof Error ? browseContentQuery.error.message : t('module-graph.module.graph.page.failed.to.load.output.management.content')} />
-      ) : browseContentQuery.data ? (
-        <Suspense fallback={<WorkflowPageFallback />}>
-          <ModuleWorkflowOutputManagementPanelLazy
-            selectedFolderRecord={selectedFolderRecord}
-            browseContent={browseContentQuery.data}
-            onRefresh={() => browseContentQuery.refetch()}
-            onClearFolder={() => setSelectedFolderId(null)}
-          />
-        </Suspense>
-      ) : (
-        <LoadingState variant="inline" label={t({ ko: '생성물을 불러오는 중…', en: 'Loading outputs…' })} />
-      )}
-    </div>
-  )
-
-  if (isWideLayout) {
+  // ------------------------------------------------------------------ browse: the list, or the run form | results
+  if (selectedGraphId === null) {
     return (
       <>
-        {/* Arranged by the shared generation-page presets: runner|results with a workflow open, list|outputs otherwise. */}
-        {selectedGraphId !== null
-          ? <GenerationBlockLayout surface="workflow-run" blocks={{ runner: leftColumn, results: rightColumn }} />
-          : <GenerationBlockLayout surface="workflow-browse" blocks={{ list: leftColumn, outputs: rightColumn }} />}
+        <WorkflowListPanel
+          graphs={graphs}
+          folders={folders}
+          selectedFolderId={selectedFolderId}
+          onSelectFolder={setSelectedFolderId}
+          onOpenGraph={openGraph}
+          onEditGraph={(graph) => handleEditSelectedWorkflow(graph)}
+          onDuplicateGraph={(graph) => void handleDuplicateSelectedWorkflow(graph)}
+          onExportGraph={(graph) => void handleExportSelectedWorkflow(graph)}
+          onMoveGraph={(graph) => {
+            void handleLoadGraph(graph, { silent: true }).then((loaded) => {
+              if (loaded) setIsBrowseManageModalOpen(true)
+            })
+          }}
+          onDeleteGraph={(graph) => void handleDeleteSelectedWorkflow(graph)}
+          onCreateWorkflow={() => void handleCreateWorkflow()}
+          onCreateFolder={() => {
+            setSelectedFolderId(null)
+            setIsBrowseManageModalOpen(true)
+          }}
+          onImportWorkflow={(file) => void handleImportWorkflowFile(file)}
+          onFolderSettings={(folder) => {
+            setSelectedFolderId(folder.id)
+            setIsBrowseManageModalOpen(true)
+          }}
+          onDeleteFolder={(folder) => void handleDeleteSelectedFolder(folder.id)}
+        />
         {modals}
       </>
     )
   }
 
-  const narrowResultLabel = selectedGraphId !== null ? t({ ko: '결과', en: 'Results' }) : t({ ko: '생성물', en: 'Outputs' })
+  const runningLogRuns: GenerationLogRun[] = activeExecutions.map((execution) => ({
+    id: execution.id,
+    status: 'running',
+    title: workflowTitle,
+    createdAt: execution.created_date,
+    detail: renderActiveRunCard(execution),
+  }))
+  // The ComfyUI form's result area: viewer and log over the workflow's own runs.
+  const result = (
+    <GenerationResultArea
+      feed={resultsFeed}
+      serviceType="comfyui"
+      splitPaneScroll={isWideLayout}
+      compact={!isWideLayout}
+      recentStrip={resolveRecentStripPlacement(presetOf('comfy'))}
+      hideQueueJob
+      hideScopeActions
+      runProgress={runProgress}
+      logRuns={[...runningLogRuns, ...finishedLogRuns]}
+    />
+  )
+  const form = selectedGraphRecord ? (
+    <WorkflowRunnerPanel
+      key={selectedGraphRecord.id}
+      selectedGraph={selectedGraphRecord}
+      graphs={graphs}
+      folders={folders}
+      inputDefinitions={workflowExposedInputs}
+      inputValues={workflowRunInputValues}
+      isExecuting={executingGraphId !== null}
+      canExecute={selectedWorkflowCanExecute}
+      validationIssues={selectedWorkflowValidationIssues}
+      recentRuns={executionList}
+      activeRun={activeExecution}
+      blockLayout={isWideLayout ? { result } : undefined}
+      compactActionBarContentTargetId={isWideLayout ? undefined : WORKFLOW_STICKY_RUN_BAR_SLOT_ID}
+      onInputValueChange={handleWorkflowRunInputChange}
+      onInputValueClear={handleWorkflowRunInputClear}
+      onInputImageChange={handleWorkflowRunInputImageChange}
+      onResetInputs={() => setWorkflowRunInputValues(buildWorkflowRunInputDefaults(workflowExposedInputs))}
+      onRefreshRuns={graphExecutionsQuery.refetch}
+      onExecute={async (count) => {
+        const started = await handleRunSelectedWorkflow(count)
+        if (started && !isWideLayout) setNarrowView('result')
+        return started
+      }}
+      onCancelRun={(execution) => void handleCancelSelectedExecution(execution)}
+      onBack={() => setSelectedGraphId(null)}
+      onSwitchGraph={openGraph}
+      onEdit={() => handleEditSelectedWorkflow()}
+      onValidationIssueSelect={focusValidationIssue}
+    />
+  ) : (
+    <LoadingState variant="inline" label={t({ ko: '워크플로를 불러오는 중…', en: 'Loading the workflow…' })} />
+  )
+
+  if (isWideLayout) {
+    return (
+      <>
+        <div className="flex min-h-0 flex-1 flex-col">{form}</div>
+        {modals}
+      </>
+    )
+  }
+
+  const historyTotal = resultsFeed.historyQuery.data?.pages[0]?.total
+  const resultCountLabel = historyTotal !== undefined
+    ? formatCountDisplay(countStateFromQuery({ total: historyTotal, isError: resultsFeed.historyQuery.isError }), { t, formatNumber }).text
+    : null
   return (
-    <div className="space-y-4">
-      <SegmentedControl
-        value={narrowView}
-        items={[
-          { value: 'edit', label: selectedGraphId !== null ? t({ ko: '편집', en: 'Edit' }) : t({ ko: '목록', en: 'List' }) },
-          { value: 'result', label: narrowResultLabel },
-        ]}
-        onChange={(next) => setNarrowView(next as NarrowView)}
-        size="sm"
-        semantics="tabs"
-        fullWidth
-        ariaLabel={t({ ko: '편집 또는 결과', en: 'Edit or result' })}
+    <>
+      <GenerationNarrowSplit
+        view={narrowView}
+        onViewChange={setNarrowView}
+        resultLabel={resultCountLabel ? `${t({ ko: '결과', en: 'Result' })} (${resultCountLabel})` : undefined}
+        controller={form}
+        result={result}
+        stickySlotId={WORKFLOW_STICKY_RUN_BAR_SLOT_ID}
+        className={narrowView === 'edit' ? 'pb-28' : 'pb-6'}
       />
-      {/* The runner stays mounted while the results show, so typed inputs survive the switch. */}
-      <div className={cn('min-w-0', narrowView !== 'edit' && 'hidden')}>{leftColumn}</div>
-      {narrowView === 'result' ? rightColumn : null}
-      <div
-        className={cn(
-          'pointer-events-none fixed inset-x-0 bottom-[calc(var(--shell-float-bottom)+0.75rem)] z-[86] flex justify-end px-3',
-          (narrowView !== 'edit' || selectedGraphId === null) && 'hidden',
-        )}
-      >
-        <div id={WORKFLOW_STICKY_RUN_BAR_SLOT_ID} className="pointer-events-auto flex max-w-full justify-end" />
-      </div>
       {modals}
-    </div>
+    </>
   )
 }
 

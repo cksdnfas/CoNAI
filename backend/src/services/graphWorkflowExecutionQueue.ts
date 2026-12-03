@@ -4,10 +4,11 @@ import { GenerationQueueModel } from '../models/GenerationQueue'
 import { GraphExecutionModel } from '../models/GraphExecution'
 import { GraphWorkflowModel, getGraphWorkflowRevision } from '../models/GraphWorkflow'
 import { ModuleDefinitionModel, getModuleDefinitionRevision } from '../models/ModuleDefinition'
-import { GraphWorkflowExecutor } from './graphWorkflowExecutor'
+import { GraphWorkflowExecutor, recordFailedGraphRun } from './graphWorkflowExecutor'
 import { settingsService } from './settingsService'
 import { getGenerationQueueServerCapacity } from './generationQueueRouting'
-import { parseGraphWorkflowRecord, parseModuleDefinition, resolveSystemOperationKey, setExecutionDebugMode, writeExecutionLog, type ParsedModuleDefinition } from './graph-workflow-executor/shared'
+import { parseGraphWorkflowRecord, parseModuleDefinition, resolveSystemOperationKey, type ParsedModuleDefinition } from './graph-workflow-executor/shared'
+import { clearGraphExecutionTempFiles } from './graph-workflow-executor/reuse-cache'
 import { requestGraphExecutionAbort } from './graph-workflow-executor/execution-abort'
 import { encodeQueuedExecutionMetadata, parseQueuedExecutionMetadata } from './graphWorkflowExecutionQueueMetadata'
 
@@ -21,6 +22,7 @@ type QueuedExecutionJob = {
   triggerType: 'manual' | 'schedule'
   scheduleId?: number | null
   outputGroupId?: number | null
+  fileName?: string
   requestedByAccountId?: number | null
 }
 
@@ -29,6 +31,8 @@ type EnqueueExecutionMetadata = {
   scheduleId?: number | null
   /** 최종 결과를 넣을 기본 이미지 그룹 */
   outputGroupId?: number | null
+  /** The stored-file name typed on the run screen. */
+  fileName?: string
   /** The account that started the run; nodes that touch an account's chat data check it. */
   requestedByAccountId?: number | null
 }
@@ -71,6 +75,7 @@ function buildQueuedJobFromExecution(execution: NonNullable<ReturnType<typeof Gr
     targetNodeId: metadata.targetNodeId,
     forceRerun: metadata.forceRerun,
     outputGroupId: metadata.outputGroupId ?? null,
+    fileName: metadata.fileName,
     triggerType: execution.trigger_type === 'schedule' ? 'schedule' : 'manual',
     scheduleId: execution.schedule_id ?? null,
     requestedByAccountId: execution.requested_by_account_id ?? null,
@@ -153,6 +158,7 @@ export class GraphWorkflowExecutionQueue {
     }
 
     const recovery = this.recoverInterruptedExecutions()
+    clearGraphExecutionTempFiles()
     this.lastStartupRecovery = {
       ...recovery,
       recoveredAt: new Date().toISOString(),
@@ -218,7 +224,7 @@ export class GraphWorkflowExecutionQueue {
     executionMeta?: EnqueueExecutionMetadata,
   ) {
     const triggerType = executionMeta?.triggerType ?? 'manual'
-    const job = { executionId: 0, workflowId: workflow.id, graphVersion: workflow.version, inputValues, targetNodeId, forceRerun, triggerType, scheduleId: executionMeta?.scheduleId ?? null, outputGroupId: executionMeta?.outputGroupId ?? null, requestedByAccountId: executionMeta?.requestedByAccountId ?? null }
+    const job = { executionId: 0, workflowId: workflow.id, graphVersion: workflow.version, inputValues, targetNodeId, forceRerun, triggerType, scheduleId: executionMeta?.scheduleId ?? null, outputGroupId: executionMeta?.outputGroupId ?? null, fileName: executionMeta?.fileName, requestedByAccountId: executionMeta?.requestedByAccountId ?? null }
     const executionId = GraphExecutionModel.create({
       graph_workflow_id: workflow.id,
       graph_version: workflow.version,
@@ -230,21 +236,6 @@ export class GraphWorkflowExecutionQueue {
       requested_by_account_id: executionMeta?.requestedByAccountId ?? null,
     })
     job.executionId = executionId
-
-    writeExecutionLog({
-      executionId,
-      eventType: 'execution_queued',
-      message: targetNodeId ? `Node execution queued: ${workflow.name} -> ${targetNodeId}` : `Graph execution queued: ${workflow.name}`,
-      details: {
-        workflowId: workflow.id,
-        version: workflow.version,
-        targetNodeId: targetNodeId ?? null,
-        forceRerun,
-        inputKeys: Object.keys(inputValues ?? {}),
-        triggerType,
-        scheduleId: executionMeta?.scheduleId ?? null,
-      },
-    })
 
     return job
   }
@@ -320,11 +311,6 @@ export class GraphWorkflowExecutionQueue {
 
     if (execution.status === 'queued') {
       GraphExecutionModel.updateStatus(executionId, 'cancelled')
-      writeExecutionLog({
-        executionId,
-        eventType: 'execution_cancelled',
-        message: 'Queued execution cancelled before start',
-      })
       return {
         success: true,
         status: 'cancelled',
@@ -337,12 +323,6 @@ export class GraphWorkflowExecutionQueue {
       // 플래그만 세우면 스케줄러가 다음에 깨어날 때까지 기다린다.
       // 실행 중인 노드의 signal 을 바로 끊어야 긴 노드(LLM/ComfyUI) 도중에도 취소가 즉시 반영된다.
       requestGraphExecutionAbort(executionId, { kind: 'user_cancel' })
-      writeExecutionLog({
-        executionId,
-        level: 'warn',
-        eventType: 'execution_cancel_requested',
-        message: 'Cancellation requested for running execution',
-      })
       return {
         success: true,
         status: 'running',
@@ -370,13 +350,6 @@ export class GraphWorkflowExecutionQueue {
           message: latest ? `Execution is already ${latest.status}` : 'Execution not found',
         }
       }
-
-      writeExecutionLog({
-        executionId,
-        level: 'error',
-        eventType: 'execution_failed',
-        message: STRANDED_RUNNING_EXECUTION_MESSAGE,
-      })
       return {
         success: true,
         status: 'failed',
@@ -421,7 +394,6 @@ export class GraphWorkflowExecutionQueue {
     let count = 0
     for (const job of this.runningJobs.values()) {
       if (!removed.has(job.workflowId)) continue
-      setExecutionDebugMode(job.executionId, false)
       this.cancelRequestedExecutionIds.add(job.executionId)
       requestGraphExecutionAbort(job.executionId, { kind: 'user_cancel' })
       count++
@@ -752,18 +724,21 @@ export class GraphWorkflowExecutionQueue {
         targetNodeId: job.targetNodeId,
         forceRerun: job.forceRerun,
         outputGroupId: job.outputGroupId ?? null,
+        fileName: job.fileName,
         requestedByAccountId: job.requestedByAccountId ?? null,
         shouldCancel: () => this.cancelRequestedExecutionIds.has(job.executionId),
       })
     } catch (error) {
       // 실행기가 이미 terminal 을 확정했으면 이 백스톱은 아무것도 덮어쓰지 않는다(원자 가드).
       const errorMessage = formatExecutionError(error)
-      if (GraphExecutionModel.updateStatusIfActive(job.executionId, 'failed', errorMessage)) {
-        writeExecutionLog({
+      const workflow = GraphWorkflowModel.findById(job.workflowId)
+      if (GraphExecutionModel.updateStatusIfActive(job.executionId, 'failed', errorMessage) && workflow) {
+        recordFailedGraphRun({
           executionId: job.executionId,
-          level: 'error',
-          eventType: 'execution_failed',
-          message: errorMessage,
+          workflowId: workflow.id,
+          workflowName: workflow.name,
+          errorMessage,
+          requestedByAccountId: job.requestedByAccountId,
         })
       }
       throw error

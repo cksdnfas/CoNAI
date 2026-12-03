@@ -1,51 +1,20 @@
-import { GraphExecutionArtifactModel } from '../../models/GraphExecutionArtifact'
 import type { GraphWorkflowNode } from '../../types/moduleGraph'
-import { writeExecutionLog, type ExecutionContext, type ParsedModuleDefinition, type RuntimeArtifact } from './shared'
+import { type ExecutionContext, type RuntimeArtifact } from './shared'
 
-/** Persist one structured runtime artifact row and keep it available to downstream nodes. */
+/** One non-file node output, held in memory for downstream nodes until the run ends. */
 export function buildRuntimeArtifact(
-  executionId: number,
-  nodeId: string,
-  portKey: string,
   artifactType: 'prompt' | 'text' | 'json' | 'number' | 'boolean' | 'any',
   value: unknown,
   metadata?: Record<string, unknown>,
 ): RuntimeArtifact {
-  const artifactRecordId = GraphExecutionArtifactModel.create({
-    execution_id: executionId,
-    node_id: nodeId,
-    port_key: portKey,
-    artifact_type: artifactType,
-    metadata: JSON.stringify({ value, ...(metadata ?? {}) }),
-  })
-
-  return {
-    type: artifactType,
-    value,
-    artifactRecordId,
-    metadata,
-  }
+  return { type: artifactType, value, metadata }
 }
 
-/** Store system node outputs and write the shared completion log. */
+/** Hand a system node's outputs to the nodes downstream. */
 export function completeSystemNode(
   context: ExecutionContext,
   node: GraphWorkflowNode,
-  moduleDefinition: ParsedModuleDefinition,
-  operationKey: string,
   nodeArtifacts: Record<string, RuntimeArtifact>,
 ) {
   context.artifactsByNode.set(node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_complete',
-    message: `System module completed: ${moduleDefinition.name}`,
-    details: {
-      engine: 'system',
-      operationKey,
-      outputKeys: Object.keys(nodeArtifacts),
-    },
-  })
 }

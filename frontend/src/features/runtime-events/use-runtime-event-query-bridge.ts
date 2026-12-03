@@ -47,7 +47,6 @@ const INVALIDATE_MAX_WAIT_MS = 2_500
 const QUEUE_QUERY_KEY_PREFIX = 'image-generation-queue'
 const HISTORY_QUERY_KEY_PREFIX = 'image-generation-history'
 const GRAPH_SCHEDULE_QUERY_KEY_PREFIX = 'graph-workflow-schedules'
-const GRAPH_BROWSE_CONTENT_QUERY_KEY_PREFIX = 'module-graph-browse-content'
 /** WF-2: 예약 탭이 browse-content 대신 전용 경량 스냅샷을 폴링하므로 그 표면도 함께 무효화한다. */
 const GRAPH_RESERVATION_QUERY_KEY_PREFIX = 'graph-workflow-reservations'
 const GRAPH_EXECUTION_PROGRESS_QUERY_KEY_PREFIX = 'module-graph-execution-progress'
@@ -368,24 +367,16 @@ export function useRuntimeEventQueryBridge() {
         return
       }
       case 'graph.schedule.changed': {
-        scheduleInvalidate(
-          [GRAPH_SCHEDULE_QUERY_KEY_PREFIX, GRAPH_BROWSE_CONTENT_QUERY_KEY_PREFIX, GRAPH_RESERVATION_QUERY_KEY_PREFIX],
-          GRAPH_INVALIDATE_DEBOUNCE_MS,
-        )
+        scheduleInvalidate([GRAPH_SCHEDULE_QUERY_KEY_PREFIX, GRAPH_RESERVATION_QUERY_KEY_PREFIX], GRAPH_INVALIDATE_DEBOUNCE_MS)
         return
       }
       case 'graph.execution.status': {
         const execution = envelope.payload as GraphExecutionEventPayload
         for (const queryKey of [
           ['module-graph-executions', execution.graph_workflow_id],
-          ['module-graph-execution-detail', execution.execution_id],
-          ['module-graph-execution-status', execution.execution_id],
           [GRAPH_EXECUTION_PROGRESS_QUERY_KEY_PREFIX, execution.execution_id],
         ]) void queryClient.invalidateQueries({ queryKey, refetchType: 'active' })
-        scheduleInvalidate(
-          [GRAPH_BROWSE_CONTENT_QUERY_KEY_PREFIX, GRAPH_RESERVATION_QUERY_KEY_PREFIX],
-          GRAPH_INVALIDATE_DEBOUNCE_MS,
-        )
+        scheduleInvalidate([GRAPH_RESERVATION_QUERY_KEY_PREFIX], GRAPH_INVALIDATE_DEBOUNCE_MS)
         return
       }
       case 'graph.execution.progress': {
@@ -469,12 +460,9 @@ export function useRuntimeEventQueryBridge() {
       'codex-chat-threads',
       'codex-chat-media',
       GRAPH_SCHEDULE_QUERY_KEY_PREFIX,
-      GRAPH_BROWSE_CONTENT_QUERY_KEY_PREFIX,
       GRAPH_RESERVATION_QUERY_KEY_PREFIX,
       RUNTIME_JOB_QUERY_KEY,
       'module-graph-executions',
-      'module-graph-execution-detail',
-      'module-graph-execution-status',
       GRAPH_EXECUTION_PROGRESS_QUERY_KEY_PREFIX,
       POSTS_QUERY_KEY,
       PLUGINS_QUERY_KEY_PREFIX,

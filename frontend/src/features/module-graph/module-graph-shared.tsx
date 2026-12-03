@@ -2,21 +2,6 @@
 // keep importing from here so call sites stay stable.
 export { normalizeOptionalString, parsePositiveIntegerish } from '@/lib/primitive-normalizers'
 export {
-  buildArtifactTextPreview,
-  buildArtifactTextValue,
-  buildNodeArtifactGroups,
-  buildNodeArtifactPreview,
-  compareGraphArtifactsNewestFirst,
-  getArtifactPreviewUrl,
-  getArtifactStoredValue,
-  hasGraphArtifactVisualPreview,
-  isEmptyLlmJsonArtifact,
-  isGraphArtifactVisualMedia,
-  parseArtifactMetadataRecord,
-  parseMetadataValue,
-  resolveGraphArtifactMimeType,
-} from './module-graph-artifacts'
-export {
   getModuleBaseDisplayName,
   getModuleColor,
   getModuleNodeDisplayLabel,
@@ -31,13 +16,10 @@ export type {
   ModuleGraphClipboardEdge,
   ModuleGraphClipboardNode,
   ModuleGraphClipboardPayload,
-  ModuleGraphConditionalOutputState,
   ModuleGraphEdge,
-  ModuleGraphExecutionSkipReason,
   ModuleGraphExecutionStatus,
   ModuleGraphNode,
   ModuleGraphNodeData,
-  NodeArtifactGroupPreview,
 } from './module-graph-types'
 export {
   ADVANCED_OUTPUT_PORTS_ENABLED_KEY,
@@ -65,13 +47,7 @@ export {
   getGraphExecutionStatusLabel,
   getGraphWorkflowScheduleStatusLabel,
   getGraphWorkflowStopReasonLabel,
-  localizeGraphWorkflowErrorMessage,
 } from './module-graph-status-labels'
-export {
-  buildNodeOrderIndex,
-  buildPlannedNodeExecutionOrder,
-  getNodeExecutionStatus,
-} from './module-graph-execution-order'
 export {
   buildAutoLayoutedNodes,
   buildFlowFromGraphRecord,

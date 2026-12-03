@@ -1,5 +1,4 @@
 import { type GraphWorkflowNode } from '../../types/moduleGraph'
-import { saveArtifactBuffer } from './artifacts'
 import { buildRuntimeArtifact, completeSystemNode } from './system-module-artifacts'
 import {
   normalizeBase64ImageData,
@@ -79,13 +78,13 @@ function executeConstantScalarNode(
 ) {
   const value = config.normalizeValue(resolvedInputs[config.inputKey], moduleDefinition.name)
   const nodeArtifacts: Record<string, RuntimeArtifact> = {
-    [config.outputKey]: buildRuntimeArtifact(context.executionId, node.id, config.outputKey, config.artifactType, value, {
+    [config.outputKey]: buildRuntimeArtifact(config.artifactType, value, {
       kind: 'system-constant-input',
       operationKey: config.operationKey,
     }),
   }
 
-  completeSystemNode(context, node, moduleDefinition, config.operationKey, nodeArtifacts)
+  completeSystemNode(context, node, nodeArtifacts)
 }
 
 /** Execute a constant text system node. */
@@ -129,13 +128,13 @@ export function executeConstantJsonNode(
 ) {
   const jsonValue = normalizeJsonConstantInput(resolvedInputs.json)
   const nodeArtifacts = {
-    json: buildRuntimeArtifact(context.executionId, node.id, 'json', 'json', jsonValue, {
+    json: buildRuntimeArtifact('json', jsonValue, {
       kind: 'system-constant-input',
       operationKey: 'system.constant_json',
     }),
   }
 
-  completeSystemNode(context, node, moduleDefinition, 'system.constant_json', nodeArtifacts)
+  completeSystemNode(context, node, nodeArtifacts)
 }
 
 /** Execute a constant image system node. */
@@ -150,29 +149,14 @@ export async function executeConstantImageNode(
     throw new Error('이미지 노드에는 이미지 입력 1개가 필요해')
   }
 
-  const base64 = normalizeBase64ImageData(imageValue)
-  if (!base64) {
+  if (!normalizeBase64ImageData(imageValue)) {
     throw new Error('이미지 노드에는 올바른 이미지 data URL 입력이 필요해')
   }
-
-  const mimeType = imageValue.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/)?.[1] ?? 'image/png'
-  const savedArtifact = context.debugMode
-    ? await saveArtifactBuffer(
-      context.executionId,
-      node.id,
-      'image',
-      'image',
-      Buffer.from(base64, 'base64'),
-      { mimeType },
-    )
-    : null
 
   const nodeArtifacts = {
     image: {
       type: 'image' as const,
       value: imageValue,
-      storagePath: savedArtifact?.storagePath,
-      artifactRecordId: savedArtifact?.artifactRecordId,
       metadata: {
         kind: 'system-constant-input',
         operationKey: 'system.constant_image',
@@ -180,7 +164,7 @@ export async function executeConstantImageNode(
     },
   }
 
-  completeSystemNode(context, node, moduleDefinition, 'system.constant_image', nodeArtifacts)
+  completeSystemNode(context, node, nodeArtifacts)
 }
 
 /** Execute a constant number system node. */

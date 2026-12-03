@@ -150,7 +150,6 @@ export interface GraphWorkflowExposedInput {
 
 export interface GraphWorkflowMetadata {
   exposed_inputs?: GraphWorkflowExposedInput[]
-  debug_mode?: boolean
 }
 
 export interface GraphWorkflowDocument {
@@ -209,65 +208,28 @@ export interface GraphWorkflowVersionSummaryRecord {
   node_count: number
   edge_count: number
   exposed_input_count: number
-  debug_mode: boolean
   previous_version?: number | null
   node_delta: number
   edge_delta: number
   exposed_input_delta: number
 }
 
-export type GraphExecutionLogLevel = 'info' | 'warn' | 'error'
-
-export interface GraphExecutionLogRecord {
-  id: number
-  execution_id: number
-  node_id?: string | null
-  level: GraphExecutionLogLevel
-  event_type: string
-  message: string
-  details?: string | null
-  created_date: string
-}
-
-export interface GraphExecutionArtifactRecord {
-  id: number
-  execution_id: number
+/**
+ * What one final-result node of a run produced; a run keeps only these (`graph_executions.outputs`).
+ * Media lives in the library (`composite_hash`), other values are stored inline, and `error` says why nothing was kept.
+ */
+export interface GraphExecutionOutput {
+  /** The final-result node. */
   node_id: string
-  port_key: string
-  artifact_type: ModulePortDataType | 'file'
-  storage_path?: string | null
-  metadata?: string | null
-  created_date: string
-}
-
-export interface GraphExecutionFinalResultRecord {
-  id: number
-  execution_id: number
-  final_node_id: string
-  source_artifact_id: number
-  source_execution_id?: number | null
   source_node_id: string
   source_port_key: string
-  artifact_type: ModulePortDataType | 'file'
-  source_storage_path?: string | null
-  source_metadata?: string | null
-  created_date: string
+  type: ModulePortDataType | 'file'
+  composite_hash?: string | null
+  history_id?: number | null
+  mime_type?: string | null
+  value?: unknown
+  error?: string | null
 }
 
-export type GraphExecutionNodeIoDirection = 'input' | 'output'
-
-export interface GraphExecutionNodeIoRecord {
-  id: number
-  execution_id: number
-  node_id: string
-  direction: GraphExecutionNodeIoDirection
-  port_key: string
-  source_node_id?: string | null
-  source_port_key?: string | null
-  output_index: number
-  artifact_type?: ModulePortDataType | 'file' | null
-  ref_kind?: string | null
-  ref_value?: string | null
-  summary?: string | null
-  created_date: string
-}
+/** Where one node of a run stands. Kept in server memory, so only recent runs of the current process have it. */
+export type GraphNodeRunState = 'running' | 'completed' | 'failed' | 'skipped' | 'aborted' | 'reused'

@@ -29,7 +29,6 @@ export function useModuleGraphPageEditorPanels({
   edges,
   workflowName,
   workflowDescription,
-  workflowDebugMode,
   isDirty,
   isSavingGraph,
   reactFlowColorMode,
@@ -50,7 +49,6 @@ export function useModuleGraphPageEditorPanels({
   onRemoveNodeById,
   onWorkflowNameChange,
   onWorkflowDescriptionChange,
-  onWorkflowDebugModeChange,
   onSaveGraph,
   onNodeLabelChange,
   onNodeVariantChange,
@@ -84,7 +82,6 @@ export function useModuleGraphPageEditorPanels({
   edges: ModuleGraphEdge[]
   workflowName: string
   workflowDescription: string
-  workflowDebugMode: boolean
   isDirty: boolean
   isSavingGraph: boolean
   reactFlowColorMode: 'light' | 'dark' | 'system'
@@ -105,7 +102,6 @@ export function useModuleGraphPageEditorPanels({
   onRemoveNodeById: (nodeId: string) => void
   onWorkflowNameChange: (value: string) => void
   onWorkflowDescriptionChange: (value: string) => void
-  onWorkflowDebugModeChange: (value: boolean) => void
   onSaveGraph: () => Promise<boolean>
   onNodeLabelChange: (nodeId: string, label: string) => void
   onNodeVariantChange: (nodeId: string, variantId: string) => void
@@ -133,7 +129,6 @@ export function useModuleGraphPageEditorPanels({
       open={isWorkflowSaveModalOpen}
       workflowName={workflowName}
       workflowDescription={workflowDescription}
-      workflowDebugMode={workflowDebugMode}
       selectedGraphName={selectedGraphRecord?.name ?? null}
       selectedGraphVersion={selectedGraphRecord?.version ?? null}
       isDirty={isDirty}
@@ -165,7 +160,6 @@ export function useModuleGraphPageEditorPanels({
       onClose={onCloseWorkflowSaveModal}
       onWorkflowNameChange={onWorkflowNameChange}
       onWorkflowDescriptionChange={onWorkflowDescriptionChange}
-      onWorkflowDebugModeChange={onWorkflowDebugModeChange}
       onSave={onSaveGraph}
     />
   ) : null
@@ -205,7 +199,6 @@ export function useModuleGraphPageEditorPanels({
           editInPanel: onEditNodeInPanel,
         }}
         executionLocked={executingGraphId !== null}
-        debugMode={workflowDebugMode}
         onUndo={onUndo}
         onRedo={onRedo}
         onAutoLayout={onAutoLayout}

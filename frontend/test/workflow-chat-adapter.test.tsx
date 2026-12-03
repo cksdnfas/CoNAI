@@ -44,11 +44,11 @@ test('workflow chat revisions follow edits made before and after connecting', as
     const api = useChatPage()!
     const [name, setName] = useState('Draft')
     const [runInputs, setRunInputs] = useState<Record<string, unknown>>({})
-    const currentSnapshot = buildGraphEditorSnapshot({ name, description: '', nodes, edges, workflowMetadata: { exposed_inputs: [], debug_mode: false } })
+    const currentSnapshot = buildGraphEditorSnapshot({ name, description: '', nodes, edges, workflowMetadata: { exposed_inputs: [] } })
     useLayoutEffect(() => { page = api; rename = setName; changeInputs = setRunInputs }, [api])
     useWorkflowChatPage({
       enabled: true, dirty: true, currentSnapshot, editorSessionId: 'session', selectedGraphId: null,
-      name, description: '', debugMode: false, nodes, edges, modules, runInputs,
+      name, description: '', nodes, edges, modules, runInputs,
       setNodes: noop, setEdges: noop, setName, setDescription: noop, setRunInputs, setExposedInputs: noop,
       setSelectedNodeId: noop, setSelectedEdgeId: noop,
       canSave: true, save: async () => { saves++; return true },

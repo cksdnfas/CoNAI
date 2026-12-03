@@ -36,7 +36,7 @@ export function TextMergeNodeLayout(props: ModuleGraphNodeLayoutProps) {
 
   return (
     <>
-      <NodeOutputRows id={id} data={data} ports={visibleOutputPorts} />
+      <NodeOutputRows id={id} ports={visibleOutputPorts} />
       <NodeRowDivider />
       <InputRows {...props} ports={ports.slice(0, 1)} />
       <NodeFieldRow nodeId={id} data={data} field={separatorAb as ModuleUiFieldDefinition} />
@@ -59,7 +59,7 @@ export function TextTransformNodeLayout(props: ModuleGraphNodeLayoutProps) {
 
   return (
     <>
-      <NodeOutputRows id={id} data={data} ports={visibleOutputPorts} />
+      <NodeOutputRows id={id} ports={visibleOutputPorts} />
       <NodeRowDivider />
       <InputRows {...props} ports={(data.module.exposed_inputs ?? []).slice(0, 1)} />
       {settingKeys.map((key) => {
@@ -97,7 +97,7 @@ export function ConditionSelectNodeLayout(props: ModuleGraphNodeLayoutProps) {
   const { id, data, visibleOutputPorts } = props
   return (
     <>
-      <NodeOutputRows id={id} data={data} ports={visibleOutputPorts} />
+      <NodeOutputRows id={id} ports={visibleOutputPorts} />
       <NodeRowDivider />
       <InputRows {...props} ports={data.module.exposed_inputs ?? []} />
     </>
@@ -113,7 +113,7 @@ export function IfBranchNodeLayout(props: ModuleGraphNodeLayoutProps) {
 
   return (
     <>
-      <NodeOutputRows id={id} data={data} ports={visibleOutputPorts} />
+      <NodeOutputRows id={id} ports={visibleOutputPorts} />
       <NodeRowDivider />
       {modeField ? <NodeFieldRow nodeId={id} data={data} field={modeField} allowEmpty={false} /> : null}
       {expectedTypeField && mode === 'type_is' ? <NodeFieldRow nodeId={id} data={data} field={expectedTypeField} allowEmpty={false} /> : null}

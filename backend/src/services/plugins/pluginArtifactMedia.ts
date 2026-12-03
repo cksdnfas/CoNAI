@@ -14,7 +14,7 @@ const grants = new PluginMediaGrants<{ instanceId: string; artifactId: string; c
 function resolve(instanceId: string, artifactId: string, caller: PluginCaller) {
   const instance = requirePluginInstance(instanceId, caller)
   const identity = McpArtifactService.identity(artifactId)
-  if (!identity || identity.kind === 'graph') throw new PluginError('이 미디어 결과를 열 수 없어.', 404)
+  if (!identity) throw new PluginError('이 미디어 결과를 열 수 없어.', 404)
   // A shared page that declares media.read lends viewing; ownership checks below still apply to the viewer.
   const requester = publicScopeRequester(caller.requester, instance.publicScope, 'media.read')
   if (identity.kind === 'audio' || identity.kind === 'audio-export') requireRequesterRight(requester, 'read')

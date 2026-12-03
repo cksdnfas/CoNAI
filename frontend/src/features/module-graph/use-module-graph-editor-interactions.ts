@@ -42,12 +42,10 @@ export function useModuleGraphEditorInteractions({
   setEdges,
   setSelectedGraphId,
   setDraftWorkflowFolderId,
-  setSelectedExecutionId,
   setSelectedNodeId,
   setSelectedEdgeId,
   setWorkflowName,
   setWorkflowDescription,
-  setWorkflowDebugMode,
   setWorkflowExposedInputs,
   setWorkflowRunInputValues,
   setLastSavedSnapshot,
@@ -67,12 +65,10 @@ export function useModuleGraphEditorInteractions({
   setEdges: Dispatch<SetStateAction<ModuleGraphEdge[]>>
   setSelectedGraphId: Dispatch<SetStateAction<number | null>>
   setDraftWorkflowFolderId: Dispatch<SetStateAction<number | null>>
-  setSelectedExecutionId: Dispatch<SetStateAction<number | null>>
   setSelectedNodeId: Dispatch<SetStateAction<string | null>>
   setSelectedEdgeId: Dispatch<SetStateAction<string | null>>
   setWorkflowName: Dispatch<SetStateAction<string>>
   setWorkflowDescription: Dispatch<SetStateAction<string>>
-  setWorkflowDebugMode: Dispatch<SetStateAction<boolean>>
   setWorkflowExposedInputs: Dispatch<SetStateAction<GraphWorkflowExposedInput[]>>
   setWorkflowRunInputValues: Dispatch<SetStateAction<Record<string, unknown>>>
   setLastSavedSnapshot: Dispatch<SetStateAction<string>>
@@ -686,12 +682,10 @@ export function useModuleGraphEditorInteractions({
     setEdges([])
     setSelectedGraphId(null)
     setDraftWorkflowFolderId(selectedFolderId)
-    setSelectedExecutionId(null)
     setSelectedNodeId(null)
     setSelectedEdgeId(null)
     setWorkflowName('Workflow Draft')
     setWorkflowDescription('')
-    setWorkflowDebugMode(false)
     setWorkflowExposedInputs([])
     setWorkflowRunInputValues({})
     setLastSavedSnapshot(
@@ -702,11 +696,10 @@ export function useModuleGraphEditorInteractions({
         edges: [],
         workflowMetadata: {
           exposed_inputs: [],
-          debug_mode: false,
         },
       }),
     )
-  }, [onEditorGraphReplaced, selectedFolderId, setDraftWorkflowFolderId, setEdges, setLastSavedSnapshot, setNodes, setSelectedEdgeId, setSelectedExecutionId, setSelectedGraphId, setSelectedNodeId, setWorkflowDebugMode, setWorkflowDescription, setWorkflowExposedInputs, setWorkflowName, setWorkflowRunInputValues])
+  }, [onEditorGraphReplaced, selectedFolderId, setDraftWorkflowFolderId, setEdges, setLastSavedSnapshot, setNodes, setSelectedEdgeId, setSelectedGraphId, setSelectedNodeId, setWorkflowDescription, setWorkflowExposedInputs, setWorkflowName, setWorkflowRunInputValues])
 
   /** Reset the full editor canvas after confirmation when needed. */
   const handleResetCanvas = useCallback(async () => {

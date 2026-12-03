@@ -5,8 +5,9 @@ import { enqueueGenerationJobs } from '../generation-queue/queueEnqueue'
 import { externalizeQueueInputDataUrls } from '../generation-queue/queueInputStore'
 import { hasImageApiKey } from '../imageApi/imageApiKeys'
 import { parseImageApiGenerationRequest } from '../imageApi/imageApiRequest'
-import { normalizeOptionalString, writeExecutionLog, type ExecutionContext, type ParsedModuleDefinition } from './shared'
-import { buildQueueImageSaveOptions, resolveQueueBackedGenerationOutput } from './system-codex-operations'
+import { normalizeOptionalString, type ExecutionContext, type ParsedModuleDefinition } from './shared'
+import { buildQueueImageSaveOptions } from './queue-image-save-options'
+import { resolveQueueBackedGenerationOutput } from './system-codex-operations'
 import { GRAPH_EXECUTION_CANCELLED_MESSAGE, waitForGraphQueueCompletion } from './queue-wait'
 import { throwIfExecutionAborted } from './execution-abort'
 
@@ -36,7 +37,7 @@ export async function executeImageApiGenerationNode(
     const value = normalizeOptionalString(resolvedInputs[key])
     return value ? [[key, value]] : []
   }))
-  const imageSaveOptions = buildQueueImageSaveOptions()
+  const imageSaveOptions = buildQueueImageSaveOptions(context)
   const requestPayload = parseImageApiGenerationRequest({
     provider: normalizeOptionalString(resolvedInputs.provider) ?? 'openai',
     prompt,
@@ -46,23 +47,6 @@ export async function executeImageApiGenerationNode(
   })
   if (!hasImageApiKey(requestPayload.provider)) throw new Error(`No ${requestPayload.provider} API key is configured on this server`)
 
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_start',
-    message: `Image API module start: ${moduleDefinition.name}`,
-    details: {
-      engine: 'image_api',
-      executionPath: 'generation_queue',
-      provider: requestPayload.provider,
-      model: requestPayload.model ?? null,
-      size: requestPayload.size ?? null,
-      aspectRatio: requestPayload.aspect_ratio ?? null,
-      imageSize: requestPayload.image_size ?? null,
-      referenceCount: requestPayload.references?.length ?? 0,
-    },
-  })
-
   try {
     throwIfExecutionAborted(context, node.id)
     const [jobId] = enqueueGenerationJobs({
@@ -71,20 +55,12 @@ export async function executeImageApiGenerationNode(
       requested_by_account_id: context.requestedByAccountId ?? null,
       request_payload: externalizeQueueInputDataUrls({
         ...requestPayload,
-        _debug: { graph_execution_id: context.executionId, workflow_debug_mode: context.debugMode },
+        _debug: { graph_execution_id: context.executionId },
       }).value,
       request_summary: `${context.workflow.name} · ${node.label || moduleDefinition.name}`,
     }, {
       withinTransaction: ({ jobIds }) => jobIds.forEach((id) => GenerationQueueModel.markGraphOrigin(id)),
     }).jobIds
-
-    writeExecutionLog({
-      executionId: context.executionId,
-      nodeId: node.id,
-      eventType: 'node_queue_registered',
-      message: `Queue-backed Image API module registered: ${moduleDefinition.name}`,
-      details: { queueJobId: jobId, provider: requestPayload.provider },
-    })
 
     const completedJob = await waitForGraphQueueCompletion({
       context,

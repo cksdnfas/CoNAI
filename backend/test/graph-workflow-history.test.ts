@@ -81,13 +81,37 @@ test('graph workflow history: own columns, legacy rows moved, separate from Comf
   const otherGraph = await GenerationHistoryService.getHistoryByGraphWorkflow(8, {})
   assert.equal(otherGraph.total, 0)
 
-  await t.test('graph shutdown drains scheduled retention before database teardown', async () => {
-    const retention = await import('../src/services/graphWorkflowOutputRetentionService')
-    const { createProductionGracefulShutdownDependencies } = await import('../src/startup/gracefulShutdown')
-    retention.requestGraphWorkflowOutputRetentionPrune(7)
-    assert.equal(retention.getGraphWorkflowOutputRetentionState(7).pending_prune, true)
-    await createProductionGracefulShutdownDependencies().stopGraphWorkflowExecutionQueue()
-    assert.equal(retention.getGraphWorkflowOutputRetentionState(7).pending_prune, false)
-    assert.equal(retention.getGraphWorkflowOutputRetentionState(7).pending_prune_count, 0)
+  await t.test('a failed run leaves one failed row in the workflow history, and old finished runs are pruned', async () => {
+    const { GraphWorkflowModel } = await import('../src/models/GraphWorkflow')
+    const { GraphWorkflowScheduleModel } = await import('../src/models/GraphWorkflowSchedule')
+    const { GraphExecutionModel } = await import('../src/models/GraphExecution')
+    const { GraphWorkflowExecutor } = await import('../src/services/graphWorkflowExecutor')
+    const finalModuleId = db.prepare("SELECT id FROM module_definitions WHERE json_extract(internal_fixed_values, '$.operation_key') = 'system.final_result'").pluck().get() as number
+    // A final-result node with nothing connected fails when it runs.
+    const workflowId = GraphWorkflowModel.create({ name: 'Fails', graph: { nodes: [{ id: 'final', module_id: finalModuleId, position: { x: 0, y: 0 } }], edges: [] } as never })
+    await assert.rejects(GraphWorkflowExecutor.execute(workflowId))
+
+    const [failedRun] = GraphExecutionModel.findByWorkflow(workflowId)
+    assert.equal(failedRun.status, 'failed')
+    assert.equal(failedRun.failed_node_id, 'final')
+    const history = await GenerationHistoryService.getHistoryByGraphWorkflow(workflowId, {})
+    assert.equal(history.total, 1)
+    assert.equal(history.records[0].generation_status, 'failed')
+    assert.equal(history.records[0].graph_execution_id, failedRun.id)
+    assert.equal(history.records[0].error_message, failedRun.error_message)
+
+    const insertRun = db.prepare('INSERT INTO graph_executions (graph_workflow_id, graph_version, status, trigger_type, schedule_id) VALUES (?, 1, ?, ?, ?)')
+    for (let index = 0; index < 4; index += 1) insertRun.run(workflowId, 'completed', 'manual', null)
+    const running = Number(insertRun.run(workflowId, 'running', 'manual', null).lastInsertRowid)
+    // A schedule with a run limit counts its finished runs, so they stay.
+    const limited = GraphWorkflowScheduleModel.create({ graph_workflow_id: workflowId, name: 'Limited', schedule_type: 'daily', status: 'active' })
+    db.prepare('UPDATE graph_workflow_schedules SET max_run_count = 3 WHERE id = ?').run(limited)
+    const scheduled = [0, 1].map(() => Number(insertRun.run(workflowId, 'completed', 'schedule', limited).lastInsertRowid))
+
+    assert.equal(GraphExecutionModel.pruneFinished(workflowId, 2), 3)
+    const left = (db.prepare('SELECT id FROM graph_executions WHERE graph_workflow_id = ? ORDER BY id').pluck().all(workflowId) as number[])
+    assert.equal(left.length, 5)
+    assert.ok([running, ...scheduled].every((id) => left.includes(id)))
+    assert.ok(!left.includes(failedRun.id), 'the oldest finished run went')
   })
 })

@@ -25,7 +25,7 @@ export function RandomTextChoiceNodeLayout({ id, data, uiFieldByKey, visibleOutp
 
   return (
     <>
-      <NodeOutputRows id={id} data={data} ports={visibleOutputPorts} />
+      <NodeOutputRows id={id} ports={visibleOutputPorts} />
       <NodeRowDivider />
       {outputTypeField ? <NodeFieldRow nodeId={id} data={data} field={outputTypeField} allowEmpty={false} /> : null}
       <KeyValueEntryRows

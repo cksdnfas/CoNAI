@@ -102,7 +102,7 @@ test('workflow and schedule revisions protect reviewed saves and preserve legacy
     const execution = db.prepare("INSERT INTO graph_executions (graph_workflow_id, graph_version, trigger_type, schedule_id, status) VALUES (?, 1, 'schedule', ?, 'queued')").run(id, schedule).lastInsertRowid
     const events: Array<[string, boolean]> = []
     const off = subscribeToRuntimeEvents(event => { if (event.name.startsWith('graph.')) events.push([event.name, db.inTransaction]) })
-    const update = () => invoke(workflowRoutes, 'put', '/:id', { id: String(id) }, { graph: { nodes: [], edges: [], metadata: { debug_mode: true } }, expected_revision: 1 })
+    const update = () => invoke(workflowRoutes, 'put', '/:id', { id: String(id) }, { graph: { nodes: [], edges: [], metadata: { exposed_inputs: [] } }, expected_revision: 1 })
     const remove = () => invoke(workflowRoutes, 'delete', '/:id', { id: String(id) })
     try {
       db.exec("CREATE TEMP TRIGGER hold_schedule_queue BEFORE UPDATE OF status ON graph_executions BEGIN SELECT RAISE(ABORT,'held queue'); END")
@@ -131,9 +131,9 @@ test('workflow and schedule revisions protect reviewed saves and preserve legacy
       assert.equal(GraphWorkflowScheduleService.deleteWorkflow(id)?.runningCancellationRequested, 1)
       assert.equal(GraphWorkflowExecutionQueue.isCancellationRequested(run.executionId), true)
       assert.equal(GraphWorkflowScheduleModel.findById(schedule), null)
-      const { writeExecutionLog } = await import('../src/services/graph-workflow-executor/shared')
-      writeExecutionLog({ executionId: run.executionId, nodeId: 'settling', eventType: 'node_aborted', message: 'Settled after deletion', always: true })
-      assert.equal(db.prepare('SELECT COUNT(*) FROM graph_execution_logs WHERE execution_id = ?').pluck().get(run.executionId), 0)
+      // A node that settles after the deletion has no run row left to write its result to.
+      const { GraphExecutionModel } = await import('../src/models/GraphExecution')
+      assert.equal(GraphExecutionModel.setOutput(run.executionId, { node_id: 'final', source_node_id: 'settling', source_port_key: 'text', type: 'text', value: 'late' }), false)
     } finally {
       off()
       await GraphWorkflowExecutionQueue.stop()

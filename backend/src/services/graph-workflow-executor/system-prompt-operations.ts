@@ -3,7 +3,6 @@ import { PromptGroupModel } from '../../models/PromptGroup'
 import { type GraphWorkflowNode } from '../../types/moduleGraph'
 import { buildRuntimeArtifact } from './system-module-artifacts'
 import {
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
 } from './shared'
@@ -84,7 +83,7 @@ export async function executeRandomPromptFromGroup(
   const selectedIndex = pickSeededIndex(promptItems.length, resolvedInputs.seed)
   const selectedPrompt = promptItems[selectedIndex]
   const nodeArtifacts = {
-    prompt: buildRuntimeArtifact(context.executionId, node.id, 'prompt', 'prompt', selectedPrompt.prompt, {
+    prompt: buildRuntimeArtifact('prompt', selectedPrompt.prompt, {
       kind: 'system-random-prompt',
       group_name: promptGroup.group_name,
       type: promptType,
@@ -92,18 +91,4 @@ export async function executeRandomPromptFromGroup(
   }
 
   context.artifactsByNode.set(node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_complete',
-    message: `System module completed: ${moduleDefinition.name}`,
-    details: {
-      engine: 'system',
-      operationKey: 'system.random_prompt_from_group',
-      selectedPromptId: selectedPrompt.id,
-      groupName: promptGroup.group_name,
-      type: promptType,
-    },
-  })
 }

@@ -77,9 +77,7 @@ test('workflow LLM nodes: model resolution, chat-path requests, usage, new nodes
     executionId,
     workflow: {} as never,
     modulesById: new Map(),
-    artifactsByNode: new Map(),
-    debugMode: false,
-    signal: new AbortController().signal,
+    artifactsByNode: new Map(),    signal: new AbortController().signal,
     abort: () => {},
     getAbortReason: () => null,
   })

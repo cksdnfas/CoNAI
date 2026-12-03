@@ -20,7 +20,7 @@ export function WorkflowInputSourceBody({ id, data, visibleOutputPorts }: Module
   const sourcePort = data.module.exposed_inputs[0] ?? null
   const outputPorts = data.module.output_ports.length > 0 ? data.module.output_ports : visibleOutputPorts
   if (!sourcePort) {
-    return <NodeOutputRows id={id} data={data} ports={outputPorts} />
+    return <NodeOutputRows id={id} ports={outputPorts} />
   }
 
   const rawValue = data.inputValues?.[sourcePort.key]
@@ -31,7 +31,7 @@ export function WorkflowInputSourceBody({ id, data, visibleOutputPorts }: Module
 
   return (
     <>
-      <NodeOutputRows id={id} data={data} ports={outputPorts} />
+      <NodeOutputRows id={id} ports={outputPorts} />
       <NodeRowDivider />
 
       {isLong ? (

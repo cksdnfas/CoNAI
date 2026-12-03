@@ -1,13 +1,11 @@
 import fs from 'fs'
 import path from 'path'
 import { spawn } from 'child_process'
-import { GraphExecutionArtifactModel } from '../../models/GraphExecutionArtifact'
-import { type GraphWorkflowNode, type ModulePortDefinition, type ModulePortDataType } from '../../types/moduleGraph'
+import { type GraphWorkflowNode, type ModulePortDefinition } from '../../types/moduleGraph'
 import { saveArtifactBuffer } from './artifacts'
 import { GraphAbortError } from './execution-abort'
 import {
   bufferToDataUrl,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
   type RuntimeArtifact,
@@ -136,31 +134,6 @@ export type CustomNodeExecutionResult = {
   logs: Array<{ level?: 'info' | 'warn' | 'error'; message: string }>
 }
 
-/** Persist one custom-node value artifact so downstream nodes can consume it. */
-function buildCustomValueArtifact(
-  executionId: number,
-  nodeId: string,
-  portKey: string,
-  artifactType: ModulePortDataType,
-  value: unknown,
-  metadata?: Record<string, unknown>,
-): RuntimeArtifact {
-  const artifactRecordId = GraphExecutionArtifactModel.create({
-    execution_id: executionId,
-    node_id: nodeId,
-    port_key: portKey,
-    artifact_type: artifactType,
-    metadata: JSON.stringify({ value, ...(metadata ?? {}) }),
-  })
-
-  return {
-    type: artifactType,
-    value,
-    artifactRecordId,
-    metadata,
-  }
-}
-
 /** Guess one image mime type from a file extension for custom-node binary outputs. */
 function guessCustomNodeImageMimeType(filePath: string) {
   const extension = path.extname(filePath).toLowerCase()
@@ -220,7 +193,7 @@ async function buildCustomRuntimeArtifact(params: {
 }): Promise<RuntimeArtifact> {
   if (params.port.data_type === 'image' || params.port.data_type === 'mask') {
     const resolvedBinary = await resolveCustomNodeBinaryOutput(params.value, params.nodeFolderPath)
-    const { storagePath, artifactRecordId } = await saveArtifactBuffer(
+    const { storagePath } = await saveArtifactBuffer(
       params.executionId,
       params.nodeId,
       params.port.key,
@@ -237,7 +210,6 @@ async function buildCustomRuntimeArtifact(params: {
       type: params.port.data_type,
       value: bufferToDataUrl(resolvedBinary.buffer, resolvedBinary.mimeType),
       storagePath,
-      artifactRecordId,
       metadata: {
         kind: 'custom-js-output',
         module: params.moduleName,
@@ -245,10 +217,11 @@ async function buildCustomRuntimeArtifact(params: {
     }
   }
 
-  return buildCustomValueArtifact(params.executionId, params.nodeId, params.port.key, params.port.data_type, params.value, {
-    kind: 'custom-js-output',
-    module: params.moduleName,
-  })
+  return {
+    type: params.port.data_type,
+    value: params.value,
+    metadata: { kind: 'custom-js-output', module: params.moduleName },
+  }
 }
 
 /** Ensure one custom-node output can be represented inside the existing artifact model. */
@@ -473,17 +446,6 @@ export async function executeCustomJsModule(
   moduleDefinition: ParsedModuleDefinition,
   resolvedInputs: Record<string, unknown>,
 ) {
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_start',
-    message: `Custom JS module start: ${moduleDefinition.name}`,
-    details: {
-      engine: 'custom_js',
-      sourcePath: moduleDefinition.source_path ?? null,
-      entry: typeof moduleDefinition.template_defaults?.entry === 'string' ? moduleDefinition.template_defaults.entry : null,
-    },
-  })
 
   const { executionResult, folderPath } = await runCustomJsModuleOnce({
     moduleDefinition,
@@ -520,25 +482,4 @@ export async function executeCustomJsModule(
   }
 
   context.artifactsByNode.set(node.id, nodeArtifacts)
-
-  for (const logItem of executionResult.logs) {
-    writeExecutionLog({
-      executionId: context.executionId,
-      nodeId: node.id,
-      level: logItem.level ?? 'info',
-      eventType: 'custom_node_log',
-      message: logItem.message,
-    })
-  }
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_complete',
-    message: `Custom JS module completed: ${moduleDefinition.name}`,
-    details: {
-      artifact_ports: Object.keys(nodeArtifacts),
-      metadata: executionResult.metadata ?? null,
-    },
-  })
 }

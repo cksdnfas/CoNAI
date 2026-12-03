@@ -6,22 +6,15 @@ import { Text } from '@/components/ui/text'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import type { LlmPresetOptionCollections, LlmPresetOptionRecord } from '@/lib/api-settings-llm'
-import type { GraphExecutionArtifactRecord, ModulePortDefinition } from '@/lib/api-module-graph'
+import type { ModulePortDefinition } from '@/lib/api-module-graph'
 import { hasPowerLoraLoaderEntries, isPowerLoraLoaderUiField } from './power-lora-loader-input'
 import { TechnicalReferenceHint, getModuleGraphPortTypeLabel, hasMeaningfulValue } from './module-graph-field-shared'
-import { compareGraphArtifactsNewestFirst, getModuleNodeDisplayLabel, getModuleOperationKey, getVisibleModuleOutputPorts, isAdvancedOutputPortsEnabled, normalizeModulePortDescription, parseHandleId, type ModuleGraphNode } from '../module-graph-shared'
+import { getModuleNodeDisplayLabel, getModuleOperationKey, normalizeModulePortDescription, parseHandleId, type ModuleGraphNode } from '../module-graph-shared'
 
 export type ResolvedEdgeEndpoint = {
   node: ModuleGraphNode | null
   port: ModulePortDefinition | null
   portKey: string | null
-}
-
-export type NodeOutputArtifactGroup = {
-  portKey: string
-  portLabel: string
-  portType: ModulePortDefinition['data_type'] | null
-  artifacts: GraphExecutionArtifactRecord[]
 }
 
 export type LlmPresetCollectionKey = keyof LlmPresetOptionCollections
@@ -210,45 +203,4 @@ export function EdgeEndpointCard({
       )}
     </Panel>
   )
-}
-
-/** Group one selected node's execution artifacts by output port for inspector display. */
-export function groupNodeOutputArtifacts(node: ModuleGraphNode, artifacts: GraphExecutionArtifactRecord[]) {
-  const visibleOutputPorts = getVisibleModuleOutputPorts(node.data.module, node.data.inputValues, {
-    includeAdvanced: isAdvancedOutputPortsEnabled(node.data.inputValues),
-    connectedInputKeys: node.data.connectedInputKeys,
-    connectedOutputKeys: node.data.connectedOutputKeys,
-  })
-  const visibleOutputPortKeys = new Set(visibleOutputPorts.map((port) => port.key))
-  const outputPortMap = new Map(visibleOutputPorts.map((port, index) => [port.key, { port, index }]))
-  const groupedArtifacts = artifacts.reduce<Map<string, GraphExecutionArtifactRecord[]>>((acc, artifact) => {
-    if (!visibleOutputPortKeys.has(artifact.port_key)) {
-      return acc
-    }
-
-    const current = acc.get(artifact.port_key) ?? []
-    current.push(artifact)
-    acc.set(artifact.port_key, current)
-    return acc
-  }, new Map())
-
-  return Array.from(groupedArtifacts.entries())
-    .map(([portKey, portArtifacts]) => {
-      const outputPort = outputPortMap.get(portKey)?.port ?? null
-      return {
-        portKey,
-        portLabel: outputPort?.label ?? portKey,
-        portType: outputPort?.data_type ?? (portArtifacts[0]?.artifact_type === 'file' ? null : portArtifacts[0]?.artifact_type ?? null),
-        artifacts: [...portArtifacts].sort(compareGraphArtifactsNewestFirst),
-      } satisfies NodeOutputArtifactGroup
-    })
-    .sort((left, right) => {
-      const leftOrder = outputPortMap.get(left.portKey)?.index ?? Number.MAX_SAFE_INTEGER
-      const rightOrder = outputPortMap.get(right.portKey)?.index ?? Number.MAX_SAFE_INTEGER
-      if (leftOrder !== rightOrder) {
-        return leftOrder - rightOrder
-      }
-
-      return left.portLabel.localeCompare(right.portLabel, 'ko')
-    })
 }

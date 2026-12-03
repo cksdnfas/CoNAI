@@ -5,14 +5,12 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Modal } from '@/components/ui/modal'
-import { SettingsSwitchRow } from '@/components/ui/settings-switch-row'
 import { useI18n } from '@/i18n'
 
 interface ModuleGraphWorkflowSaveModalProps {
   open: boolean
   workflowName: string
   workflowDescription: string
-  workflowDebugMode: boolean
   selectedGraphName: string | null
   selectedGraphVersion: number | null
   isDirty: boolean
@@ -22,7 +20,6 @@ interface ModuleGraphWorkflowSaveModalProps {
   onClose: () => void
   onWorkflowNameChange: (value: string) => void
   onWorkflowDescriptionChange: (value: string) => void
-  onWorkflowDebugModeChange: (value: boolean) => void
   onSave: () => Promise<boolean>
 }
 
@@ -34,7 +31,6 @@ export function ModuleGraphWorkflowSaveModal({
   open,
   workflowName,
   workflowDescription,
-  workflowDebugMode,
   selectedGraphName,
   selectedGraphVersion,
   isDirty,
@@ -44,7 +40,6 @@ export function ModuleGraphWorkflowSaveModal({
   onClose,
   onWorkflowNameChange,
   onWorkflowDescriptionChange,
-  onWorkflowDebugModeChange,
   onSave,
 }: ModuleGraphWorkflowSaveModalProps) {
   const { t } = useI18n()
@@ -80,10 +75,6 @@ export function ModuleGraphWorkflowSaveModal({
           <Field label={t({ ko: '설명', en: 'Description' })}>
             <Input variant="settings" value={workflowDescription} onChange={(event) => onWorkflowDescriptionChange(event.target.value)} placeholder={t({ ko: '선택', en: 'Optional' })} />
           </Field>
-        </div>
-
-        <div className="border-y border-line">
-          <SettingsSwitchRow label={t({ ko: '디버그 모드', en: 'Debug mode' })} checked={workflowDebugMode} onCheckedChange={onWorkflowDebugModeChange} />
         </div>
 
         {folderPanel}

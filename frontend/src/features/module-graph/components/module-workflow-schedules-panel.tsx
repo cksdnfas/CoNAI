@@ -388,11 +388,6 @@ export function ModuleWorkflowSchedulesPanel({
                 inputDefinitions={selectedInputDefinitions}
                 inputValues={draft.inputValues}
                 onInputValueChange={(inputId, value) => setDraft((current) => ({ ...current, inputValues: { ...current.inputValues, [inputId]: value } }))}
-                onInputValueClear={(inputId) => setDraft((current) => {
-                  const next = { ...current.inputValues }
-                  delete next[inputId]
-                  return { ...current, inputValues: next }
-                })}
                 onInputImageChange={async (inputId: string, image?: SelectedImageDraft) => {
                   // A library ref when the image can go into the library; the inline image still works if it cannot.
                   const value = image ? await toWorkflowImageValue(image).catch(() => image.dataUrl) : undefined

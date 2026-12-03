@@ -3,7 +3,6 @@ import { executeCodexMessageRequest } from '../codexMessageService'
 import { buildRuntimeArtifact } from './system-module-artifacts'
 import {
   normalizeOptionalString,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
   type RuntimeArtifact,
@@ -32,20 +31,6 @@ export async function executeCallCodexMessageNode(
   const structuredOutputJson = resolveOptionalJsonText(resolvedInputs.structured_output_json)
   const responseMode = structuredOutputJson ? 'json' : 'text'
 
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_progress',
-    message: `Codex message node request started: ${moduleDefinition.name}`,
-    details: {
-      operationKey: 'system.call_codex_message',
-      model,
-      responseMode,
-      hasStructuredOutputJson: Boolean(structuredOutputJson),
-      hasImage: Boolean(imageDataUrl),
-    },
-  })
-
   const result = await executeCodexMessageRequest({
     prompt: typeof resolvedInputs.prompt === 'string' ? resolvedInputs.prompt : '',
     systemPrompt: normalizeOptionalString(resolvedInputs.system_prompt),
@@ -71,12 +56,12 @@ export async function executeCallCodexMessageNode(
   }
 
   const nodeArtifacts: Record<string, RuntimeArtifact> = {
-    text: buildRuntimeArtifact(context.executionId, node.id, 'text', 'text', result.text, {
+    text: buildRuntimeArtifact('text', result.text, {
       kind: 'system-codex-message-text',
       operationKey: 'system.call_codex_message',
       model: result.model,
     }),
-    metadata: buildRuntimeArtifact(context.executionId, node.id, 'metadata', 'json', metadataValue, {
+    metadata: buildRuntimeArtifact('json', metadataValue, {
       kind: 'system-codex-message-metadata',
       operationKey: 'system.call_codex_message',
       model: result.model,
@@ -84,7 +69,7 @@ export async function executeCallCodexMessageNode(
   }
 
   if (result.json !== null) {
-    nodeArtifacts.json = buildRuntimeArtifact(context.executionId, node.id, 'json', 'json', result.json, {
+    nodeArtifacts.json = buildRuntimeArtifact('json', result.json, {
       kind: 'system-codex-message-json',
       operationKey: 'system.call_codex_message',
       model: result.model,
@@ -93,21 +78,4 @@ export async function executeCallCodexMessageNode(
   }
 
   context.artifactsByNode.set(node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_complete',
-    message: `Codex message node completed: ${moduleDefinition.name}`,
-    details: {
-      operationKey: 'system.call_codex_message',
-      model: result.model,
-      responseMode: result.responseMode,
-      hasStructuredOutputJson: Boolean(structuredOutputJson),
-      hasImage: Boolean(imageDataUrl),
-      outputKeys: Object.keys(nodeArtifacts),
-      jobDirectory: result.metadata.job_directory,
-      sessionId: result.metadata.session_id,
-    },
-  })
 }

@@ -5,12 +5,8 @@
 import type { GraphExecutionStatus, GraphExecutionTriggerType, GraphWorkflowDocument, GraphWorkflowScheduleFailurePolicy, GraphWorkflowScheduleStatus, GraphWorkflowScheduleType, ModuleAuthoringSource, ModuleEngineType, ModulePortDefinition, ModuleUiFieldDefinition } from '@conai/shared'
 
 export type {
-  GraphExecutionArtifactRecord,
-  GraphExecutionFinalResultRecord,
-  GraphExecutionLogLevel,
-  GraphExecutionLogRecord,
-  GraphExecutionNodeIoDirection,
-  GraphExecutionNodeIoRecord,
+  GraphExecutionOutput,
+  GraphNodeRunState,
   GraphExecutionStatus,
   GraphExecutionTriggerType,
   GraphWorkflowDocument,
@@ -160,11 +156,6 @@ export interface GraphWorkflowRuntimeHealthRecord {
     stopped_after_error_count: number
     overlap_stopped_count: number
   }
-  retention: {
-    output_retention_limit: number
-    pending_prune: boolean
-    pending_prune_count: number
-  }
   recovery: {
     last_startup_recovery_at?: string | null
     startup_queued_backlog: number
@@ -193,6 +184,8 @@ export interface GraphExecutionRecord {
   completed_at?: string | null
   failed_node_id?: string | null
   error_message?: string | null
+  /** JSON array of `GraphExecutionOutput`; API responses carry it parsed. */
+  outputs?: string | null
   /** The account that started a manual run (null: a scheduled run, or no accounts configured). */
   requested_by_account_id?: number | null
   queue_position?: number | null

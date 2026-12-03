@@ -16,19 +16,52 @@ import {
 import { IconButton } from '@/components/ui/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useI18n } from '@/i18n'
-import { useGenerationLayout } from './generation-layout-context'
+import { useGenerationLayout, useOptionalGenerationLayout } from './generation-layout-context'
 import { addLayoutColumn, resetLayoutPreset, setLayoutBlockHidden } from './generation-layout-ops'
 
 type NameDialogState = { mode: 'create' | 'rename'; value: string } | null
 
-/** Arranged on wide screens only: narrow ones keep their own list/result switch (workflows tab) or fixed order. */
-const WIDE_ONLY_SURFACES: readonly GenerationLayoutSurface[] = ['workflow-browse', 'workflow-run', 'image-detail']
+/** Arranged on wide screens only: narrow ones keep their fixed order. */
+const WIDE_ONLY_SURFACES: readonly GenerationLayoutSurface[] = ['image-detail']
 
 /** Toolbar end of the generation page: the active surface's preset picker for everyone, plus the editor for admins. */
 export function GenerationLayoutControls({ wide }: { wide: boolean }) {
   const layout = useGenerationLayout()
   const surface = layout.activeSurface
   return surface ? <SurfaceLayoutControls key={surface} surface={surface} wide={wide} /> : null
+}
+
+/** Phone-width form of the toolbar controls, as items of the Generate bar's "…" menu: preset choice and the editor entry. */
+export function GenerationLayoutMenuItems() {
+  const { t } = useI18n()
+  const layout = useOptionalGenerationLayout()
+  const surface = layout?.activeSurface
+  // While editing, the toolbar keeps the editor controls (save and cancel must stay on screen).
+  if (!layout || !surface || layout.editing) return null
+  const presets = layout.presetsOf(surface)
+  const canEditHere = layout.canEdit && !WIDE_ONLY_SURFACES.includes(surface)
+  if (presets.length < 2 && !canEditHere) return null
+
+  return (
+    <>
+      {presets.length > 1 ? (
+        <DropdownMenuRadioGroup value={layout.presetOf(surface).id} onValueChange={(id) => layout.selectPreset(surface, id)}>
+          {presets.map((item) => (
+            <DropdownMenuRadioItem key={item.id} value={item.id}>
+              <span className="min-w-0 flex-1 truncate">{item.name}</span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      ) : null}
+      {canEditHere ? (
+        <DropdownMenuItem onSelect={() => layout.startEditing(surface)}>
+          <LayoutDashboard />
+          {t({ ko: '레이아웃 편집', en: 'Edit layout' })}
+        </DropdownMenuItem>
+      ) : null}
+      <DropdownMenuSeparator />
+    </>
+  )
 }
 
 function SurfaceLayoutControls({ surface, wide }: { surface: GenerationLayoutSurface; wide: boolean }) {

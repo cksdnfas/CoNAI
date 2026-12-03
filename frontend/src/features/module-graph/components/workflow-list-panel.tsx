@@ -1,13 +1,14 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Copy, Download, Folder, FolderInput, FolderPlus, MoreHorizontal, PenSquare, Plus, Search, Settings2, Trash2, Upload, Workflow } from 'lucide-react'
+import { Fragment, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ChevronDown, ChevronRight, Copy, Download, Folder, FolderInput, FolderPlus, ListTree, Plus, Search, Settings2, Trash2, Upload, Workflow } from 'lucide-react'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { SearchField } from '@/components/common/search-field'
-import { ListRow } from '@/components/ui/list-row'
-import { Chip } from '@/components/ui/chip'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import type { ActionMenuEntry } from '@/components/ui/action-menu'
+import { Badge } from '@/components/ui/badge'
 import { EmptyState } from '@/components/ui/empty-state'
 import { IconButton } from '@/components/ui/icon-button'
-import { Tip } from '@/components/ui/tooltip'
+import { RowGroup } from '@/components/ui/row-group'
+import { SidebarItem } from '@/components/ui/sidebar'
+import { SectionLabel, WorkflowListRow } from '@/features/image-generation/components/workflow-list-row'
 import { useI18n } from '@/i18n'
 import type { GraphWorkflowFolderRecord, GraphWorkflowSummaryRecord } from '@/lib/api-module-graph'
 import { cn } from '@/lib/utils'
@@ -40,8 +41,8 @@ function compareLabels(left: string, right: string, locale: string) {
 }
 
 /**
- * The workflows tab's list: a folder tree of saved graph workflows as hairline rows. Folders are collapsible heading rows
- * that also set the scope (results on the right, folder for new workflows); the row actions stay visible.
+ * The workflows tab's list: the ComfyUI home's rows as a folder tree. Folders are collapsible rows that also set the
+ * scope (the folder new workflows land in).
  */
 export function WorkflowListPanel({
   graphs,
@@ -142,59 +143,28 @@ export function WorkflowListPanel({
   }
 
   const renderGraphRow = (graph: GraphWorkflowSummaryRecord, depth: number) => {
-    const missingFinalResult = graph.final_result_node_count === 0
-    const isSelected = selectedGraphId === graph.id
+    if (isPicker) {
+      const isOpen = selectedGraphId === graph.id
+      return <SidebarItem key={`graph-${graph.id}`} icon={<Workflow className="size-4 text-muted-foreground" />} label={graph.name} depth={depth} active={isOpen} aria-current={isOpen || undefined} onClick={() => onOpenGraph(graph)} />
+    }
+    const entries: ActionMenuEntry[] = [
+      onDuplicateGraph ? { key: 'duplicate', icon: Copy, label: t({ ko: '복제', en: 'Duplicate' }), disabled: !canEdit, onSelect: () => onDuplicateGraph(graph) } : null,
+      onExportGraph ? { key: 'export', icon: Download, label: t({ ko: '내보내기', en: 'Export' }), onSelect: () => onExportGraph(graph) } : null,
+      onMoveGraph ? { key: 'move', icon: FolderInput, label: t({ ko: '폴더 이동', en: 'Move to folder' }), disabled: !canEdit, onSelect: () => onMoveGraph(graph) } : null,
+      onDeleteGraph ? { key: 'delete', icon: Trash2, label: t({ ko: '삭제', en: 'Delete' }), destructive: true, disabled: !canDelete, onSelect: () => onDeleteGraph(graph) } : null,
+    ]
     return (
-      <div
+      <WorkflowListRow
         key={`graph-${graph.id}`}
-        data-active={isSelected || undefined}
-        className="flex min-h-9 items-center gap-1 border-b border-line pr-1 data-[active=true]:bg-fill data-[active=true]:shadow-nav-active"
-      >
-        <ListRow asChild interactive size="sm" className="min-w-0 flex-1 self-stretch">
-        <button
-          type="button"
-          onClick={() => onOpenGraph(graph)}
-          style={{ paddingLeft: `${0.5 + depth * 1.25}rem` }}
-        >
-          <span className="truncate text-sm font-semibold text-foreground">{graph.name}</span>
-          {graph.description && !isPicker ? <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{graph.description}</span> : <span className="flex-1" />}
-          {missingFinalResult ? (
-            <Chip size="sm" tone="warning">{t({ ko: '결과 미지정', en: 'No result' })}</Chip>
-          ) : (
-            <Tip content={t({ ko: '노드 {nodes} · 연결 {edges}', en: '{nodes} nodes · {edges} links' }, { nodes: formatNumber(graph.node_count), edges: formatNumber(graph.edge_count) })}>
-              <span className="shrink-0 font-mono text-2xs text-muted-foreground">{formatNumber(graph.node_count)}</span>
-            </Tip>
-          )}
-        </button>
-        </ListRow>
-        {!isPicker ? (
-          <>
-            {onEditGraph ? (
-              <IconButton size="icon-xs" variant="ghost" onClick={() => onEditGraph(graph)} disabled={!canEdit} label={t({ ko: '노드 편집', en: 'Edit nodes' })}>
-                <PenSquare />
-              </IconButton>
-            ) : null}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <IconButton size="icon-xs" variant="ghost" label={t({ ko: '더 보기', en: 'More' })}>
-                  <MoreHorizontal />
-                </IconButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {onDuplicateGraph ? <DropdownMenuItem disabled={!canEdit} onSelect={() => onDuplicateGraph(graph)}><Copy />{t({ ko: '복제', en: 'Duplicate' })}</DropdownMenuItem> : null}
-                {onExportGraph ? <DropdownMenuItem onSelect={() => onExportGraph(graph)}><Download />{t({ ko: '내보내기', en: 'Export' })}</DropdownMenuItem> : null}
-                {onMoveGraph ? <DropdownMenuItem disabled={!canEdit} onSelect={() => onMoveGraph(graph)}><FolderInput />{t({ ko: '폴더 이동', en: 'Move to folder' })}</DropdownMenuItem> : null}
-                {onDeleteGraph ? (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem variant="destructive" disabled={!canDelete} onSelect={() => onDeleteGraph(graph)}><Trash2 />{t({ ko: '삭제', en: 'Delete' })}</DropdownMenuItem>
-                  </>
-                ) : null}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </>
-        ) : null}
-      </div>
+        name={graph.name}
+        description={graph.description}
+        badges={graph.final_result_node_count === 0 ? <Badge variant="secondary">{t({ ko: '결과 미지정', en: 'No result' })}</Badge> : null}
+        depth={depth}
+        entries={entries}
+        onSelect={() => onOpenGraph(graph)}
+        onEdit={onEditGraph ? () => onEditGraph(graph) : undefined}
+        editDisabled={!canEdit}
+      />
     )
   }
 
@@ -205,57 +175,53 @@ export function WorkflowListPanel({
     const isSelected = selectedFolderId === folder.id
     const childFolders = foldersByParent.get(folder.id) ?? []
     const childGraphs = graphsByFolder.get(folder.id) ?? []
-    return (
-      <div key={`folder-${folder.id}`}>
-        <div
-          data-active={isSelected || undefined}
-          className="flex min-h-9 items-center gap-1 border-b border-line pr-2 pl-1 data-[active=true]:bg-fill data-[active=true]:shadow-nav-active"
-        >
+    const entries: ActionMenuEntry[] = [
+      onFolderSettings ? { key: 'settings', icon: Settings2, label: t({ ko: '폴더 설정', en: 'Folder settings' }), disabled: !canEdit, onSelect: () => onFolderSettings(folder) } : null,
+      onDeleteFolder ? { key: 'delete', icon: Trash2, label: t({ ko: '폴더 삭제', en: 'Delete folder' }), destructive: true, disabled: !canDelete, onSelect: () => onDeleteFolder(folder) } : null,
+    ]
+    const folderRow = isPicker ? (
+      <SidebarItem
+        icon={<ChevronRight className={cn('size-4 text-muted-foreground transition-transform', isExpanded && 'rotate-90')} />}
+        label={folder.name}
+        count={formatNumber(folderGraphCount.get(folder.id) ?? 0)}
+        depth={depth}
+        aria-expanded={isExpanded}
+        onClick={() => toggleFolder(folder.id)}
+      />
+    ) : (
+      <WorkflowListRow
+        name={folder.name}
+        marker={<Folder className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+        leading={(
           <IconButton
-            size="icon-xs"
+            size="icon-sm"
             variant="ghost"
             onClick={() => toggleFolder(folder.id)}
-            aria-expanded={isExpanded}
             tooltip={false}
             label={isExpanded ? t({ ko: '폴더 접기', en: 'Collapse folder' }) : t({ ko: '폴더 펼치기', en: 'Expand folder' })}
-            className="shrink-0"
-            style={{ marginLeft: `${depth * 1.25}rem` }}
           >
             {isExpanded ? <ChevronDown /> : <ChevronRight />}
           </IconButton>
-          <ListRow asChild interactive size="sm" className="min-w-0 flex-1 self-stretch">
-          <button
-            type="button"
-            onClick={() => onSelectFolder(isSelected ? null : folder.id)}
-            aria-pressed={isSelected}
-          >
-            <Folder className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <span className="truncate text-sm font-semibold text-muted-foreground">{folder.name}</span>
-            <span className="flex-1" />
-            <span className="shrink-0 font-mono text-2xs text-muted-foreground">{formatNumber(folderGraphCount.get(folder.id) ?? 0)}</span>
-          </button>
-          </ListRow>
-          {!isPicker && (onFolderSettings || onDeleteFolder) ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <IconButton size="icon-xs" variant="ghost" label={t({ ko: '폴더 메뉴', en: 'Folder menu' })}>
-                  <MoreHorizontal />
-                </IconButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {onFolderSettings ? <DropdownMenuItem disabled={!canEdit} onSelect={() => onFolderSettings(folder)}><Settings2 />{t({ ko: '폴더 설정', en: 'Folder settings' })}</DropdownMenuItem> : null}
-                {onDeleteFolder ? <DropdownMenuItem variant="destructive" disabled={!canDelete} onSelect={() => onDeleteFolder(folder)}><Trash2 />{t({ ko: '폴더 삭제', en: 'Delete folder' })}</DropdownMenuItem> : null}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
-        </div>
+        )}
+        badges={<span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{formatNumber(folderGraphCount.get(folder.id) ?? 0)}</span>}
+        depth={depth}
+        selected={isSelected}
+        pressed={isSelected}
+        entries={entries}
+        menuLabel={t({ ko: '폴더 메뉴', en: 'Folder menu' })}
+        onSelect={() => onSelectFolder(isSelected ? null : folder.id)}
+      />
+    )
+    return (
+      <Fragment key={`folder-${folder.id}`}>
+        {folderRow}
         {isExpanded ? (
           <>
             {childFolders.map((child) => renderFolder(child, depth + 1))}
             {childGraphs.map((graph) => renderGraphRow(graph, depth + 1))}
           </>
         ) : null}
-      </div>
+      </Fragment>
     )
   }
 
@@ -263,61 +229,77 @@ export function WorkflowListPanel({
   const rootGraphs = graphsByFolder.get(null) ?? []
   const hasRows = rootGraphs.length > 0 || rootFolders.some((folder) => !visibleFolderIds || visibleFolderIds.has(folder.id))
 
-  return (
-    <div className={cn('flex min-h-0 flex-col gap-2', className)}>
-      {!isPicker ? (
-        <div className="flex min-h-9 shrink-0 items-center gap-1">
-          <span className="text-base font-semibold">{t({ ko: '워크플로', en: 'Workflows' })}</span>
-          <span className="ml-1 font-mono text-xs text-muted-foreground">{formatNumber(graphs.length)}</span>
-          <span className="flex-1" />
-          {onCreateFolder ? (
-            <IconButton size="icon-sm" variant="ghost" onClick={onCreateFolder} disabled={!canEdit} label={t({ ko: '폴더 만들기', en: 'New folder' })}>
-              <FolderPlus />
-            </IconButton>
-          ) : null}
-          {onImportWorkflow ? (
-            <>
-              <input
-                ref={importInputRef}
-                type="file"
-                accept="application/json,.json,.conai-workflow.json"
-                className="hidden"
-                onChange={(event) => {
-                  const file = event.currentTarget.files?.[0]
-                  event.currentTarget.value = ''
-                  if (file) onImportWorkflow(file)
-                }}
-              />
-              <IconButton size="icon-sm" variant="ghost" onClick={() => importInputRef.current?.click()} disabled={!canEdit} label={t({ ko: '워크플로 가져오기', en: 'Import workflow' })}>
-                <Upload />
-              </IconButton>
-            </>
-          ) : null}
-          {onCreateWorkflow ? (
-            <IconButton size="icon-sm" variant="secondary" label={t({ ko: '새 워크플로', en: 'New workflow' })} onClick={onCreateWorkflow} disabled={!canEdit}>
-              <Plus />
-            </IconButton>
-          ) : null}
-        </div>
+  const searchField = (
+    <SearchField
+      value={query}
+      onChange={setQuery}
+      placeholder={t({ ko: '워크플로 검색', en: 'Search workflows' })}
+      autoFocus={isPicker}
+      className="shrink-0"
+    />
+  )
+  const rows = (
+    <>
+      {rootFolders.map((folder) => renderFolder(folder, 0))}
+      {rootGraphs.map((graph) => renderGraphRow(graph, 0))}
+      {graphs.length === 0 && folders.length === 0 ? (
+        <EmptyState size="compact" icon={Workflow} title={t({ ko: '저장된 워크플로가 없어', en: 'No saved workflows' })} />
+      ) : !hasRows ? (
+        <EmptyState size="compact" icon={Search} title={t({ ko: '검색 결과가 없어', en: 'No search results' })} />
       ) : null}
+    </>
+  )
 
-      <SearchField
-        value={query}
-        onChange={setQuery}
-        placeholder={t({ ko: '워크플로 검색', en: 'Search workflows' })}
-        autoFocus={isPicker}
-        className="shrink-0"
-      />
+  if (isPicker) {
+    return (
+      <div className={cn('flex min-h-0 flex-col gap-2', className)}>
+        {searchField}
+        <nav aria-label={t({ ko: '워크플로', en: 'Workflows' })} className="ring-room-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">{rows}</nav>
+      </div>
+    )
+  }
 
-      <nav aria-label={t({ ko: '워크플로', en: 'Workflows' })} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        {rootFolders.map((folder) => renderFolder(folder, 0))}
-        {rootGraphs.map((graph) => renderGraphRow(graph, 0))}
-        {graphs.length === 0 && folders.length === 0 ? (
-          <EmptyState size="compact" icon={Workflow} title={t({ ko: '저장된 워크플로가 없어', en: 'No saved workflows' })} />
-        ) : !hasRows ? (
-          <EmptyState size="compact" icon={Search} title={t({ ko: '검색 결과가 없어', en: 'No search results' })} />
-        ) : null}
-      </nav>
-    </div>
+  return (
+    <nav aria-label={t({ ko: '워크플로', en: 'Workflows' })} className={className}>
+      <RowGroup
+        heading={<SectionLabel icon={<ListTree />}>{t({ ko: '모듈 그래프 워크플로', en: 'Module graph workflows' })}</SectionLabel>}
+        count={graphs.length}
+        actions={(
+          <>
+            {onCreateFolder ? (
+              <IconButton size="icon-sm" variant="ghost" onClick={onCreateFolder} disabled={!canEdit} label={t({ ko: '폴더 만들기', en: 'New folder' })}>
+                <FolderPlus />
+              </IconButton>
+            ) : null}
+            {onImportWorkflow ? (
+              <>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept="application/json,.json,.conai-workflow.json"
+                  className="hidden"
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0]
+                    event.currentTarget.value = ''
+                    if (file) onImportWorkflow(file)
+                  }}
+                />
+                <IconButton size="icon-sm" variant="ghost" onClick={() => importInputRef.current?.click()} disabled={!canEdit} label={t({ ko: '워크플로 가져오기', en: 'Import workflow' })}>
+                  <Upload />
+                </IconButton>
+              </>
+            ) : null}
+            {onCreateWorkflow ? (
+              <IconButton size="icon-sm" variant="ghost" onClick={onCreateWorkflow} disabled={!canEdit} label={t({ ko: '새 워크플로', en: 'New workflow' })}>
+                <Plus />
+              </IconButton>
+            ) : null}
+          </>
+        )}
+      >
+        <div className="py-2">{searchField}</div>
+        {rows}
+      </RowGroup>
+    </nav>
   )
 }

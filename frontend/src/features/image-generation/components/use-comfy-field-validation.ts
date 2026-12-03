@@ -4,7 +4,7 @@ import type { WorkflowMarkedField } from '@/lib/api-image-generation-types'
 import { collectWorkflowNodeDraftIssues, hasWorkflowFieldValue, isValidWorkflowNumberDraftValue } from '../image-generation-drafts'
 import type { WorkflowFieldDraftValue } from '../image-generation-shared'
 import { revealFirstInvalidField } from './focus-invalid-field'
-import { WORKFLOW_FIELD_INVALID_SELECTOR } from './workflow-field-disclosure-card'
+import { WORKFLOW_FIELD_INVALID_SELECTOR } from './workflow-field-disclosure'
 import type { MiniMaxH3DirectorValidationOptions } from './minimax-h3-director-dasiwa-utils'
 
 /** Collect all invalid field messages before a private or public queue request. */

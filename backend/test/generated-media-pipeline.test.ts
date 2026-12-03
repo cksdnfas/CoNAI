@@ -340,11 +340,13 @@ test('generated previews precede enrichment and video copies preserve the origin
 
   await t.test('repeated artifact descriptors hash an unchanged file once and a changed file again', async () => {
     const { McpArtifactService } = await import('../src/services/mcpArtifactService');
-    const { GraphExecutionArtifactModel } = await import('../src/models/GraphExecutionArtifact');
+    const { HistoryQueryRepository } = await import('../src/repositories/history/HistoryQueryRepository');
+    const { ImageUploadService } = await import('../src/services/imageUploadService');
     const file = path.join(root, 'artifacts', 'descriptor.mp4');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, Buffer.alloc(256 * 1024, 5));
-    const artifacts = t.mock.method(GraphExecutionArtifactModel, 'findByIds', () => [{ id: 1, execution_id: 7, storage_path: file }] as never);
+    const history = t.mock.method(HistoryQueryRepository, 'findByIdWithMetadata', () => ({ id: 1, generation_status: 'completed', composite_hash: 'ab'.repeat(24) }) as never);
+    const activePath = t.mock.method(ImageUploadService, 'getActiveFilePath', () => file);
     const createReadStream = fs.createReadStream;
     let fullReads = 0;
     const reads = t.mock.method(fs, 'createReadStream', ((...args: Parameters<typeof fs.createReadStream>) => {
@@ -353,9 +355,9 @@ test('generated previews precede enrichment and video copies preserve the origin
     }) as typeof fs.createReadStream);
     try {
       const builds = 20;
-      const first = await McpArtifactService.createGraphDescriptor(1, 'http://localhost');
+      const first = await McpArtifactService.createHistoryDescriptor(1, 'http://localhost');
       for (let index = 1; index < builds; index += 1) {
-        assert.equal((await McpArtifactService.createGraphDescriptor(1, 'http://localhost'))?.sha256, first?.sha256);
+        assert.equal((await McpArtifactService.createHistoryDescriptor(1, 'http://localhost'))?.sha256, first?.sha256);
       }
       assert.equal(first?.sha256, crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'));
       assert.equal(fullReads, 1, `${builds} builds of an unchanged file hash it once`);
@@ -363,13 +365,14 @@ test('generated previews precede enrichment and video copies preserve the origin
       fs.writeFileSync(file, Buffer.alloc(256 * 1024, 6));
       const later = new Date(fs.statSync(file).mtimeMs + 5_000);
       fs.utimesSync(file, later, later);
-      const changed = await McpArtifactService.createGraphDescriptor(1, 'http://localhost');
+      const changed = await McpArtifactService.createHistoryDescriptor(1, 'http://localhost');
       assert.equal(fullReads, 2);
       assert.equal(changed?.sha256, crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'));
       t.diagnostic(`${builds} descriptor builds of an unchanged file: 1 full-file hash`);
     } finally {
       reads.mock.restore();
-      artifacts.mock.restore();
+      history.mock.restore();
+      activePath.mock.restore();
     }
   });
 });

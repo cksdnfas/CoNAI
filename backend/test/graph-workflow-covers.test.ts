@@ -24,32 +24,30 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
   })
 
   const db = user.getUserSettingsDb()
-  const { GraphExecutionFinalResultModel } = await import('../src/models/GraphExecutionFinalResult')
+  const { GraphExecutionModel } = await import('../src/models/GraphExecution')
   const workflow = (name: string) => Number(db.prepare("INSERT INTO graph_workflows (name, graph_json) VALUES (?, '{}')").run(name).lastInsertRowid)
-  const result = (workflowId: number, type: string, metadata: unknown) => {
-    const executionId = Number(db.prepare("INSERT INTO graph_executions (graph_workflow_id, graph_version, status) VALUES (?, 1, 'completed')").run(workflowId).lastInsertRowid)
-    const artifactId = Number(db.prepare("INSERT INTO graph_execution_artifacts (execution_id, node_id, port_key, artifact_type, metadata) VALUES (?, 'n1', 'image', ?, ?)")
-      .run(executionId, type, metadata === null ? null : JSON.stringify(metadata)).lastInsertRowid)
-    db.prepare("INSERT INTO graph_execution_final_results (execution_id, final_node_id, source_artifact_id, source_node_id, source_port_key, artifact_type) VALUES (?, 'final', ?, 'n1', 'image', ?)")
-      .run(executionId, artifactId, type)
+  const result = (workflowId: number, output: Record<string, unknown>) => {
+    db.prepare("INSERT INTO graph_executions (graph_workflow_id, graph_version, status, outputs) VALUES (?, 1, 'completed', ?)")
+      .run(workflowId, JSON.stringify([{ node_id: 'final', source_node_id: 'n1', source_port_key: 'image', ...output }]))
   }
 
   const sheet = workflow('sheet')
   const upscale = workflow('upscale')
   const textOnly = workflow('text only')
-  result(sheet, 'image', { actualCompositeHash: 'old-sheet' })
-  result(sheet, 'image', { compositeHash: 'new-sheet' })
-  result(upscale, 'image', { actual_composite_hash: 'upscaled' })
+  result(sheet, { type: 'image', composite_hash: 'old-sheet' })
+  result(sheet, { type: 'image', composite_hash: 'new-sheet' })
+  result(upscale, { type: 'image', composite_hash: 'upscaled' })
   // The newest upscale result never reached the library: the one before it stays the face.
-  result(upscale, 'image', { storagePath: '/temp/graph-executions/1/out.png' })
-  result(textOnly, 'text', { compositeHash: 'not-an-image' })
+  result(upscale, { type: 'image', error: 'Could not save the result to the library' })
+  result(textOnly, { type: 'video', composite_hash: 'not-an-image' })
+  result(textOnly, { type: 'text', value: 'words' })
 
-  assert.deepEqual(GraphExecutionFinalResultModel.findLatestImageCovers(), { [sheet]: 'new-sheet', [upscale]: 'upscaled' })
+  assert.deepEqual(GraphExecutionModel.findLatestImageCovers(), { [sheet]: 'new-sheet', [upscale]: 'upscaled' })
 
-  result(textOnly, 'image', { compositeHash: 'first-image' })
-  assert.deepEqual(GraphExecutionFinalResultModel.findLatestImageCovers(), { [sheet]: 'new-sheet', [upscale]: 'upscaled', [textOnly]: 'first-image' })
+  result(textOnly, { type: 'image', composite_hash: 'first-image' })
+  assert.deepEqual(GraphExecutionModel.findLatestImageCovers(), { [sheet]: 'new-sheet', [upscale]: 'upscaled', [textOnly]: 'first-image' })
 
-  await t.test('a run cancelled while its final result uploads records no final result and fills no group', async (sub) => {
+  await t.test('a run cancelled while its final result uploads records no output and fills no group', async (sub) => {
     const main = await import('../src/database/init')
     await main.initializeDatabase()
     ;(await import('../src/database/apiGenerationDb')).initializeApiGenerationDb()
@@ -63,7 +61,6 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
     const executionId = Number(db.prepare("INSERT INTO graph_executions (graph_workflow_id, graph_version, status) VALUES (?, 1, 'running')").run(workflowId).lastInsertRowid)
     const storagePath = path.join(root, 'cancelled-final.png')
     fs.writeFileSync(storagePath, 'png')
-    const artifactRecordId = Number(db.prepare("INSERT INTO graph_execution_artifacts (execution_id, node_id, port_key, artifact_type, storage_path) VALUES (?, 'n1', 'image', 'image', ?)").run(executionId, storagePath).lastInsertRowid)
     const handle = abort.createExecutionAbortHandle(executionId)
     abort.registerExecutionAbortHandle(handle)
     sub.after(() => abort.unregisterExecutionAbortHandle(executionId))
@@ -80,55 +77,86 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
     const context = {
       executionId, signal: handle.signal, getAbortReason: handle.getReason, outputGroupId: groupId,
       workflow: { id: workflowId, name: 'cancelled final', graph: { nodes: [], edges: [{ source_node_id: 'n1', source_port_key: 'image', target_node_id: 'final', target_port_key: 'value' }] } },
-      artifactsByNode: new Map([['n1', { image: { type: 'image', value: null, storagePath, artifactRecordId } }]]),
+      artifactsByNode: new Map([['n1', { image: { type: 'image', value: null, storagePath } }]]),
     } as any
     await assert.rejects(executeFinalResultNode(context, { id: 'final' } as any, { name: 'final' } as any, {}), (error) => abort.isGraphCancellationError(error))
-    assert.deepEqual(GraphExecutionFinalResultModel.findByExecution(executionId), [])
+    assert.equal((db.prepare('SELECT outputs FROM graph_executions WHERE id = ?').get(executionId) as { outputs: string | null }).outputs, null)
     assert.equal(main.db.prepare('SELECT 1 FROM image_groups WHERE group_id = ?').get(groupId), undefined)
   })
 
-  await t.test('scope cleanup pages technical artifacts without deleting reused final results or active runs', async () => {
-    const { deleteGraphWorkflowArtifactsInScope } = await import('../src/services/graphWorkflowOutputManagementService')
-    const sourceWorkflow = workflow('scope-source')
-    const finalWorkflow = workflow('scope-final')
-    const execution = (workflowId: number, status = 'completed') => Number(db.prepare('INSERT INTO graph_executions (graph_workflow_id, graph_version, status) VALUES (?, 1, ?)').run(workflowId, status).lastInsertRowid)
-    const sourceRun = execution(sourceWorkflow)
-    const finalRun = execution(finalWorkflow)
-    const activeRun = execution(sourceWorkflow, 'running')
-    const insert = db.prepare("INSERT INTO graph_execution_artifacts (execution_id, node_id, port_key, artifact_type, metadata) VALUES (?, 'n', 'out', ?, ?)")
-    // A text-typed source becomes a visual final result in a different workflow.
-    const reused = Number(insert.run(sourceRun, 'text', '{}').lastInsertRowid)
-    db.prepare("INSERT INTO graph_execution_final_results (execution_id, final_node_id, source_artifact_id, source_node_id, source_port_key, artifact_type) VALUES (?, 'final', ?, 'n', 'out', 'image')").run(finalRun, reused)
-    for (const rows of [
-      GraphExecutionFinalResultModel.findByExecutionIds([finalRun]),
-      GraphExecutionFinalResultModel.findByExecution(finalRun),
-      GraphExecutionFinalResultModel.findByWorkflowIdPage(finalWorkflow),
-    ]) {
-      assert.equal(rows.length, 1)
-      const [row] = rows
-      assert.deepEqual({
-        execution_id: row.execution_id,
-        source_execution_id: row.source_execution_id,
-        source_artifact_id: row.source_artifact_id,
-        artifact_type: row.artifact_type,
-        source_storage_path: row.source_storage_path,
-        source_metadata: row.source_metadata,
-      }, {
-        execution_id: finalRun,
-        source_execution_id: sourceRun,
-        source_artifact_id: reused,
-        artifact_type: 'image',
-        source_storage_path: null,
-        source_metadata: '{}',
-      })
+  await t.test('a final-result node records what it produced on the run row', async () => {
+    const { executeFinalResultNode } = await import('../src/services/graph-workflow-executor/system-result-operations')
+    const workflowId = workflow('run outputs')
+    const executionId = Number(db.prepare("INSERT INTO graph_executions (graph_workflow_id, graph_version, status) VALUES (?, 1, 'running')").run(workflowId).lastInsertRowid)
+    const leftover = path.join(root, 'leftover.bin')
+    fs.writeFileSync(leftover, 'bytes')
+    const context = {
+      executionId, signal: new AbortController().signal, getAbortReason: () => null,
+      workflow: { id: workflowId, name: 'run outputs', graph: { nodes: [], edges: [
+        { source_node_id: 'n1', source_port_key: 'text', target_node_id: 'final-text', target_port_key: 'value' },
+        { source_node_id: 'n2', source_port_key: 'file', target_node_id: 'final-file', target_port_key: 'value' },
+      ] } },
+      artifactsByNode: new Map([
+        ['n1', { text: { type: 'text', value: 'hello' } }],
+        ['n2', { file: { type: 'file', value: null, storagePath: leftover, metadata: { mimeType: 'application/octet-stream' } } }],
+      ]),
+    } as any
+    await executeFinalResultNode(context, { id: 'final-text' } as any, { name: 'final' } as any, {})
+    await executeFinalResultNode(context, { id: 'final-file' } as any, { name: 'final' } as any, {})
+    // Running a node again replaces its entry instead of adding one.
+    await executeFinalResultNode(context, { id: 'final-text' } as any, { name: 'final' } as any, {})
+    const outputs = JSON.parse((db.prepare('SELECT outputs FROM graph_executions WHERE id = ?').get(executionId) as { outputs: string }).outputs)
+    assert.equal(outputs.length, 2)
+    assert.deepEqual(outputs.find((output: { node_id: string }) => output.node_id === 'final-text'), { node_id: 'final-text', source_node_id: 'n1', source_port_key: 'text', type: 'text', value: 'hello' })
+    const file = outputs.find((output: { node_id: string }) => output.node_id === 'final-file')
+    assert.equal(file.composite_hash, undefined)
+    assert.match(file.error, /not kept/)
+  })
+
+  await t.test('an older database carries its final results onto the run rows when the per-run tables go', async () => {
+    const { createUserSettingsSchema } = await import('../src/database/userSettingsSchema')
+    const workflowId = workflow('legacy')
+    const run = (outputs: string | null = null) => Number(db.prepare("INSERT INTO graph_executions (graph_workflow_id, graph_version, status, outputs) VALUES (?, 1, 'completed', ?)").run(workflowId, outputs).lastInsertRowid)
+    db.exec(`
+      CREATE TABLE graph_execution_artifacts (id INTEGER PRIMARY KEY AUTOINCREMENT, execution_id INTEGER NOT NULL, node_id TEXT NOT NULL, port_key TEXT NOT NULL, artifact_type TEXT NOT NULL, storage_path TEXT, metadata TEXT,
+        FOREIGN KEY (execution_id) REFERENCES graph_executions(id) ON DELETE CASCADE);
+      CREATE TABLE graph_execution_final_results (id INTEGER PRIMARY KEY AUTOINCREMENT, execution_id INTEGER NOT NULL, final_node_id TEXT NOT NULL, source_artifact_id INTEGER NOT NULL, source_node_id TEXT NOT NULL, source_port_key TEXT NOT NULL, artifact_type TEXT NOT NULL,
+        FOREIGN KEY (execution_id) REFERENCES graph_executions(id) ON DELETE CASCADE, FOREIGN KEY (source_artifact_id) REFERENCES graph_execution_artifacts(id) ON DELETE CASCADE);
+      CREATE TABLE graph_execution_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, execution_id INTEGER NOT NULL, message TEXT NOT NULL, FOREIGN KEY (execution_id) REFERENCES graph_executions(id) ON DELETE CASCADE);
+      CREATE TABLE graph_execution_node_io (id INTEGER PRIMARY KEY AUTOINCREMENT, execution_id INTEGER NOT NULL, FOREIGN KEY (execution_id) REFERENCES graph_executions(id) ON DELETE CASCADE);
+    `)
+    const legacy = (executionId: number, finalNodeId: string, type: string, storagePath: string | null, metadata: unknown) => {
+      const artifactId = db.prepare("INSERT INTO graph_execution_artifacts (execution_id, node_id, port_key, artifact_type, storage_path, metadata) VALUES (?, 'n1', 'out', ?, ?, ?)")
+        .run(executionId, type, storagePath, JSON.stringify(metadata)).lastInsertRowid
+      db.prepare("INSERT INTO graph_execution_final_results (execution_id, final_node_id, source_artifact_id, source_node_id, source_port_key, artifact_type) VALUES (?, ?, ?, 'n1', 'out', ?)")
+        .run(executionId, finalNodeId, artifactId, type)
     }
-    const active = Number(insert.run(activeRun, 'text', '{}').lastInsertRowid)
-    const fallback = Number(insert.run(sourceRun, 'image', '{}').lastInsertRowid)
-    const technical = db.transaction(() => Array.from({ length: 503 }, () => Number(insert.run(sourceRun, 'text', '{"note":"temporary"}').lastInsertRowid)))()
-    const deleted = await deleteGraphWorkflowArtifactsInScope({ folderId: null, kind: 'artifacts', searchTerm: 'scope-source' })
-    assert.deepEqual(new Set(deleted.deleted_artifact_ids), new Set(technical))
-    for (const id of [reused, active, fallback]) assert.ok(db.prepare('SELECT id FROM graph_execution_artifacts WHERE id=?').get(id))
-    assert.ok(deleted.skipped_files.some(item => item.artifact_id === active))
+    const mediaRun = run()
+    legacy(mediaRun, 'final-image', 'image', '/uploads/a.png', { actualCompositeHash: 'legacy-hash' })
+    legacy(mediaRun, 'final-text', 'text', null, { value: 'kept words' })
+    const fileRun = run()
+    legacy(fileRun, 'final', 'file', '/temp/out.bin', {})
+    const newRun = run(JSON.stringify([{ node_id: 'final', source_node_id: 'n1', source_port_key: 'out', type: 'text', value: 'new' }]))
+    legacy(newRun, 'final', 'text', null, { value: 'old' })
+    db.prepare("INSERT INTO graph_execution_logs (execution_id, message) VALUES (?, 'x')").run(mediaRun)
+    const runCount = () => db.prepare('SELECT COUNT(*) FROM graph_executions').pluck().get()
+    const before = runCount()
+    const outputsOf = (id: number) => JSON.parse(db.prepare('SELECT outputs FROM graph_executions WHERE id = ?').pluck().get(id) as string)
+
+    createUserSettingsSchema(db)
+    // A second start finds nothing left to move.
+    createUserSettingsSchema(db)
+
+    const source = { source_node_id: 'n1', source_port_key: 'out' }
+    assert.deepEqual(outputsOf(mediaRun), [
+      { node_id: 'final-image', ...source, type: 'image', composite_hash: 'legacy-hash' },
+      { node_id: 'final-text', ...source, type: 'text', value: 'kept words' },
+    ])
+    assert.match(outputsOf(fileRun)[0].error, /not kept/)
+    assert.equal(outputsOf(newRun)[0].value, 'new', 'a run that already has outputs keeps them')
+    assert.equal(runCount(), before, 'dropping the per-run tables removes no run')
+    assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('graph_execution_artifacts', 'graph_execution_final_results', 'graph_execution_logs', 'graph_execution_node_io')").pluck().all(), [])
+    assert.equal(GraphExecutionModel.findLatestImageCovers()[workflowId], 'legacy-hash')
   })
 
   await t.test('MCP preserves zero and false defaults and rejects invalid inputs before execution', async (sub) => {
@@ -142,8 +170,8 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
         { id: 'enabled', label: 'Enabled', data_type: 'boolean', required: true, default_value: false },
       ] },
     })).lastInsertRowid)
-    result(graphId, 'text', { note: 'stored result' })
-    const execution = db.prepare('SELECT id FROM graph_executions WHERE graph_workflow_id = ?').get(graphId) as { id: number }
+    const storedOutputs = [{ node_id: 'final', source_node_id: 'n1', source_port_key: 'text', type: 'text', value: 'stored result' }]
+    const execution = { id: Number(db.prepare("INSERT INTO graph_executions (graph_workflow_id, graph_version, status, outputs) VALUES (?, 1, 'completed', ?)").run(graphId, JSON.stringify(storedOutputs)).lastInsertRowid) }
     const execute = sub.mock.method(GraphWorkflowExecutor, 'execute', async () => ({ executionId: execution.id }))
     const server = new McpServer({ name: 'graph-inputs-test', version: '1.0.0' })
     const client = new Client({ name: 'graph-inputs-test-client', version: '1.0.0' })
@@ -180,9 +208,7 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
     assert.deepEqual(execute.mock.calls[0].arguments[1]?.runtimeInputValues, { amount: 0, enabled: false })
     const saved = JSON.parse((accepted.content![0] as { text: string }).text)
     assert.equal(saved.execution.id, execution.id)
-    assert.equal(saved.final_results.length, 1)
-    assert.equal(saved.final_results[0].artifact_type, 'text')
-    assert.deepEqual(saved.artifacts, [])
+    assert.deepEqual(saved.outputs, storedOutputs)
     const fetched = await client.callTool({ name: 'get_graph_workflow_execution', arguments: { execution_id: execution.id } })
     assert.notEqual(fetched.isError, true)
     assert.deepEqual(JSON.parse((fetched.content![0] as { text: string }).text), saved)

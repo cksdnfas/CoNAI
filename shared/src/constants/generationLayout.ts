@@ -31,7 +31,7 @@ export const GENERATION_LAYOUT_SURFACE_DEFINITIONS = {
     ],
   },
   /**
-   * A selected ComfyUI workflow: the file name line sits under the workflow header (back + name). Public workflow
+   * A selected ComfyUI or module-graph workflow: the file name line sits under the workflow header (back + name). Public workflow
    * pages render no `filename` (visitors never name server files).
    */
   comfy: {
@@ -47,18 +47,6 @@ export const GENERATION_LAYOUT_SURFACE_DEFINITIONS = {
     blocks: ['workflows', 'management'],
     required: ['workflows'],
     columns: [{ weight: 100, blocks: ['workflows', 'management'] }],
-  },
-  /** Workflows tab, browsing: list and outputs. */
-  'workflow-browse': {
-    blocks: ['list', 'outputs'],
-    required: ['list'],
-    columns: [{ weight: 40, blocks: ['list'] }, { weight: 60, blocks: ['outputs'] }],
-  },
-  /** Workflows tab, one workflow open for running. */
-  'workflow-run': {
-    blocks: ['runner', 'results'],
-    required: ['runner', 'results'],
-    columns: [{ weight: 40, blocks: ['runner'] }, { weight: 60, blocks: ['results'] }],
   },
   /** Public workflow pages reuse `comfy`. The surfaces below are other pages arranged the same way. */
   /** Sprite page, extract tab: video queue, preview, settings. */

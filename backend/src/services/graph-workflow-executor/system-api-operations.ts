@@ -561,8 +561,8 @@ export async function executeApiRequestNode(
       throw new Error(`API 요청 실패: HTTP ${response.status} ${response.statusText}${preview ? ` - ${preview}` : ''}`)
     }
 
-    completeSystemNode(context, node, moduleDefinition, 'system.api_request', {
-      response: buildRuntimeArtifact(context.executionId, node.id, 'response', 'any', responseValue, {
+    completeSystemNode(context, node, {
+      response: buildRuntimeArtifact('any', responseValue, {
         kind: 'system-api-response',
         operationKey: 'system.api_request',
         status: response.status,
@@ -593,8 +593,8 @@ export async function executeBase64EncodeNode(
     ? dataUrl.base64
     : Buffer.from(inputMode === 'json' ? JSON.stringify(parseJsonishInput(value, value)) : String(value ?? ''), 'utf8').toString('base64')
 
-  completeSystemNode(context, node, moduleDefinition, 'system.base64_encode', {
-    base64: buildRuntimeArtifact(context.executionId, node.id, 'base64', 'text', base64, {
+  completeSystemNode(context, node, {
+    base64: buildRuntimeArtifact('text', base64, {
       kind: 'system-base64-encode',
       operationKey: 'system.base64_encode',
       mimeType: dataUrl?.mimeType,
@@ -622,8 +622,8 @@ export function executeBase64DecodeNode(
       ? JSON.parse(buffer.toString('utf8'))
       : bufferToDataUrl(buffer, parsedDataUrl?.mimeType ?? mimeType)
 
-  completeSystemNode(context, node, moduleDefinition, 'system.base64_decode', {
-    value: buildRuntimeArtifact(context.executionId, node.id, 'value', 'any', value, {
+  completeSystemNode(context, node, {
+    value: buildRuntimeArtifact('any', value, {
       kind: 'system-base64-decode',
       operationKey: 'system.base64_decode',
       outputMode,

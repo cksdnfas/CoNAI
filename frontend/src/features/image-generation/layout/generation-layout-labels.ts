@@ -1,4 +1,4 @@
-import { BookImage, Bookmark, BrainCircuit, Brush, Combine, Contact, Eye, FileOutput, FilePen, FileText, FolderOutput, Hash, History, ImageIcon, Images, Info, List, ListChecks, ListMusic, ListVideo, PenLine, Play, Puzzle, Server, SlidersHorizontal, SquarePen, Tags, TextCursorInput, Wand, Waves, Workflow, type LucideIcon } from 'lucide-react'
+import { BookImage, Bookmark, BrainCircuit, Brush, Combine, Contact, Eye, FileOutput, FilePen, FileText, Hash, History, ImageIcon, Images, Info, List, ListMusic, ListVideo, PenLine, Puzzle, Server, SlidersHorizontal, SquarePen, Tags, TextCursorInput, Wand, Waves, Workflow, type LucideIcon } from 'lucide-react'
 import { isGenerationLayoutPluginBlock, type GenerationLayoutBlock, type GenerationLayoutBuiltinBlock } from '@conai/shared'
 import type { TranslationDictionary } from '@/i18n'
 
@@ -19,10 +19,6 @@ export const GENERATION_LAYOUT_BLOCK_LABELS: Record<GenerationLayoutBuiltinBlock
   fields: { ko: '입력 필드', en: 'Input fields' },
   workflows: { ko: '워크플로 목록', en: 'Workflow list' },
   management: { ko: '서버·드롭다운 관리', en: 'Servers and dropdowns' },
-  list: { ko: '워크플로 목록', en: 'Workflow list' },
-  outputs: { ko: '생성물', en: 'Outputs' },
-  runner: { ko: '실행 입력', en: 'Run inputs' },
-  results: { ko: '결과·실행 기록', en: 'Results and runs' },
   queue: { ko: '영상 목록', en: 'Video queue' },
   preview: { ko: '미리보기', en: 'Preview' },
   saved: { ko: '저장한 결과', en: 'Saved results' },
@@ -57,10 +53,6 @@ const GENERATION_LAYOUT_BLOCK_ICONS: Record<GenerationLayoutBuiltinBlock, Lucide
   fields: TextCursorInput,
   workflows: List,
   management: Server,
-  list: List,
-  outputs: FolderOutput,
-  runner: Play,
-  results: ListChecks,
   queue: ListVideo,
   preview: Eye,
   saved: Bookmark,

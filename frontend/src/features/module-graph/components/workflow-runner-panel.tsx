@@ -1,24 +1,29 @@
-import { useState } from 'react'
-import { createPortal } from 'react-dom'
-import { ArrowLeft, ChevronDown, Copy, Download, FolderInput, MoreHorizontal, PenSquare, Trash2 } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { ArrowLeft, X } from 'lucide-react'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
-import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { useConfirm } from '@/components/ui/confirm-dialog'
+import { EmptyState } from '@/components/ui/empty-state'
 import { IconButton } from '@/components/ui/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { SelectedImageDraft } from '@/features/image-generation/image-generation-shared'
-import { GenerateActionBar, GenerateActionDock } from '@/features/image-generation/components/generate-action-bar'
-import { usePortalTargetById } from '@/features/image-generation/components/generation-toolbar-status'
+import { revealFirstInvalidField } from '@/features/image-generation/components/focus-invalid-field'
+import { GenerateActionBar, GenerateActionBarIconButton } from '@/features/image-generation/components/generate-action-bar'
+import { WORKFLOW_FIELD_INVALID_SELECTOR } from '@/features/image-generation/components/workflow-field-disclosure'
+import { WorkflowFormShell } from '@/features/image-generation/components/workflow-form-shell'
+import { WorkflowPickerButton, WorkflowPickerHeader } from '@/features/image-generation/components/workflow-picker-header'
+import { GenerationFileNameField } from '@/features/image-generation/components/generation-file-name-field'
 import { buildGraphWorkflowTargetGroupKey } from '@/features/groups/generation-target-group-store'
-import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import type { GraphExecutionRecord, GraphWorkflowExposedInput, GraphWorkflowFolderRecord, GraphWorkflowRecord, GraphWorkflowSummaryRecord } from '@/lib/api-module-graph'
-import { cn } from '@/lib/utils'
 import type { WorkflowValidationIssue } from '../module-graph-types'
+import { formatWorkflowInputLabel } from '../module-graph-workflow-inputs'
 import { useWorkflowRunnerChatPage } from '../use-workflow-runner-chat-page'
 import { WorkflowInputFields } from './workflow-input-fields'
 import { WorkflowListPanel } from './workflow-list-panel'
-import { WorkflowValidationIndicator } from './workflow-validation-indicator'
+
+/** How many runs one click can queue, as on the ComfyUI form. */
+const MAX_REPEAT = 32
+const LISTED_ISSUES = 3
 
 type WorkflowRunnerPanelProps = {
   selectedGraph: GraphWorkflowRecord
@@ -31,26 +36,26 @@ type WorkflowRunnerPanelProps = {
   validationIssues: WorkflowValidationIssue[]
   /** The selected workflow's newest runs (newest first), shown to a connected chat. */
   recentRuns: GraphExecutionRecord[]
-  /** Wide layout: the fields scroll between the fixed header and the docked run bar. */
-  splitPaneScroll: boolean
-  /** Narrow layout: the run bar is portalled into this fixed bottom slot. */
-  stickyBarTargetId?: string
+  /** The run in progress, if any. */
+  activeRun: GraphExecutionRecord | null
+  /** Wide page: the form and `result` as the shared block layout. */
+  blockLayout?: { result: ReactNode }
+  /** Narrow page: the generate bar is portalled into this fixed bottom slot. */
+  compactActionBarContentTargetId?: string
   onInputValueChange: (inputId: string, value: unknown) => void
   onInputValueClear: (inputId: string) => void
   onInputImageChange: (inputId: string, image?: SelectedImageDraft) => Promise<void> | void
-  onExecute: () => Promise<boolean>
+  onResetInputs: () => void
+  onExecute: (count: number) => Promise<boolean>
+  onCancelRun: (execution: GraphExecutionRecord) => void
   onRefreshRuns: () => Promise<unknown>
   onBack: () => void
   onSwitchGraph: (graph: GraphWorkflowSummaryRecord) => void
   onEdit: () => void
-  onDuplicate: () => void
-  onExport: () => void
-  onMove: () => void
-  onDelete: () => void
   onValidationIssueSelect: (issue: WorkflowValidationIssue) => void
 }
 
-/** Left column of the workflows tab once a workflow is picked: header, its exposed inputs and the run bar. */
+/** An open workflow on the workflows tab: the ComfyUI form's frame over the graph's run inputs. */
 export function WorkflowRunnerPanel({
   selectedGraph,
   graphs,
@@ -61,116 +66,163 @@ export function WorkflowRunnerPanel({
   canExecute,
   validationIssues,
   recentRuns,
-  splitPaneScroll,
-  stickyBarTargetId,
+  activeRun,
+  blockLayout,
+  compactActionBarContentTargetId,
   onInputValueChange,
   onInputValueClear,
   onInputImageChange,
+  onResetInputs,
   onExecute,
+  onCancelRun,
   onRefreshRuns,
   onBack,
   onSwitchGraph,
   onEdit,
-  onDuplicate,
-  onExport,
-  onMove,
-  onDelete,
   onValidationIssueSelect,
 }: WorkflowRunnerPanelProps) {
-  const { canEdit, canDelete } = useFeaturePermissions()
+  const { canEdit } = useFeaturePermissions()
   const { t } = useI18n()
+  const confirm = useConfirm()
   const [isPickerOpen, setIsPickerOpen] = useState(false)
-  const runDisabled = !canExecute || isExecuting
-  useWorkflowRunnerChatPage({ graph: selectedGraph, definitions: inputDefinitions, values: inputValues, change: onInputValueChange, clear: onInputValueClear, enabled: true, canRun: !runDisabled, run: onExecute, running: isExecuting, refresh: onRefreshRuns, recentRuns })
-  // The slot is rendered by the workspace in the same commit, so look it up after mount.
-  const stickyBarTarget = usePortalTargetById(stickyBarTargetId)
-  const runBar = (variant: 'inline' | 'sticky') => (
-    <GenerateActionBar
-      variant={variant}
-      generateLabel={t({ ko: '실행', en: 'Run' })}
-      generatingLabel={t({ ko: '실행 요청 중…', en: 'Requesting run…' })}
-      onGenerate={onExecute}
-      generateDisabled={runDisabled}
-      isGenerating={isExecuting}
-      leading={validationIssues.length > 0 ? (
-        <WorkflowValidationIndicator issues={validationIssues} onIssueSelect={onValidationIssueSelect} size="icon" />
-      ) : null}
-      targetGroupStorageKey={buildGraphWorkflowTargetGroupKey(selectedGraph.id)}
-    />
+  const [repeat, setRepeat] = useState('1')
+  const [revealNonce, setRevealNonce] = useState(0)
+
+  const repeatCount = Number(repeat)
+  const isRepeatValid = Number.isInteger(repeatCount) && repeatCount >= 1 && repeatCount <= MAX_REPEAT
+  const missingInputs = inputDefinitions.filter((definition) => {
+    const value = inputValues[definition.id]
+    return definition.required && (value === undefined || value === null || value === '')
+  })
+  const errors = validationIssues.filter((issue) => issue.severity === 'error')
+  const runDisabled = !canExecute || isExecuting || missingInputs.length > 0 || !isRepeatValid
+  const run = () => onExecute(repeatCount)
+  useWorkflowRunnerChatPage({ graph: selectedGraph, definitions: inputDefinitions, values: inputValues, change: onInputValueChange, clear: onInputValueClear, enabled: true, canRun: canExecute && !isExecuting && isRepeatValid, run, running: isExecuting, refresh: onRefreshRuns, recentRuns })
+
+  const listed = (labels: string[], separator: string) => {
+    const rest = labels.length - LISTED_ISSUES
+    return labels.slice(0, LISTED_ISSUES).join(separator) + (rest > 0 ? t({ ko: ' 외 {count}개', en: ' and {count} more' }, { count: rest }) : '')
+  }
+  const readinessIssues = [
+    ...(missingInputs.length > 0 ? [t({ ko: '필수 입력 누락: {labels}', en: 'Missing required inputs: {labels}' }, { labels: listed(missingInputs.map((definition) => formatWorkflowInputLabel(definition.label)), ', ') })] : []),
+    ...(errors.length > 0 ? [listed(errors.map((issue) => `${issue.nodeLabel}: ${issue.title}`), ' / ')] : []),
+    ...(isRepeatValid ? [] : [t({ ko: '큐 등록 개수는 1~{max} 정수여야 해.', en: 'Queue count must be an integer from 1 to {max}.' }, { max: MAX_REPEAT })]),
+  ]
+  useEffect(() => {
+    if (revealNonce === 0) return
+    const frame = window.requestAnimationFrame(() => revealFirstInvalidField(WORKFLOW_FIELD_INVALID_SELECTOR))
+    return () => window.cancelAnimationFrame(frame)
+  }, [revealNonce])
+  const revealIssues = missingInputs.length > 0
+    ? () => setRevealNonce((current) => current + 1)
+    : errors.length > 0 ? () => onValidationIssueSelect(errors[0]) : undefined
+  const fieldIssues = revealNonce > 0
+    ? Object.fromEntries(missingInputs.map((definition) => [definition.id, t({ ko: '필수 입력이야.', en: 'This field is required.' })]))
+    : undefined
+
+  const resetInputs = async () => {
+    const confirmed = await confirm({
+      title: t({ ko: '워크플로우 입력을 초기화할까?', en: 'Reset the workflow inputs?' }),
+      description: t({ ko: '{name}의 입력값이 기본값으로 돌아가. 되돌릴 수 없어.', en: 'All inputs of {name} go back to their defaults. This cannot be undone.' }, { name: selectedGraph.name }),
+      confirmLabel: t({ ko: '초기화', en: 'Reset' }),
+      tone: 'destructive',
+    })
+    if (!confirmed) return
+    setRevealNonce(0)
+    onResetInputs()
+  }
+
+  const target = (definition: GraphWorkflowExposedInput) => ({ id: definition.id, label: formatWorkflowInputLabel(definition.label) })
+  const textTargets = inputDefinitions.filter((definition) => definition.data_type === 'text' || definition.data_type === 'prompt').map(target)
+  const imageTargets = inputDefinitions.filter((definition) => definition.data_type === 'image').map(target)
+
+  const picker = (
+    <Popover open={isPickerOpen} onOpenChange={setIsPickerOpen}>
+      <PopoverTrigger asChild>
+        <WorkflowPickerButton name={selectedGraph.name} description={selectedGraph.description} />
+      </PopoverTrigger>
+      <PopoverContent align="start" padding="sm" className="flex max-h-[min(60vh,480px)] w-[min(360px,calc(100vw-2rem))] flex-col">
+        <WorkflowListPanel
+          variant="picker"
+          graphs={graphs}
+          folders={folders}
+          selectedFolderId={null}
+          selectedGraphId={selectedGraph.id}
+          onSelectFolder={() => {}}
+          onOpenGraph={(graph) => {
+            setIsPickerOpen(false)
+            onSwitchGraph(graph)
+          }}
+          className="min-h-0 flex-1"
+        />
+      </PopoverContent>
+    </Popover>
   )
 
   return (
-    <section className={cn(splitPaneScroll ? 'flex min-h-0 flex-1 flex-col gap-4' : 'space-y-4')}>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <IconButton variant="ghost" size="icon-sm" onClick={onBack} label={t({ ko: '워크플로 목록으로', en: 'Back to workflows' })}>
-          <ArrowLeft />
-        </IconButton>
-        <Popover open={isPickerOpen} onOpenChange={setIsPickerOpen}>
-          <Tip content={selectedGraph.description || t({ ko: '다른 워크플로 고르기', en: 'Pick another workflow' })} className="whitespace-pre-line" align="start">
-            <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="min-w-0 justify-start"
-                aria-label={t({ ko: '다른 워크플로 고르기', en: 'Pick another workflow' })}
-              >
-                <span className="truncate text-base font-semibold tracking-tight text-foreground">{selectedGraph.name}</span>
-                <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-              </Button>
-            </PopoverTrigger>
-          </Tip>
-          <PopoverContent align="start" padding="sm" className="flex max-h-[min(60vh,480px)] w-[min(360px,calc(100vw-2rem))] flex-col">
-            <WorkflowListPanel
-              variant="picker"
-              graphs={graphs}
-              folders={folders}
-              selectedFolderId={null}
-              selectedGraphId={selectedGraph.id}
-              onSelectFolder={() => {}}
-              onOpenGraph={(graph) => {
-                setIsPickerOpen(false)
-                onSwitchGraph(graph)
-              }}
-              className="min-h-0 flex-1"
-            />
-          </PopoverContent>
-        </Popover>
-        <span className="flex-1" />
-        <IconButton variant="ghost" size="icon-sm" onClick={onEdit} disabled={!canEdit} label={t({ ko: '노드 편집', en: 'Edit nodes' })}>
-          <PenSquare />
-        </IconButton>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <IconButton variant="ghost" size="icon-sm" label={t({ ko: '더 보기', en: 'More' })}>
-              <MoreHorizontal />
+    <WorkflowFormShell
+      header={(
+        <WorkflowPickerHeader
+          leading={(
+            <IconButton variant="ghost" size="icon-sm" className="shrink-0" onClick={onBack} label={t({ ko: '워크플로우 목록으로 돌아가기', en: 'Back to workflow list' })}>
+              <ArrowLeft />
             </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem disabled={!canEdit} onSelect={onDuplicate}><Copy />{t({ ko: '복제', en: 'Duplicate' })}</DropdownMenuItem>
-            <DropdownMenuItem onSelect={onExport}><Download />{t({ ko: '내보내기', en: 'Export' })}</DropdownMenuItem>
-            <DropdownMenuItem disabled={!canEdit} onSelect={onMove}><FolderInput />{t({ ko: '폴더 이동', en: 'Move to folder' })}</DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" disabled={!canDelete} onSelect={onDelete}><Trash2 />{t({ ko: '삭제', en: 'Delete' })}</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-
-      <div className={cn(splitPaneScroll && 'ring-room-scroll min-h-0 flex-1 overflow-y-auto pr-2 pb-1')}>
-        {inputDefinitions.length > 0 ? (
-          <WorkflowInputFields
-            inputDefinitions={inputDefinitions}
-            inputValues={inputValues}
-            onInputValueChange={onInputValueChange}
-            onInputValueClear={onInputValueClear}
-            onInputImageChange={onInputImageChange}
-          />
-        ) : null}
-      </div>
-
-      {stickyBarTargetId
-        ? (stickyBarTarget ? createPortal(runBar('sticky'), stickyBarTarget) : null)
-        : <GenerateActionDock>{runBar('inline')}</GenerateActionDock>}
-    </section>
+          )}
+          picker={picker}
+          onEdit={onEdit}
+          editDisabled={!canEdit}
+        />
+      )}
+      fileNameField={<GenerationFileNameField />}
+      textTargets={textTargets}
+      imageTargets={imageTargets}
+      readText={(inputId) => {
+        const value = inputValues[inputId]
+        return typeof value === 'string' ? value : ''
+      }}
+      writeText={onInputValueChange}
+      onLoadImages={(inputId, images) => {
+        if (images[0]) void onInputImageChange(inputId, images[0])
+      }}
+      readinessIssues={readinessIssues}
+      onRevealFieldIssues={revealIssues}
+      fields={inputDefinitions.length > 0 ? (
+        <WorkflowInputFields
+          inputDefinitions={inputDefinitions}
+          inputValues={inputValues}
+          fieldIssues={fieldIssues}
+          onInputValueChange={onInputValueChange}
+          onInputImageChange={onInputImageChange}
+        />
+      ) : (
+        <EmptyState size="compact" title={t({ ko: '노출된 입력 필드 없음', en: 'No exposed input fields' })} />
+      )}
+      actionBar={(variant) => (
+        <GenerateActionBar
+          variant={variant}
+          generateLabel={t({ ko: '생성', en: 'Generate' })}
+          generatingLabel={t({ ko: '큐 등록 중…', en: 'Queueing…' })}
+          onGenerate={() => void run()}
+          generateDisabled={runDisabled}
+          isGenerating={isExecuting}
+          repeat={{ value: repeat, min: 1, max: MAX_REPEAT, onChange: setRepeat }}
+          secondaryActions={activeRun ? (
+            <GenerateActionBarIconButton
+              type="button"
+              label={activeRun.cancel_requested ? t({ ko: '취소 요청됨', en: 'Cancel requested' }) : t({ ko: '실행 취소', en: 'Cancel run' })}
+              onClick={() => onCancelRun(activeRun)}
+              disabled={activeRun.cancel_requested}
+            >
+              <X />
+            </GenerateActionBarIconButton>
+          ) : null}
+          onReset={inputDefinitions.length > 0 ? () => void resetInputs() : undefined}
+          resetLabel={t({ ko: '워크플로우 설정 초기화', en: 'Reset workflow settings' })}
+          targetGroupStorageKey={buildGraphWorkflowTargetGroupKey(selectedGraph.id)}
+        />
+      )}
+      blockLayout={blockLayout}
+      compactActionBarContentTargetId={compactActionBarContentTargetId}
+    />
   )
 }

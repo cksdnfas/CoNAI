@@ -1,5 +1,5 @@
 import { getUserSettingsDb } from '../database/userSettingsDb'
-import { GraphExecutionRecord, GraphExecutionStatus, GraphExecutionTriggerType } from '../types/moduleGraph'
+import { GraphExecutionOutput, GraphExecutionRecord, GraphExecutionStatus, GraphExecutionTriggerType } from '../types/moduleGraph'
 import { buildUpdateQuery, filterDefined, sqlLiteral } from '../utils/dynamicUpdate'
 import { chunkSqliteValues, compareNewestFirst, sqliteInPlaceholders } from '../utils/sqliteBatch'
 import { publishGraphExecutionEvent } from '../services/runtime-events/runtimeEventPublishers'
@@ -39,6 +39,17 @@ export type GraphExecutionRecentActivity = {
   oldest_queued_at: string | null
   oldest_running_at: string | null
   latest_updated_at: string | null
+}
+
+/** Read a stored `outputs` column; an empty or unreadable value is no outputs. */
+export function parseGraphExecutionOutputs(value: string | null | undefined): GraphExecutionOutput[] {
+  if (!value) return []
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return Array.isArray(parsed) ? parsed as GraphExecutionOutput[] : []
+  } catch {
+    return []
+  }
 }
 
 function createEmptyStatusCounts(): GraphExecutionStatusCounts {
@@ -207,6 +218,55 @@ export class GraphExecutionModel {
     return executionId
   }
 
+  /** Record what one final-result node produced, replacing that node's earlier entry. False when the run row is gone. */
+  static setOutput(executionId: number, output: GraphExecutionOutput) {
+    const db = getUserSettingsDb()
+    const row = db.prepare('SELECT outputs FROM graph_executions WHERE id = ?').get(executionId) as { outputs: string | null } | undefined
+    if (!row) return false
+    const outputs = [...parseGraphExecutionOutputs(row.outputs).filter((entry) => entry.node_id !== output.node_id), output]
+    db.prepare('UPDATE graph_executions SET outputs = ? WHERE id = ?').run(JSON.stringify(outputs), executionId)
+    return true
+  }
+
+  /**
+   * Each workflow's newest image result that is in the library, keyed by workflow id: the face the workflow pickers
+   * and autorun lists show.
+   */
+  static findLatestImageCovers(): Record<number, string> {
+    const rows = getUserSettingsDb().prepare(`
+      SELECT workflow_id, composite_hash FROM (
+        SELECT e.graph_workflow_id AS workflow_id, json_extract(o.value, '$.composite_hash') AS composite_hash,
+          ROW_NUMBER() OVER (PARTITION BY e.graph_workflow_id ORDER BY e.id DESC, o.key DESC) AS rank
+        FROM graph_executions e, json_each(e.outputs) o
+        WHERE e.outputs IS NOT NULL
+          AND json_extract(o.value, '$.type') = 'image'
+          AND json_extract(o.value, '$.composite_hash') IS NOT NULL
+      )
+      WHERE rank = 1
+    `).all() as Array<{ workflow_id: number; composite_hash: string }>
+    return Object.fromEntries(rows.map((row) => [row.workflow_id, row.composite_hash]))
+  }
+
+  /**
+   * Drop a workflow's finished runs beyond its newest `keep`. Runs of a schedule with a run limit stay: the limit
+   * is counted from these rows.
+   */
+  static pruneFinished(workflowId: number, keep = 200) {
+    return getUserSettingsDb().prepare(`
+      DELETE FROM graph_executions
+      WHERE id IN (
+        SELECT e.id
+        FROM graph_executions e
+        LEFT JOIN graph_workflow_schedules s ON s.id = e.schedule_id
+        WHERE e.graph_workflow_id = ?
+          AND e.status IN ('completed', 'failed', 'cancelled')
+          AND (e.schedule_id IS NULL OR s.id IS NULL OR s.max_run_count IS NULL)
+        ORDER BY e.id DESC
+        LIMIT -1 OFFSET ?
+      )
+    `).run(workflowId, keep).changes
+  }
+
   static findById(id: number): GraphExecutionRecord | null {
     const db = getUserSettingsDb()
     const row = db.prepare('SELECT * FROM graph_executions WHERE id = ?').get(id) as GraphExecutionRecord | undefined
@@ -313,11 +373,11 @@ export class GraphExecutionModel {
         OR (e.status IN ('completed', 'failed') AND COALESCE(e.completed_at, e.updated_date, e.created_date) >= datetime('now', ?))
     `).get(since) as Partial<GraphExecutionRecentActivity> | undefined
     const results = db.prepare(`
-      SELECT COUNT(*) as count
-      FROM graph_execution_final_results r
-      JOIN graph_executions e ON e.id = r.execution_id
+      SELECT COALESCE(SUM(json_array_length(e.outputs)), 0) as count
+      FROM graph_executions e
       JOIN graph_workflows w ON w.id = e.graph_workflow_id AND w.is_active = 1
-      WHERE r.created_date >= datetime('now', ?)
+      WHERE e.outputs IS NOT NULL
+        AND COALESCE(e.completed_at, e.updated_date, e.created_date) >= datetime('now', ?)
     `).get(since) as { count?: number } | undefined
     const workflows = db.prepare('SELECT COUNT(*) as count FROM graph_workflows WHERE is_active = 1').get() as { count?: number } | undefined
 

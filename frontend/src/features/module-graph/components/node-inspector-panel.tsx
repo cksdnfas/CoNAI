@@ -1,13 +1,11 @@
 import { ProviderIcon } from '@/components/common/provider-icons'
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, ChevronDown, ChevronRight, Eraser, MousePointerClick } from 'lucide-react'
+import { AlertTriangle, Eraser, MousePointerClick } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { CodeBlock } from '@/components/ui/code-block'
 import { IconButton } from '@/components/ui/icon-button'
 import { Input } from '@/components/ui/input'
-import { Panel } from '@/components/ui/panel'
 import { Section } from '@/components/ui/section'
 import { Text } from '@/components/ui/text'
 import { Tip } from '@/components/ui/tooltip'
@@ -15,14 +13,13 @@ import { getNaiFixedNegativeHint, type SelectedImageDraft } from '@/features/ima
 import { getNaiFixedModelSettings, SNAPREF_SIMPLE_NODE_EDITOR } from '@conai/shared'
 import { useI18n, type TranslationInput } from '@/i18n'
 import { getLlmPresetOptions, LLM_PRESET_OPTIONS_QUERY_KEY } from '@/lib/api-settings-llm'
-import type { GraphExecutionArtifactRecord, ModuleEngineType, ModulePortDefinition, ModuleUiFieldDefinition } from '@/lib/api-module-graph'
-import { ExecutionArtifactCard } from './execution-artifact-card'
+import type { ModuleEngineType, ModulePortDefinition, ModuleUiFieldDefinition } from '@/lib/api-module-graph'
 import { ModuleGraphKeyValueListInput } from './module-graph-key-value-list-input'
 import { formatModuleGraphDefaultOptionLabel } from './module-graph-simple-value-input'
 import { PowerLoraLoaderInput, hasPowerLoraLoaderEntries, isPowerLoraLoaderUiField } from './power-lora-loader-input'
 import { NaiCharacterPromptsInput, isNaiCharacterPromptPort } from './nai-character-prompts-input'
 import { NaiReusableAssetInput, isNaiCharacterReferencePort, isNaiVibePort } from './nai-reusable-assets-input'
-import { MODULE_INPUT_FIELD_ROW_CLASS, TechnicalReferenceHint, getModuleGraphPortTypeLabel, hasMeaningfulValue } from './module-graph-field-shared'
+import { MODULE_INPUT_FIELD_ROW_CLASS, TechnicalReferenceHint, hasMeaningfulValue } from './module-graph-field-shared'
 import { getWorkflowInputSourcePort } from '../module-graph-workflow-inputs'
 import {
   NODE_INSPECTOR_EDGE_SURFACE_CLASS,
@@ -35,7 +32,6 @@ import {
   getNaiNodeModel,
   getLlmPresetTypeOptions,
   getStandaloneNodeUiFields,
-  groupNodeOutputArtifacts,
   isNodeInputSatisfied,
   normalizeLlmPresetType,
   resolveEdgeEndpoint,
@@ -78,8 +74,6 @@ type NodeInspectorPanelProps = {
   nodes: ModuleGraphNode[]
   selectedNode: ModuleGraphNode | null
   selectedEdge: ModuleGraphEdge | null
-  selectedExecutionId?: number | null
-  selectedExecutionArtifacts?: GraphExecutionArtifactRecord[]
   onNodeLabelChange: (nodeId: string, label: string) => void
   onNodeValueChange: (nodeId: string, portKey: string, value: unknown) => void
   onNodeValueClear: (nodeId: string, portKey: string) => void
@@ -96,8 +90,6 @@ export function NodeInspectorPanel({
   nodes,
   selectedNode,
   selectedEdge,
-  selectedExecutionId = null,
-  selectedExecutionArtifacts,
   onNodeLabelChange,
   onNodeValueChange,
   onNodeValueClear,
@@ -107,12 +99,10 @@ export function NodeInspectorPanel({
   focusNonce = null,
   showHeader = true,
 }: NodeInspectorPanelProps) {
-  const { t, formatNumber } = useI18n()
+  const { t } = useI18n()
   // Phones edit everything here: node controls are too small to work with fingers.
   const isCoarsePointer = useIsCoarsePointer()
   const panelRef = useRef<HTMLDivElement | null>(null)
-  const [collapsedOutputGroupKeys, setCollapsedOutputGroupKeys] = useState<string[]>([])
-  const collapsedOutputGroupKeySet = useMemo(() => new Set(collapsedOutputGroupKeys), [collapsedOutputGroupKeys])
   const selectedNodeOperationKey = selectedNode ? getModuleOperationKey(selectedNode.data.module) : null
   const isSystemCallLlmNode = selectedNodeOperationKey === 'system.call_llm'
   const isSystemLoadLlmPresetNode = selectedNodeOperationKey === 'system.load_llm_preset'
@@ -122,16 +112,6 @@ export function NodeInspectorPanel({
     enabled: isSystemLoadLlmPresetNode,
     staleTime: 30_000,
   })
-  useEffect(() => {
-    const frameId = window.requestAnimationFrame(() => {
-      setCollapsedOutputGroupKeys([])
-    })
-
-    return () => {
-      window.cancelAnimationFrame(frameId)
-    }
-  }, [selectedNode?.id, selectedExecutionId])
-
   useEffect(() => {
     if (focusNonce === null || !focusFieldKey) return
     const frameId = window.requestAnimationFrame(() => {
@@ -462,23 +442,6 @@ export function NodeInspectorPanel({
         return left.label.localeCompare(right.label)
       })
     : []
-  const selectedNodeOutputGroups = useMemo(
-    () => selectedNode && selectedExecutionArtifacts
-      ? groupNodeOutputArtifacts(
-          selectedNode,
-          selectedExecutionArtifacts.filter((artifact) => artifact.node_id === selectedNode.id),
-        )
-      : [],
-    [selectedExecutionArtifacts, selectedNode],
-  )
-
-  const toggleOutputGroup = (portKey: string) => {
-    setCollapsedOutputGroupKeys((current) => (
-      current.includes(portKey)
-        ? current.filter((key) => key !== portKey)
-        : [...current, portKey]
-    ))
-  }
 
   return (
     <div ref={panelRef} className="contents">
@@ -522,50 +485,6 @@ export function NodeInspectorPanel({
               <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
               <span className="min-w-0">{t({ ko: '필수 입력 비어 있음: {names}', en: 'Required inputs empty: {names}' }, { names: missingRequiredInputs.map((port) => port.label).join(', ') })}</span>
             </div>
-          ) : null}
-
-          {selectedNodeOutputGroups.length > 0 ? (
-          <div className="space-y-2 border-b border-line pb-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Text as="div" variant="overline">{t({ ko: '노드 출력', en: 'Node outputs' })}</Text>
-              {selectedExecutionId ? <span className="font-mono text-2xs text-muted-foreground">#{formatNumber(selectedExecutionId)}</span> : null}
-            </div>
-
-            {(
-              <div className="space-y-2">
-                {selectedNodeOutputGroups.map((group) => {
-                  const isCollapsed = collapsedOutputGroupKeySet.has(group.portKey)
-
-                  return (
-                    <Panel key={group.portKey} tone="container" padding="none">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        aria-expanded={!isCollapsed}
-                        onClick={() => toggleOutputGroup(group.portKey)}
-                        className="h-auto w-full justify-between text-left"
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          {isCollapsed ? <ChevronRight className="h-4 w-4 text-muted-foreground" /> : <ChevronDown className="h-4 w-4 text-muted-foreground" />}
-                          <span className="truncate text-sm font-medium text-foreground">{group.portLabel}</span>
-                          {group.portType ? <Badge variant="outline">{getModuleGraphPortTypeLabel(t, group.portType)}</Badge> : null}
-                        </span>
-                        <Badge variant="outline">{group.artifacts.length}</Badge>
-                      </Button>
-
-                      {!isCollapsed ? (
-                        <div className="space-y-3 px-3 pt-1 pb-3">
-                          {group.artifacts.map((artifact) => (
-                            <ExecutionArtifactCard key={artifact.id} artifact={artifact} />
-                          ))}
-                        </div>
-                      ) : null}
-                    </Panel>
-                  )
-                })}
-              </div>
-            )}
-          </div>
           ) : null}
 
           {selectedNodeInputPorts.length === 0 || selectedNodeWorkflowInputPort ? (

@@ -12,7 +12,6 @@ import { type GraphWorkflowNode } from '../../types/moduleGraph'
 import {
   normalizeBase64ImageData,
   sanitizeFileSegment,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
 } from './shared'
@@ -168,7 +167,7 @@ export async function executeFindSimilarImages(
     }
 
     const nodeArtifacts = {
-      matches: buildRuntimeArtifact(context.executionId, node.id, 'matches', 'json', matchesValue, {
+      matches: buildRuntimeArtifact('json', matchesValue, {
         kind: 'system-find-similar-images',
         threshold,
         limit,
@@ -176,20 +175,6 @@ export async function executeFindSimilarImages(
     }
 
     context.artifactsByNode.set(node.id, nodeArtifacts)
-
-    writeExecutionLog({
-      executionId: context.executionId,
-      nodeId: node.id,
-      eventType: 'node_engine_complete',
-      message: `System module completed: ${moduleDefinition.name}`,
-      details: {
-        engine: 'system',
-        operationKey: 'system.find_similar_images',
-        threshold,
-        limit,
-        totalMatches: matchedItems.length,
-      },
-    })
   } finally {
     await fs.promises.unlink(tempFilePath).catch(() => undefined)
   }
@@ -243,27 +228,15 @@ export async function executeExtractTagsFromImage(
     }
 
     const nodeArtifacts = {
-      tags_text: buildRuntimeArtifact(context.executionId, node.id, 'tags_text', 'text', tagsText, {
+      tags_text: buildRuntimeArtifact('text', tagsText, {
         kind: 'system-extract-tags',
       }),
-      tags_json: buildRuntimeArtifact(context.executionId, node.id, 'tags_json', 'json', tagsJsonValue, {
+      tags_json: buildRuntimeArtifact('json', tagsJsonValue, {
         kind: 'system-extract-tags-json',
       }),
     }
 
     context.artifactsByNode.set(node.id, nodeArtifacts)
-
-    writeExecutionLog({
-      executionId: context.executionId,
-      nodeId: node.id,
-      eventType: 'node_engine_complete',
-      message: `System module completed: ${moduleDefinition.name}`,
-      details: {
-        engine: 'system',
-        operationKey: 'system.extract_tags_from_image',
-        tagCount: tagsText.split(',').map((tag) => tag.trim()).filter(Boolean).length,
-      },
-    })
   } finally {
     await fs.promises.unlink(tempFilePath).catch(() => undefined)
   }
@@ -310,27 +283,15 @@ export async function executeExtractArtistFromImage(
     }
 
     const nodeArtifacts = {
-      artist_text: buildRuntimeArtifact(context.executionId, node.id, 'artist_text', 'text', artistText, {
+      artist_text: buildRuntimeArtifact('text', artistText, {
         kind: 'system-extract-artist',
       }),
-      artist_json: buildRuntimeArtifact(context.executionId, node.id, 'artist_json', 'json', artistJsonValue, {
+      artist_json: buildRuntimeArtifact('json', artistJsonValue, {
         kind: 'system-extract-artist-json',
       }),
     }
 
     context.artifactsByNode.set(node.id, nodeArtifacts)
-
-    writeExecutionLog({
-      executionId: context.executionId,
-      nodeId: node.id,
-      eventType: 'node_engine_complete',
-      message: `System module completed: ${moduleDefinition.name}`,
-      details: {
-        engine: 'system',
-        operationKey: 'system.extract_artist_from_image',
-        artistCount: Object.keys(kaloscopeResult.artists || {}).length,
-      },
-    })
   } finally {
     await fs.promises.unlink(tempFilePath).catch(() => undefined)
   }

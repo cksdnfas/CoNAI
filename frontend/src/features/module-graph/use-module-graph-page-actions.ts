@@ -2,7 +2,7 @@ import type { Dispatch, RefObject, SetStateAction } from 'react'
 import { useCallback, useRef } from 'react'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import { useI18n } from '@/i18n'
-import type { GraphExecutionRecord, GraphWorkflowExposedInput, GraphWorkflowFolderRecord, GraphWorkflowRecord, GraphWorkflowSummaryRecord, ModuleDefinitionRecord } from '@/lib/api-module-graph'
+import type { GraphWorkflowExposedInput, GraphWorkflowFolderRecord, GraphWorkflowRecord, GraphWorkflowSummaryRecord, ModuleDefinitionRecord } from '@/lib/api-module-graph'
 import type { WorkflowValidationIssue } from './module-graph-types'
 import type { ModuleGraphEdge, ModuleGraphNode } from './module-graph-shared'
 import { useModuleGraphBrowseActions, type GraphNavigationRevision } from './use-module-graph-browse-actions'
@@ -34,10 +34,8 @@ export function useModuleGraphPageActions({
   selectedEdgeId,
   workflowName,
   workflowDescription,
-  workflowDebugMode,
   draftWorkflowFolderId,
   selectedGraphId,
-  selectedExecution,
   selectedWorkflowValidationIssues,
   workflowRunInputValues,
   setNodes,
@@ -45,12 +43,10 @@ export function useModuleGraphPageActions({
   setSelectedFolderId,
   setDraftWorkflowFolderId,
   setSelectedGraphId,
-  setSelectedExecutionId,
   setSelectedNodeId,
   setSelectedEdgeId,
   setWorkflowName,
   setWorkflowDescription,
-  setWorkflowDebugMode,
   setWorkflowExposedInputs,
   setWorkflowRunInputValues,
   setLastSavedSnapshot,
@@ -62,7 +58,6 @@ export function useModuleGraphPageActions({
   refetchGraphWorkflowFolders,
   refetchGraphWorkflows,
   refetchGraphExecutions,
-  refetchExecutionDetail,
   enterWorkflowEditor,
   showSnackbar,
 }: {
@@ -89,10 +84,8 @@ export function useModuleGraphPageActions({
   selectedEdgeId: string | null
   workflowName: string
   workflowDescription: string
-  workflowDebugMode: boolean
   draftWorkflowFolderId: number | null
   selectedGraphId: number | null
-  selectedExecution: GraphExecutionRecord | null
   selectedWorkflowValidationIssues: WorkflowValidationIssue[]
   workflowRunInputValues: Record<string, unknown>
   setNodes: Dispatch<SetStateAction<ModuleGraphNode[]>>
@@ -100,12 +93,10 @@ export function useModuleGraphPageActions({
   setSelectedFolderId: Dispatch<SetStateAction<number | null>>
   setDraftWorkflowFolderId: Dispatch<SetStateAction<number | null>>
   setSelectedGraphId: Dispatch<SetStateAction<number | null>>
-  setSelectedExecutionId: Dispatch<SetStateAction<number | null>>
   setSelectedNodeId: Dispatch<SetStateAction<string | null>>
   setSelectedEdgeId: Dispatch<SetStateAction<string | null>>
   setWorkflowName: Dispatch<SetStateAction<string>>
   setWorkflowDescription: Dispatch<SetStateAction<string>>
-  setWorkflowDebugMode: Dispatch<SetStateAction<boolean>>
   setWorkflowExposedInputs: Dispatch<SetStateAction<GraphWorkflowExposedInput[]>>
   setWorkflowRunInputValues: Dispatch<SetStateAction<Record<string, unknown>>>
   setLastSavedSnapshot: Dispatch<SetStateAction<string>>
@@ -118,7 +109,6 @@ export function useModuleGraphPageActions({
   refetchGraphWorkflowFolders: () => Promise<unknown>
   refetchGraphWorkflows: () => Promise<unknown>
   refetchGraphExecutions: () => Promise<unknown>
-  refetchExecutionDetail: () => Promise<unknown>
   enterWorkflowEditor: () => void
   showSnackbar: (input: { message: string; tone: 'info' | 'error' }) => void
 }) {
@@ -179,12 +169,10 @@ export function useModuleGraphPageActions({
     setEdges,
     setSelectedGraphId,
     setDraftWorkflowFolderId,
-    setSelectedExecutionId,
     setSelectedNodeId,
     setSelectedEdgeId,
     setWorkflowName,
     setWorkflowDescription,
-    setWorkflowDebugMode,
     setWorkflowExposedInputs,
     setWorkflowRunInputValues,
     setLastSavedSnapshot,
@@ -232,12 +220,10 @@ export function useModuleGraphPageActions({
     setSelectedFolderId,
     setDraftWorkflowFolderId,
     setSelectedGraphId,
-    setSelectedExecutionId,
     setSelectedNodeId,
     setSelectedEdgeId,
     setWorkflowName,
     setWorkflowDescription,
-    setWorkflowDebugMode,
     setWorkflowExposedInputs,
     setWorkflowRunInputValues,
     setLastSavedSnapshot,
@@ -265,33 +251,28 @@ export function useModuleGraphPageActions({
     handleRerunSelectedGraph,
     handleTestRunCurrentGraph,
     handleCancelSelectedExecution,
-    handleRetrySelectedExecution,
   } = useModuleGraphExecutionActions({
     nodes,
     edges,
     workflowName,
     workflowDescription,
-    workflowDebugMode,
     draftWorkflowFolderId,
     selectedGraphId,
     selectedGraphRecord,
     editorBaseRevisionRef,
     selectedNode,
-    selectedExecution,
     selectedWorkflowValidationIssues,
     workflowRunInputValues,
     workflowView,
     isDirty,
     onWorkflowNameResolved: setWorkflowName,
     onGraphSelected: setSelectedGraphId,
-    onExecutionSelected: setSelectedExecutionId,
     onNodeSelected: setSelectedNodeId,
     onEdgeCleared: () => setSelectedEdgeId(null),
     onSnapshotSaved: setLastSavedSnapshot,
     onNodeImagesMoved: (replacements) => setNodes((currentNodes) => applyNodeImageReplacements(currentNodes, replacements)),
     refetchGraphWorkflows,
     refetchGraphExecutions,
-    refetchExecutionDetail,
     showSnackbar,
   })
 
@@ -349,6 +330,5 @@ export function useModuleGraphPageActions({
     handleRerunSelectedGraph,
     handleTestRunCurrentGraph,
     handleCancelSelectedExecution,
-    handleRetrySelectedExecution,
   }
 }

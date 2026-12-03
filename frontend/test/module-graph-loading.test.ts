@@ -64,8 +64,8 @@ test('workflow loads preserve newer navigation and edits made while loading', as
         selected = typeof value === 'function' ? value(selected) : value
         editorRevisionRef.current = { ...editorRevisionRef.current, graphId: selected }
       },
-      setSelectedExecutionId: noop, setSelectedNodeId: noop, setSelectedEdgeId: noop,
-      setWorkflowName: noop, setWorkflowDescription: noop, setWorkflowDebugMode: noop,
+      setSelectedNodeId: noop, setSelectedEdgeId: noop,
+      setWorkflowName: noop, setWorkflowDescription: noop,
       setWorkflowExposedInputs: noop, setWorkflowRunInputValues: noop, setLastSavedSnapshot: noop,
       onEditorGraphReplaced: noop, setWorkflowView: noop, setIsBrowseManageModalOpen: noop, setFolderDeleteTarget: noop,
       refetchGraphWorkflowFolders: async () => {}, refetchGraphWorkflows: async () => {}, refetchModules: async () => {},

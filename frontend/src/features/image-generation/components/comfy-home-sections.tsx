@@ -1,10 +1,9 @@
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Copy, Ellipsis, Eye, ListFilter, ListTree, PackagePlus, Pencil, PencilLine, Play, Plus, RefreshCw, RotateCcw, Save, Server, Star, Trash2, type LucideIcon } from 'lucide-react'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ActionContextMenu, ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { Chip } from '@/components/ui/chip'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
@@ -23,11 +22,7 @@ import { DEFAULT_COMFY_MODEL_API_PATHS } from '@/lib/api-image-generation-workfl
 import type { ComfyUIServer, CustomDropdownList, GenerationWorkflow } from '@/lib/api-image-generation-types'
 import { cn } from '@/lib/utils'
 import type { ComfyUIServerTestState } from '../image-generation-shared'
-
-/** Heading label of a home section: small icon + overline text (RowGroup styles the text). */
-function SectionLabel({ icon, children }: { icon: ReactNode; children: ReactNode }) {
-  return <span className="inline-flex items-center gap-1.5 [&_svg]:size-3.5">{icon}{children}</span>
-}
+import { SectionLabel, WorkflowListRow } from './workflow-list-row'
 
 function EmptyListRow() {
   const { t } = useI18n()
@@ -82,39 +77,24 @@ export function ComfyWorkflowListSection({
       )}
     >
       {workflows.length > 0 ? workflows.map((workflow) => {
-        const isSelected = String(workflow.id) === selectedWorkflowId
         const entries: ActionMenuEntry[] = [
           { key: 'save-module', icon: Save, label: t({ ko: '모듈 저장', en: 'Save module' }), onSelect: () => onSaveModule(workflow.id) },
           { key: 'copy', icon: Copy, label: t({ ko: '복사', en: 'Copy' }), onSelect: () => onCopyWorkflow(workflow.id) },
           { key: 'delete', icon: Trash2, label: t({ ko: '삭제', en: 'Delete' }), destructive: true, disabled: !canDelete, onSelect: () => onDeleteWorkflow(workflow.id) },
         ]
         return (
-          <ActionContextMenu key={workflow.id} entries={entries}>
-            <div
-              data-selected={isSelected || undefined}
-              className="relative -mx-2 flex min-h-11 items-center gap-1 rounded-sm px-2 before:pointer-events-none before:absolute before:inset-x-2 before:top-0 before:border-t before:border-line first:before:hidden data-[selected=true]:bg-primary/8"
-              // The workflow's own colour marks the selected row as a left accent (tone, not an outline).
-              style={isSelected ? { boxShadow: `inset 3px 0 0 ${workflow.color || 'var(--color-primary)'}` } : undefined}
-            >
-              <Button
-                type="button"
-                variant="nav"
-                onClick={() => onSelectWorkflow(workflow.id)}
-                aria-current={isSelected || undefined}
-                className="min-w-0 flex-1"
-              >
-                <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: workflow.color || 'var(--color-primary)' }} />
-                <Tip content={workflow.description || null} align="start">
-                  <span className="truncate text-sm font-medium text-foreground">{workflow.name}</span>
-                </Tip>
-                {workflow.kind === 'audio' ? <Badge variant="secondary">{t({ ko: '오디오', en: 'Audio' })}</Badge> : null}
-              </Button>
-              <IconButton size="icon-sm" variant="ghost" onClick={() => onEditWorkflow(workflow.id)} disabled={!canEdit} label={t({ ko: '{name} 수정', en: 'Edit {name}' }, { name: workflow.name })}>
-                <Pencil />
-              </IconButton>
-              <ActionMenuButton entries={entries} icon={Ellipsis} label={t({ ko: '더 보기', en: 'More' })} />
-            </div>
-          </ActionContextMenu>
+          <WorkflowListRow
+            key={workflow.id}
+            name={workflow.name}
+            description={workflow.description}
+            color={workflow.color || undefined}
+            badges={workflow.kind === 'audio' ? <Badge variant="secondary">{t({ ko: '오디오', en: 'Audio' })}</Badge> : null}
+            selected={String(workflow.id) === selectedWorkflowId}
+            entries={entries}
+            onSelect={() => onSelectWorkflow(workflow.id)}
+            onEdit={() => onEditWorkflow(workflow.id)}
+            editDisabled={!canEdit}
+          />
         )
       }) : <EmptyListRow />}
     </RowGroup>

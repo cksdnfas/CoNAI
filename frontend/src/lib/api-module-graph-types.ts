@@ -1,12 +1,8 @@
-import type { GraphExecutionArtifactRecord, GraphExecutionFinalResultRecord, GraphExecutionStatus, GraphExecutionTriggerType, GraphWorkflowDocument, GraphWorkflowNameRecord, GraphWorkflowScheduleRecord, GraphWorkflowSummaryRecord, ModuleAuthoringSource, ModuleEngineType, ModulePortDefinition, ModuleUiFieldDefinition } from '@conai/shared'
+import type { GraphExecutionOutput, GraphExecutionStatus, GraphExecutionTriggerType, GraphWorkflowDocument, GraphWorkflowNameRecord, GraphWorkflowScheduleRecord, GraphWorkflowSummaryRecord, ModuleAuthoringSource, ModuleEngineType, ModulePortDefinition, ModuleUiFieldDefinition } from '@conai/shared'
 
 export type {
-  GraphExecutionArtifactRecord,
-  GraphExecutionFinalResultRecord,
-  GraphExecutionLogLevel,
-  GraphExecutionLogRecord,
-  GraphExecutionNodeIoDirection,
-  GraphExecutionNodeIoRecord,
+  GraphExecutionOutput,
+  GraphNodeRunState,
   GraphExecutionStatus,
   GraphExecutionTriggerType,
   GraphWorkflowDocument,
@@ -94,29 +90,12 @@ export interface GraphExecutionRecord {
   completed_at?: string | null
   failed_node_id?: string | null
   error_message?: string | null
+  /** What the run's final-result nodes produced. */
+  outputs?: GraphExecutionOutput[]
   queue_position?: number | null
   cancel_requested?: boolean
   created_date: string
   updated_date: string
-}
-
-export interface GraphWorkflowBrowseContentRecord {
-  scope: {
-    folder_id: number | null
-    folder_ids: number[] | null
-    workflow_count: number
-    execution_count: number
-    schedule_count: number
-    artifact_count: number
-    final_result_count: number
-    empty_execution_count: number
-  }
-  workflows: GraphWorkflowSummaryRecord[]
-  schedules: GraphWorkflowScheduleRecord[]
-  executions: GraphExecutionRecord[]
-  artifacts: GraphExecutionArtifactRecord[]
-  final_results: GraphExecutionFinalResultRecord[]
-  empty_executions: GraphExecutionRecord[]
 }
 
 /**
@@ -131,47 +110,10 @@ export interface GraphWorkflowReservationContentRecord {
     workflow_count: number
     schedule_count: number
     execution_count: number
-    empty_execution_count: number
   }
   workflows: GraphWorkflowNameRecord[]
   schedules: GraphWorkflowScheduleRecord[]
   executions: GraphExecutionRecord[]
-  empty_executions: GraphExecutionRecord[]
-}
-
-/** Batch execution preview payload (WF-4): artifacts and final results without logs or node IO. */
-export interface GraphExecutionPreviewBatchRecord {
-  executions: GraphExecutionRecord[]
-  artifacts: GraphExecutionArtifactRecord[]
-  final_results: GraphExecutionFinalResultRecord[]
-}
-
-export interface GraphWorkflowArtifactCopyResult {
-  folder_id: number
-  folder_name: string
-  folder_path: string
-  copied_count: number
-  skipped_count: number
-  copied: Array<{ source_path: string; target_path: string }>
-  skipped: Array<{ source_path: string; reason: string }>
-}
-
-export interface GraphWorkflowEmptyExecutionCleanupResult {
-  requested_count: number
-  deleted_count: number
-  missing: number[]
-  deleted_execution_ids: number[]
-  skipped: Array<{ execution_id: number; reason: string }>
-}
-
-export interface GraphWorkflowArtifactDeleteResult {
-  requested_count: number
-  deleted_count: number
-  missing: number[]
-  deleted_artifact_ids: number[]
-  deleted_file_count: number
-  skipped_files: Array<{ artifact_id: number; path: string; reason: string }>
-  execution_cleanup?: GraphWorkflowEmptyExecutionCleanupResult
 }
 
 export interface CreateNaiModuleFromSnapshotPayload {

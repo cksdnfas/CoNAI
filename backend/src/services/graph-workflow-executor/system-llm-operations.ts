@@ -1,10 +1,9 @@
 import { type GraphWorkflowNode } from '../../types/moduleGraph'
 import { throwIfExecutionAborted } from './execution-abort'
 import { buildRuntimeArtifact } from './system-module-artifacts'
-import { runWorkflowLlmText, type WorkflowLlmResult } from './workflow-llm-runtime'
+import { runWorkflowLlmText } from './workflow-llm-runtime'
 import {
   normalizeOptionalString,
-  writeExecutionLog,
   type ExecutionContext,
   type ParsedModuleDefinition,
   type RuntimeArtifact,
@@ -79,55 +78,25 @@ export async function executeCallLlmNode(
   const structuredOutputJson = resolveOptionalJsonText(resolvedInputs.structured_output_json)
   const responseMode = structuredOutputJson ? 'json' : 'text'
 
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_progress',
-    message: `LLM node request started: ${moduleDefinition.name}`,
-    details: {
-      operationKey: 'system.call_llm',
+  const result = await runNodeLlmRequest(context, node, () => runWorkflowLlmText({
+    target: {
       profileId,
       modelSlotId,
-      responseMode,
-      hasStructuredOutputJson: Boolean(structuredOutputJson),
-      hasImage: Boolean(imageDataUrl),
+      requesterAccountId: context.requestedByAccountId ?? null,
+      legacy: { providerName: normalizeOptionalString(resolvedInputs.provider_name), model: normalizeOptionalString(resolvedInputs.model) },
     },
-  })
-
-  let result: WorkflowLlmResult
-  try {
-    result = await runNodeLlmRequest(context, node, () => runWorkflowLlmText({
-      target: {
-        profileId,
-        modelSlotId,
-        requesterAccountId: context.requestedByAccountId ?? null,
-        legacy: { providerName: normalizeOptionalString(resolvedInputs.provider_name), model: normalizeOptionalString(resolvedInputs.model) },
-      },
-      systemPrompt,
-      prompt,
-      context: contextValue,
-      image: imageDataUrl,
-      structuredOutputJson,
-      overrides: {
-        temperature: normalizeOptionalNumber(resolvedInputs.temperature),
-        maxTokens: normalizeOptionalNumber(resolvedInputs.max_tokens),
-        reasoningEffort: normalizeOptionalString(resolvedInputs.reasoning_effort),
-      },
-      signal: context.signal,
-    }))
-  } catch (error) {
-    if (error instanceof Error && /JSON/.test(error.message)) {
-      writeExecutionLog({
-        executionId: context.executionId,
-        nodeId: node.id,
-        level: 'error',
-        eventType: 'llm_json_parse_failed',
-        message: `LLM JSON parse failed: ${moduleDefinition.name}`,
-        details: { operationKey: 'system.call_llm', error: error.message },
-      })
-    }
-    throw error
-  }
+    systemPrompt,
+    prompt,
+    context: contextValue,
+    image: imageDataUrl,
+    structuredOutputJson,
+    overrides: {
+      temperature: normalizeOptionalNumber(resolvedInputs.temperature),
+      maxTokens: normalizeOptionalNumber(resolvedInputs.max_tokens),
+      reasoningEffort: normalizeOptionalString(resolvedInputs.reasoning_effort),
+    },
+    signal: context.signal,
+  }))
 
   const metadataValue = {
     ...result.metadata,
@@ -140,12 +109,12 @@ export async function executeCallLlmNode(
   const artifactMeta = { operationKey: 'system.call_llm', providerName: result.providerName, model: result.model }
 
   const nodeArtifacts: Record<string, RuntimeArtifact> = {
-    text: buildRuntimeArtifact(context.executionId, node.id, 'text', 'text', result.text, { kind: 'system-llm-text', ...artifactMeta }),
-    metadata: buildRuntimeArtifact(context.executionId, node.id, 'metadata', 'json', metadataValue, { kind: 'system-llm-metadata', ...artifactMeta }),
+    text: buildRuntimeArtifact('text', result.text, { kind: 'system-llm-text', ...artifactMeta }),
+    metadata: buildRuntimeArtifact('json', metadataValue, { kind: 'system-llm-metadata', ...artifactMeta }),
   }
 
   if (result.json !== null) {
-    nodeArtifacts.json = buildRuntimeArtifact(context.executionId, node.id, 'json', 'json', result.json, {
+    nodeArtifacts.json = buildRuntimeArtifact('json', result.json, {
       kind: 'system-llm-json',
       ...artifactMeta,
       responseMode,
@@ -153,19 +122,4 @@ export async function executeCallLlmNode(
   }
 
   context.artifactsByNode.set(node.id, nodeArtifacts)
-
-  writeExecutionLog({
-    executionId: context.executionId,
-    nodeId: node.id,
-    eventType: 'node_engine_complete',
-    message: `LLM node completed: ${moduleDefinition.name}`,
-    details: {
-      operationKey: 'system.call_llm',
-      engine: result.engine,
-      providerName: result.providerName,
-      model: result.model,
-      responseMode,
-      outputKeys: Object.keys(nodeArtifacts),
-    },
-  })
 }

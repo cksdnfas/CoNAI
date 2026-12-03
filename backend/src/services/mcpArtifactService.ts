@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { GraphExecutionArtifactModel } from '../models/GraphExecutionArtifact';
 import { HistoryQueryRepository } from '../repositories/history/HistoryQueryRepository';
 import { FileDiscoveryService } from './folderScan/fileDiscoveryService';
 import { ImageUploadService } from './imageUploadService';
@@ -22,7 +21,7 @@ const MCP_ARTIFACT_PREFIX = 'mcp_artifact_';
 const DEFAULT_ARTIFACT_URL_TTL_SECONDS = 15 * 60;
 
 type McpArtifactPayload =
-  | { kind: 'history' | 'graph'; id: number }
+  | { kind: 'history'; id: number }
   /** A file inside a temporary sprite workspace (frames ZIP); expires with the workspace. */
   | { kind: 'sprite-frames'; id: string; file: string }
   /** One audio workspace candidate's stored file. */
@@ -43,14 +42,12 @@ type ResolvedMcpArtifact = {
   mimeType: string;
   historyId?: number;
   queueJobId?: number | null;
-  executionId?: number;
 };
 
 export type McpArtifactDescriptor = {
   artifact_id: string;
   history_id?: number;
   queue_job_id?: number | null;
-  execution_id?: number;
   file_name: string;
   mime_type: string;
   size_bytes: number;
@@ -99,10 +96,10 @@ function decodeArtifactId(artifactId: string): McpArtifactPayload | null {
     if (parsed.kind === 'audio' || parsed.kind === 'audio-export') {
       return typeof parsed.id === 'string' && SPRITE_WORKSPACE_ID.test(parsed.id) ? { kind: parsed.kind, id: parsed.id } : null;
     }
-    if ((parsed.kind !== 'history' && parsed.kind !== 'graph') || !Number.isInteger(parsed.id) || Number(parsed.id) <= 0) {
+    if (parsed.kind !== 'history' || !Number.isInteger(parsed.id) || Number(parsed.id) <= 0) {
       return null;
     }
-    return { kind: parsed.kind, id: Number(parsed.id) };
+    return { kind: 'history', id: Number(parsed.id) };
   } catch {
     return null;
   }
@@ -127,26 +124,6 @@ function resolveHistoryArtifact(historyId: number): ResolvedMcpArtifact | null {
     mimeType: history.actual_mime_type || FileDiscoveryService.getMimeType(absolutePath),
     historyId,
     queueJobId: history.queue_job_id ?? null,
-  };
-}
-
-function resolveGraphArtifact(artifactId: number): ResolvedMcpArtifact | null {
-  const artifact = GraphExecutionArtifactModel.findByIds([artifactId])[0];
-  if (!artifact?.storage_path) {
-    return null;
-  }
-
-  const absolutePath = path.resolve(artifact.storage_path);
-  if (!fs.existsSync(absolutePath) || !fs.statSync(absolutePath).isFile()) {
-    return null;
-  }
-
-  return {
-    payload: { kind: 'graph', id: artifactId },
-    absolutePath,
-    fileName: path.basename(absolutePath),
-    mimeType: FileDiscoveryService.getMimeType(absolutePath),
-    executionId: artifact.execution_id,
   };
 }
 
@@ -238,7 +215,7 @@ export class McpArtifactService {
     if (payload.kind === 'audio') return resolveAudioArtifact(payload.id);
     if (payload.kind === 'audio-export') return resolveAudioExportArtifact(payload.id);
     if (payload.kind === 'media') return resolveMediaArtifact(payload.id);
-    return payload.kind === 'history' ? resolveHistoryArtifact(payload.id) : resolveGraphArtifact(payload.id);
+    return resolveHistoryArtifact(payload.id);
   }
 
   static verifyDownloadToken(artifactId: string, expiresValue: unknown, token: unknown): boolean {
@@ -259,11 +236,6 @@ export class McpArtifactService {
     if (!artifact) return null;
     const descriptor = await this.createDescriptor(artifact, baseUrl);
     return requester ? { ...descriptor, download_url: `${baseUrl.replace(/\/$/, '')}/api/generation-history/${historyId}/file` } : descriptor;
-  }
-
-  static async createGraphDescriptor(artifactId: number, baseUrl: string): Promise<McpArtifactDescriptor | null> {
-    const artifact = resolveGraphArtifact(artifactId);
-    return artifact ? this.createDescriptor(artifact, baseUrl) : null;
   }
 
   /**
@@ -344,7 +316,6 @@ export class McpArtifactService {
       artifact_id: artifactId,
       ...(artifact.historyId ? { history_id: artifact.historyId } : {}),
       ...(artifact.queueJobId !== undefined ? { queue_job_id: artifact.queueJobId } : {}),
-      ...(artifact.executionId ? { execution_id: artifact.executionId } : {}),
       file_name: artifact.fileName,
       mime_type: artifact.mimeType,
       size_bytes: stats.size,

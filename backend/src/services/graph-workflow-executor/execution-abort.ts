@@ -1,5 +1,5 @@
 // 실행 단위 협조적 취소(abort)의 유일한 소유 모듈이다.
-// shared.ts 는 GraphExecutionLog 모델을 import 하므로 DB 초기화 부수효과가 있다. 이 파일은 계약 스크립트가
+// 이 파일은 계약 스크립트가
 // DB 없이 스케줄러/취소 규약을 그대로 실행할 수 있어야 해서 validate.ts 와 같은 leaf 제약을 지킨다.
 // → models/ 나 database/ 를 절대 import 하지 않는다.
 

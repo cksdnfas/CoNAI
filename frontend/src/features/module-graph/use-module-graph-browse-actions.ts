@@ -56,12 +56,10 @@ export function useModuleGraphBrowseActions({
   setSelectedFolderId,
   setDraftWorkflowFolderId,
   setSelectedGraphId,
-  setSelectedExecutionId,
   setSelectedNodeId,
   setSelectedEdgeId,
   setWorkflowName,
   setWorkflowDescription,
-  setWorkflowDebugMode,
   setWorkflowExposedInputs,
   setWorkflowRunInputValues,
   setLastSavedSnapshot,
@@ -95,12 +93,10 @@ export function useModuleGraphBrowseActions({
   setSelectedFolderId: Dispatch<SetStateAction<number | null>>
   setDraftWorkflowFolderId: Dispatch<SetStateAction<number | null>>
   setSelectedGraphId: Dispatch<SetStateAction<number | null>>
-  setSelectedExecutionId: Dispatch<SetStateAction<number | null>>
   setSelectedNodeId: Dispatch<SetStateAction<string | null>>
   setSelectedEdgeId: Dispatch<SetStateAction<string | null>>
   setWorkflowName: Dispatch<SetStateAction<string>>
   setWorkflowDescription: Dispatch<SetStateAction<string>>
-  setWorkflowDebugMode: Dispatch<SetStateAction<boolean>>
   setWorkflowExposedInputs: Dispatch<SetStateAction<GraphWorkflowExposedInput[]>>
   setWorkflowRunInputValues: Dispatch<SetStateAction<Record<string, unknown>>>
   setLastSavedSnapshot: Dispatch<SetStateAction<string>>
@@ -175,12 +171,10 @@ export function useModuleGraphBrowseActions({
     setNodes(nextNodes)
     setEdges(nextEdges)
     setSelectedGraphId(graph.id)
-    setSelectedExecutionId(null)
     setSelectedEdgeId(null)
     setSelectedNodeId(nextNodes[0]?.id ?? null)
     setWorkflowName(graph.name)
     setWorkflowDescription(graph.description || '')
-    setWorkflowDebugMode(graph.graph.metadata?.debug_mode === true)
     setSelectedFolderId(graph.folder_id ?? null)
     setDraftWorkflowFolderId(graph.folder_id ?? null)
     setWorkflowExposedInputs(exposedInputs)
@@ -196,11 +190,10 @@ export function useModuleGraphBrowseActions({
         edges: nextEdges,
         workflowMetadata: {
           exposed_inputs: exposedInputs,
-          debug_mode: graph.graph.metadata?.debug_mode === true,
         },
       }),
     )
-  }, [draftStorageOwner, modules, onEditorGraphReplaced, onGraphRevisionLoaded, setDraftWorkflowFolderId, setEdges, setLastSavedSnapshot, setNodes, setSelectedEdgeId, setSelectedExecutionId, setSelectedFolderId, setSelectedGraphId, setSelectedNodeId, setWorkflowDebugMode, setWorkflowDescription, setWorkflowExposedInputs, setWorkflowName, setWorkflowRunInputValues])
+  }, [draftStorageOwner, modules, onEditorGraphReplaced, onGraphRevisionLoaded, setDraftWorkflowFolderId, setEdges, setLastSavedSnapshot, setNodes, setSelectedEdgeId, setSelectedFolderId, setSelectedGraphId, setSelectedNodeId, setWorkflowDescription, setWorkflowExposedInputs, setWorkflowName, setWorkflowRunInputValues])
 
   /**
    * Load one saved workflow into the editor, optionally opening editor mode immediately.
@@ -269,8 +262,8 @@ export function useModuleGraphBrowseActions({
 
   const refreshFolderContents = useCallback((workflowsChanged: boolean) => Promise.all([
     refetchGraphWorkflowFolders(),
-    workflowsChanged ? refetchGraphWorkflows() : queryClient.invalidateQueries({ queryKey: ['module-graph-browse-content'] }),
-  ]), [queryClient, refetchGraphWorkflowFolders, refetchGraphWorkflows])
+    workflowsChanged ? refetchGraphWorkflows() : null,
+  ]), [refetchGraphWorkflowFolders, refetchGraphWorkflows])
 
   const stillOnFolderTarget = useCallback((before: GraphNavigationRevision, request: number) => {
     const now = editorRevisionRef.current
@@ -424,13 +417,12 @@ export function useModuleGraphBrowseActions({
       })
       await refetchGraphWorkflows()
       setSelectedGraphId(result.id)
-      setSelectedExecutionId(null)
       setWorkflowView('browse')
       showSnackbar({ message: t({ ko: '워크플로우를 복제했어.', en: 'Duplicated the workflow.' }), tone: 'info' })
     } catch (error) {
       showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로우 복제에 실패했어.', en: 'Failed to duplicate the workflow.' }), tone: 'error' })
     }
-  }, [graphWorkflows, refetchGraphWorkflows, resolveTargetGraph, setSelectedExecutionId, setSelectedGraphId, setWorkflowView, showSnackbar, t])
+  }, [graphWorkflows, refetchGraphWorkflows, resolveTargetGraph, setSelectedGraphId, setWorkflowView, showSnackbar, t])
 
   /** Download the selected saved workflow as a portable JSON export. */
   const handleExportSelectedWorkflow = useCallback(async (target?: GraphWorkflowSummaryRecord) => {
@@ -467,7 +459,6 @@ export function useModuleGraphBrowseActions({
 
       await Promise.all([refetchModules(), refetchGraphWorkflows()])
       setSelectedGraphId(result.id)
-      setSelectedExecutionId(null)
       setWorkflowView('browse')
       showSnackbar({
         message: result.placeholder_module_count > 0
@@ -478,7 +469,7 @@ export function useModuleGraphBrowseActions({
     } catch (error) {
       showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로우 가져오기에 실패했어.', en: 'Failed to import the workflow.' }), tone: 'error' })
     }
-  }, [formatNumber, refetchGraphWorkflows, refetchModules, selectedFolderId, setSelectedExecutionId, setSelectedGraphId, setWorkflowView, showSnackbar, t])
+  }, [formatNumber, refetchGraphWorkflows, refetchModules, selectedFolderId, setSelectedGraphId, setWorkflowView, showSnackbar, t])
 
   /** Delete the selected workflow after confirmation and reset browse/editor state. */
   const handleDeleteSelectedWorkflow = useCallback(async (target?: GraphWorkflowSummaryRecord) => {

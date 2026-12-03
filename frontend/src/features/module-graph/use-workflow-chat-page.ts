@@ -13,7 +13,7 @@ import { buildWorkflowRunInputDefaults, deriveWorkflowExposedInputsFromNodes, is
 
 type Draft = { name: string; description: string; nodes: ModuleGraphNode[]; edges: ModuleGraphEdge[]; runInputs: Record<string, unknown> }
 type Params = Draft & {
-  enabled: boolean; dirty: boolean; currentSnapshot: string; editorSessionId: string; selectedGraphId: number | null; debugMode: boolean; modules: ModuleDefinitionRecord[]
+  enabled: boolean; dirty: boolean; currentSnapshot: string; editorSessionId: string; selectedGraphId: number | null; modules: ModuleDefinitionRecord[]
   setNodes: Dispatch<SetStateAction<ModuleGraphNode[]>>; setEdges: Dispatch<SetStateAction<ModuleGraphEdge[]>>
   setName: Dispatch<SetStateAction<string>>; setDescription: Dispatch<SetStateAction<string>>
   setRunInputs: Dispatch<SetStateAction<Record<string, unknown>>>; setExposedInputs: Dispatch<SetStateAction<GraphWorkflowExposedInput[]>>
@@ -99,7 +99,7 @@ export function useWorkflowChatPage(params: Params) {
     const next: Draft = { name: transaction.graph.name, description: transaction.graph.description, nodes, edges, runInputs }
     const expectedSnapshot = buildGraphEditorSnapshot({
       name: next.name, description: next.description, nodes: next.nodes, edges: next.edges,
-      workflowMetadata: { exposed_inputs: deriveWorkflowExposedInputsFromNodes(next.nodes), debug_mode: original.debugMode },
+      workflowMetadata: { exposed_inputs: deriveWorkflowExposedInputsFromNodes(next.nodes) },
     })
     const expectedSignature = signature(expectedSnapshot, next)
     const before: Draft = { name: original.name, description: original.description, nodes: original.nodes, edges: original.edges, runInputs: original.runInputs }

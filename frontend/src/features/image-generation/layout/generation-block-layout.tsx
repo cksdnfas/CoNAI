@@ -21,7 +21,7 @@ import { useLayoutBlockDrag, type LayoutDropIndicator } from './use-layout-block
 export type GenerationLayoutBlockNodes = Partial<Record<GenerationLayoutBlock, ReactNode>>
 
 /** Blocks that size and scroll themselves; they fill the column height instead of joining the column's scroll. */
-const FILL_BLOCKS: ReadonlySet<GenerationLayoutBlock> = new Set(['result', 'results', 'outputs', 'runner', 'list'])
+const FILL_BLOCKS: ReadonlySet<GenerationLayoutBlock> = new Set(['result'])
 
 type UpdatePreset = (update: (preset: GenerationLayoutPreset) => GenerationLayoutPreset) => void
 

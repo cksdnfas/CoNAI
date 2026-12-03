@@ -13,8 +13,8 @@ import { getRuntimeGenerationHistorySettings } from '@/lib/api-settings'
 import { cn } from '@/lib/utils'
 import { mapHistoryRecordToImageRecord } from './generation-history-panel-helpers'
 import { GenerationHistoryPanelView } from './generation-history-panel'
-import { GenerationLogPanel, getGenerationLogStatus, type GenerationLogStatus } from './generation-log-panel'
-import { GenerationResultStage } from './generation-result-stage'
+import { GenerationLogPanel, getGenerationLogStatus, type GenerationLogRun, type GenerationLogStatus } from './generation-log-panel'
+import { GenerationResultStage, type GenerationStageProgress } from './generation-result-stage'
 import type { GenerationHistoryFeed } from './use-generation-history-feed'
 import { useGenerationStageQueue } from './use-generation-stage-queue'
 
@@ -69,6 +69,14 @@ type GenerationResultAreaProps = {
   onBack?: () => void
   /** Recent-results filmstrip placement from the layout preset. */
   recentStrip?: 'top' | 'bottom' | 'hidden'
+  /** The feed is not a provider's: keep the account's provider queue job off the stage. */
+  hideQueueJob?: boolean
+  /** Hide the scope-wide clear / clean-failed actions (they act on the whole service, not on a filtered feed). */
+  hideScopeActions?: boolean
+  /** Progress shown on the stage in place of the provider's queue job. */
+  runProgress?: GenerationStageProgress | null
+  /** Runs without a history row, listed in the log only. */
+  logRuns?: GenerationLogRun[]
 }
 
 /**
@@ -84,13 +92,19 @@ export function GenerationResultArea({
   compact = false,
   onBack,
   recentStrip = 'bottom',
+  hideQueueJob = false,
+  hideScopeActions = false,
+  runProgress,
+  logRuns,
 }: GenerationResultAreaProps) {
   const { t } = useI18n()
   const { showSnackbar } = useSnackbar()
   const { canViewResults } = feed
   const [tab, setTab] = useStoredChoice<ResultTab>(RESULT_TAB_STORAGE_KEY, RESULT_TABS)
   const [mode, setMode] = useStoredChoice<ViewerMode>(VIEWER_MODE_STORAGE_KEY, VIEWER_MODES)
-  const { activeJob, activeJobCount } = useGenerationStageQueue({ serviceType, workflowId })
+  const stageQueue = useGenerationStageQueue({ serviceType, workflowId })
+  const activeJob = hideQueueJob ? null : stageQueue.activeJob
+  const activeJobCount = hideQueueJob ? 0 : stageQueue.activeJobCount
   const historySafetySettingsQuery = useQuery({
     queryKey: ['runtime-generation-history-settings'],
     queryFn: getRuntimeGenerationHistorySettings,
@@ -223,6 +237,8 @@ export function GenerationResultArea({
         onBack={onBack}
         headerLeading={toolbar}
         shouldBlur={shouldBlurItemPreview}
+        hideScopeActions={hideScopeActions}
+        runs={logRuns}
       />
     )
   }
@@ -238,6 +254,7 @@ export function GenerationResultArea({
         onBack={onBack}
         headerLeading={toolbar}
         resultsOnly
+        hideScopeActions={hideScopeActions}
       />
     )
   }
@@ -261,6 +278,7 @@ export function GenerationResultArea({
           isLoading={feed.isHistoryLoading}
           activeJob={activeJob}
           activeJobCount={activeJobCount}
+          runProgress={runProgress}
           compact={compact}
           shouldBlur={shouldBlurItemPreview}
           onDeleted={() => void feed.refreshHistory()}

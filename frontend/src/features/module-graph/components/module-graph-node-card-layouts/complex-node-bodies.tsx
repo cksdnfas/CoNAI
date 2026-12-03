@@ -267,7 +267,7 @@ export function MiniMaxDirectorNodeBody({
 
   return (
     <>
-      <NodeOutputRows id={id} data={data} ports={visibleOutputPorts} />
+      <NodeOutputRows id={id} ports={visibleOutputPorts} />
       <NodeRowDivider />
       {beforeInputs}
       {directorFields.map((field) => (

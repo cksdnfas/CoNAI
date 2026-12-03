@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { ArrowLeft, Box, Bug, FolderCog, History, LayoutGrid, Loader2, Maximize, PanelRight, Play, Plus, Redo2, TextCursorInput, Undo2, X } from 'lucide-react'
+import { ArrowLeft, Box, FolderCog, History, LayoutGrid, Loader2, Maximize, PanelRight, Play, Plus, Redo2, TextCursorInput, Undo2, X } from 'lucide-react'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { TextTabs } from '@/components/common/text-tabs'
 import { ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
@@ -55,7 +55,6 @@ interface ModuleWorkflowEditorViewProps {
   /** Description and save folder, opened from the ⋯ menu. */
   settingsPanel: ReactNode
   workflowSaveModal?: ReactNode
-  workflowDebugMode: boolean
   validationIssues: WorkflowValidationIssue[]
   canUndo: boolean
   canRedo: boolean
@@ -66,7 +65,6 @@ interface ModuleWorkflowEditorViewProps {
   onUndo: () => void
   onRedo: () => void
   onFitView: () => void
-  onWorkflowDebugModeToggle: () => void
   onTestRun: () => void
   onSave: () => void
   onRevert?: () => void
@@ -74,7 +72,7 @@ interface ModuleWorkflowEditorViewProps {
 
 /**
  * The node editor fills the screen under the app header (like the ComfyUI workflow editor): one bar (back, name,
- * add node, undo/redo, checks, test run, ⋯ for layout / debug / settings), the canvas with a floating save bar, and a dock
+ * add node, undo/redo, checks, test run, ⋯ for layout / settings), the canvas with a floating save bar, and a dock
  * on the right (a bottom sheet on narrow screens) with node / inputs / runs tabs.
  */
 export function ModuleWorkflowEditorView({
@@ -96,7 +94,6 @@ export function ModuleWorkflowEditorView({
   runsPanel,
   settingsPanel,
   workflowSaveModal,
-  workflowDebugMode,
   validationIssues,
   canUndo,
   canRedo,
@@ -107,7 +104,6 @@ export function ModuleWorkflowEditorView({
   onUndo,
   onRedo,
   onFitView,
-  onWorkflowDebugModeToggle,
   onTestRun,
   onSave,
   onRevert,
@@ -178,12 +174,6 @@ export function ModuleWorkflowEditorView({
     { key: 'auto-layout', label: t({ ko: '자동 정렬', en: 'Auto layout' }), icon: LayoutGrid, onSelect: onAutoLayout, disabled: nodesCount === 0 },
     { key: 'fit-view', label: t({ ko: '화면에 맞추기', en: 'Fit to view' }), icon: Maximize, onSelect: onFitView, disabled: nodesCount === 0 },
     '-',
-    {
-      key: 'debug',
-      label: workflowDebugMode ? t({ ko: '디버그 모드 끄기', en: 'Turn off debug mode' }) : t({ ko: '디버그 모드 켜기', en: 'Turn on debug mode' }),
-      icon: Bug,
-      onSelect: onWorkflowDebugModeToggle,
-    },
     { key: 'settings', label: t({ ko: '설명 · 저장 폴더', en: 'Description · folder' }), icon: FolderCog, onSelect: () => setIsSettingsOpen(true) },
   ]
   const bar = (

@@ -3,7 +3,7 @@ import type { GenerationQueueJobListRecord, GenerationQueueJobStatus } from '../
 import { GenerationQueueService } from '../generationQueueService'
 import { isTerminalQueueStatus } from '../generation-queue/queueTerminalWaiters'
 import { abortableDelay } from './execution-abort'
-import { writeExecutionLog, type ExecutionContext } from './shared'
+import { type ExecutionContext } from './shared'
 
 // 취소 문구의 원본은 leaf 인 execution-abort.ts 다. 계약 스크립트와 기존 호출부가 쓰는 import 경로는 그대로 둔다.
 export { GRAPH_EXECUTION_CANCELLED_MESSAGE } from './execution-abort'
@@ -66,13 +66,6 @@ export async function waitForGraphQueueCompletion(params: {
       // 버려지는 terminal waiter 가 나중에 reject 해도 unhandled 로 남지 않게 먼저 흡수한다.
       void terminalWait?.catch(() => undefined)
       await requestGraphQueueCancellation(params.jobId)
-      writeExecutionLog({
-        executionId: params.context.executionId,
-        nodeId: params.nodeId,
-        level: 'warn',
-        eventType: 'node_queue_cancel_requested',
-        message: params.cancellationMessage,
-      })
       throw new Error(GRAPH_EXECUTION_CANCELLED_MESSAGE)
     }
 

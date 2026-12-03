@@ -85,8 +85,6 @@ export function createProductionGracefulShutdownDependencies(): GracefulShutdown
     stopGraphWorkflowExecutionQueue: async () => {
       const { GraphWorkflowExecutionQueue } = await import('../services/graphWorkflowExecutionQueue');
       await GraphWorkflowExecutionQueue.stop();
-      const { drainGraphWorkflowOutputRetention } = await import('../services/graphWorkflowOutputRetentionService');
-      await drainGraphWorkflowOutputRetention();
     },
     stopGraphWorkflowScheduleService: async () => {
       const { GraphWorkflowScheduleService } = await import('../services/graphWorkflowScheduleService');

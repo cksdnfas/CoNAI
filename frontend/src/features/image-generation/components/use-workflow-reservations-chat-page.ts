@@ -4,7 +4,6 @@ import { pageAction, pageArray, pageChoice, pageNumber, pageObject, pageText } f
 import { useI18n } from '@/i18n'
 import {
   cancelGraphExecution,
-  cleanupGraphWorkflowEmptyExecutions,
   createGraphWorkflowSchedule,
   deleteGraphWorkflowSchedule,
   pauseGraphWorkflowSchedule,
@@ -19,7 +18,6 @@ import { isActiveReservationExecution } from './workflow-reservations-ui'
 
 type ReservationsChat = {
   enabled: boolean
-  view: 'schedules' | 'executions'
   automationPaused: boolean
   workflows: GraphWorkflowNameRecord[]
   schedules: GraphWorkflowScheduleRecord[]
@@ -105,10 +103,10 @@ export async function saveWorkflowReservationSchedule(args: Record<string, ChatP
 
 /**
  * The workflow reservations (예약) screen for a connected chat: the autoruns and their recent runs, with every change
- * (save, pause, resume, run now, delete, cancel or clear runs) as a commit card that calls the same route as its button.
+ * (save, pause, resume, run now, delete or cancel runs) as a commit card that calls the same route as its button.
  * The routes record the person who applies the card as the schedule's run-as account.
  */
-export function useWorkflowReservationsChatPage({ enabled, view, automationPaused, workflows, schedules, executions, refresh }: ReservationsChat) {
+export function useWorkflowReservationsChatPage({ enabled, automationPaused, workflows, schedules, executions, refresh }: ReservationsChat) {
   const { t } = useI18n()
   const workflowIds = workflows.slice(0, WORKFLOW_ROWS).map((workflow) => workflow.id)
   const scheduleIds = schedules.slice(0, SCHEDULE_ROWS).map((schedule) => schedule.id)
@@ -140,14 +138,12 @@ export function useWorkflowReservationsChatPage({ enabled, view, automationPause
     ] : []),
     ...(runTargets ? [
       pageAction('workflow.run_cancel', t({ ko: '예약 실행 취소', en: 'Cancel reservation runs' }), '', runTargets, 'save'),
-      pageAction('workflow.runs_cleanup', t({ ko: '빈 실행 삭제', en: 'Delete empty runs' }), '', runTargets, 'save'),
     ] : []),
   ]
 
   useChatPageRegistration(enabled ? {
     kind: 'workflow_runner', title: t({ ko: '워크플로 예약', en: 'Workflow reservations' }), resourceId: 'workflow-reservations', priority: 10, fields: [],
     data: {
-      view,
       automationPaused,
       workflows: workflows.slice(0, WORKFLOW_ROWS).map((workflow) => ({ id: workflow.id, name: workflow.name })),
       schedules: schedules.slice(0, SCHEDULE_ROWS).map((schedule) => ({
@@ -192,10 +188,6 @@ export function useWorkflowReservationsChatPage({ enabled, view, automationPause
         const targets = executions.filter((execution) => ids.includes(execution.id) && isActiveReservationExecution(execution.status))
         if (targets.length === 0) throw new Error('취소할 대기·실행 중 예약 실행이 없어.')
         await Promise.all(targets.map((execution) => cancelGraphExecution(execution.id)))
-      } else if (id === 'workflow.runs_cleanup') {
-        const targets = executions.filter((execution) => ids.includes(execution.id) && !isActiveReservationExecution(execution.status))
-        if (targets.length === 0) throw new Error('지울 끝난 예약 실행이 없어.')
-        await cleanupGraphWorkflowEmptyExecutions({ execution_ids: targets.map((execution) => execution.id) })
       } else throw new Error('등록되지 않은 예약 작업이야.')
       await refresh()
     },

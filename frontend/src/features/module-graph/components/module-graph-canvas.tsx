@@ -243,7 +243,6 @@ export function ModuleGraphCanvas({
   onOpenCustomNodeManager,
   nodeActions,
   executionLocked,
-  debugMode,
   onUndo,
   onRedo,
   onAutoLayout,
@@ -275,7 +274,6 @@ export function ModuleGraphCanvas({
   nodeActions: ModuleGraphCanvasNodeActions
   /** A run is going: running from a node waits. */
   executionLocked: boolean
-  debugMode: boolean
   onUndo: () => void
   onRedo: () => void
   onAutoLayout: () => void
@@ -482,10 +480,9 @@ export function ModuleGraphCanvas({
     dropTarget,
     pickUpInput,
     canPickUp: !isCoarsePointer,
-    debugMode,
     inputSources,
     liftedLink,
-  }), [debugMode, drag, dropTarget, inputSources, isCoarsePointer, liftedLink, pickUpInput])
+  }), [drag, dropTarget, inputSources, isCoarsePointer, liftedLink, pickUpInput])
 
   // "+ 노드" from the editor bar: open the picker at the middle of the visible canvas.
   const handledQuickCreateRequestRef = useRef(quickCreateRequest)

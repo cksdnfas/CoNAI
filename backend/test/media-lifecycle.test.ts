@@ -245,20 +245,6 @@ test('backup import recognizes original-format video fallbacks and simultaneous 
   assert.ok(!fs.existsSync(path.join(mirror, 'cancelled.mov')), 'cancellation is not an encoder failure to fall back from')
 })
 
-test('simultaneous workflow copies preserve both results and the original in the watch folder', async t => {
-  const { db, runtimePaths } = await booted
-  const { copyGraphWorkflowArtifactsToWatchedFolder } = await import('../src/services/graphWorkflowOutputManagementService')
-  const { BackgroundProcessorService } = await import('../src/services/backgroundProcessorService')
-  t.mock.method(BackgroundProcessorService, 'processSavedMediaFile', async () => {})
-  const target = path.join(root, 'workflow-copies')
-  const original = writeFile(path.join(target, 'output.png'), 'keep')
-  const folder = Number(db.prepare('INSERT INTO watched_folders (folder_path, folder_name, is_active) VALUES (?, ?, 1)').run(target, 'copies').lastInsertRowid)
-  const sources = ['first', 'second'].map(value => writeFile(path.join(runtimePaths.tempDir, 'graph-executions', value, 'output.png'), value))
-  const results = await Promise.all(sources.map(source => copyGraphWorkflowArtifactsToWatchedFolder(folder, [source])))
-  assert.deepEqual(results.map(result => fs.readFileSync(result!.copied[0].target_path, 'utf8')), ['first', 'second'])
-  assert.equal(fs.readFileSync(original, 'utf8'), 'keep')
-})
-
 test('a disconnected source keeps its pending import retryable until the root is reachable', async (t) => {
   const { db } = await booted
   const { processMediaFile } = await import('../src/services/background-media/mediaFileProcessor')

@@ -1,11 +1,8 @@
-import { useCallback, useEffect } from 'react'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  getGraphExecution,
   getGraphWorkflow,
-  getGraphWorkflowBrowseContent,
   getGraphWorkflowExecutions,
-  getGraphExecutionStatus,
   getGraphWorkflowFolders,
   getGraphWorkflows,
   getModuleDefinitions,
@@ -19,28 +16,15 @@ import { useRuntimeEventStream } from '@/features/runtime-events/use-runtime-eve
 import { useGlobalAppearanceSettingsQuery } from '@/lib/use-global-appearance-settings'
 
 /** Own the data queries and lightweight derived query state used by the module-graph page. */
-function isActiveExecutionStatus(status: GraphExecutionRecord['status'] | undefined) {
-  return status === 'queued' || status === 'running'
-}
-
 function hasActiveGraphExecution(meta: GraphExecutionListMeta | undefined) {
   return (meta?.queued_count ?? 0) + (meta?.running_count ?? 0) > 0
 }
 
-/** Runs fetched per page; "load more" reads the next offset instead of growing a capped server limit. */
-const EXECUTION_LIST_PAGE_SIZE = 20
+/** The newest runs: more than one click can queue (32), so the run in progress is always among them. */
+const EXECUTION_LIST_PAGE_SIZE = 50
+const NO_EXECUTIONS: GraphExecutionRecord[] = []
 
-export function useModuleGraphPageQueries({
-  selectedGraphId,
-  selectedExecutionId,
-  selectedFolderId,
-  workflowView,
-}: {
-  selectedGraphId: number | null
-  selectedExecutionId: number | null
-  selectedFolderId: number | null
-  workflowView: 'browse' | 'edit'
-}) {
+export function useModuleGraphPageQueries({ selectedGraphId }: { selectedGraphId: number | null }) {
   const queryClient = useQueryClient()
   // SSE 가 살아 있으면 실행 폴링을 끄고, 끊기면 아래 5초 폴링이 그대로 되살아난다(WF-4).
   const { status: runtimeStreamStatus } = useRuntimeEventStream()
@@ -77,52 +61,16 @@ export function useModuleGraphPageQueries({
     queryFn: () => getGraphWorkflowFolders(),
   })
 
-  const graphExecutionsQuery = useInfiniteQuery({
+  const graphExecutionsQuery = useQuery({
     queryKey: ['module-graph-executions', selectedGraphId],
-    initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => getGraphWorkflowExecutions(selectedGraphId as number, { limit: EXECUTION_LIST_PAGE_SIZE, offset: pageParam, signal }),
-    getNextPageParam: (lastPage) => lastPage.meta.has_more && lastPage.executions.length > 0
-      ? lastPage.meta.offset + lastPage.executions.length : undefined,
+    queryFn: ({ signal }) => getGraphWorkflowExecutions(selectedGraphId as number, { limit: EXECUTION_LIST_PAGE_SIZE, signal }),
     enabled: selectedGraphId !== null,
     refetchInterval: (query) => resolveStreamFallbackInterval(
       runtimeStreamStatus,
-      query.state.data?.pages.some((page) => hasActiveGraphExecution(page.meta)) ? 5_000 : false,
+      query.state.data && hasActiveGraphExecution(query.state.data.meta) ? 5_000 : false,
     ),
   })
-
-  // A new run can shift offset pages before the SSE refetch; never render the same run twice.
-  const executionList = [...new Map((graphExecutionsQuery.data?.pages ?? []).flatMap((page) => page.executions).map((execution) => [execution.id, execution])).values()]
-  const firstExecutionPage = graphExecutionsQuery.data?.pages[0]
-  const executionListMeta = firstExecutionPage ? { ...firstExecutionPage.meta, limit: executionList.length, has_more: graphExecutionsQuery.hasNextPage } : null
-  const loadMoreExecutions = () => {
-    if (graphExecutionsQuery.hasNextPage && !graphExecutionsQuery.isFetching) void graphExecutionsQuery.fetchNextPage()
-  }
-
-  const executionDetailQuery = useQuery({
-    queryKey: ['module-graph-execution-detail', selectedExecutionId],
-    queryFn: () => getGraphExecution(selectedExecutionId as number),
-    enabled: selectedExecutionId !== null,
-  })
-
-  const selectedExecutionStatus = executionDetailQuery.data?.execution.status
-  const executionStatusQuery = useQuery({
-    queryKey: ['module-graph-execution-status', selectedExecutionId],
-    queryFn: () => getGraphExecutionStatus(selectedExecutionId as number),
-    enabled: selectedExecutionId !== null && isActiveExecutionStatus(selectedExecutionStatus),
-    refetchInterval: resolveStreamFallbackInterval(runtimeStreamStatus, 10_000),
-  })
-
-  useEffect(() => {
-    const status = executionStatusQuery.data?.status
-    if (!selectedExecutionId || !status || isActiveExecutionStatus(status)) {
-      return
-    }
-
-    void queryClient.invalidateQueries({ queryKey: ['module-graph-execution-detail', selectedExecutionId] })
-    if (selectedGraphId !== null) {
-      void queryClient.invalidateQueries({ queryKey: ['module-graph-executions', selectedGraphId] })
-    }
-  }, [executionStatusQuery.data?.status, queryClient, selectedExecutionId, selectedGraphId])
+  const executionList = graphExecutionsQuery.data?.executions ?? NO_EXECUTIONS
 
   /**
    * Refresh both the workflow list and the by-id graph documents.
@@ -132,16 +80,8 @@ export function useModuleGraphPageQueries({
     await Promise.all([
       graphWorkflowsQuery.refetch(),
       queryClient.invalidateQueries({ queryKey: ['module-graph-workflow-detail'] }),
-      queryClient.invalidateQueries({ queryKey: ['module-graph-browse-content'] }),
     ])
   }, [graphWorkflowsQuery, queryClient])
-
-  const browseContentQuery = useQuery({
-    queryKey: ['module-graph-browse-content', selectedFolderId ?? 'root'],
-    queryFn: () => getGraphWorkflowBrowseContent(selectedFolderId),
-    enabled: workflowView === 'browse' && selectedGraphId === null,
-    staleTime: 10_000,
-  })
 
   return {
     modulesQuery,
@@ -150,15 +90,11 @@ export function useModuleGraphPageQueries({
     selectedGraphWorkflowQuery,
     graphWorkflowFoldersQuery,
     graphExecutionsQuery,
-    executionDetailQuery,
-    browseContentQuery,
     appearanceQuery,
     refreshGraphWorkflows,
     modules: modulesQuery.data ?? [],
     executionList,
-    executionListMeta,
-    isLoadingMoreExecutions: graphExecutionsQuery.isFetching,
-    loadMoreExecutions,
+    executionListMeta: graphExecutionsQuery.data?.meta ?? null,
     selectedGraphWorkflow: selectedGraphWorkflowQuery.data ?? null,
     reactFlowColorMode: appearanceQuery.data?.themeMode ?? DEFAULT_APPEARANCE_SETTINGS.themeMode,
   }

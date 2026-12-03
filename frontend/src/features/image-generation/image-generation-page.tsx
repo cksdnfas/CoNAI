@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import { getGenerationWorkflows } from '@/lib/api-image-generation-workflows'
 import { formatCountDisplay, countStateFromQuery } from '@/lib/count-display'
 import { GenerationNarrowSplit, type GenerationNarrowView } from './components/generation-narrow-split'
+import { usePhoneToolsInMenu } from './components/generation-phone-menu'
 import { GENERATION_TOOLBAR_STATUS_SLOT_ID } from './components/generation-toolbar-status'
 import { useGenerationHistoryFeed } from './components/use-generation-history-feed'
 import { useChatPage } from '@/features/codex-chat/chat-page-context'
@@ -16,6 +17,8 @@ import { usePendingHistorySettingsLoad } from './history-settings-load-store'
 import { GenerationLayoutControls } from './layout/generation-layout-controls'
 import { GenerationLayoutProvider, useGenerationLayout } from './layout/generation-layout-context'
 import { GenerationLayoutListEditor } from './layout/generation-layout-list-editor'
+import { resolveGenerationScreen } from './generation-area'
+import { readLastComfyWorkflowId, writeLastComfyWorkflowId } from './last-comfy-workflow-store'
 import { resolveRecentStripPlacement } from './layout/generation-layout-ops'
 import {
   IMAGE_GENERATION_GRAPH_EDIT_PARAM,
@@ -67,6 +70,8 @@ const WorkflowReservationsPanelLazy = lazy(async () => {
 })
 
 const PROVIDER_TABS: ImageGenerationTab[] = ['nai', 'codex', 'api', 'comfyui']
+/** The toolbar's tabs per screen of the generation area (the row above picks the screen); reservations have none. */
+const WORKFLOW_SCREEN_TABS: ImageGenerationTab[] = ['comfyui', 'workflows']
 /** Fixed bottom slot the provider panels portal their sticky Generate bar into on narrow screens. */
 const STICKY_ACTION_BAR_SLOT_ID = 'generation-sticky-action-bar'
 
@@ -94,11 +99,14 @@ function ImageGenerationPageContent() {
   const isWideLayout = useDesktopPageLayout()
   const rawTab = searchParams.get('tab')
   const activeTab = parseImageGenerationTab(rawTab)
+  const screen = resolveGenerationScreen('/generation', searchParams)
   const isProviderTab = PROVIDER_TABS.includes(activeTab)
   // 선택한 ComfyUI 워크플로우는 URL 에 둔다. 새로고침/뒤로가기에도 같은 워크플로우로 돌아온다.
   const requestedComfyWorkflowId = parseImageGenerationWorkflowId(searchParams.get(IMAGE_GENERATION_WORKFLOW_PARAM))
   const selectedComfyWorkflowId = activeTab === 'comfyui' ? requestedComfyWorkflowId : null
   const setSelectedComfyWorkflowId = useCallback((workflowId: number | null, options?: { replace?: boolean }) => {
+    // A replace-to-nothing is the ComfyUI panel dropping a workflow its list no longer has: forget it as the last used one.
+    if (workflowId === null && options?.replace && selectedComfyWorkflowId !== null) writeLastComfyWorkflowId(null)
     setSearchParams((current) => {
       const next = new URLSearchParams(current)
       if (workflowId === null) {
@@ -108,7 +116,10 @@ function ImageGenerationPageContent() {
       }
       return next
     }, { replace: options?.replace })
-  }, [setSearchParams])
+  }, [selectedComfyWorkflowId, setSearchParams])
+  useEffect(() => {
+    if (selectedComfyWorkflowId !== null) writeLastComfyWorkflowId(selectedComfyWorkflowId)
+  }, [selectedComfyWorkflowId])
   // The result view comes from the same workflow list the ComfyUI panel reads (and refetches after an editor save);
   // null while that list loads, so neither the history nor the explorer is fetched for the wrong mode. A failed list or
   // a workflow missing from it falls back to the history view, so the result area never waits forever.
@@ -185,17 +196,12 @@ function ImageGenerationPageContent() {
     }
   }
 
-  const lastTabParamsRef = useRef<{ comfyWorkflowId: string | null; graphId: string | null; graphEdit: string | null }>({
-    comfyWorkflowId: null,
+  const lastTabParamsRef = useRef<{ graphId: string | null; graphEdit: string | null }>({
     graphId: null,
     graphEdit: null,
   })
 
   const handleChangeTab = (nextTab: ImageGenerationTab) => {
-    const currentWorkflow = searchParams.get(IMAGE_GENERATION_WORKFLOW_PARAM)
-    if (activeTab === 'comfyui' && currentWorkflow) {
-      lastTabParamsRef.current.comfyWorkflowId = currentWorkflow
-    }
     if (activeTab === 'workflows') {
       const currentGraph = searchParams.get(IMAGE_GENERATION_GRAPH_PARAM)
       if (currentGraph) {
@@ -207,8 +213,11 @@ function ImageGenerationPageContent() {
     const nextSearchParams = new URLSearchParams(searchParams)
     nextSearchParams.set('tab', nextTab)
     if (nextTab === 'comfyui') {
-      if (!nextSearchParams.get(IMAGE_GENERATION_WORKFLOW_PARAM) && lastTabParamsRef.current.comfyWorkflowId) {
-        nextSearchParams.set(IMAGE_GENERATION_WORKFLOW_PARAM, lastTabParamsRef.current.comfyWorkflowId)
+      // The engine row's ComfyUI opens the last used workflow form (the page drops the id again if that workflow is gone,
+      // which lands on the list); from the workflows screen it is the list itself.
+      const lastWorkflowId = screen === 'generate' ? readLastComfyWorkflowId() : null
+      if (!nextSearchParams.get(IMAGE_GENERATION_WORKFLOW_PARAM) && lastWorkflowId) {
+        nextSearchParams.set(IMAGE_GENERATION_WORKFLOW_PARAM, lastWorkflowId)
       }
     } else {
       nextSearchParams.delete(IMAGE_GENERATION_WORKFLOW_PARAM)
@@ -261,6 +270,8 @@ function ImageGenerationPageContent() {
   const useBlockLayout = isProviderTab && isWideLayout && shouldShowResultPanel
   const useComfyHomeBlockLayout = activeTab === 'comfyui' && selectedComfyWorkflowId === null && isWideLayout
   const layoutEditingSurface = generationLayout.editing
+  // On a phone the engine status and the layout picker live in the Generate bar's "…" menu (the editor stays here).
+  const phoneToolsInMenu = usePhoneToolsInMenu()
   const isNarrowLayoutEditing = !isWideLayout && layoutEditingSurface !== null
 
   const resultPanel = shouldShowArtifactExplorer && selectedComfyWorkflowId !== null ? (
@@ -332,14 +343,15 @@ function ImageGenerationPageContent() {
         )
         : null
 
-  // 제공자 3개와 워크플로우·예약작업을 한 줄의 탭으로 나란히 둔다.
-  const tabItems = getImageGenerationTabs(t)
+  // 생성 화면은 엔진 4개, 워크플로 화면은 ComfyUI | 모듈 그래프, 예약 작업 화면은 탭 없음.
+  const toolbarTabs = screen === 'workflows' ? WORKFLOW_SCREEN_TABS : screen === 'reservations' ? [] : PROVIDER_TABS
+  const tabItems = getImageGenerationTabs(t).filter((item) => toolbarTabs.includes(item.value))
   const historyTotal = historyFeed.historyQuery.data?.pages[0]?.total
   const resultCountLabel = shouldShowHistory && historyTotal !== undefined
     ? formatCountDisplay(countStateFromQuery({ total: historyTotal, isError: historyFeed.historyQuery.isError }), { t, formatNumber }).text
     : null
 
-  const toolbar = (
+  const toolbar = toolbarTabs.length === 0 ? <h1 className="sr-only">{t('pageAccessCatalog.generation')}</h1> : (
     <div data-slot="page-toolbar" className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 py-2 sm:gap-3">
       <SegmentedControl
         value={activeTab}
@@ -353,32 +365,38 @@ function ImageGenerationPageContent() {
       {/* 폰 폭에서는 연결 상태를 탭 아랫줄로 내린다. 비어 있으면(워크플로우·예약작업) 줄을 차지하지 않는다. */}
       <div
         id={GENERATION_TOOLBAR_STATUS_SLOT_ID}
-        className={cn('flex min-w-0 flex-1 flex-wrap items-center max-sm:order-last max-sm:basis-full max-sm:empty:hidden', !isProviderTab && 'invisible')}
+        className={cn('flex min-w-0 flex-1 flex-wrap items-center max-sm:order-last max-sm:basis-full max-sm:empty:hidden', !isProviderTab && 'invisible', phoneToolsInMenu && 'hidden')}
       />
       {/* 레이아웃 버튼은 폰 폭에서도 탭 줄 오른쪽 끝에 남는다(상태 줄 뒤로 밀려 혼자 한 줄을 차지하지 않게). */}
-      <div className="ml-auto flex shrink-0 items-center empty:hidden">
+      <div className={cn('ml-auto flex shrink-0 items-center empty:hidden', phoneToolsInMenu && layoutEditingSurface === null && 'hidden')}>
         <GenerationLayoutControls wide={isWideLayout} />
       </div>
+      <h1 className="sr-only">{t('pageAccessCatalog.generation')}</h1>
     </div>
   )
 
-  // The workflows tab sits in the same frame as the other tabs (toolbar in the same place); on wide screens it always
-  // fills the remaining height, so its list/runner/results columns and the node editor scroll inside themselves.
+  // The workflows tab sits in the same frame as the other tabs (toolbar in the same place); on wide screens an open
+  // workflow fills the remaining height, so its form, results and node editor scroll inside themselves.
   if (activeTab === 'workflows') {
+    const isGraphOpen = searchParams.has(IMAGE_GENERATION_GRAPH_PARAM) || searchParams.has(IMAGE_GENERATION_GRAPH_EDIT_PARAM)
+    const fillsHeight = isWideLayout && isGraphOpen
     return (
       <div
         className={cn(
-          isWideLayout
-            ? 'flex h-[calc(100vh-var(--theme-shell-header-height)-var(--theme-shell-main-padding-bottom)-var(--shell-bottom-inset))] min-h-0 flex-col ring-room-clip'
-            : 'space-y-4 pb-28',
+          fillsHeight
+            ? 'flex h-[calc(100vh-var(--theme-shell-header-height)-var(--theme-shell-main-padding-bottom)-var(--shell-bottom-inset)-var(--page-top-offset,0px))] min-h-0 flex-col ring-room-clip'
+            : cn('space-y-4', isWideLayout || isGraphOpen ? 'pb-0' : 'pb-6'),
         )}
       >
-        <div className={cn(isWideLayout && 'shrink-0 pb-2')}>
+        <div className={cn(fillsHeight && 'shrink-0 pb-2')}>
           {toolbar}
         </div>
-        <Suspense fallback={<PanelFallback />}>
-          <ModuleWorkflowWorkspaceLazy isWideLayout={isWideLayout} />
-        </Suspense>
+        {isNarrowLayoutEditing ? <GenerationLayoutListEditor surface={layoutEditingSurface} /> : null}
+        <div className={isNarrowLayoutEditing ? 'hidden' : 'contents'}>
+          <Suspense fallback={<PanelFallback />}>
+            <ModuleWorkflowWorkspaceLazy isWideLayout={isWideLayout} />
+          </Suspense>
+        </div>
       </div>
     )
   }
@@ -390,7 +408,7 @@ function ImageGenerationPageContent() {
       className={cn(
         'space-y-4',
         useNarrowTabs && narrowView === 'edit' ? 'pb-28' : isWideLayout ? 'pb-0' : 'pb-6',
-        useFixedHeightLayout && 'flex h-[calc(100vh-var(--theme-shell-header-height)-var(--theme-shell-main-padding-bottom)-var(--shell-bottom-inset))] min-h-0 flex-col space-y-0 ring-room-clip',
+        useFixedHeightLayout && 'flex h-[calc(100vh-var(--theme-shell-header-height)-var(--theme-shell-main-padding-bottom)-var(--shell-bottom-inset)-var(--page-top-offset,0px))] min-h-0 flex-col space-y-0 ring-room-clip',
       )}
     >
       <div className={cn(useFixedHeightLayout && 'shrink-0 pb-2')}>

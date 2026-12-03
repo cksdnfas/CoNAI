@@ -1,91 +1,41 @@
-import { RotateCcw, Trash2 } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
-import { IconButton } from '@/components/ui/icon-button'
-import { Tip } from '@/components/ui/tooltip'
-import { DEFAULT_PROMPT_TEXTAREA_ROWS } from '@/features/image-generation/components/text-segment-spreadsheet-input'
+import { useState } from 'react'
 import type { SelectedImageDraft } from '@/features/image-generation/image-generation-shared'
+import { GenerationControllerFieldStack } from '@/features/image-generation/components/shared-generation-controller'
+import { WorkflowFieldDisclosure } from '@/features/image-generation/components/workflow-field-disclosure'
 import { TypedFieldInput } from '@/features/shared-fields/typed-field-input'
 import { useI18n } from '@/i18n'
 import type { GraphWorkflowExposedInput } from '@/lib/api-module-graph'
 import { normalizeModulePortDescription } from '../module-graph-shared'
 import { formatWorkflowInputLabel } from '../module-graph-workflow-inputs'
-import { MODULE_INPUT_FIELD_ROW_CLASS, hasMeaningfulValue } from './module-graph-field-shared'
+import type { WorkflowTextRows } from '../workflow-text-rows'
+import { hasMeaningfulValue } from './module-graph-field-shared'
 import { formatModuleGraphDefaultOptionLabel } from './module-graph-simple-value-input'
 import { NaiCharacterPromptsInput, isNaiCharacterPromptPort } from './nai-character-prompts-input'
 import { NaiReusableAssetInput, isNaiCharacterReferencePort, isNaiVibePort } from './nai-reusable-assets-input'
+import { WorkflowTextInput } from './workflow-text-input'
 
 function hasDefaultValue(value: unknown) {
   return value !== undefined
 }
 
-function areFieldValuesEqual(left: unknown, right: unknown) {
-  if (left === right) {
-    return true
-  }
-
-  if (left == null || right == null) {
-    return false
-  }
-
-  try {
-    return JSON.stringify(left) === JSON.stringify(right)
-  } catch {
-    return false
-  }
-}
-
-/** Render shared workflow-exposed input fields for runner and schedule configuration panels. */
+/** The workflow's run inputs in the ComfyUI form's field rows, for the run form, the editor dock and schedules. */
 export function WorkflowInputFields({
   inputDefinitions,
   inputValues,
+  fieldIssues,
   onInputValueChange,
-  onInputValueClear,
   onInputImageChange,
 }: {
   inputDefinitions: GraphWorkflowExposedInput[]
   inputValues: Record<string, unknown>
+  /** Per-input messages from the last failed run check. */
+  fieldIssues?: Record<string, string>
   onInputValueChange: (inputId: string, value: unknown) => void
-  onInputValueClear: (inputId: string) => void
   onInputImageChange: (inputId: string, image?: SelectedImageDraft) => Promise<void> | void
 }) {
   const { t } = useI18n()
-
-  const restoreDefaultValue = (inputDefinition: GraphWorkflowExposedInput) => {
-    if (!hasDefaultValue(inputDefinition.default_value)) {
-      onInputValueClear(inputDefinition.id)
-      return
-    }
-
-    onInputValueChange(inputDefinition.id, inputDefinition.default_value)
-  }
-
-  const renderInputActions = (inputDefinition: GraphWorkflowExposedInput, rawValue: unknown, explicitValue: boolean) => {
-    const defaultAvailable = hasDefaultValue(inputDefinition.default_value)
-    const usingDefault = defaultAvailable && areFieldValuesEqual(rawValue, inputDefinition.default_value)
-
-    return (
-      <div className="flex shrink-0 items-center gap-1">
-        <IconButton
-          size="icon-sm"
-          variant="ghost"
-          onClick={() => restoreDefaultValue(inputDefinition)}
-          disabled={!defaultAvailable || usingDefault}
-          label={t({ ko: '기본값 가져오기', en: 'Restore default value' })}
-        >
-          <RotateCcw className="h-4 w-4" />
-        </IconButton>
-        <IconButton
-          size="icon-sm"
-          variant="ghost"
-          onClick={() => onInputValueClear(inputDefinition.id)}
-          disabled={!explicitValue}
-          label={t({ ko: '값 지우기', en: 'Clear value' })}
-        >
-          <Trash2 className="h-4 w-4" />
-        </IconButton>
-      </div>
-    )
-  }
+  // Kept here so collapsing a field does not merge its rows.
+  const [typedRows, setTypedRows] = useState<Record<string, WorkflowTextRows>>({})
 
   /** Model of the node behind an input, known here only when that node's model is exposed as well. */
   const getExposedNodeModel = (nodeId: string) => {
@@ -95,7 +45,7 @@ export function WorkflowInputFields({
     return typeof model === 'string' ? model : undefined
   }
 
-  const renderInputControl = (inputDefinition: GraphWorkflowExposedInput, rawValue: unknown, isSelect: boolean) => {
+  const renderInputControl = (inputDefinition: GraphWorkflowExposedInput, rawValue: unknown, isSelect: boolean, state: { invalid: boolean; errorMessageId: string }) => {
     const onChange = (value: unknown) => onInputValueChange(inputDefinition.id, value)
 
     if (isNaiCharacterPromptPort(inputDefinition.port_key, inputDefinition.data_type)) {
@@ -111,9 +61,24 @@ export function WorkflowInputFields({
     }
 
     const dataType = inputDefinition.data_type
+    if (!isSelect && (dataType === 'text' || dataType === 'prompt')) {
+      return (
+        <WorkflowTextInput
+          value={rawValue}
+          typedRows={typedRows[inputDefinition.id]}
+          placeholder={inputDefinition.placeholder || inputDefinition.label}
+          {...state}
+          onChange={(next) => {
+            setTypedRows((current) => ({ ...current, [inputDefinition.id]: next }))
+            onChange(next.text)
+          }}
+        />
+      )
+    }
+
     const kind = isSelect
       ? 'select'
-      : dataType === 'prompt' || dataType === 'json' || dataType === 'number' || dataType === 'boolean'
+      : dataType === 'json' || dataType === 'number' || dataType === 'boolean'
         ? dataType
         : dataType === 'image' || dataType === 'mask' ? 'image' : 'text'
 
@@ -123,12 +88,14 @@ export function WorkflowInputFields({
         value={rawValue}
         onChange={onChange}
         placeholder={inputDefinition.placeholder || inputDefinition.label}
-        rows={dataType === 'json' ? 6 : DEFAULT_PROMPT_TEXTAREA_ROWS}
+        rows={dataType === 'json' ? 6 : undefined}
         options={inputDefinition.options}
         emptyOption="placeholder"
         emptyLabel={hasDefaultValue(inputDefinition.default_value) ? formatModuleGraphDefaultOptionLabel(t, inputDefinition.default_value) : undefined}
         allowEmpty={!inputDefinition.required}
         imageModalTitle={inputDefinition.label}
+        imageRemovable
+        {...state}
         onImageChange={(image) => onInputImageChange(inputDefinition.id, image)}
       />
     )
@@ -136,26 +103,22 @@ export function WorkflowInputFields({
 
   const renderInputField = (inputDefinition: GraphWorkflowExposedInput) => {
     const rawValue = inputValues[inputDefinition.id]
-    const explicitValue = hasMeaningfulValue(rawValue)
-    const normalizedDescription = normalizeModulePortDescription(inputDefinition.description)
     const isSelect = inputDefinition.ui_data_type === 'select' && Array.isArray(inputDefinition.options) && inputDefinition.options.length > 0
       && !isNaiCharacterPromptPort(inputDefinition.port_key, inputDefinition.data_type)
       && !isNaiVibePort(inputDefinition.port_key, inputDefinition.data_type)
       && !isNaiCharacterReferencePort(inputDefinition.port_key, inputDefinition.data_type)
 
     return (
-      <div key={inputDefinition.id} className={MODULE_INPUT_FIELD_ROW_CLASS}>
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Tip content={normalizedDescription}>
-              <div className="text-sm font-medium text-foreground">{formatWorkflowInputLabel(inputDefinition.label)}</div>
-            </Tip>
-            {inputDefinition.required ? <Badge variant="outline">{t({ ko: '필수', en: 'Required' })}</Badge> : null}
-          </div>
-          {renderInputActions(inputDefinition, rawValue, explicitValue)}
-        </div>
-        {renderInputControl(inputDefinition, rawValue, isSelect)}
-      </div>
+      <WorkflowFieldDisclosure
+        key={inputDefinition.id}
+        fieldId={inputDefinition.id}
+        label={formatWorkflowInputLabel(inputDefinition.label)}
+        required={inputDefinition.required}
+        description={normalizeModulePortDescription(inputDefinition.description)}
+        issueMessage={fieldIssues?.[inputDefinition.id]}
+      >
+        {(state) => renderInputControl(inputDefinition, rawValue, isSelect, state)}
+      </WorkflowFieldDisclosure>
     )
   }
 
@@ -163,5 +126,5 @@ export function WorkflowInputFields({
     return null
   }
 
-  return <div>{inputDefinitions.map((inputDefinition) => renderInputField(inputDefinition))}</div>
+  return <GenerationControllerFieldStack>{inputDefinitions.map((inputDefinition) => renderInputField(inputDefinition))}</GenerationControllerFieldStack>
 }
