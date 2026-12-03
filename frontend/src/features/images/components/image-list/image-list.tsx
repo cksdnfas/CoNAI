@@ -5,10 +5,12 @@ import { cn } from '@/lib/utils'
 import { DEFAULT_APPEARANCE_SETTINGS } from '@/lib/appearance'
 import { useGlobalAppearanceSettingsQuery } from '@/lib/use-global-appearance-settings'
 import { hasOpenDialog, isTypingTarget } from '@/lib/keyboard-shortcut'
+import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useImageViewModal, type ImageViewSequenceTotal } from '@/features/images/components/detail/image-view-modal-context'
 import { prepareImageSourceState } from '@/features/images/image-source-navigation'
 import { getImage, getImageDetailQueryKey } from '@/lib/api-images'
 import type { ImageRecord } from '@/types/image'
+import { ImageListQuickActionTabStopsContext } from './image-list-quick-action-context'
 const ImageListGridLazy = lazy(async () => {
   const module = await import('./image-list-grid')
   return { default: module.ImageListGrid }
@@ -75,6 +77,12 @@ export function ImageList({
   const navigate = useNavigate()
   const location = useLocation()
   const imageViewModal = useImageViewModal()
+  const { canEditImages } = useImagePermissions()
+  // The viewer modal (Enter on a tile) has both quick actions; its edit button needs edit rights. Navigating to the
+  // detail page reaches edit but not the chat reference, and a non-activating list reaches neither.
+  const viewerOpens = (activationMode === 'modal' || activationMode === 'modal-single') && Boolean(imageViewModal)
+  const editViaViewer = (viewerOpens && canEditImages && modalAccessOptions?.allowEditAction !== false) || (activationMode === 'navigate' && Boolean(getItemHref))
+  const quickActionTabStops = useMemo(() => ({ reference: !viewerOpens, edit: !editViaViewer }), [editViaViewer, viewerOpens])
   const modalNavigationSourceId = useId()
   const modalLoadMoreRequestKeyRef = useRef<string | null>(null)
   const [containerElement, setContainerElement] = useState<HTMLDivElement | null>(null)
@@ -363,6 +371,7 @@ export function ImageList({
       }}
     >
       <div className={cn(scrollMode === 'container' && 'flex min-h-0 flex-1 flex-col overflow-hidden')}>
+        <ImageListQuickActionTabStopsContext.Provider value={quickActionTabStops}>
         <Suspense fallback={<ImageListFallback />}>
           {layout === 'grid' ? (
             <ImageListGridLazy
@@ -420,6 +429,7 @@ export function ImageList({
             />
           )}
         </Suspense>
+        </ImageListQuickActionTabStopsContext.Provider>
       </div>
 
       {scrollMode === 'window' ? <div ref={loadMoreSentinelRef} className="h-px w-full" aria-hidden="true" /> : null}

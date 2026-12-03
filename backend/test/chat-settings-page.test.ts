@@ -46,9 +46,9 @@ test('settings page connection: field hints, settings operation tiers and bindin
     }
     for (const id of ['resource.open', 'resource.save', 'lorebook.entries', 'block.fields', 'skill.sections']) assert.ok(chatPageActionAllowed('/chat/resources', id), id)
     for (const id of ['settings.routine', 'settings.automation_switch']) assert.ok(chatPageActionAllowed('/chat/routines', id) && !chatPageActionAllowed('/chat/resources', id), id)
-    assert.ok(chatPageActionAllowed('/chat/judge', 'settings.judge_filter'))
-    for (const id of ['settings.default_model', 'settings.default_judge', 'settings.mcp_server', 'settings.mcp_server_draft', 'settings.usage_period']) assert.ok(chatPageActionAllowed('/chat/llm', id) && chatPageActionAllowed('/settings', id) && !chatPageActionAllowed('/chat/judge', id), id)
-    assert.ok(!chatPageActionAllowed('/chat/llm', 'settings.llm_preset'))
+    // The judge log and the AI connections moved into Settings: their operations live on /settings only (/chat/judge and /chat/llm redirect there).
+    assert.ok(chatPageActionAllowed('/settings', 'settings.judge_filter') && !chatPageActionAllowed('/chat/judge', 'settings.judge_filter'))
+    for (const id of ['settings.default_model', 'settings.default_judge', 'settings.mcp_server', 'settings.mcp_server_draft', 'settings.usage_period']) assert.ok(chatPageActionAllowed('/settings', id) && !chatPageActionAllowed('/chat/llm', id) && !chatPageActionAllowed('/chat/judge', id), id)
     for (const id of ['settings.user_profile', 'settings.flag']) assert.ok(chatPageActionAllowed('/chat/mine', id), id)
     assert.ok(!chatPageActionAllowed('/chat/resources', 'settings.save'))
     for (const path of ['/chat/profiles', '/chat/resources', '/chat/llm', '/chat/routines', '/chat/judge', '/chat/mine']) assert.equal(normalizeChatPageSnapshot({ ...page, path, fields: [] }).path, path)

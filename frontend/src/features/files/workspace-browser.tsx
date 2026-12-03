@@ -422,7 +422,7 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
 
   return (
     <>
-      <PageWithSidebar storageKey="files" sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })} sidebar={sidebar} toolbar={<PageToolbar sticky start={searchOpen ? searchField : breadcrumbs} actions={actions} />}>
+      <PageWithSidebar storageKey="files" sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })} sidebar={sidebar} toolbar={<PageToolbar sticky start={searchOpen ? searchField : breadcrumbs} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}>
         <FileListSurface
           drop={drop}
           dropId={dir}

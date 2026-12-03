@@ -6,6 +6,7 @@ import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import { PAGE_ACCESS_CATALOG } from '@/features/auth/page-access-catalog'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { CODEX_CHAT_ROUTE } from '@/features/codex-chat/codex-chat-context'
+import { GENERATION_AREA_PAGE_PATHS, listGenerationAreaLinks } from '@/features/image-generation/generation-area'
 import { usePluginPages } from '@/features/plugins/use-plugin-pages'
 import { useI18n, type TranslationDictionary } from '@/i18n'
 import { getPublicHeaderNavigationSettings } from '@/lib/api-settings-general'
@@ -23,12 +24,21 @@ export interface AppNavLink {
   pinned: boolean
   /** An installed plugin's page (listed after the group's own pages). */
   plugin?: boolean
+  /** Other addresses that also light this link (the 생성 link on an area page that is not pinned itself). */
+  alsoActiveOn?: string[]
 }
 
 export interface AppNavGroup {
   id: AppNavGroupId
   label: string
   icon: LucideIcon
+  links: AppNavLink[]
+}
+
+/** One block of the available-pages overview (the header's groups, with the generation area between them). */
+export interface AppNavSection {
+  id: string
+  label: string
   links: AppNavLink[]
 }
 
@@ -44,17 +54,18 @@ const GROUPS: Array<{ id: AppNavGroupId; label: TranslationDictionary; icon: Luc
 ]
 
 /**
- * Every built-in page the header reaches, in menu order. Wildcards and the plugin list live in a menu only; the
- * available-pages overview (the logo) and Settings (the account menu) can be pinned but sit in no group.
+ * Every built-in page the header reaches, in menu order. Characters, prompts and wildcards belong to the generation area
+ * ('area': pinnable, but in no header menu; the area's row and the overview list them). The plugin list lives in a menu only;
+ * the available-pages overview (the logo) and Settings (the account menu) can be pinned but sit in no group.
  */
-const BUILT_IN_PAGES: Array<{ path: string; headerKey: BuiltInHeaderKey | null; group: AppNavGroupId | null }> = [
+export const BUILT_IN_PAGES: Array<{ path: string; headerKey: BuiltInHeaderKey | null; group: AppNavGroupId | 'area' | null }> = [
   { path: '/', headerKey: 'home', group: 'library' },
-  { path: '/characters', headerKey: 'characters', group: 'library' },
+  { path: '/characters', headerKey: 'characters', group: 'area' },
   { path: '/groups', headerKey: 'groups', group: 'library' },
   { path: '/upload', headerKey: 'upload', group: 'library' },
   { path: '/files', headerKey: 'files', group: 'library' },
-  { path: '/prompts', headerKey: 'prompts', group: 'library' },
-  { path: '/wildcards', headerKey: null, group: 'library' },
+  { path: '/prompts', headerKey: 'prompts', group: 'area' },
+  { path: '/wildcards', headerKey: null, group: 'area' },
   { path: '/posts', headerKey: 'posts', group: 'library' },
   { path: '/generation', headerKey: 'generation', group: 'create' },
   { path: CODEX_CHAT_ROUTE, headerKey: 'chat', group: 'create' },
@@ -77,6 +88,19 @@ export function isAppNavLinkActive(to: string, pathname: string) {
   return matchPath({ path: to, end: to === '/' }, pathname) !== null
 }
 
+/** Whether a link is the current page, counting the addresses it also lights. */
+export function isNavLinkCurrent(link: Pick<AppNavLink, 'to' | 'alsoActiveOn'>, pathname: string) {
+  return isAppNavLinkActive(link.to, pathname) || (link.alsoActiveOn ?? []).some((path) => isAppNavLinkActive(path, pathname))
+}
+
+/** The area pages that no header key pins (wildcards has none): they are reached through the 생성 link. */
+export function unpinnedAreaPagePaths(pinnedKeys: ReadonlySet<string>) {
+  return GENERATION_AREA_PAGE_PATHS.filter((path) => {
+    const headerKey = BUILT_IN_PAGES.find((page) => page.path === path)?.headerKey
+    return !headerKey || !pinnedKeys.has(headerKey)
+  })
+}
+
 /**
  * The header's pages for this account: the pinned ones in their saved order, every page it may open in its menu group
  * (plugin pages in 확장) and the pages in no group (`ungrouped`). `items` also carries the right-side tool switches.
@@ -93,7 +117,14 @@ export function useAppNavigation() {
   const builtIns = BUILT_IN_PAGES.flatMap(({ path, headerKey, group }) => {
     const entry = PAGE_ACCESS_CATALOG.find((item) => item.path === path)
     if (!entry || (entry.permissionKey && !hasAuthPermission(permissionKeys, entry.permissionKey))) return []
-    const link: AppNavLink = { key: headerKey ?? path, to: path, label: t(entry.labelKey), icon: entry.icon, pinned: headerKey !== null && pinnedKeys.has(headerKey) }
+    const link: AppNavLink = {
+      key: headerKey ?? path,
+      to: path,
+      label: t(entry.labelKey),
+      icon: entry.icon,
+      pinned: headerKey !== null && pinnedKeys.has(headerKey),
+      alsoActiveOn: path === '/generation' ? unpinnedAreaPagePaths(pinnedKeys) : undefined,
+    }
     return [{ group, link }]
   })
   const plugins: AppNavLink[] = pluginPages.map((page) => ({ key: page.id, to: page.to, label: page.title, icon: page.icon, pinned: pinnedKeys.has(page.id), plugin: true }))
@@ -108,6 +139,13 @@ export function useAppNavigation() {
     links: id === 'extend' ? [...inGroup(id), ...plugins] : inGroup(id),
   })).filter((group) => group.links.length > 0)
   const ungrouped = builtIns.filter(({ group }) => group === null).map(({ link }) => link)
+  // The overview: the generation area's screens form their own block between the library and the rest, so 만들기 there does not list 생성.
+  const area: AppNavLink[] = listGenerationAreaLinks(permissionKeys).map((link) => ({ key: `area:${link.screen}`, to: link.to, label: t(link.label), icon: link.icon, pinned: false }))
+  const overview: AppNavSection[] = [
+    ...groups.filter((group) => group.id === 'library'),
+    { id: 'generation', label: t('pageAccessCatalog.generation'), links: area },
+    ...groups.filter((group) => group.id !== 'library').map((group) => (group.id === 'create' ? { ...group, links: group.links.filter((link) => link.to !== '/generation') } : group)),
+  ].filter((section) => section.links.length > 0)
 
-  return { items, pinned, groups, ungrouped }
+  return { items, pinned, groups, ungrouped, overview }
 }

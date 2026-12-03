@@ -31,10 +31,10 @@ current screen state. See `components/layout/app-shell.tsx`; these providers are
 | `/images/:compositeHash`, `/images/:compositeHash/metadata` | `features/images`, `features/metadata` | `page.image-detail.view`, `page.metadata-editor.view` |
 | `/upload` | `features/upload` | `page.upload.view` |
 | `/chat` | `features/codex-chat` (대화) | `page.chat.view` |
-| `/chat/profiles` (`?profile=<id\|new>` opens a modal over the list; `folder`, `q`, `page` stay) | `features/codex-chat` reuses settings profile editors | `page.chat.view` + `page.settings.view` |
+| `/chat/profiles` (`?profile=<id\|new>` opens a modal over the list; `folder`, `q`, `page` stay) | `features/codex-chat` (the chat owns profiles; editors live in `features/settings/components`) | `page.chat.view` + `page.settings.view` |
 | `/chat/resources?tab=presets\|blocks\|lorebooks` (`&lorebook=<key>` opens a modal over the lorebook list; other params stay) | `features/codex-chat` reuses settings resource editors | `page.chat.view` + `page.settings.view` |
-| `/chat/llm` (`?group=connections\|dashboard` for assistant context) | `features/codex-chat` reuses settings LLM connections and usage | `page.chat.view` + `page.settings.view` |
-| `/chat/routines`, `/chat/judge` | `features/codex-chat` (루틴 / 판단 기록) | `page.chat.view` + `page.settings.view` |
+| `/chat/routines` | `features/codex-chat` (루틴) | `page.chat.view` + `page.settings.view` |
+| `/chat/llm` (keeps `group`), `/chat/judge` | redirects to `/settings?section=llm` and `/settings?section=chat&group=judge` (`resolveChatWorkspaceLegacyLocation`, route in `app/router.tsx`) | `page.settings.view` |
 | `/chat/mine` | `features/codex-chat` reuses `ChatSettingsMine` (내 설정) | `page.chat.view` |
 | `/files` | `features/files` | `page.files.view` |
 | `/posts` | `features/posts` (board and knowledge) | `page.posts.view` |
@@ -52,10 +52,10 @@ The public workflow route has its own access flow; being inside the shell does n
 ## App shell navigation
 
 `components/layout/app-navigation.ts` is the one navigation model: each built-in page's path, pinnable header key,
-menu group (라이브러리 · 만들기 · 확장, or none for `/access` and `/settings`), plus the
+menu group (라이브러리 · 만들기 · 확장; `area` for `/characters`, `/prompts`, `/wildcards`, which are pinnable but in no menu; none for `/access` and `/settings`), plus the
 enabled plugin pages, filtered by the account's page permissions (names and icons from `page-access-catalog.tsx`).
 The header shows the pinned pages and `AppNavGroupMenu` (`app-nav-menu.tsx`; group icons in `GROUPS` of `app-navigation.ts`); below md `AppBottomNav`
-(`app-bottom-nav.tsx`) shows the first four pins and 전체 (`/access`, which lists the same groups). Settings and
+(`app-bottom-nav.tsx`) shows the first four pins and 전체 (`/access`, which lists the same groups with the generation area's 생성 block between 라이브러리 and 만들기: `overview` of `useAppNavigation`). Settings and
 내 설정 are in the account menu. The pins are the shared `general.headerNavigation` page flags in
 `headerNavigationOrder` (tool flags show queue, search and account); before `HEADER_NAVIGATION_VERSION` 2 the page flags
 meant shown/hidden, so loading an older settings file keeps only the tool flags and starts from the default pins
@@ -67,20 +67,21 @@ meant shown/hidden, so loading an older settings file keeps only the tool flags 
 
 Settings use a **Mine / Shared administration** sidebar and scrolling sections with group links, not inner tabs.
 `section`, `group` and `setting` select a section, scroll group and highlighted registry row. `settings-tabs.ts`
-normalizes legacy section/view links; `section=llm&group=log` becomes `section=chat&group=judge`. `shared/src/constants/pageSettings.ts`
+normalizes legacy section/view links; `section=llm&group=log` becomes `section=chat&group=judge`. Settings › 채팅 groups that moved into the
+chat workspace (`profiles`, `presets`, `blocks`, `lorebooks`, `routines`, `?profile=`, `?lorebook=`) redirect to the owning chat screen
+with their parameters; the table is `CHAT_GROUP_WORKSPACE_HREF` in `pageSettings.ts`, which also sends those registry rows' search and Ctrl K results
+(`settingRowHref`) straight to the chat screen. `shared/src/constants/pageSettings.ts`
 defines names, descriptions, synonyms, storage scope, permission and advanced metadata. Page search, Ctrl K and the
 right-side contextual settings sheet reuse it. `SettingsAdvanced` is local to its group; editor-dialog switches
 remain independent of page disclosure state. Generation's `nai`, `comfyui`, `pacing`, `schedules` anchors are stable;
 connection controllers and dialogs are imported from image-generation without duplicating their API operations.
-Settings › 채팅 keeps 기본, 기억, 도구 사용, 웹 검색, 진단, 프로필, 프리셋, 표시 블록, 로어북, 루틴, 판단 기록 and
-공용 플래그 in place. `/settings?section=chat&profile=<id|new>` opens the profile modal over the mounted Settings list;
-`/settings?section=chat&lorebook=<key>` opens the lorebook modal over its mounted list, using `chat-admin-location.ts`
-host-aware links. Closing removes only `lorebook`; saving `new` / `new-account` replaces it with the saved key while
-keeping the modal and any later draft edits open. Both hosts use the shared navigation guard and `closeOnBack={false}`.
+Settings › 채팅 keeps 기본, 기억, 도구 사용, 웹 검색, 진단, 판단 기록 and 공용 플래그. 프로필, 프리셋, 표시 블록, 로어북 and 루틴 belong to
+the chat workspace (`/chat/profiles?profile=<id|new>`, `/chat/resources?tab=…&lorebook=<key>`, `/chat/routines`); `chat-admin-location.ts` builds
+their links and the links to Settings › AI 연결 / 판단 기록. Closing a lorebook modal removes only `lorebook`; saving `new` / `new-account`
+replaces it with the saved key while keeping the modal and any later draft edits open. Both editors use the shared navigation guard and `closeOnBack={false}`.
 Settings › AI 연결 contains
 only AI 연결·모델 슬롯, AI 사용량 and AI 프롬프트; pi codemode belongs to chat's 도구 사용, diagnostics to 진단.
-`/chat/llm` reuses `LlmConnectionsTab` and `LlmUsageDashboard` without workflow prompt presets or a duplicate page title.
-`chat-admin-location.ts` also keeps AI connections and usage's judge link in the current workspace/Settings host.
+The usage dashboard's judge link opens Settings › 채팅 › 판단 기록.
 Settings' `section=mine` and `/chat/mine` render the same personas/flags screen. NovelAI authentication and ComfyUI
 server editors are available directly on generation screens as well as Settings, without a Settings-management link.
 - `src/components/ui/` — design-system primitives (Button, IconButton, Panel, Section, Modal, Input, …). No feature
@@ -149,19 +150,42 @@ See the [user guide](../docs/GUIDE/CHARACTER_LIBRARY.md) and [backend/code map](
 See [DESIGN_PRESET.md](DESIGN_PRESET.md) ("The Silent Curator", flat page, spacing and hairline rows, button variants, tokens) and the
 live catalog at `/#/dev/ui`. Use `components/ui`; the `[ds/*]` lint guards in `eslint.config.js` flag bypasses.
 
+Touch (pointer: coarse), both done once in the shared components: `Button` sizes under 40px get an invisible 40x40 hit area (`TOUCH_TARGET` in
+`components/ui/button.tsx`, an `::after`; keys that are absolute/fixed/sticky keep their own position), and `Tip` shows its tooltip after a
+~0.5s hold, drops the click that follows the lift and hides again ~1.5s later (`lib/touch-hold.ts`, test `test:touch-hold`).
+
+Generation page below sm (640px): the engine status (`#generation-toolbar-status`, panels portal into it via `useToolbarStatusTarget`) and the
+layout preset picker/editor entry move into the Generate bar's "…" menu (`components/generation-phone-menu.ts`, `GenerationLayoutMenuItems`);
+layout editing keeps its controls in the toolbar. Prompt rows (`TextSegmentSpreadsheetInput` over `WildcardInlinePickerField`) put `@`, preview,
+preset and delete in one 40px strip under the text area below sm.
+
+### Generation area
+
+`features/image-generation/generation-area.ts` is the one source of the six screens (생성 · 워크플로 · 예약 작업 · 캐릭터 · 프롬프트 · 와일드카드)
+and of `resolveGenerationScreen(pathname, searchParams)`: `/generation` with `tab` nai/codex/api or comfyui + `workflow` id is
+생성; `tab=comfyui` without an id and `tab=workflows` (the module graph) is 워크플로; `tab=reservations` is 예약 작업.
+`generation-area-layout.tsx` is the layout route around `/generation`, `/characters`, `/prompts` and `/wildcards`; it renders the shared
+`AreaTabLayout` (`components/common/area-tab-layout.tsx`, also the chat workspace's row) for the screens the account may open (hidden
+below two). The row's height is `--page-top-offset`: sticky on the three pages (PageWithSidebar and PageToolbar stick below it), scrolling
+with the page on `/generation`, whose fixed-height layouts subtract it. The generation page's toolbar tabs follow the screen: engines
+(NAI · Codex · API · ComfyUI), ComfyUI | 모듈 그래프, or none. The ComfyUI engine tab opens the last used workflow
+(`last-comfy-workflow-store.ts`), else the list. The header's 생성 link also lights on an area page that is not pinned (`alsoActiveOn`,
+`isNavLinkCurrent`). Tests: `npm run test:generation-area`.
+
 ## Assistant integration and performance
 
 - New page features include an assistant path: register bounded fields/data/actions with the page context and reuse
   the native state setters/API. Follow the shared action schema, permission mapping and view/draft/commit tiers.
 - Server-side automation uses MCP tools over the same domain services. A navigation entry alone is not full feature support.
-- `chat-workspace.tsx` provides 대화 · 프로필 · 자원 · AI 연결 · 루틴 · 판단 기록 · 내 설정 in that order; non-admin accounts see
+- `chat-workspace.tsx` provides 대화 · 프로필 · 자원 · 루틴 · 내 설정 in that order; non-admin accounts see
   대화 and 내 설정 only. `chat-workspace-screens.tsx` switches 프리셋 / 표시 블록 / 로어북 inside 자원 and redirects its
   legacy routines tab to `/chat/routines`; the character page redirects legacy profile links to `/chat/profiles`.
   The shared `chatPagePermission` map gives the management paths `page.settings.view`, `/chat/mine` `page.chat.view`.
-- `chatPageActionAllowed` allows `profile.*` on `/settings` and `/chat/profiles`; `resource.*`, `lorebook.*`, `block.*`
+- `chatPageActionAllowed` allows `profile.*` on `/chat/profiles` (and, as before, `/settings`); `resource.*`, `lorebook.*`, `block.*`
   additionally on `/chat/resources`. `settings.routine` / `settings.automation_switch` also work on `/chat/routines`,
-  `settings.judge_filter` on `/chat/judge`, `settings.user_profile` / `settings.flag` on `/chat/mine`,
-  `settings.default_model` / `default_judge` / `mcp_server` / `mcp_server_draft` / `usage_period` on `/chat/llm`.
+  `settings.user_profile` / `settings.flag` on `/chat/mine`. `settings.judge_filter` and `settings.default_model` / `default_judge` /
+  `mcp_server` / `mcp_server_draft` / `usage_period` work on `/settings` only; `/chat/llm` and `/chat/judge` stay valid page links
+  (`chatPagePermission`) but only redirect.
   `settings.chat_options` stays on `/settings` for memory, tool use, web search and diagnostics.
   `backend/src/services/codex-chat/chatPageContext.ts` rechecks access and restricts personal settings to account-owned actions.
 - The open profile modal retains `useProfileEditorChatPage` / `ProfileAssistContext`, with priority over its mounted

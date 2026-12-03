@@ -199,6 +199,11 @@ export function useGenerationLayout() {
 const ignoreUpdate = () => {}
 const noPluginBlocks: PluginLayoutBlock[] = []
 
+/** The layout state when a provider exists, else null (the Generate bar also runs on screens without one). */
+export function useOptionalGenerationLayout() {
+  return useContext(GenerationLayoutContext)
+}
+
 /** The surface the screen shows right now (for the Generate bar's plugin buttons); null outside a layout. */
 export function useActiveGenerationLayoutSurface() {
   return useContext(GenerationLayoutContext)?.activeSurface ?? null

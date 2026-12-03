@@ -9,6 +9,8 @@ import { GenerationTargetGroupControl } from '@/features/groups/components/gener
 import { PluginGenerationActions, usePluginGenerationButtons } from '@/features/plugins/plugin-generation-actions'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { GenerationLayoutMenuItems } from '../layout/generation-layout-controls'
+import { setPhoneMenuStatusSlot, usePhoneToolsInMenu, useRegisterPhoneToolsMenu } from './generation-phone-menu'
 import { GenerateActionBarIconButton, GenerateActionBarMenuContext, GenerateActionBarVariantContext, type GenerateActionBarVariant } from './generate-action-bar-icon-button'
 
 export { GenerateActionBarIconButton, type GenerateActionBarVariant }
@@ -223,7 +225,11 @@ export function GenerateActionBar({
   // Buttons enabled plugins add for this screen's layout surface.
   const pluginActions = <PluginGenerationActions disabled={isGenerating} />
   const hasPluginActions = usePluginGenerationButtons().shown.length > 0
-  const moreActions = secondaryActions || onReset || hasPluginActions ? (
+  const hasMoreActions = Boolean(secondaryActions || onReset || hasPluginActions)
+  // Below sm the page toolbar hands the engine status and the layout picker to this menu.
+  useRegisterPhoneToolsMenu(hasMoreActions)
+  const phoneToolsInMenu = usePhoneToolsInMenu()
+  const moreActions = hasMoreActions ? (
     <DropdownMenu modal={false} open={menuOpen} onOpenChange={(open) => { if (open || !pluginBusy) setMenuOpen(open) }}>
       <DropdownMenuTrigger asChild>
         <IconButton size={isSticky ? 'icon-touch' : 'icon'} variant="ghost" label={t({ ko: '생성 작업 더 보기', en: 'More generation actions' })}>
@@ -231,6 +237,12 @@ export function GenerateActionBar({
         </IconButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
+        {phoneToolsInMenu ? (
+          <>
+            <div ref={setPhoneMenuStatusSlot} className="px-2 py-1.5 empty:hidden" />
+            <GenerationLayoutMenuItems />
+          </>
+        ) : null}
         <GenerateActionBarMenuContext.Provider value={{ kind: 'menu' }}>
           {secondaryActions}
           {/* Keep the plugin mounted while its async action is running, so it cannot be started twice. */}

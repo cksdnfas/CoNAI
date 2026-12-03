@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type SyntheticEvent, type UIEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent, type UIEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AtSign, Dices, TriangleAlert } from 'lucide-react'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
@@ -9,6 +9,7 @@ import { textareaVariants } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
 import { parseWildcards } from '@/lib/api-wildcards'
 import { cn } from '@/lib/utils'
+import { useMinWidth } from '@/lib/use-min-width'
 import {
   convertLegacyPromptSyntax,
   findPromptRandomTokens,
@@ -73,7 +74,12 @@ type WildcardInlinePickerFieldProps = {
   errorMessageId?: string
   /** Accessible name when no visible label is associated with the field. */
   ariaLabel?: string
+  /** Extra row tools (preset insert, delete row). Below sm they join the tool strip under the text area; the caller keeps them elsewhere from sm up. */
+  phoneTools?: ReactNode
 }
+
+/** Tailwind `sm`: below it the row tools move into a strip under the text area. */
+const PHONE_TOOLS_MIN_WIDTH = 640
 
 /** Shared prompt-like text field: tag autocomplete, `@` random-source palette, and random tokens shown as editable chips. */
 export function WildcardInlinePickerField({
@@ -90,7 +96,9 @@ export function WildcardInlinePickerField({
   invalid = false,
   errorMessageId,
   ariaLabel,
+  phoneTools,
 }: WildcardInlinePickerFieldProps) {
+  const isPhoneWidth = !useMinWidth(PHONE_TOOLS_MIN_WIDTH)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const fieldRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
   const overlayRef = useRef<HTMLDivElement | null>(null)
@@ -643,6 +651,34 @@ export function WildcardInlinePickerField({
     return () => observer.disconnect()
   })
 
+  const fieldTools = (size: 'icon-xs' | 'icon-lg') => (
+    <>
+      <IconButton
+        size={size}
+        variant="ghost"
+        label={t({ ko: '랜덤 소스 팔레트 (@, Ctrl+Space)', en: 'Random source palette (@, Ctrl+Space)' })}
+        onMouseDown={(event) => {
+          event.preventDefault()
+          openPaletteAtCaret(isFocused ? fieldRef.current?.selectionStart ?? value.length : value.length)
+        }}
+      >
+        <AtSign />
+      </IconButton>
+      {canRead ? (
+        <IconButton
+          size={size}
+          variant={isRollPreviewOpen ? 'secondary' : 'ghost'}
+          aria-pressed={isRollPreviewOpen}
+          disabled={!value.trim()}
+          label={t({ ko: '실제로 들어갈 프롬프트 미리보기', en: 'Preview resolved prompts' })}
+          onClick={() => setIsRollPreviewOpen((current) => !current)}
+        >
+          <Dices />
+        </IconButton>
+      ) : null}
+    </>
+  )
+
   return (
     <div ref={rootRef} className="relative space-y-2">
       <div className={cn('relative rounded-sm', hasOverlay ? 'bg-surface-container' : undefined)}>
@@ -676,7 +712,7 @@ export function WildcardInlinePickerField({
             }}
             rows={rows}
             {...sharedProps}
-            className={cn(textareaVariants(), 'overflow-hidden pr-10', fieldLayerClass, className)}
+            className={cn(textareaVariants(), 'overflow-hidden', !isPhoneWidth && 'pr-10', fieldLayerClass, className)}
           />
         ) : (
           <input
@@ -689,34 +725,18 @@ export function WildcardInlinePickerField({
           />
         )}
 
-        {multiline && !disabled ? (
-          <div className="absolute top-1 right-1 z-20 flex flex-col gap-1">
-            <IconButton
-              size="icon-xs"
-              variant="ghost"
-              label={t({ ko: '랜덤 소스 팔레트 (@, Ctrl+Space)', en: 'Random source palette (@, Ctrl+Space)' })}
-              onMouseDown={(event) => {
-                event.preventDefault()
-                openPaletteAtCaret(isFocused ? fieldRef.current?.selectionStart ?? value.length : value.length)
-              }}
-            >
-              <AtSign />
-            </IconButton>
-            {canRead ? (
-              <IconButton
-                size="icon-xs"
-                variant={isRollPreviewOpen ? 'secondary' : 'ghost'}
-                aria-pressed={isRollPreviewOpen}
-                disabled={!value.trim()}
-                label={t({ ko: '실제로 들어갈 프롬프트 미리보기', en: 'Preview resolved prompts' })}
-                onClick={() => setIsRollPreviewOpen((current) => !current)}
-              >
-                <Dices />
-              </IconButton>
-            ) : null}
-          </div>
+        {multiline && !disabled && !isPhoneWidth ? (
+          <div className="absolute top-1 right-1 z-20 flex flex-col gap-1">{fieldTools('icon-xs')}</div>
         ) : null}
       </div>
+
+      {/* Phone: the row tools sit in one strip of 40px keys under the text area (delete is the last one, at the right end). */}
+      {multiline && !disabled && isPhoneWidth ? (
+        <div className="flex items-center gap-1">
+          {fieldTools('icon-lg')}
+          {phoneTools}
+        </div>
+      ) : null}
 
       {legacyConversion.count > 0 || legacyUndo ? (
         <div className="flex items-center justify-between gap-2 rounded-sm bg-primary/8 px-3 py-1.5 text-xs">

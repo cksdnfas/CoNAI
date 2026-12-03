@@ -45,6 +45,7 @@ import { stackedLayoutBlocks } from '../layout/generation-layout-ops'
 import { GenerationFileNameField } from './generation-file-name-field'
 import { NaiActionSection, NaiConnectionHeader, NaiToolbarStatus } from './nai-generation-panel-sections'
 import { usePortalTargetById } from './generation-toolbar-status'
+import { useToolbarStatusTarget } from './generation-phone-menu'
 import { useGenerationImageSaveOptions } from './use-generation-image-save-options'
 import { useHistorySettingsLoad } from './use-history-settings-load'
 import { GenerateActionDock } from './generate-action-bar'
@@ -351,7 +352,7 @@ export function NaiGenerationPanel({
   const useInlineActionBar = splitPaneScroll || compactActionBar
   const useDrawerCompactChrome = compactActionBar && !splitPaneScroll
   const compactActionBarPortalTarget = usePortalTargetById(useDrawerCompactChrome ? compactActionBarContentTargetId : undefined)
-  const statusPortalTarget = usePortalTargetById(statusPortalTargetId)
+  const statusPortalTarget = useToolbarStatusTarget(statusPortalTargetId)
 
   const [isChatPresetModalOpen, setIsChatPresetModalOpen] = useState(false)
   const canSaveChatPreset = useAuthStatusQuery().data?.isAdmin === true

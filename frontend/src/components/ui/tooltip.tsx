@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { Tooltip as TooltipPrimitive } from 'radix-ui'
 import { cn } from '@/lib/utils'
+import { createTouchHold } from '@/lib/touch-hold'
 
 /** Share tooltip open/skip delays; mounted once in AppProviders. */
 function TooltipProvider({ delayDuration = 400, skipDelayDuration = 200, ...props }: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
@@ -46,13 +47,33 @@ interface TipProps extends Pick<React.ComponentProps<typeof TooltipPrimitive.Con
 
 /** Wrap one element with a tooltip: `<Tip content="Delete"><Button …/></Tip>`. */
 function Tip({ content, children, side, align, sideOffset, delayDuration, className }: TipProps) {
+  // Touch has no hover: holding the control for ~0.5s opens the tooltip (see lib/touch-hold).
+  const [open, setOpen] = React.useState(false)
+  const [hold] = React.useState(() => createTouchHold(setOpen))
+  React.useEffect(() => hold.dispose, [hold])
+
   if (content === null || content === undefined || content === false || content === '') {
     return children
   }
 
   return (
-    <Tooltip delayDuration={delayDuration}>
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
+    <Tooltip delayDuration={delayDuration} open={open} onOpenChange={(next) => { if (next || !hold.active()) setOpen(next) }}>
+      <TooltipTrigger
+        asChild
+        onPointerDown={hold.down}
+        onPointerMove={hold.move}
+        onPointerUp={hold.up}
+        onPointerCancel={hold.cancel}
+        onContextMenu={(event) => { if (hold.active()) event.preventDefault() }}
+        onClickCapture={(event) => {
+          if (hold.consumeClick()) {
+            event.preventDefault()
+            event.stopPropagation()
+          }
+        }}
+      >
+        {children}
+      </TooltipTrigger>
       <TooltipContent side={side} align={align} sideOffset={sideOffset} className={className}>
         {content}
       </TooltipContent>

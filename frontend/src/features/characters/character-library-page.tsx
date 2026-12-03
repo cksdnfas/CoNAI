@@ -112,6 +112,7 @@ function CharacterViewSwitch() {
   if (items.length < 2) return <Heading level={3} as="h1" className="truncate">{items[0].name}</Heading>
   const view = params.get('view')
   return (
+    <>
     <SegmentedControl
       value={items.some((item) => item.value === view) ? view! : 'appearance'}
       onChange={(value) => setParams(value === 'appearance' ? {} : { view: value })}
@@ -122,6 +123,8 @@ function CharacterViewSwitch() {
       // Four keys on a ~340px phone: one line, tighter keys.
       className="max-sm:flex-nowrap max-sm:[&>button]:px-1.5"
     />
+    <h1 className="sr-only">{t('pageAccessCatalog.characters')}</h1>
+    </>
   )
 }
 
@@ -394,7 +397,7 @@ function AppearanceLibraryPage() {
     <PageToolbar
       start={<>
         <CharacterViewSwitch />
-        {query ? <Heading level={3} as="h1" className="truncate">{t({ ko: '‘{query}’ 검색 결과', en: 'Results for ‘{query}’' }, { query })}</Heading> : filtering ? <Heading level={3} as="h1" className="truncate">{t({ ko: '라이브러리 전체 · 필터 결과', en: 'Whole library · filtered' })}</Heading> : path.length ? (
+        {query ? <Heading level={3} as="h2" className="truncate">{t({ ko: '‘{query}’ 검색 결과', en: 'Results for ‘{query}’' }, { query })}</Heading> : filtering ? <Heading level={3} as="h2" className="truncate">{t({ ko: '라이브러리 전체 · 필터 결과', en: 'Whole library · filtered' })}</Heading> : path.length ? (
           <PathBreadcrumbs
             ariaLabel={t({ ko: '폴더 경로', en: 'Folder path' })}
             items={[{ key: 'root', label: t({ ko: '최상위', en: 'Top level' }), onClick: () => openFolder(null) }, ...path.map((folder) => ({ key: String(folder.id), label: folder.name, onClick: () => openFolder(folder.id) }))]}

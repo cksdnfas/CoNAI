@@ -160,7 +160,7 @@ const nativeActionScopes = {
   'files.select': 'read', 'files.new_folder': 'organize', 'files.rename': 'organize', 'files.move': 'organize', 'files.new_document': 'organize', 'files.edit_document': 'organize',
   'files.name_save': 'organize', 'files.move_save': 'organize', 'files.delete': 'delete', 'files.restore_version': 'organize',
   'files.doc_at': 'read', 'files.doc_edit': 'organize', 'files.doc_append': 'organize', 'files.doc_save': 'organize',
-  // Chat › 자원 and Settings › 채팅 editors (lorebooks, generation presets, judge presets, blocks, tool presets, skills). Saving uses each editor's own admin API.
+  // Chat › 자원 editors (lorebooks, generation presets, judge presets, blocks, tool presets, skills). Saving uses each editor's own admin API.
   'resource.open': null, 'resource.save': 'configure', 'lorebook.entries': null, 'block.fields': null, 'skill.sections': null,
   'chat.open': null, 'chat.prepare': null, 'chat.rename': null, 'chat.pin': null, 'chat.archive': null, 'chat.delete': null,
   'plugins.open': null,
@@ -294,8 +294,6 @@ export function chatAutoApprovable(id: string, args?: Record<string, unknown>): 
   if (NEVER_AUTO_APPROVED.has(id) || /delete/.test(id)) return false
   return !args || !['operation', 'op', 'action'].some((key) => typeof args[key] === 'string' && DELETING_OPERATION.test(args[key] as string))
 }
-/** The AI connection operations (representative models, MCP servers, usage) that Settings › AI 연결 and the chat's AI 연결 tab share. */
-const CHAT_LLM_SCREEN_ACTIONS = new Set(['settings.default_model', 'settings.default_judge', 'settings.mcp_server', 'settings.mcp_server_draft', 'settings.usage_period'])
 /** A plugin page route: `/ext/<plugin>/<page>`, or `/public/ext/<plugin>/<page>` for a page an administrator shared with every signed-in account. */
 export function pluginPageRoute(path: string): { pluginId: string; pageId: string; public: boolean } | null {
   const match = /^(\/public)?\/ext\/([a-z][a-z0-9-]{1,47})\/([a-z][a-z0-9-]{1,47})$/.exec(path)
@@ -314,15 +312,14 @@ export function chatPageActionAllowed(path: string, id: string): boolean {
   // The editor opens over library, group, detail and generation pages; extension pages never host it.
   if (id.startsWith('image_editor.') || id.startsWith('image_detail.')) return !pluginPageRoute(path)
   if (id === 'generation.history_load') return path === '/generation' || /^\/public\/workflows\/[\w-]+$/.test(path)
-  // The chat management screens live in the chat workspace (/chat/…) and in Settings › 채팅; the same operations serve both.
+  // The chat management screens (profiles, resources, routines) live in the chat workspace (/chat/…); '/settings' stays allowed for them (old callers).
   if (id.startsWith('profile.')) return path === '/settings' || path === '/chat/profiles'
   if (id.startsWith('library.')) return path === '/'
   if (id.startsWith('files.')) return path === '/files'
   if (id.startsWith('resource.') || id.startsWith('lorebook.') || id.startsWith('block.') || id.startsWith('skill.')) return path === '/settings' || path === '/chat/profiles' || path === '/chat/resources'
   if (id === 'settings.routine' || id === 'settings.automation_switch') return path === '/settings' || path === '/chat/routines'
-  if (id === 'settings.judge_filter') return path === '/settings' || path === '/chat/judge'
+  if (id === 'settings.judge_filter') return path === '/settings'
   if (id === 'settings.user_profile' || id === 'settings.flag') return path === '/settings' || path === '/chat/mine'
-  if (CHAT_LLM_SCREEN_ACTIONS.has(id)) return path === '/settings' || path === '/chat/llm'
   if (id.startsWith('settings.')) return path === '/settings'
   if (id.startsWith('chat.')) return path === '/chat'
   if (id.startsWith('plugins.')) return path === '/extensions'

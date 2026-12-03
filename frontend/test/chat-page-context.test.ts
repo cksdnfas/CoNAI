@@ -213,7 +213,7 @@ test('shared resource editors preserve drafts and protect confirmed deletion', a
     }
     for (const host of [
       { path: '/chat/resources', search: '?tab=lorebooks&q=world', account: false },
-      { path: '/settings', search: '?section=chat&group=lorebooks&q=world', account: true },
+      { path: '/chat/resources', search: '?tab=lorebooks&q=world', account: true },
     ]) {
       const stored = { ...book, kind: host.account ? 'account' as const : 'global' as const, connectsChats: true, folderId: 'book-7', threadId: null }
       client.setQueryData(host.account ? ownLorebookQueryKey(7) : chatLorebookQueryKey(7), stored)
@@ -610,7 +610,7 @@ test('lorebook creation preserves in-flight edits and one dialog across deferred
     return h(UnsavedSettingsGuardProvider, null, params.has('lorebook') ? h(ChatLorebookEditorModal) : null)
   }
   const router = createMemoryRouter([{
-    path: '/settings', element: h(Screen), hydrateFallbackElement: h('div'),
+    path: '/chat/resources', element: h(Screen), hydrateFallbackElement: h('div'),
     loader: ({ request }) => {
       if (new URL(request.url).searchParams.get('lorebook') === 'account-7') {
         navigating.resolve()
@@ -618,7 +618,7 @@ test('lorebook creation preserves in-flight edits and one dialog across deferred
       }
       return null
     },
-  }], { initialEntries: ['/settings?section=chat&group=lorebooks&q=world&lorebook=new-account'] })
+  }], { initialEntries: ['/chat/resources?tab=lorebooks&q=world&lorebook=new-account'] })
   const root = createRoot(document.getElementById('root')!)
   const nameInput = () => document.querySelector<HTMLInputElement>('input[aria-label="Lorebook name"]')!
   const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === label)!
@@ -661,10 +661,10 @@ test('lorebook creation preserves in-flight edits and one dialog across deferred
     assert.equal(document.querySelector('[role="dialog"]'), dialog)
     assert.equal(new URLSearchParams(router.state.location.search).get('q'), 'world')
     assert.equal(new URLSearchParams(router.state.location.search).get('group'), null)
-    assert.equal(chatAdminLinks('settings').resources('lorebooks'), '/settings?section=chat&group=lorebooks')
+    assert.equal(chatAdminLinks().resources('lorebooks'), '/chat/resources?tab=lorebooks')
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click())
     await act(async () => button('Discard').click())
-    await act(async () => router.navigate('/settings?section=chat&lorebook=42'))
+    await act(async () => router.navigate('/chat/resources?tab=lorebooks&lorebook=42'))
     const loadingDialog = document.querySelector('[role="dialog"]')!
     await act(async () => {
       detail.resolve(Response.json({ success: true, data: { ...submitted, id: 42, kind: 'global' } }))
@@ -672,7 +672,7 @@ test('lorebook creation preserves in-flight edits and one dialog across deferred
       await new Promise<void>(resolve => notifyManager.schedule(resolve))
     })
     assert.equal(document.querySelector('[role="dialog"]'), loadingDialog, 'loading must not replace the dialog')
-    await act(async () => router.navigate('/settings?section=chat&lorebook=new'))
+    await act(async () => router.navigate('/chat/resources?tab=lorebooks&lorebook=new'))
     assert.equal(document.querySelector('[role="dialog"]'), loadingDialog, 'changing books must replace only editor content')
     assert.equal(nameInput().getAttribute('aria-invalid'), 'true')
     assert.equal(button('Save').disabled, true)
@@ -1161,12 +1161,24 @@ test('revision conflict errors carry the current record without a follow-up read
 })
 
 test('settings deep links preserve legacy destinations and search never exposes shared rows to guests', async () => {
-  const { resolveSettingsLocation, parseSettingsTab } = await import('../src/features/settings/settings-tabs')
+  const { resolveSettingsLocation, resolveChatWorkspaceLegacyLocation, parseSettingsTab } = await import('../src/features/settings/settings-tabs')
+  const { CHAT_SETTINGS_GROUPS, CHAT_WORKSPACE_PATHS } = await import('../src/features/codex-chat/chat-admin-location')
   const { SETTINGS_ROWS, searchSettingsRows, settingRowHref, pageSettingRow, PAGE_SETTINGS_SCOPES } = await import('@conai/shared')
   const redirects: Record<string, string> = {
-    'section=chat&view=profiles': '/settings?section=chat&group=profiles',
-    'section=chat&view=resources': '/settings?section=chat&group=presets',
-    'section=chat&view=routines': '/settings?section=chat&group=routines',
+    'section=chat&view=profiles': '/chat/profiles',
+    'section=chat&view=resources': '/chat/resources?tab=presets',
+    'section=chat&view=routines': '/chat/routines',
+    // Groups and editors that moved into the chat workspace keep their parameters.
+    'section=chat&group=profiles&folder=3&q=ann&page=2': '/chat/profiles?folder=3&q=ann&page=2',
+    'section=chat&profile=new': '/chat/profiles?profile=new',
+    'section=chat&profile=12&folder=3': '/chat/profiles?profile=12&folder=3',
+    'section=chat&group=presets': '/chat/resources?tab=presets',
+    'section=chat&group=blocks': '/chat/resources?tab=blocks',
+    'section=chat&group=lorebooks&q=world': '/chat/resources?tab=lorebooks&q=world',
+    'section=chat&lorebook=account-7&q=world': '/chat/resources?tab=lorebooks&lorebook=account-7&q=world',
+    'section=chat&group=routines': '/chat/routines',
+    'section=llm&setting=chat.lorebooks': '/chat/resources?tab=lorebooks',
+    'section=chat&setting=chat.profiles': '/chat/profiles',
     'section=chat&view=mine': '/settings?section=mine',
     'section=llm&view=connections': '/settings?section=llm&group=connections',
     'section=chat&view=judge': '/settings?section=chat&group=judge',
@@ -1190,6 +1202,17 @@ test('settings deep links preserve legacy destinations and search never exposes 
   assert.equal(advanced.advanced, true)
   assert.equal(settingRowHref(advanced), '/settings?section=chat&group=diagnostics&setting=chat.diagnostics.captureRaw')
   assert.equal(pageSettingRow('general', PAGE_SETTINGS_SCOPES.general.fields[0]).label.ko, '갤러리 기능 사용')
+  // The groups that moved into the chat workspace are still found by search and open the chat screen that owns them.
+  const admin = { isAdmin: true, permissionKeys: allPermissions }
+  for (const [query, href] of [['프로필', '/chat/profiles'], ['프리셋', '/chat/resources?tab=presets'], ['표시 블록', '/chat/resources?tab=blocks'], ['로어북', '/chat/resources?tab=lorebooks'], ['루틴', '/chat/routines']]) {
+    assert.ok(searchSettingsRows(query, admin).some(row => settingRowHref(row) === href), query)
+  }
+  for (const row of SETTINGS_ROWS.filter(row => row.section === 'chat')) assert.ok((CHAT_SETTINGS_GROUPS as readonly string[]).includes(row.group) || settingRowHref(row).startsWith('/chat/'), `${row.id} opens a group Settings no longer has`)
+  // The two chat tabs that moved into Settings keep their old addresses and groups.
+  assert.equal(resolveChatWorkspaceLegacyLocation('/chat/llm', new URLSearchParams()), '/settings?section=llm')
+  assert.equal(resolveChatWorkspaceLegacyLocation('/chat/llm', new URLSearchParams('group=dashboard')), '/settings?section=llm&group=dashboard')
+  assert.equal(resolveChatWorkspaceLegacyLocation('/chat/judge', new URLSearchParams()), '/settings?section=chat&group=judge')
+  assert.equal(resolveChatWorkspaceLegacyLocation(CHAT_WORKSPACE_PATHS.profiles, new URLSearchParams()), null)
 })
 
 test('room directory pages keep cursor order, off-page drafts and independent cached summaries', async t => {

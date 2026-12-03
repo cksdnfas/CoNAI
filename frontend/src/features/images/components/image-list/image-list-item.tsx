@@ -10,6 +10,7 @@ import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import type { ImageRecord } from '@/types/image'
 import type { ImageListActivateModifiers } from './image-list-types'
+import { ImageListQuickActionTabStopsContext } from './image-list-quick-action-context'
 import { ImageListVideoPreview } from './image-list-video-preview'
 import {
   getImageListDisplayName,
@@ -75,6 +76,7 @@ const ImageListItemComponent = memo(function ImageListItemComponent({
 }: ImageListItemProps) {
   const { t } = useI18n()
   const chatActions = useContext(ChatImageListActionsContext)
+  const quickActionTabStops = useContext(ImageListQuickActionTabStopsContext)
   const previewUrl = getImageListPreviewUrl(image)
   const imageId = itemId ?? getImageListItemId(image)
   const displayName = getImageListDisplayName(image)
@@ -189,8 +191,8 @@ const ImageListItemComponent = memo(function ImageListItemComponent({
       onPointerDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.stopPropagation()}
     >
-      {hasRevealedQuickActions ? <ChatDockReferenceButton compositeHash={image.composite_hash} mimeType={image.mime_type ?? null} /> : null}
-      {hasRevealedQuickActions ? <ImageEditAction image={image} /> : null}
+      {hasRevealedQuickActions ? <ChatDockReferenceButton compositeHash={image.composite_hash} mimeType={image.mime_type ?? null} tabIndex={quickActionTabStops.reference ? undefined : -1} /> : null}
+      {hasRevealedQuickActions ? <ImageEditAction image={image} tabIndex={quickActionTabStops.edit ? undefined : -1} /> : null}
       {renderOverlay}
     </div>
   ) : renderOverlay ? <div className="absolute right-2 top-2 z-30">{renderOverlay}</div> : null

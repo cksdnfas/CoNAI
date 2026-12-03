@@ -149,7 +149,7 @@ export function GeneralPreferencesSections({
             {pageOptions.map((option) => {
               const { key } = option
               const Icon = option.icon
-              // Pressed = pinned; a page left unpinned (plugin pages by default) sits in its menu group.
+              // Pressed = pinned; a page left unpinned (plugin pages by default) sits in its menu group; characters, prompts and wildcards in the generation row.
               const pressed = headerNavigation[key] === true
               return (
                 <span key={key} className={cn('inline-flex cursor-grab active:cursor-grabbing', draggedPage === key && 'opacity-50', dropTargetPage === key && draggedPage !== key && 'ring-2 ring-primary/60')}>

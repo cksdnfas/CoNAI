@@ -43,13 +43,15 @@ import { ComfyManagementArea } from './comfy-management-area'
 import { ComfyModuleSaveModal } from './comfy-module-save-modal'
 import { ComfyServerRegistrationModal } from './comfy-server-registration-modal'
 import { ComfyWorkflowControllerPanel } from './comfy-workflow-controller-panel'
+import { ComfyWorkflowPicker } from './comfy-workflow-picker'
 import { GenerationFileNameField } from './generation-file-name-field'
 
 const ComfyWorkflowAuthoringModalLazy = lazy(() => import('./comfy-workflow-authoring-modal').then((module) => ({ default: module.ComfyWorkflowAuthoringModal })))
 import { GenerationBlockLayout } from '../layout/generation-block-layout'
 import { useGenerationLayoutSurface } from '../layout/generation-layout-context'
 import { stackedLayoutBlocks } from '../layout/generation-layout-ops'
-import { GenerationToolbarStatus, usePortalTargetById } from './generation-toolbar-status'
+import { GenerationToolbarStatus } from './generation-toolbar-status'
+import { useToolbarStatusTarget } from './generation-phone-menu'
 import { useGenerationImageSaveOptions } from './use-generation-image-save-options'
 import { useHistorySettingsLoad } from './use-history-settings-load'
 import { useComfyWorkflowDraft } from './use-comfy-workflow-draft'
@@ -440,7 +442,7 @@ function ComfyGenerationPanelContent({
   }, [handleGenerateSelected])
 
 
-  const statusPortalTarget = usePortalTargetById(statusPortalTargetId)
+  const statusPortalTarget = useToolbarStatusTarget(statusPortalTargetId)
   const toolbarStatusContent = (
     <GenerationToolbarStatus
       tone={serversQuery.isPending ? 'pending' : connectedServers.length > 0 ? 'ready' : activeServers.length > 0 ? 'warning' : 'off'}
@@ -533,7 +535,15 @@ function ComfyGenerationPanelContent({
             compactActionBarContentTargetId={compactActionBarContentTargetId}
             blockLayout={blockLayout}
             fileNameField={<GenerationFileNameField />}
-            onBack={() => onSelectedWorkflowChange(null)}
+            workflowPicker={(
+              <ComfyWorkflowPicker
+                workflows={workflowsQuery.data ?? []}
+                selectedId={selectedWorkflow.id}
+                description={selectedWorkflow.description}
+                onSelect={onSelectedWorkflowChange}
+                onEdit={() => void handleEditWorkflow(selectedWorkflow.id)}
+              />
+            )}
             onSelectTarget={setSelectedTarget}
             onQueueRegistrationCountChange={setQueueRegistrationCount}
             onFieldChange={handleWorkflowFieldChange}

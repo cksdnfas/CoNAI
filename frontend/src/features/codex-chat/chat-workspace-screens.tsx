@@ -1,12 +1,9 @@
 import { Navigate, useSearchParams } from 'react-router-dom'
 import { SegmentedControl } from '@/components/common/segmented-control'
 import { ChatLorebookEditorModal } from '@/features/settings/components/chat-lorebook-editor-modal'
-import { ChatSettingsJudge } from '@/features/settings/components/chat-settings-judge'
 import { ChatSettingsMine } from '@/features/settings/components/chat-settings-mine'
 import { ChatSettingsProfiles } from '@/features/settings/components/chat-settings-profiles'
 import { ChatSettingsResources } from '@/features/settings/components/chat-settings-resources'
-import { LlmSettingsTab } from '@/features/settings/components/llm-settings-tab'
-import { SettingsJumpTarget } from '@/features/settings/components/settings-navigation'
 import { registerTranslationCatalog, useI18n } from '@/i18n'
 import { charactersCatalog } from '@/i18n/resources/characters'
 import { settingsCatalog } from '@/i18n/resources/settings'
@@ -49,17 +46,8 @@ export function ChatResourcesScreen() {
   )
 }
 
-/** AI 연결: the same connections, representative models and usage as Settings, without workflow prompt presets. */
-export function ChatLlmScreen() {
-  return <div className="pt-3"><SettingsJumpTarget><LlmSettingsTab /></SettingsJumpTarget></div>
-}
-
 export function ChatRoutinesScreen() {
   return <div className="pt-3"><ChatSettingsRoutines /></div>
-}
-
-export function ChatJudgeScreen() {
-  return <div className="pt-3"><ChatSettingsJudge /></div>
 }
 
 /** 내 설정: the account's own personas and flags (for everyone who can chat). */

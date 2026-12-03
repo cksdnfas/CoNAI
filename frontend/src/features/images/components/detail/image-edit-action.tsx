@@ -24,6 +24,7 @@ interface ImageEditActionProps {
   onOpenChange?: (open: boolean) => void
   /** `ghost` in page toolbars, `overlay` on the viewer's photo stage. */
   variant?: 'ghost' | 'secondary' | 'overlay'
+  tabIndex?: number
 }
 
 function sourceFileNameOf(image?: ImageRecord) {
@@ -37,7 +38,7 @@ function editedFileName(image?: ImageRecord) {
 }
 
 /** Edit an image and save the result into the library as a new image, in the same groups as the original. */
-export function ImageEditAction({ image, variant = 'secondary', open, onOpenChange }: ImageEditActionProps) {
+export function ImageEditAction({ image, variant = 'secondary', open, onOpenChange, tabIndex }: ImageEditActionProps) {
   const navigate = useNavigate()
   const { canCreateImageCopies } = useImagePermissions()
   const queryClient = useQueryClient()
@@ -143,7 +144,7 @@ export function ImageEditAction({ image, variant = 'secondary', open, onOpenChan
 
   return (
     <>
-      <IconButton size="icon-sm" variant={variant} onClick={() => setIsEditorOpen(true)} disabled={saveMutation.isPending} label={t('images.components.detail.image.edit.action.images.edit')}>
+      <IconButton size="icon-sm" variant={variant} tabIndex={tabIndex} onClick={() => setIsEditorOpen(true)} disabled={saveMutation.isPending} label={t('images.components.detail.image.edit.action.images.edit')}>
         <Paintbrush className="h-4 w-4" />
       </IconButton>
 

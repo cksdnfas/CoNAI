@@ -33,6 +33,7 @@ import { GenerateActionBar, GenerateActionBarIconButton, GenerateActionDock } fr
 import { refreshGenerationQueueViews } from './generation-queue-actions'
 import { GenerationFileNameField } from './generation-file-name-field'
 import { GenerationToolbarStatus, usePortalTargetById } from './generation-toolbar-status'
+import { useToolbarStatusTarget } from './generation-phone-menu'
 import { ImageApiKeyModal } from './image-api-key-modal'
 import { ImageApiOutputFields } from './image-api-output-fields'
 import { ChatGenerationPresetSaveModal } from '@/features/settings/components/chat-generation-preset-save-modal'
@@ -169,7 +170,7 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
     setForm({ ...DEFAULT_IMAGE_API_FORM, provider: form.provider, models: form.models })
   }, [attachedReferences, confirm, form.models, form.prompt, form.provider, t])
 
-  const statusPortalTarget = usePortalTargetById(statusPortalTargetId)
+  const statusPortalTarget = useToolbarStatusTarget(statusPortalTargetId)
   const compactActionBarPortalTarget = usePortalTargetById(compactActionBarContentTargetId)
   const keyButton = isAdmin ? (
     <IconButton variant="ghost" size="icon-sm" onClick={() => setKeyModalOpen(true)} label={t({ ko: '{provider} API 키', en: '{provider} API key' }, { provider: IMAGE_API_PROVIDER_LABELS[provider] })}>

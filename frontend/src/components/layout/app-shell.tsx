@@ -21,7 +21,7 @@ import { useMinWidth } from '@/lib/use-min-width'
 import { Tip } from '@/components/ui/tooltip'
 import { AppBottomNav } from './app-bottom-nav'
 import { AppNavGroupMenu } from './app-nav-menu'
-import { isAppNavLinkActive, useAppNavigation } from './app-navigation'
+import { isNavLinkCurrent, useAppNavigation } from './app-navigation'
 import { CommandPaletteLauncher } from './command-palette-launcher'
 
 const GenerationQueueHeaderWidgetLazy = lazy(async () => {
@@ -142,9 +142,10 @@ function AppShellLayout() {
             {/* From md: the pinned pages, then the grouped menus. Phones use the bottom tabs instead. */}
             <nav className="scroll-x theme-nav-scroll -m-1 hidden min-w-0 flex-1 p-1 md:block" aria-label={t('appShell.mainPageNavigation')}>
               <div className="flex w-max items-center gap-0.5">
-                {pinned.map(({ key, to, label, icon: Icon }) => {
+                {pinned.map((link) => {
+                  const { key, to, label, icon: Icon } = link
                   // Resolved here (not via NavLink's render props) so the Tip trigger can merge a plain className.
-                  const isActive = isAppNavLinkActive(to, location.pathname)
+                  const isActive = isNavLinkCurrent(link, location.pathname)
                   return (
                     <Tip key={key} content={label} side="bottom">
                       <NavLink

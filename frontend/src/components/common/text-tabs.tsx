@@ -1,15 +1,14 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 
 export type TextTabItem<T extends string> = {
   value: T
   label: ReactNode
-  /** Shown before the label; when the strip runs out of room, only the icons stay (the label becomes the tooltip). */
+  /** Shown before the label; when the strip runs out of room, the icons go and only the labels stay. */
   icon?: LucideIcon
-  /** A state mark after the label (input needed, filled in) that stays visible when the strip folds. */
+  /** A state mark after the label (input needed, filled in). */
   mark?: ReactNode
   /** Small mono count after the label. */
   count?: number | string | null
@@ -19,7 +18,8 @@ export type TextTabItem<T extends string> = {
  * Underlined text tabs (the app's in-place tab style) on one hairline, with an optional trailing slot for icon actions.
  * The one tab strip of the app: never hand-roll TabsList/TabsTrigger classes in a feature.
  * Content: either the caller renders it for the active value, or passes `TabsContent` children (for forceMount panes).
- * Tabs with icons fold to icons alone when their names do not fit on one line.
+ * Tabs with icons drop the icons when icon and name do not fit on one line, so the names stay readable; names that still
+ * do not fit scroll sideways in that one line.
  */
 export function TextTabs<T extends string>({
   value,
@@ -46,7 +46,7 @@ export function TextTabs<T extends string>({
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const [compact, setCompact] = useState(false)
-  // The named strip's width when it last overflowed: the names come back once the strip has that much room again.
+  // The iconed strip's width when it last overflowed: the icons come back once the strip has that much room again.
   const namedWidthRef = useRef(0)
   const foldable = items.some((item) => item.icon)
   const itemsKey = items.map((item) => item.value).join('\n')
@@ -68,34 +68,34 @@ export function TextTabs<T extends string>({
     for (const tab of list.children) observer.observe(tab)
     return () => observer.disconnect()
   }, [foldable, compact, itemsKey])
+  // A scrolling strip keeps the chosen tab in view.
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const tab = compact ? list?.querySelector<HTMLElement>('[data-state="active"]') : null
+    if (!list || !tab) return
+    const room = list.getBoundingClientRect()
+    const box = tab.getBoundingClientRect()
+    if (box.left < room.left) list.scrollLeft -= room.left - box.left
+    else if (box.right > room.right) list.scrollLeft += box.right - room.right
+  }, [compact, value])
 
   return (
     <Tabs value={value} onValueChange={(next) => onChange(next as T)} flush className={cn('min-w-0', className)}>
       <div className={cn('flex min-w-0 items-end gap-2', hairline && 'border-b border-line', stripClassName)}>
-        {/* Named tabs stay on one line so an overflow shows up as width; folded icons may wrap. */}
-        <TabsList ref={listRef} aria-label={ariaLabel} variant="text" className={cn(foldable && !compact && 'flex-nowrap')}>
+        {/* One line always: the icons go first, then the strip scrolls. */}
+        <TabsList ref={listRef} aria-label={ariaLabel} variant="text" scroll={foldable}>
           {items.map((item) => {
-            const Icon = item.icon
-            const folded = compact && Icon !== undefined
-            const tab = (
+            const Icon = compact ? undefined : item.icon
+            return (
               <TabsTrigger key={item.value} value={item.value} variant="text">
-                {/* One text line tall, so a folded strip keeps the named strip's height. */}
+                {/* One text line tall, so the strip keeps its height. */}
                 {Icon ? <span className="flex h-[1lh] items-center"><Icon aria-hidden /></span> : null}
-                <span className={cn(folded && 'sr-only')}>{item.label}</span>
+                <span>{item.label}</span>
                 {item.mark}
                 {item.count !== undefined && item.count !== null ? (
                   <span className="ml-1 font-mono text-2xs font-normal text-muted-foreground">{item.count}</span>
                 ) : null}
               </TabsTrigger>
-            )
-            if (!Icon) return tab
-            // A tab with an icon keeps one wrapper folded or not, so a fold does not remount (and unfocus) it. The
-            // tooltip sits on the wrapper: on the tab, its data-state would replace the tab's active state.
-            return (
-              <Tooltip key={item.value}>
-                <TooltipTrigger asChild><span className="flex">{tab}</span></TooltipTrigger>
-                {folded ? <TooltipContent side="bottom">{item.label}</TooltipContent> : null}
-              </Tooltip>
             )
           })}
         </TabsList>

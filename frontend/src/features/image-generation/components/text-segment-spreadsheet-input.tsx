@@ -5,6 +5,7 @@ import { Separator } from '@/components/ui/separator'
 import { useI18n } from '@/i18n'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { cn } from '@/lib/utils'
+import { useMinWidth } from '@/lib/use-min-width'
 import { appendPromptRowText, getTextSegmentSpreadsheetRows, type TextSegmentSpreadsheetValue } from './prompt-text-segment-helpers'
 import { PromptPresetInlinePicker } from './prompt-preset-inline-picker'
 import { WildcardInlinePickerField } from './wildcard-inline-picker-field'
@@ -44,6 +45,8 @@ export function TextSegmentSpreadsheetInput({
 }: TextSegmentSpreadsheetInputProps) {
   const { t } = useI18n()
   const { canRead } = useFeaturePermissions()
+  // Below sm the preset and delete keys join the field's tool strip under the text area instead of a side column.
+  const isPhoneWidth = !useMinWidth(640)
   const rows = getTextSegmentSpreadsheetRows(value)
   const presetButtonRefs = useRef(new Map<number, HTMLButtonElement | null>())
   const [presetPickerRowIndex, setPresetPickerRowIndex] = useState<number | null>(null)
@@ -69,6 +72,41 @@ export function TextSegmentSpreadsheetInput({
 
     onChange(rows.filter((_, rowIndex) => rowIndex !== index))
   }
+
+  const renderRowTools = (index: number, size: 'icon-sm' | 'icon-lg') => (
+    <>
+      <IconButton
+        ref={(node: HTMLButtonElement | null) => {
+          presetButtonRefs.current.set(index, node)
+        }}
+        size={size}
+        variant="ghost"
+        disabled={!canRead}
+        onClick={() => setPresetPickerRowIndex((current) => current === index ? null : index)}
+        label={t('image-generation.components.text.segment.spreadsheet.input.insert.preset.into.prompt.row', { row: index + 1 })}
+        tooltipSide={isPhoneWidth ? 'top' : 'left'}
+      >
+        <BookmarkPlus />
+      </IconButton>
+      <IconButton
+        size={size}
+        variant="destructive-ghost"
+        className={isPhoneWidth ? 'ml-auto' : 'mt-auto'}
+        onClick={() => handleRemoveRow(index)}
+        label={t('image-generation.components.text.segment.spreadsheet.input.delete.prompt.row', { row: index + 1 })}
+        tooltipSide={isPhoneWidth ? 'top' : 'left'}
+      >
+        <Trash2 />
+      </IconButton>
+
+      <PromptPresetInlinePicker
+        open={presetPickerRowIndex === index}
+        anchorRef={{ current: presetButtonRefs.current.get(index) ?? null }}
+        onClose={() => setPresetPickerRowIndex(null)}
+        onInsert={(text) => handleInsertPreset(index, text)}
+      />
+    </>
+  )
 
   return (
     <div className={cn('space-y-1', className)}>
@@ -96,42 +134,14 @@ export function TextSegmentSpreadsheetInput({
                   errorMessageId={errorMessageId}
                   ariaLabel={ariaLabel ? `${ariaLabel} ${index + 1}` : undefined}
                   className="min-h-[8.5rem] !rounded-none !border-0 !bg-transparent px-3 py-2 focus:!ring-0"
+                  phoneTools={isPhoneWidth ? renderRowTools(index, 'icon-lg') : undefined}
                   onChange={(nextValue) => handleRowChange(index, nextValue)}
                 />
               </div>
 
-              <div className="flex w-10 shrink-0 flex-col items-center gap-1 py-1.5">
-                <IconButton
-                  ref={(node: HTMLButtonElement | null) => {
-                    presetButtonRefs.current.set(index, node)
-                  }}
-                  size="icon-sm"
-                  variant="ghost"
-                  disabled={!canRead}
-                  onClick={() => setPresetPickerRowIndex((current) => current === index ? null : index)}
-                  label={t('image-generation.components.text.segment.spreadsheet.input.insert.preset.into.prompt.row', { row: index + 1 })}
-                  tooltipSide="left"
-                >
-                  <BookmarkPlus />
-                </IconButton>
-                <IconButton
-                  size="icon-sm"
-                  variant="destructive-ghost"
-                  className="mt-auto"
-                  onClick={() => handleRemoveRow(index)}
-                  label={t('image-generation.components.text.segment.spreadsheet.input.delete.prompt.row', { row: index + 1 })}
-                  tooltipSide="left"
-                >
-                  <Trash2 />
-                </IconButton>
-
-                <PromptPresetInlinePicker
-                  open={presetPickerRowIndex === index}
-                  anchorRef={{ current: presetButtonRefs.current.get(index) ?? null }}
-                  onClose={() => setPresetPickerRowIndex(null)}
-                  onInsert={(text) => handleInsertPreset(index, text)}
-                />
-              </div>
+              {isPhoneWidth ? null : (
+                <div className="flex w-10 shrink-0 flex-col items-center gap-1 py-1.5">{renderRowTools(index, 'icon-sm')}</div>
+              )}
             </div>
           </Fragment>
         ))}

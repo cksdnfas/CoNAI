@@ -10,6 +10,8 @@ const LIST_APPEARANCE: Record<TabAppearance, string> = {
   text: 'flex h-auto w-full min-w-0 flex-1 flex-wrap justify-start gap-x-5 gap-y-2 rounded-none bg-transparent p-0',
   field: 'flex h-auto w-full justify-start gap-4 rounded-none border-b border-line bg-transparent px-3 pt-2 pb-0',
 }
+/** `scroll` (text variant): one line that scrolls sideways with no scrollbar (a cut-off name shows there is more); the padding keeps the active underline and the focus ring inside the scroll box. */
+const TEXT_SCROLL = 'scroll-x theme-nav-scroll -mx-1 flex-nowrap px-1 pb-1 -mb-1'
 const UNDERLINE_TRIGGER = 'relative rounded-none px-0 pt-0 text-muted-foreground hover:bg-transparent data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:bg-primary after:opacity-0 data-[state=active]:after:opacity-100'
 
 /** Radix Tabs root: roving arrow-key focus, `role="tablist"`/`tab`/`tabpanel` wiring. */
@@ -18,11 +20,11 @@ function Tabs({ className, flush = false, ...props }: React.ComponentProps<typeo
 }
 
 /** Render the tab strip on the same tonal track as SegmentedControl. */
-function TabsList({ className, variant = 'segment', bare = false, ...props }: React.ComponentProps<typeof TabsPrimitive.List> & TabAppearanceProps) {
+function TabsList({ className, variant = 'segment', bare = false, scroll = false, ...props }: React.ComponentProps<typeof TabsPrimitive.List> & TabAppearanceProps & { scroll?: boolean }) {
   return (
     <TabsPrimitive.List
       data-slot="tabs-list"
-      className={cn(LIST_APPEARANCE[variant], variant === 'field' && bare && 'min-h-9 items-center border-b-0 py-0', className)}
+      className={cn(LIST_APPEARANCE[variant], variant === 'field' && bare && 'min-h-9 items-center border-b-0 py-0', variant === 'text' && scroll && TEXT_SCROLL, className)}
       {...props}
     />
   )

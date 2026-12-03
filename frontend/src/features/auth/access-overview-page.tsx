@@ -3,7 +3,7 @@ import { ADMIN_PAGE_PERMISSION } from '@conai/shared'
 import { ArrowRight, LogIn, ShieldAlert, ShieldCheck, Wand, X, type LucideIcon } from 'lucide-react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { PageToolbar } from '@/components/common/page-toolbar'
-import { useAppNavigation, type AppNavLink } from '@/components/layout/app-navigation'
+import { useAppNavigation, type AppNavSection } from '@/components/layout/app-navigation'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Heading } from '@/components/ui/heading'
@@ -115,7 +115,7 @@ function BlockedRouteNotice({ path, permissionKey, isAnonymous, onDismiss }: { p
 }
 
 /**
- * Every page the current account can use, in the header's groups (라이브러리·만들기·확장), then the public workflows.
+ * Every page the current account can use, in the header's groups (라이브러리·만들기·확장) with the generation area's screens (생성) between the first two, then the public workflows.
  * The logo and the phone's 전체 tab open it; a blocked route lands here with its reason.
  */
 export function AccessOverviewPage() {
@@ -124,7 +124,7 @@ export function AccessOverviewPage() {
   const navigate = useNavigate()
   const authStatusQuery = useAuthStatusQuery()
   const authStatus = authStatusQuery.data
-  const { groups, ungrouped } = useAppNavigation()
+  const { overview, ungrouped } = useAppNavigation()
   const blockedRoute = readBlockedRoute(location.state)
   const publicWorkflowsQuery = useQuery({
     queryKey: ['public-generation-workflows', 'access-overview'],
@@ -146,8 +146,8 @@ export function AccessOverviewPage() {
 
   // Pages outside the menus (Settings) close the list; this page itself is left out.
   const others = ungrouped.filter((link) => link.to !== '/access')
-  const sections: Array<{ id: string; label: string; links: AppNavLink[] }> = [
-    ...groups,
+  const sections: AppNavSection[] = [
+    ...overview,
     ...(others.length ? [{ id: 'manage', label: t({ ko: '관리', en: 'Manage' }), links: others }] : []),
   ]
   const publicWorkflows = publicWorkflowsQuery.data ?? []

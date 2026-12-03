@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import { isAppNavLinkActive, type AppNavGroup } from './app-navigation'
+import { isNavLinkCurrent, type AppNavGroup } from './app-navigation'
 
 /**
  * One grouped header menu (라이브러리·만들기·확장) for pages that are not pinned. The key is tinted while the current
@@ -16,7 +16,7 @@ export function AppNavGroupMenu({ group }: { group: AppNavGroup }) {
   const { pathname } = useLocation()
   const links = group.links.filter((link) => !link.pinned)
   if (!links.length) return null
-  const current = links.some((link) => isAppNavLinkActive(link.to, pathname))
+  const current = links.some((link) => isNavLinkCurrent(link, pathname))
   const GroupIcon = group.icon
 
   return (
@@ -33,7 +33,7 @@ export function AppNavGroupMenu({ group }: { group: AppNavGroup }) {
       </Tip>
       <DropdownMenuContent align="start" className="w-56">
         {links.map((link, index) => {
-          const active = isAppNavLinkActive(link.to, pathname)
+          const active = isNavLinkCurrent(link, pathname)
           const Icon = link.icon
           return (
             <Fragment key={link.key}>

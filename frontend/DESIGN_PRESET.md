@@ -516,10 +516,11 @@ Do not restyle buttons with `bg-*`, `border`, `rounded-*` or `shadow-*` override
 
 ### Tabs / search / horizontal scroll
 - Tabs: `TextTabs` (`components/common/text-tabs`) is the one underlined tab strip (`items` with `icon?` and `count?`,
-  `actions?`, `hairline?`, `TabsContent` children). Give every item of a strip an icon: when the names do not fit on
-  one line, the strip folds to icons alone (name in the tooltip; folded icons may wrap) and unfolds when the room comes
-  back. A folding strip takes the free width of its row (`flex-1` on the TextTabs or its wrapper, or a toolbar's middle
-  slot): sized to its own content, it would stay folded. A state mark goes in `mark`, which stays visible when folded.
+  `actions?`, `hairline?`, `TabsContent` children). Give every item of a strip an icon: when icon and name do not fit on
+  one line, the icons go and the names stay (no tooltip needed); names that still do not fit scroll sideways in that one
+  line, and the chosen tab is kept in view. The icons return when the room comes back. A folding strip takes the free
+  width of its row (`flex-1` on the TextTabs or its wrapper, or a toolbar's middle slot): sized to its own content, it
+  would stay icon-less. A state mark goes in `mark`.
   Tabs named by user data with no icon of their own (a chat's status blocks) and the language picker (native language
   names) keep their names and no icon; `FieldTabs` for tabs inside a field frame; `SegmentedControl` for tray toggles.
   Features never compose `TabsList` / `TabsTrigger` themselves (`[ds/tabs]`).

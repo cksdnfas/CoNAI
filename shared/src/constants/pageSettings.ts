@@ -276,7 +276,12 @@ export const SETTINGS_ROW_BY_ID: Readonly<Record<string, SettingRowDefinition>> 
 export function pageSettingRow(scope: PageSettingsScopeId, field: PageSettingField): SettingRowDefinition {
   return SETTINGS_ROW_BY_ID[`${SETTING_SCOPE_LOCATION[scope].prefix}${field.path ?? field.id}`];
 }
+/** Settings › 채팅 groups that moved into the chat workspace, with the screen that owns each now. Old settings links and search rows both follow it. */
+export const CHAT_GROUP_WORKSPACE_HREF: Readonly<Record<string, string>> = {
+  profiles: '/chat/profiles', presets: '/chat/resources?tab=presets', blocks: '/chat/resources?tab=blocks', lorebooks: '/chat/resources?tab=lorebooks', routines: '/chat/routines',
+};
 export function settingRowHref(row: Pick<SettingRowDefinition, 'id' | 'section' | 'group'>): string {
+  if (row.section === 'chat' && CHAT_GROUP_WORKSPACE_HREF[row.group]) return CHAT_GROUP_WORKSPACE_HREF[row.group];
   return `/settings?${new URLSearchParams({ section: row.section, group: row.group, setting: row.id })}`;
 }
 export function searchSettingsRows(query: string, access: { isAdmin?: boolean; permissionKeys?: readonly string[] }): SettingRowDefinition[] {
@@ -308,7 +313,7 @@ function featureSettingsScopes(path: string): PageSettingsScopeId[] {
   if (path === '/generation') return ['generation-throttle', 'image-save', 'video-optimization'];
   if (path === '/posts') return ['posts', 'embedding'];
   if (path === '/chat') return ['chat', 'embedding'];
-  if (['/chat/profiles', '/chat/resources', '/chat/llm', '/chat/routines', '/chat/judge', '/chat/mine'].includes(path)) return ['chat'];
+  if (['/chat/profiles', '/chat/resources', '/chat/routines', '/chat/mine'].includes(path)) return ['chat'];
   if (path === '/prompts') return ['similarity'];
   if (path === '/files') return ['embedding'];
   if (path === '/sprite') return ['image-save'];

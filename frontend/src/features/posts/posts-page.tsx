@@ -454,13 +454,15 @@ export function PostsPage() {
       </>
     )
   } else {
+    // The editor has no other title, so its toolbar name is the page h1; a post's own h1 is in PostView.
+    const ToolbarTitle = view === 'edit' ? 'h1' : 'span'
     const back = () => (view === 'edit' && editId ? update({ edit: null, post: String(editId) }) : openList())
     toolbarStart = (
       <div className="flex min-w-0 items-center gap-1">
         <IconButton variant="ghost" size="icon-sm" label={t({ ko: '뒤로', en: 'Back' })} onClick={back}><ArrowLeft /></IconButton>
-        <span className="truncate text-sm font-semibold">
+        <ToolbarTitle className="truncate text-sm font-semibold">
           {view === 'edit' ? (editId ? t({ ko: '글 고치기', en: 'Edit post' }) : t({ ko: '새 글', en: 'New post' })) : postQuery.data?.title ?? ''}
-        </span>
+        </ToolbarTitle>
       </div>
     )
     toolbarActions = view === 'post' && postQuery.isSuccess ? (
@@ -535,7 +537,7 @@ export function PostsPage() {
         storageKey="posts"
         sidebarLabel={t({ ko: '게시판', en: 'Posts' })}
         sidebar={sidebar}
-        toolbar={<PageToolbar sticky start={toolbarStart} actions={toolbarActions}>{view === 'list' && !searchOpen ? listTabsNode : null}</PageToolbar>}
+        toolbar={<PageToolbar sticky start={toolbarStart} actions={toolbarActions} pageTitle={view === 'edit' || (view === 'post' && postQuery.isSuccess) ? undefined : t('pageAccessCatalog.posts')}>{view === 'list' && !searchOpen ? listTabsNode : null}</PageToolbar>}
       >
         {listHeader}
         {content}

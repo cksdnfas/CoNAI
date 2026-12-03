@@ -398,7 +398,7 @@ export function SystemFolderBrowser({ location, onNavigate, sidebar }: {
         storageKey="files"
         sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })}
         sidebar={sidebar}
-        toolbar={<PageToolbar sticky start={breadcrumbs} actions={actions} />}
+        toolbar={<PageToolbar sticky start={breadcrumbs} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}
       >
         <div className="min-h-72 space-y-3">
           <TreeUploadStatus />

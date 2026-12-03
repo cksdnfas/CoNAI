@@ -37,7 +37,7 @@ import { pageAction, pageChoice, pageNumber, pageObject, pageText } from './page
 import { useChatRoomPages, useChatRoomSummaries } from './use-chat-room-directory'
 
 /**
- * Chat routines: wake a chat on a schedule (채팅 › 루틴, Settings › 채팅 › 루틴, and 채팅 메뉴 › 루틴 for the open room).
+ * Chat routines: wake a chat on a schedule (채팅 › 루틴, and 채팅 메뉴 › 루틴 for the open room).
  * Administrators make them; each runs as the account that saved it.
  */
 
@@ -336,8 +336,8 @@ function AutomationSwitchControl() {
 }
 
 /**
- * The routines that wake chats at set times: the workspace's 루틴 and Settings › 채팅 › 루틴. `active` is whether this
- * list owns the page snapshot for a connected chat (Settings keeps several groups mounted).
+ * The routines that wake chats at set times: the workspace's 루틴. `active` is whether this
+ * list owns the page snapshot for a connected chat.
  */
 export function ChatSettingsRoutines({ active = true }: { active?: boolean }) {
   const { t } = useI18n()

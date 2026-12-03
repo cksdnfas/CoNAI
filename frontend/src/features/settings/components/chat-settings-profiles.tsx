@@ -264,7 +264,7 @@ export function ChatSettingsProfiles() {
   return (
     <PageWithSidebar storageKey="chat-profiles" sidebarLabel={t('characterLibraryPage.folders')}
       sidebar={<CharacterFolderSidebar folders={folders} selectedId={query ? null : folderId} loading={foldersQuery.isPending} error={foldersQuery.error} onSelect={openFolder} onCreate={() => setNameDialog({ name: '', parentId: creationFolderId })} getMenu={folderMenu} />}
-      toolbar={<PageToolbar start={<>{query ? <Heading level={3} as="h1" className="truncate">{t({ ko: '‘{query}’ 검색 결과', en: 'Results for ‘{query}’' }, { query })}</Heading> : <PathBreadcrumbs ariaLabel={t({ ko: '폴더 경로', en: 'Folder path' })} items={[{ key: 'root', label: t({ ko: '최상위', en: 'Top level' }), onClick: () => openFolder(null) }, ...path.map((folder) => ({ key: String(folder.id), label: folder.name, onClick: () => openFolder(folder.id) }))]} />}</>}
+      toolbar={<PageToolbar start={<>{query ? <Heading level={3} as="h2" className="truncate">{t({ ko: '‘{query}’ 검색 결과', en: 'Results for ‘{query}’' }, { query })}</Heading> : <PathBreadcrumbs ariaLabel={t({ ko: '폴더 경로', en: 'Folder path' })} items={[{ key: 'root', label: t({ ko: '최상위', en: 'Top level' }), onClick: () => openFolder(null) }, ...path.map((folder) => ({ key: String(folder.id), label: folder.name, onClick: () => openFolder(folder.id) }))]} />}</>}
         actions={<>
             <IconButton size="icon-sm" variant="ghost" label={t({ ko: '새 폴더', en: 'New folder' })} onClick={() => setNameDialog({ name: '', parentId: creationFolderId })}><FolderPlus /></IconButton>
             {currentFolder && !query ? <ActionMenuButton entries={folderMenu(currentFolder)} label={t({ ko: '폴더 작업', en: 'Folder actions' })} /> : null}

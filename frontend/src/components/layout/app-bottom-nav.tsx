@@ -7,7 +7,7 @@ import { CODEX_CHAT_ROUTE } from '@/features/codex-chat/codex-chat-context'
 import { useCodexChatUnreadCount } from '@/features/codex-chat/codex-chat-shell'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-import { isAppNavLinkActive, type AppNavLink } from './app-navigation'
+import { isAppNavLinkActive, isNavLinkCurrent, type AppNavLink } from './app-navigation'
 
 /** Phones get at most four pinned pages as tabs; 전체 is the fifth. */
 const PINNED_TABS = 4
@@ -26,18 +26,19 @@ export function AppBottomNav({ pinned }: { pinned: AppNavLink[] }) {
     return () => document.documentElement.removeAttribute('data-bottom-nav')
   }, [])
   const pinnedTabs = pinned.filter((link) => link.to !== '/access').slice(0, PINNED_TABS)
-  const isAnyPinnedActive = pinnedTabs.some((tab) => isAppNavLinkActive(tab.to, location.pathname))
-  const tabs = [
+  const isAnyPinnedActive = pinnedTabs.some((tab) => isNavLinkCurrent(tab, location.pathname))
+  const tabs: AppNavLink[] = [
     ...pinnedTabs,
-    { key: 'access', to: '/access', label: t({ ko: '전체', en: 'All' }), icon: LayoutGrid },
+    { key: 'access', to: '/access', label: t({ ko: '전체', en: 'All' }), icon: LayoutGrid, pinned: true },
   ]
 
   return (
     <nav aria-label={t('appShell.mainPageNavigation')} className="app-bottom-nav fixed inset-x-0 bottom-0 z-header flex md:hidden">
-      {tabs.map(({ key, to, label, icon: Icon }) => {
+      {tabs.map((tab) => {
+        const { key, to, label, icon: Icon } = tab
         const isCurrent = to === '/access'
           ? isAppNavLinkActive('/access', location.pathname) || !isAnyPinnedActive
-          : isAppNavLinkActive(to, location.pathname)
+          : isNavLinkCurrent(tab, location.pathname)
         return (
         <NavLink
           key={key}

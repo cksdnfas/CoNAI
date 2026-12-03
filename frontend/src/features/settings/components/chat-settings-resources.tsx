@@ -88,16 +88,16 @@ function ResourceAside({ icon, value, tip, profiles }: { icon: ComponentProps<ty
 
 /**
  * Tool presets, generation presets, skills, judge presets, display blocks and lorebooks shared by the chat profiles:
- * one kind per tab in the chat workspace (skills with the presets), all of them stacked in Settings › 채팅 (`tab="all"`).
+ * one kind per tab in the chat workspace (skills with the presets).
  */
-export function ChatSettingsResources({ tab = 'presets', active = true }: { tab?: 'presets' | 'blocks' | 'lorebooks' | 'all'; active?: boolean }) {
+export function ChatSettingsResources({ tab = 'presets', active = true }: { tab?: 'presets' | 'blocks' | 'lorebooks'; active?: boolean }) {
   const { t } = useI18n()
   const { showSnackbar } = useSnackbar()
   const queryClient = useQueryClient()
-  // A lorebook opens over this list in the same host (?lorebook=…).
+  // A lorebook opens over this list (?lorebook=…).
   const navigate = useNavigate()
   const links = useChatAdminLinks()
-  const shows = (kind: 'presets' | 'blocks' | 'lorebooks') => tab === 'all' || tab === kind
+  const shows = (kind: 'presets' | 'blocks' | 'lorebooks') => tab === kind
   const lorebookImportRef = useRef<HTMLInputElement>(null)
   const [blockEditor, setBlockEditor] = useState<{ shared: ChatSharedBlock | null } | null>(null)
   const blockImportRef = useRef<HTMLInputElement>(null)

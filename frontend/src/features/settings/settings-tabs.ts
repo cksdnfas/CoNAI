@@ -1,5 +1,5 @@
 import type { TranslationDictionary } from '@/i18n'
-import { SETTINGS_ROW_BY_ID } from '@conai/shared'
+import { CHAT_GROUP_WORKSPACE_HREF, SETTINGS_ROW_BY_ID } from '@conai/shared'
 
 export type SettingsTab = 'mine' | 'general' | 'library' | 'media' | 'auto' | 'generation' | 'chat' | 'posts' | 'llm' | 'plugins' | 'accounts' | 'system' | 'maintenance'
 
@@ -67,6 +67,26 @@ export function parseSettingsTab(value: string | null): SettingsTab {
 /** The group of Settings › 채팅 that each old `?view=` sub-page became. */
 const CHAT_VIEW_GROUPS: Record<string, string> = { profiles: 'profiles', resources: 'presets', routines: 'routines', judge: 'judge' }
 
+/** Settings › 채팅 addresses of groups and editors that moved into the chat workspace: its screen, with the old parameters (profile id, lorebook key, list state) kept. */
+function chatWorkspaceLocation(params: URLSearchParams): string | null {
+  const target = CHAT_GROUP_WORKSPACE_HREF[params.has('lorebook') ? 'lorebooks' : params.has('profile') ? 'profiles' : params.get('group') ?? '']
+  if (!target) return null
+  const [path, query = ''] = target.split('?')
+  const next = new URLSearchParams(query)
+  for (const [key, value] of params) if (!['section', 'group', 'setting', 'view'].includes(key) && !next.has(key)) next.append(key, value)
+  return next.size ? `${path}?${next}` : path
+}
+
+/** The chat workspace tabs that moved into Settings (AI 연결, 판단 기록): their old addresses open the settings group and keep its parameters. */
+export function resolveChatWorkspaceLegacyLocation(pathname: string, params: URLSearchParams): string | null {
+  const section = pathname === '/chat/llm' ? 'llm' : pathname === '/chat/judge' ? 'chat' : null
+  if (!section) return null
+  const next = new URLSearchParams({ section })
+  if (section === 'chat') next.set('group', 'judge')
+  for (const [key, value] of params) if (key !== 'section') next.set(key, value)
+  return `/settings?${next}`
+}
+
 /** Canonicalize old bookmarks without losing unrelated editor parameters. */
 export function resolveSettingsLocation(params: URLSearchParams): string | null {
   const next = new URLSearchParams(params)
@@ -94,5 +114,9 @@ export function resolveSettingsLocation(params: URLSearchParams): string | null 
   const row = SETTINGS_ROW_BY_ID[next.get('setting') ?? '']
   if (row && row.section !== parseSettingsTab(next.get('section'))) { next.set('section', row.section); next.set('group', row.group) }
   else if (row && !next.has('group')) next.set('group', row.group)
+  if (parseSettingsTab(next.get('section')) === 'chat') {
+    const moved = chatWorkspaceLocation(next)
+    if (moved) return moved
+  }
   return next.toString() === params.toString() ? null : `/settings?${next}`
 }

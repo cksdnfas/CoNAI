@@ -17,6 +17,8 @@ interface PageToolbarProps {
   className?: string
   /** Stay under the app header while the page scrolls (default). Turn off for toolbars that are not at the page top. */
   sticky?: boolean
+  /** Visually hidden page h1 for a toolbar with no visible `title` (the start slot carries the left side). */
+  pageTitle?: string
 }
 
 /** True once the sticky toolbar has reached the header, so it only gets a surface while it floats over content. */
@@ -90,7 +92,7 @@ export function SidebarToggle({ className }: { className?: string }) {
  * Inside PageWithSidebar the sidebar toggle is added automatically whenever the
  * sidebar is not visible (desktop collapsed, or any narrow screen). Wraps onto a second line on narrow screens.
  */
-export function PageToolbar({ title, start, children, actions, className, sticky = true }: PageToolbarProps) {
+export function PageToolbar({ title, start, children, actions, className, sticky = true, pageTitle }: PageToolbarProps) {
   const sidebar = usePageSidebar()
   const showSidebarToggle = Boolean(sidebar && (!sidebar.isDesktop || sidebar.collapsed))
   const { ref, isStuck } = useStuckUnderHeader(sticky)
@@ -129,6 +131,7 @@ export function PageToolbar({ title, start, children, actions, className, sticky
       {children ? <div className="flex min-w-0 flex-1 basis-60 items-center gap-2">{children}</div> : <div className="flex-1" />}
       {/* Wider than the row (a ~340px phone): the keys wrap instead of being cut off at the edge. */}
       {actions ? <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">{actions}</div> : null}
+      {pageTitle ? <h1 className="sr-only">{pageTitle}</h1> : null}
     </div>
   )
 }

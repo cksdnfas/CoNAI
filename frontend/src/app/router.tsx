@@ -1,7 +1,8 @@
-import { Navigate, createHashRouter, useSearchParams, type RouteObject } from 'react-router-dom'
+import { Navigate, createHashRouter, useLocation, useSearchParams, type RouteObject } from 'react-router-dom'
 import { RouteErrorBoundary } from '@/app/route-error-boundary'
 import { ProtectedAppShell } from '@/features/auth/protected-app-shell'
 import { RequireAuthPermission } from '@/features/auth/require-auth-permission'
+import { resolveChatWorkspaceLegacyLocation } from '@/features/settings/settings-tabs'
 import {
   AccessOverviewRoute,
   CharacterLibraryRoute,
@@ -40,6 +41,11 @@ function normalizeLegacyWallpaperRuntimeLocation() {
 }
 
 normalizeLegacyWallpaperRuntimeLocation()
+
+function ChatLegacyRedirect() {
+  const { pathname, search } = useLocation()
+  return <Navigate to={resolveChatWorkspaceLegacyLocation(pathname, new URLSearchParams(search)) ?? '/chat'} replace />
+}
 
 function SettingsAccess() {
   const [params] = useSearchParams()
@@ -113,12 +119,17 @@ export const appRouter = createHashRouter([
         element: <RequireAuthPermission permissionKey="page.groups.view"><GroupRoute /></RequireAuthPermission>,
       },
       {
-        path: 'prompts',
-        element: <RequireAuthPermission permissionKey="page.prompts.view"><PromptRoute /></RequireAuthPermission>,
-      },
-      {
-        path: 'generation',
-        element: <RequireAuthPermission permissionKey="page.generation.view"><ImageGenerationRoute /></RequireAuthPermission>,
+        // The generation area's one row of screens (GenerationAreaLayout): the generation page, characters, prompts and wildcards.
+        lazy: async () => {
+          const { GenerationAreaLayout } = await import('@/features/image-generation/generation-area-layout')
+          return { Component: GenerationAreaLayout }
+        },
+        children: [
+          { path: 'generation', element: <RequireAuthPermission permissionKey="page.generation.view"><ImageGenerationRoute /></RequireAuthPermission> },
+          { path: 'prompts', element: <RequireAuthPermission permissionKey="page.prompts.view"><PromptRoute /></RequireAuthPermission> },
+          { path: 'wildcards', element: <RequireAuthPermission permissionKey="page.wildcards.view"><WildcardRoute /></RequireAuthPermission> },
+          { path: 'characters', element: <RequireAuthPermission permissionKey="page.characters.view"><CharacterLibraryRoute /></RequireAuthPermission> },
+        ],
       },
       {
         path: 'audio',
@@ -133,14 +144,6 @@ export const appRouter = createHashRouter([
         element: <RequireAuthPermission permissionKey="page.sprite.view"><SpriteRoute /></RequireAuthPermission>,
       },
       {
-        path: 'wildcards',
-        element: <RequireAuthPermission permissionKey="page.wildcards.view"><WildcardRoute /></RequireAuthPermission>,
-      },
-      {
-        path: 'characters',
-        element: <RequireAuthPermission permissionKey="page.characters.view"><CharacterLibraryRoute /></RequireAuthPermission>,
-      },
-      {
         // The chat's one row of screens (ChatWorkspaceLayout): the conversations at /chat, what they draw on under it.
         path: 'chat',
         lazy: async () => {
@@ -151,7 +154,7 @@ export const appRouter = createHashRouter([
           { index: true, element: <CodexChatRoute /> },
           { path: 'mine', lazy: async () => ({ Component: (await import('@/features/codex-chat/chat-workspace-screens')).ChatMineScreen }) },
           {
-            // Profiles, resources, AI connections, routines and the judge log stay with the administrator.
+            // Profiles, resources and routines stay with the administrator.
             lazy: async () => {
               const { ChatAdminGuard } = await import('@/features/codex-chat/chat-workspace')
               return { Component: ChatAdminGuard }
@@ -159,13 +162,14 @@ export const appRouter = createHashRouter([
             children: [
               { path: 'profiles', lazy: async () => ({ Component: (await import('@/features/codex-chat/chat-workspace-screens')).ChatProfilesScreen }) },
               { path: 'resources', lazy: async () => ({ Component: (await import('@/features/codex-chat/chat-workspace-screens')).ChatResourcesScreen }) },
-              { path: 'llm', lazy: async () => ({ Component: (await import('@/features/codex-chat/chat-workspace-screens')).ChatLlmScreen }) },
               { path: 'routines', lazy: async () => ({ Component: (await import('@/features/codex-chat/chat-workspace-screens')).ChatRoutinesScreen }) },
-              { path: 'judge', lazy: async () => ({ Component: (await import('@/features/codex-chat/chat-workspace-screens')).ChatJudgeScreen }) },
             ],
           },
         ],
       },
+      // The AI connections and the judge log moved into Settings: the old chat addresses lead there.
+      { path: 'chat/llm', element: <ChatLegacyRedirect /> },
+      { path: 'chat/judge', element: <ChatLegacyRedirect /> },
       {
         path: 'public/workflows/:slug',
         element: <PublicComfyWorkflowRoute />,
