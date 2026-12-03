@@ -5,7 +5,8 @@ import { IconButton } from '@/components/ui/icon-button'
 import { Chip, ChipAction } from '@/components/ui/chip'
 import { EditorGroup } from '@/components/ui/editor-group'
 import { Tip } from '@/components/ui/tooltip'
-import { FilePicker } from '@/features/files/file-browser'
+import { AttachModal } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useI18n } from '@/i18n'
 import { describeLinkedFiles, type LinkedFileLink } from '@/lib/api-codex-chat'
 import { cn } from '@/lib/utils'
@@ -23,15 +24,17 @@ const isLorebookRoot = (entry: StoredFileEntry) => entry.kind === 'folder' && en
 export function LinkFilePicker({ onPick, onClose }: { onPick: (ids: string[]) => void; onClose: () => void }) {
   const { t } = useI18n()
   return (
-    <FilePicker
+    <AttachModal
       title={t({ ko: '폴더·파일 연결', en: 'Link folders and files' })}
-      accept={LINKABLE_EXTENSIONS}
-      refuse={isLorebookRoot}
-      refuseReason={t({ ko: '로어북 폴더는 연결할 수 없어', en: 'The lorebook folder cannot be linked' })}
-      pickFolders
-      pickLabel={(count) => (count > 0 ? t({ ko: '{count}개 연결', en: 'Link {count}' }, { count }) : t({ ko: '연결', en: 'Link' }))}
-      onPick={(entries) => onPick(entries.map((entry) => entry.id))}
       onClose={onClose}
+      files={{
+        accept: LINKABLE_EXTENSIONS,
+        refuse: isLorebookRoot,
+        refuseReason: t({ ko: '로어북 폴더는 연결할 수 없어', en: 'The lorebook folder cannot be linked' }),
+        pickFolders: true,
+        pickLabel: (count) => (count > 0 ? t({ ko: '{count}개 연결', en: 'Link {count}' }, { count }) : t({ ko: '연결', en: 'Link' })),
+        onPick: (entries) => onPick(entries.map((entry) => entry.id)),
+      }}
     />
   )
 }
@@ -43,6 +46,7 @@ export function LinkFilePicker({ onPick, onClose }: { onPick: (ids: string[]) =>
 export function ChatProfileLinkedFiles({ value, onChange }: { value: LinkedFileLink[]; onChange: (links: LinkedFileLink[]) => void }) {
   const { t } = useI18n()
   const [picking, setPicking] = useState(false)
+  const { canBrowseLibrary } = useAttachAccess()
   const ids = value.map((link) => link.id).join(',')
   const query = useQuery({ queryKey: ['codex-chat-linked-files-describe', ids], queryFn: () => describeLinkedFiles(value), enabled: value.length > 0 })
   const views = new Map((query.data ?? []).map((view) => [view.id, view]))
@@ -56,7 +60,7 @@ export function ChatProfileLinkedFiles({ value, onChange }: { value: LinkedFileL
     <EditorGroup
       label={t({ ko: '연결 파일', en: 'Linked files' })}
       info={t({ ko: '폴더, 텍스트·이미지·PDF·XLSX 파일. 캐릭터가 필요할 때 찾아 열어 봐.', en: 'Folders, or text, image, PDF and XLSX files the character opens when it needs them.' })}
-      actions={<IconButton variant="subtle" size="icon-sm" label={t({ ko: '폴더·파일 연결', en: 'Link folders and files' })} disabled={value.length >= MAX_LINKS} onClick={() => setPicking(true)}><FolderPlus /></IconButton>}
+      actions={canBrowseLibrary ? <IconButton variant="subtle" size="icon-sm" label={t({ ko: '폴더·파일 연결', en: 'Link folders and files' })} disabled={value.length >= MAX_LINKS} onClick={() => setPicking(true)}><FolderPlus /></IconButton> : undefined}
     >
       {value.length ? (
         <div className="flex flex-wrap items-center gap-1.5">

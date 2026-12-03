@@ -180,6 +180,15 @@ export function isConnectedChatPageTool(context: McpRequestContext, toolName: st
     && Boolean(chatPageDomainTools(page)?.has(toolName));
 }
 
+/**
+ * What a connected page opens whatever the profile's tool settings say, while its page assistant is on (the caller checks
+ * the switch): the page tools and that screen's own tools. The account's rights still apply. Deleting tools run without a
+ * review card, so they stay with the profile's delete scope.
+ */
+export function isAssistedPageTool(context: McpRequestContext, toolName: string, page = currentMcpChatPage(context)) {
+  return isConnectedChatPageTool(context, toolName, page) && (CHAT_PAGE_TOOLS.has(toolName) || getMcpToolScope(toolName) !== 'delete');
+}
+
 /** Chat agents must not spend paid NovelAI multi-sample generations on their own; one image per request is free. */
 export function assertChatNaiSampleCount(context: McpRequestContext, nSamples: unknown) {
   if ((isChatMcpSource(context.source) || context.source === 'plugin') && typeof nSamples === 'number' && nSamples > 1) {

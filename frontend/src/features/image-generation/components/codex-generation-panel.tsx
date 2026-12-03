@@ -22,6 +22,7 @@ import { useDebouncedPersist } from '@/lib/use-debounced-persist'
 import { getErrorMessage, type SelectedImageDraft } from '../image-generation-shared'
 import { CODEX_ASPECT_RATIO_OPTIONS, CODEX_RESOLUTION_OPTIONS, isSizedCodexAspectRatioOption, pickCodexAspectRatio, resolveCodexSize } from '../codex-size'
 import { confirmHistorySettingsOverwrite, getHistorySettingsLoadedMessage } from '../history-settings-mapping'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { ImageAttachmentPickerButton } from './image-attachment-picker'
 import { refreshGenerationQueueViews } from './generation-queue-actions'
 import { Section } from '@/components/ui/section'
@@ -31,6 +32,7 @@ import { normalizeTextSegmentSpreadsheetText } from './text-segment-spreadsheet-
 import { GenerateActionBar, GenerateActionBarIconButton, GenerateActionDock } from './generate-action-bar'
 import { ChatGenerationPresetSaveModal } from '@/features/settings/components/chat-generation-preset-save-modal'
 import { GenerationToolbarStatus, usePortalTargetById } from './generation-toolbar-status'
+import { useToolbarStatusTarget } from './generation-phone-menu'
 import { useGenerationImageSaveOptions } from './use-generation-image-save-options'
 import { useHistorySettingsLoad } from './use-history-settings-load'
 import { ResolutionPicker } from './resolution-picker'
@@ -206,6 +208,7 @@ export function CodexGenerationPanel({
   const queryClient = useQueryClient()
   const { showSnackbar } = useSnackbar()
   const { t } = useI18n()
+  const { canPick } = useAttachAccess()
   const authStatusQuery = useAuthStatusQuery()
   const canSaveChatPreset = authStatusQuery.data?.isAdmin === true
   const draftStorageOwner = resolveAccountDraftOwner(authStatusQuery.data)
@@ -253,7 +256,7 @@ export function CodexGenerationPanel({
   const outputSize = useMemo(() => resolveCodexSize(codexForm.aspectRatio, codexForm.resolution), [codexForm.aspectRatio, codexForm.resolution])
   const outputSizeHint = codexForm.aspectRatio === 'random' ? t({ ko: '랜덤 비율', en: 'Random ratio' }) : outputSize
   const useStickyActionBar = Boolean(compactActionBarContentTargetId) && !splitPaneScroll
-  const statusPortalTarget = usePortalTargetById(statusPortalTargetId)
+  const statusPortalTarget = useToolbarStatusTarget(statusPortalTargetId)
   const compactActionBarPortalTarget = usePortalTargetById(compactActionBarContentTargetId)
   const codexStatus = codexStatusQuery.data?.data ?? null
   const canGenerateWithCodex = codexStatusQuery.isSuccess ? Boolean(codexStatus?.available) : false
@@ -726,9 +729,9 @@ export function CodexGenerationPanel({
             {reference.image ? <NaiSelectedImageCard image={reference.image} alt={reference.label || reference.role} /> : <Text variant="muted">{t({ ko: '이미지를 다시 첨부해야 해.', en: 'Image reattachment required.' })}</Text>}
           </div>
         ))}
-        <Button variant="secondary" disabled={codexForm.references.length + Number(Boolean(codexForm.referenceImage)) + Number(Boolean(codexForm.maskImage)) >= 5} onClick={() => handleFieldChange('references', [...codexForm.references, { role: 'reference', label: '' }])}>
+        {canPick ? <Button variant="secondary" disabled={codexForm.references.length + Number(Boolean(codexForm.referenceImage)) + Number(Boolean(codexForm.maskImage)) >= 5} onClick={() => handleFieldChange('references', [...codexForm.references, { role: 'reference', label: '' }])}>
           {t({ ko: '참조 추가', en: 'Add reference' })}
-        </Button>
+        </Button> : null}
       </Section>
     ),
   }

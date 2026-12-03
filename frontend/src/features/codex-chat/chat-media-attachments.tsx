@@ -1,6 +1,5 @@
 import { useQueries } from '@tanstack/react-query'
 import { ImageOff, X } from 'lucide-react'
-import { MediaLibraryPicker, type MediaLibraryPickerProps } from '@/components/media/media-library-picker'
 import { MediaCard } from '@/components/common/media-card'
 import { IconButton } from '@/components/ui/icon-button'
 import { Tip } from '@/components/ui/tooltip'
@@ -14,15 +13,6 @@ import { getImage, getImageDetailQueryKey } from '@/lib/api-images'
 import { cn } from '@/lib/utils'
 import type { ImageRecord } from '@/types/image'
 import { buildChatLibraryImageRecord } from './chat-image-record'
-
-/** Chat supplies attachment wording and permits clearing all attachments; browsing is shared app-wide. */
-export function ChatMediaPicker(props: Pick<MediaLibraryPickerProps, 'initial' | 'maxCount' | 'onPick' | 'onClose'>) {
-  const { t } = useI18n()
-  return <MediaLibraryPicker {...props} allowEmpty
-    applyLabel={t({ ko: '첨부 적용', en: 'Apply attachments' })}
-    note={t({ ko: '이미지·영상은 보기 도구와 비전 모델이 있어야 봐. 오디오 내용은 분석하지 않아.', en: 'Images and videos need the viewing tools and a vision model. Audio content is not analysed.' })}
-  />
-}
 
 /** Resolve current metadata/visibility for thumbnails; removed originals stay recognizable by name. */
 export function ChatMediaAttachments({ items = [], onRemove }: {

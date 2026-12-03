@@ -1,18 +1,15 @@
-import { CONTENT_PERMISSIONS } from '@conai/shared'
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { ChatProfileGroups } from './chat-profile-groups'
-import { Crown, FileUp, FolderOpen, HardDriveUpload, X } from 'lucide-react'
+import { Crown, FileUp, X } from 'lucide-react'
 import type { StoredFileEntry } from '@conai/shared'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { IconButton } from '@/components/ui/icon-button'
 import { Input } from '@/components/ui/input'
 import { ListRow } from '@/components/ui/list-row'
-import { Tip } from '@/components/ui/tooltip'
-import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
-import { FilePicker } from '@/features/files/file-browser'
+import { AttachModal } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useI18n } from '@/i18n'
 import { CHAT_BACKUP_FOLDER, type ChatProfileSummary } from '@/lib/api-codex-chat'
 import { listStoredFiles } from '@/lib/api-files'
@@ -39,13 +36,13 @@ export function ChatProfilePicker({ profiles, layout, disabled, onPick, onPickGr
   const [query, setQuery] = useState('')
   const [picked, setPicked] = useState<number[]>([])
   const healthOf = useChatHealth()
-  const importRef = useRef<HTMLInputElement>(null)
-  const canBrowseFiles = useAuthStatusQuery().data?.permissionKeys.includes(CONTENT_PERMISSIONS.read) === true && onImportFiles !== undefined
-  /** The file store picker, opened in the chat backup folder when there is one; undefined while closed. */
-  const [filePickerAt, setFilePickerAt] = useState<string | null | undefined>(undefined)
-  const openFilePicker = async () => {
-    const root = await listStoredFiles(null).catch(() => null)
-    setFilePickerAt(root?.entries.find((entry) => entry.kind === 'folder' && entry.name === CHAT_BACKUP_FOLDER)?.id ?? null)
+  const { canAttach, canBrowseLibrary } = useAttachAccess()
+  const canBrowseFiles = canBrowseLibrary && onImportFiles !== undefined
+  /** The import window's 보관함 folder: the chat backups when there are any; undefined while closed. */
+  const [importAt, setImportAt] = useState<string | null | undefined>(undefined)
+  const openImport = async () => {
+    const root = canBrowseFiles ? await listStoredFiles(null).catch(() => null) : null
+    setImportAt(root?.entries.find((entry) => entry.kind === 'folder' && entry.name === CHAT_BACKUP_FOLDER)?.id ?? null)
   }
   const importLabel = t({ ko: '대화 가져오기 (JSON)', en: 'Import a chat (JSON)' })
   const usable = profiles
@@ -62,36 +59,20 @@ export function ChatProfilePicker({ profiles, layout, disabled, onPick, onPickGr
       <div className="mx-auto max-w-4xl">
         <div className="mb-4 flex items-center gap-2">
           <Input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t({ ko: '프로필 검색', en: 'Search profiles' })} aria-label={t({ ko: '프로필 검색', en: 'Search profiles' })} className="flex-1" />
-          {onImport ? <>
-            {canBrowseFiles ? (
-              <DropdownMenu>
-                <Tip content={importLabel}>
-                  <DropdownMenuTrigger asChild>
-                    <IconButton variant="ghost" size="icon-sm" disabled={disabled} label={importLabel} tooltip={false}><FileUp /></IconButton>
-                  </DropdownMenuTrigger>
-                </Tip>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => importRef.current?.click()}><HardDriveUpload />{t({ ko: '내 기기에서', en: 'From this device' })}</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => void openFilePicker()}><FolderOpen />{t({ ko: '파일 보관함에서', en: 'From files' })}</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : <IconButton variant="ghost" size="icon-sm" disabled={disabled} onClick={() => importRef.current?.click()} label={importLabel}><FileUp /></IconButton>}
-            {filePickerAt !== undefined && onImportFiles ? (
-              <FilePicker
-                title={t({ ko: '보관함에서 대화 가져오기', en: 'Import chats from files' })}
-                accept={['.json']}
-                initialParentId={filePickerAt}
-                pickLabel={(count) => count > 0 ? t({ ko: '{count}개 가져오기', en: 'Import {count}' }, { count }) : t({ ko: '가져오기', en: 'Import' })}
-                onClose={() => setFilePickerAt(undefined)}
-                onPick={(entries) => { setFilePickerAt(undefined); onImportFiles(entries) }}
-              />
-            ) : null}
-            <input ref={importRef} type="file" accept="application/json,.json" className="hidden" onChange={(event) => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
-              if (file) onImport(file)
-            }} />
-          </> : null}
+          {onImport && (canAttach || canBrowseFiles) ? <IconButton variant="ghost" size="icon-sm" disabled={disabled} onClick={() => void openImport()} label={importLabel}><FileUp /></IconButton> : null}
+          {importAt !== undefined && onImport ? (
+            <AttachModal
+              title={importLabel}
+              onClose={() => setImportAt(undefined)}
+              upload={{ accept: 'application/json,.json', onPick: ([file]) => { setImportAt(undefined); onImport(file) } }}
+              files={onImportFiles ? {
+                accept: ['.json'],
+                initialParentId: importAt,
+                pickLabel: (count) => count > 0 ? t({ ko: '{count}개 가져오기', en: 'Import {count}' }, { count }) : t({ ko: '가져오기', en: 'Import' }),
+                onPick: (entries) => { setImportAt(undefined); onImportFiles(entries) },
+              } : undefined}
+            />
+          ) : null}
         </div>
         {/* grid-cols-1 sizes the column to the panel, so a long tagline truncates instead of widening the list. */}
         <ChatProfileGroups profiles={usable} className={cn('grid grid-cols-1 gap-x-6', layout === 'page' && 'md:grid-cols-2')}>

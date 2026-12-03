@@ -1,12 +1,11 @@
 import { useRef, useState } from 'react'
-import { Download, Eye, Images, Pencil, RotateCcw, Upload } from 'lucide-react'
+import { Download, Eye, ImagePlus, Pencil, RotateCcw, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { IconButton } from '@/components/ui/icon-button'
 import { Spinner } from '@/components/ui/loading-state'
 import { SettingRow } from '@/components/ui/setting-row'
 import { APP_ICON_SRC } from '@/lib/app-metadata'
-import { useImagePermissions } from '@/features/auth/use-image-permissions'
-import { MediaLibraryPicker } from '@/components/media/media-library-picker'
+import { AttachModal } from '@/features/attach/attach-modal'
 import { AppIconEditor } from './app-icon-editor'
 import { InstantApplyHint, SectionDirtyBadge } from './settings-section-status'
 import { AppearanceBadgeColorRows, AppearanceThemeRows } from './appearance-color-editor-content'
@@ -47,12 +46,10 @@ export function AppearanceTab({
   isUploadingFont,
 }: AppearanceTabProps) {
   const { t } = useI18n()
-  const { canViewImages } = useImagePermissions()
   const [appIconPickerOpen, setAppIconPickerOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const sansFontInputRef = useRef<HTMLInputElement | null>(null)
   const monoFontInputRef = useRef<HTMLInputElement | null>(null)
-  const appIconInputRef = useRef<HTMLInputElement | null>(null)
   const colorValues = getAppearanceTabColorValues(appearanceDraft)
   const editorProps = appearanceDraft ? {
     appearanceDraft,
@@ -66,17 +63,6 @@ export function AppearanceTab({
 
   return (
     <div className="space-y-8">
-      <input
-        ref={appIconInputRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif,image/avif,.png,.jpg,.jpeg,.webp,.gif,.avif"
-        className="hidden"
-        onChange={(event) => {
-          const file = event.target.files?.[0]
-          if (file) void onUploadAppIcon(file).catch(() => {})
-          event.target.value = ''
-        }}
-      />
       <input
         ref={fileInputRef}
         type="file"
@@ -163,11 +149,8 @@ export function AppearanceTab({
                 className="bg-checker size-12 shrink-0 rounded-sm object-contain"
                 draggable={false}
               />
-              <IconButton size="icon-sm" variant="secondary" label={isLoadingAppIcon ? t({ ko: '불러오는 중', en: 'Loading' }) : t({ ko: 'PC에서 선택', en: 'Choose local file' })} onClick={() => appIconInputRef.current?.click()} disabled={isSaving || isLoadingAppIcon}>
-                {isLoadingAppIcon ? <Spinner className="size-4" /> : <Upload className="size-4" aria-hidden />}
-              </IconButton>
-              <IconButton size="icon-sm" variant="secondary" label={t({ ko: '내부 이미지', en: 'App library' })} onClick={() => setAppIconPickerOpen(true)} disabled={isSaving || isLoadingAppIcon || !canViewImages}>
-                <Images className="size-4" aria-hidden />
+              <IconButton size="icon-sm" variant="secondary" label={isLoadingAppIcon ? t({ ko: '불러오는 중', en: 'Loading' }) : t({ ko: '이미지 고르기', en: 'Choose image' })} onClick={() => setAppIconPickerOpen(true)} disabled={isSaving || isLoadingAppIcon}>
+                {isLoadingAppIcon ? <Spinner className="size-4" /> : <ImagePlus className="size-4" aria-hidden />}
               </IconButton>
               <IconButton size="icon-sm" variant="ghost" label={t({ ko: '편집', en: 'Edit' })} onClick={onEditAppIcon} disabled={isSaving || isLoadingAppIcon}>
                 <Pencil className="size-4" aria-hidden />
@@ -209,17 +192,15 @@ export function AppearanceTab({
         <SettingsRowsSkeleton rows={4} />
       )}
       {appIconPickerOpen ? (
-        <MediaLibraryPicker
-          initial={[]}
-          maxCount={1}
-          mediaKind="image"
-          title={t({ ko: '앱 마크로 쓸 내부 이미지', en: 'Choose an app library image for the mark' })}
-          applyLabel={t({ ko: '선택', en: 'Select' })}
+        <AttachModal
+          title={t({ ko: '앱 마크로 쓸 이미지', en: 'Image for the app mark' })}
+          busy={isSaving || isLoadingAppIcon}
           onClose={() => setAppIconPickerOpen(false)}
-          onPick={(items) => {
-            if (isSaving || isLoadingAppIcon || !canViewImages) return
-            setAppIconPickerOpen(false)
-            if (items[0]) void onSelectLibraryAppIcon(items[0].compositeHash).catch(() => {})
+          upload={{ accept: 'image/png,image/jpeg,image/webp,image/gif,image/avif,.png,.jpg,.jpeg,.webp,.gif,.avif', onPick: ([file]) => { setAppIconPickerOpen(false); void onUploadAppIcon(file).catch(() => {}) } }}
+          library={{
+            maxCount: 1,
+            mediaKind: 'image',
+            onPick: ([item]) => { setAppIconPickerOpen(false); void onSelectLibraryAppIcon(item.compositeHash).catch(() => {}) },
           }}
         />
       ) : null}

@@ -1,4 +1,4 @@
-import { requireRead } from '../middleware/authMiddleware';
+import { requireAttachOrLibrary, requireRead } from '../middleware/authMiddleware';
 import fs from 'fs';
 import path from 'path';
 import { Router, type Request, type Response } from 'express';
@@ -67,7 +67,7 @@ function parseWorkflowInputAsset(req: Request, res: Response, next: (error?: unk
   });
 }
 
-router.post('/', parseWorkflowInputAsset, asyncHandler(async (req: Request, res: Response) => {
+router.post('/', orPublicWorkflow(requireAttachOrLibrary), parseWorkflowInputAsset, asyncHandler(async (req: Request, res: Response) => {
   if (!req.file) {
     return res.status(400).json({ success: false, error: 'A media file is required' });
   }

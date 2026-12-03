@@ -9,7 +9,7 @@ import { applyChatProfileAssetsProposal, dismissChatProposal, type ChatAssetOwne
 import { getErrorMessage } from '@/lib/error-message'
 import { getPromptPresets } from '@/lib/api-prompt-presets'
 import { codexChatThreadQueryKey } from './codex-chat-context'
-import { ChatMediaAttachments } from './chat-media-picker'
+import { ChatMediaAttachments } from './chat-media-attachments'
 import { ProposalFooter, ProposalFrame } from './chat-proposal-parts'
 import { useAutoApproveCard } from './chat-auto-approve'
 import { refreshOwnerAssets } from '@/features/settings/components/chat-profile-asset-runs'

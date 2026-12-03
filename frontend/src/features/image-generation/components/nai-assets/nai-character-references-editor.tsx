@@ -10,6 +10,7 @@ import { Section } from '@/components/ui/section'
 import { Select } from '@/components/ui/select'
 import { SwitchLine } from '@/components/ui/switch-line'
 import { Tip } from '@/components/ui/tooltip'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useI18n } from '@/i18n'
@@ -59,6 +60,7 @@ export function NaiCharacterReferencesEditor({
   library,
 }: NaiCharacterReferencesEditorProps) {
   const { t } = useI18n()
+  const { canPick } = useAttachAccess()
   const { canEdit } = useFeaturePermissions()
   const { canViewImages } = useImagePermissions()
   const v5 = isNaiV5Model(model)
@@ -81,7 +83,7 @@ export function NaiCharacterReferencesEditor({
       actions={(
         <>
           <span className="px-1 text-xs tabular-nums text-muted-foreground">{references.length}</span>
-          {supportsCharacterReference ? !isOpen && (
+          {!canPick ? null : supportsCharacterReference ? !isOpen && (
             <IconButton
               size="icon-sm"
               variant="ghost"
@@ -121,7 +123,7 @@ export function NaiCharacterReferencesEditor({
                 setPicker(null)
               }
             }}
-            librarySource={picker?.mode === 'add' ? {
+            savedSource={picker?.mode === 'add' ? {
               label: t({ ko: '저장됨', en: 'Saved' }),
               content: (
                 <NaiSavedAssetBrowser
@@ -234,7 +236,7 @@ export function NaiCharacterReferencesEditor({
             </div>
           )
         })}
-        {supportsCharacterReference ? (
+        {supportsCharacterReference && canPick ? (
           <Panel asChild tone="lowest" padding="none" interactive treatment="drop">
             <button
               type="button"

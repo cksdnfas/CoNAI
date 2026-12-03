@@ -1,84 +1,56 @@
-import { CONTENT_PERMISSIONS } from '@conai/shared'
-import { useImagePermissions } from '@/features/auth/use-image-permissions'
-import { useRef, useState, type ClipboardEvent, type DragEvent, type ReactElement, type RefObject } from 'react'
-import { EyeOff, File, FolderOpen, Images, Paperclip, Upload, X } from 'lucide-react'
+import { useRef, useState, type ClipboardEvent, type DragEvent, type RefObject } from 'react'
+import { EyeOff, File, Paperclip, X } from 'lucide-react'
 import type { StoredFileEntry } from '@conai/shared'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { IconButton } from '@/components/ui/icon-button'
 import { Spinner } from '@/components/ui/loading-state'
 import { Tip } from '@/components/ui/tooltip'
-import { FilePicker } from '@/features/files/file-browser'
-import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
+import { AttachModal } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useI18n } from '@/i18n'
 import { storedFileDownloadUrl } from '@/lib/api-files'
 import { buildApiUrl } from '@/lib/api-url'
 import { formatFileSize } from '@/lib/format-size'
 import { isFromOwnDom } from '@/lib/portal-events'
 import type { CodexChatApi } from './codex-chat-context'
-import { ChatMediaAttachments, ChatMediaPicker } from './chat-media-picker'
+import { ChatMediaAttachments } from './chat-media-attachments'
 import { ChatPostRefChip } from './chat-post-cards'
 
-/** What 첨부 offers this account in this chat (upload, private stored files, references to app media) and the pickers it opens. */
+/** What 첨부 offers this account in this chat (own files, the library and stored files) and the window it opens. */
 export function useChatAttach(allowPrivateUploads: boolean) {
-  const auth = useAuthStatusQuery()
-  const input = useRef<HTMLInputElement>(null)
-  const [pickerOpen, setPickerOpen] = useState(false)
-  const [mediaPickerOpen, setMediaPickerOpen] = useState(false)
-  const permissions = auth.data?.permissionKeys ?? []
-  const canPickFiles = permissions.includes(CONTENT_PERMISSIONS.read)
-  const canPickMedia = useImagePermissions().canViewImages
-  const canUpload = allowPrivateUploads
-  return { input, pickerOpen, setPickerOpen, mediaPickerOpen, setMediaPickerOpen, canUpload, canPickFiles, canPickMedia, available: canUpload || canPickFiles || canPickMedia }
+  const { canAttach, canBrowseLibrary } = useAttachAccess()
+  const [open, setOpen] = useState(false)
+  const canUpload = allowPrivateUploads && canAttach
+  return { open, setOpen, canUpload, available: canUpload || canBrowseLibrary }
 }
 export type ChatAttach = ReturnType<typeof useChatAttach>
 
-/** The upload input and the two pickers. Mounted for as long as 첨부 is on offer, whichever key (or chip) opens its menu. */
-export function ChatAttachDialogs({ chat, attach }: { chat: CodexChatApi; attach: ChatAttach }) {
-  return (
-    <>
-      <input ref={attach.input} type="file" multiple className="hidden" onChange={(event) => { void chat.uploadAttachments(Array.from(event.target.files ?? [])); event.target.value = '' }} />
-      {attach.pickerOpen ? <FilePicker onClose={() => attach.setPickerOpen(false)} onPick={(entries) => { chat.addAttachments(entries); attach.setPickerOpen(false) }} /> : null}
-      {attach.mediaPickerOpen ? <ChatMediaPicker initial={chat.draftMediaAttachments} maxCount={20 - chat.draftAttachments.length} onClose={() => attach.setMediaPickerOpen(false)} onPick={(items) => { if (chat.setMediaAttachments(items)) attach.setMediaPickerOpen(false) }} /> : null}
-    </>
-  )
-}
-
-/**
- * The 첨부 menu under its trigger (the key, or the row of the + stack). `onPick` runs once an entry is chosen.
- * `returnFocusRef` is where focus goes when the menu closes, for a trigger that goes away with it (the stack's row).
- */
-export function ChatAttachMenu({ attach, side = 'top', onPick, returnFocusRef, children }: { attach: ChatAttach; side?: 'top' | 'right'; onPick?: () => void; returnFocusRef?: RefObject<HTMLElement | null>; children: ReactElement }) {
+/** The attach window of the message being written. Mounted for as long as 첨부 is on offer, whichever key (or row) opens it. */
+export function ChatAttachDialog({ chat, attach }: { chat: CodexChatApi; attach: ChatAttach }) {
   const { t } = useI18n()
+  if (!attach.open) return null
+  const close = () => attach.setOpen(false)
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side={side} onCloseAutoFocus={returnFocusRef ? (event) => { event.preventDefault(); returnFocusRef.current?.focus() } : undefined}>
-        {attach.canUpload ? <DropdownMenuItem onSelect={() => { attach.input.current?.click(); onPick?.() }}>
-          <Upload />
-          {t({ ko: '새 파일 올리기', en: 'Upload new files' })}
-        </DropdownMenuItem> : null}
-        {attach.canPickFiles ? <DropdownMenuItem onSelect={() => { attach.setPickerOpen(true); onPick?.() }}>
-          <FolderOpen />
-          {t({ ko: '보관함에서 고르기', en: 'Choose from files' })}
-        </DropdownMenuItem> : null}
-        {attach.canPickMedia ? <DropdownMenuItem onSelect={() => { attach.setMediaPickerOpen(true); onPick?.() }}>
-          <Images />
-          {t({ ko: '앱 미디어에서 고르기', en: 'Choose app media' })}
-        </DropdownMenuItem> : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <AttachModal
+      onClose={close}
+      upload={attach.canUpload ? { multiple: true, onPick: (files) => { close(); void chat.uploadAttachments(files) } } : undefined}
+      library={{
+        initial: chat.draftMediaAttachments,
+        maxCount: 20 - chat.draftAttachments.length,
+        allowEmpty: true,
+        applyLabel: t({ ko: '첨부', en: 'Attach' }),
+        note: t({ ko: '이미지·영상은 보기 도구와 비전 모델이 있어야 봐. 오디오 내용은 분석하지 않아.', en: 'Images and videos need the viewing tools and a vision model. Audio content is not analysed.' }),
+        onPick: (items) => { if (chat.setMediaAttachments(items)) close() },
+      }}
+      files={{ onPick: (entries) => { chat.addAttachments(entries); close() } }}
+    />
   )
 }
 
 /** The composer's 첨부 key. */
 export function ChatAttachButton({ attach, disabled, buttonRef }: { attach: ChatAttach; disabled: boolean; buttonRef?: RefObject<HTMLButtonElement | null> }) {
   const { t } = useI18n()
-  return (
-    <ChatAttachMenu attach={attach}>
-      <IconButton ref={buttonRef} variant="ghost" size="icon-sm" disabled={disabled} label={t({ ko: '첨부', en: 'Attach' })}><Paperclip /></IconButton>
-    </ChatAttachMenu>
-  )
+  return <IconButton ref={buttonRef} variant="ghost" size="icon-sm" disabled={disabled} label={t({ ko: '첨부', en: 'Attach' })} onClick={() => attach.setOpen(true)}><Paperclip /></IconButton>
 }
 
 /** Screenshots paste as a bare "image.png"; stamp them with the time so several in one message stay apart. */
@@ -91,12 +63,13 @@ function nameCapture(file: File, index: number, count: number) {
 }
 
 /**
- * Ctrl+V and drag-and-drop into the composer: files take the same upload as "새 파일 올리기".
+ * Ctrl+V and drag-and-drop into the composer: files take the same upload as the attach window's 첨부 tab.
  * Text on the clipboard wins (a spreadsheet copy carries a picture of the cells too), and a file dropped while
  * uploads are closed is swallowed so the browser does not open it in place of the app.
  */
 export function useChatFileDrop(chat: CodexChatApi, disabled: boolean) {
-  const enabled = !disabled && !chat.attachmentsUploading
+  const { canAttach } = useAttachAccess()
+  const enabled = !disabled && canAttach && !chat.attachmentsUploading
   const [dragging, setDragging] = useState(false)
   const depth = useRef(0)
   const upload = (files: File[]) => { void chat.uploadAttachments(files.map((file, index) => nameCapture(file, index, files.length))) }

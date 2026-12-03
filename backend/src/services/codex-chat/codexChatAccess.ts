@@ -1,7 +1,7 @@
 import crypto from 'crypto'
 import type { ChatExecutionContext } from '@conai/shared'
 import type { Request } from 'express'
-import { getMcpToolScope, currentMcpChatPage, requirePublicChatPageTarget, isChatGenerationTool, isConnectedChatPageTool, chatGenerationToolName, CHAT_PAGE_TOOLS, CHAT_ROOM_TOOLS, CHAT_SETTINGS_TOOLS, CHAT_VISION_BUILTIN_TOOLS, GENERATION_PRESET_BLOCKED_TOOLS, type McpRequester, type McpRequestContext } from '../../mcp/context'
+import { getMcpToolScope, currentMcpChatPage, requirePublicChatPageTarget, isAssistedPageTool, isChatGenerationTool, chatGenerationToolName, CHAT_PAGE_TOOLS, CHAT_ROOM_TOOLS, CHAT_SETTINGS_TOOLS, CHAT_VISION_BUILTIN_TOOLS, GENERATION_PRESET_BLOCKED_TOOLS, type McpRequester, type McpRequestContext } from '../../mcp/context'
 import { AuthAccount } from '../../models/AuthAccount'
 import { hasConfiguredAuth } from '../auth/sessionAccess'
 import { AuthAccessControlService, isActiveAdminRecord } from '../authAccessControlService'
@@ -123,8 +123,8 @@ export function requireChatMcpAccountAccess(context: McpRequestContext, toolName
   const profileEngine = profile?.engine ?? 'llm'
   if (context.source === 'codex-chat' ? !access.codex : profileEngine === 'claude' ? !access.claude : !access.llm) throw new Error('채팅 권한이 변경됐어.')
   const scope = isChatGenerationTool(toolName) ? 'generate' : getMcpToolScope(toolName)
-  // Only the generic page tools follow the page assistant; a screen's domain tools follow the profile's tools and scopes.
-  const pageTool = CHAT_PAGE_TOOLS.has(toolName) && profile?.pageAssist && isConnectedChatPageTool(context, toolName, page)
+  // The page assistant opens the connected screen's tools whatever the profile's tool settings say.
+  const pageTool = profile?.pageAssist && isAssistedPageTool(context, toolName, page)
   const builtin = CHAT_ROOM_TOOLS.has(toolName) || CHAT_VISION_BUILTIN_TOOLS.has(toolName) || CHAT_SETTINGS_TOOLS.has(toolName) || (!!context.workspaces?.length && toolName.startsWith('workspace_'))
   if (!pageTool && !builtin && (!scope || !access.scopes.includes(scope as ChatScope))) throw new Error('이 도구를 사용할 권한이 변경됐어.')
   const thread = chat ? CodexChatStore.findThread(chat.threadId, context.requester.accountId) : null

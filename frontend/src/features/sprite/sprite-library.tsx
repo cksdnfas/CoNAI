@@ -1,20 +1,18 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Images, Loader2, Upload } from 'lucide-react'
+import { Loader2, Plus } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
-import { MediaLibraryPicker } from '@/components/media/media-library-picker'
+import { AttachModal } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { ImageList } from '@/features/images/components/image-list/image-list'
 import { useI18n } from '@/i18n'
 import { getImagesBatch, IMAGE_BATCH_MAX_COUNT, uploadMultipleImages } from '@/lib/api-images'
 import { getErrorMessage } from '@/lib/error-message'
 import type { ImageRecord } from '@/types/image'
 
-/**
- * Pick library media (masonry picker) or upload new files through the normal library upload, then hand back hashes.
- * `kind` limits both the picker and the file dialog.
- */
+/** The attach window for sprite sources: library media, or new files through the normal library upload. Hands back hashes. */
 export function LibraryMediaButtons({ kind, maxCount, onPick, initialHashes = [] }: {
   kind: 'video' | 'image'
   maxCount: number
@@ -26,7 +24,8 @@ export function LibraryMediaButtons({ kind, maxCount, onPick, initialHashes = []
   const { showSnackbar } = useSnackbar()
   const [open, setOpen] = useState(false)
   const [uploading, setUploading] = useState(false)
-  const inputRef = useRef<HTMLInputElement | null>(null)
+  const { canAttach, canBrowseLibrary } = useAttachAccess()
+  const canUpload = canEdit && canAttach
 
   const upload = async (files: File[]) => {
     if (!files.length) return
@@ -43,33 +42,25 @@ export function LibraryMediaButtons({ kind, maxCount, onPick, initialHashes = []
     }
   }
 
+  const label = kind === 'video' ? t({ ko: '영상 고르기', en: 'Choose videos' }) : t({ ko: '시트 고르기', en: 'Choose sheets' })
+  if (!canUpload && !canBrowseLibrary) return null
   return (
     <>
-      <IconButton variant="ghost" size="icon-sm" label={kind === 'video' ? t({ ko: '라이브러리에서 영상 고르기', en: 'Choose videos from the library' }) : t({ ko: '라이브러리에서 시트 고르기', en: 'Choose sheets from the library' })} onClick={() => setOpen(true)}>
-        <Images />
+      <IconButton variant="ghost" size="icon-sm" disabled={uploading} label={label} onClick={() => setOpen(true)}>
+        {uploading ? <Loader2 className="animate-spin" /> : <Plus />}
       </IconButton>
-      {canEdit ? (
-        <IconButton variant="ghost" size="icon-sm" disabled={uploading} label={t({ ko: '업로드', en: 'Upload' })} onClick={() => inputRef.current?.click()}>
-          {uploading ? <Loader2 className="animate-spin" /> : <Upload />}
-        </IconButton>
-      ) : null}
-      <input
-        ref={inputRef}
-        type="file"
-        hidden
-        multiple={maxCount > 1}
-        accept={kind === 'video' ? 'video/*,.mkv,.mov,.webm,.avi,.mp4' : 'image/png,image/webp,image/gif,image/jpeg'}
-        onChange={(event) => { const files = [...(event.target.files ?? [])]; event.target.value = ''; void upload(files) }}
-      />
       {open ? (
-        <MediaLibraryPicker
-          initial={initialHashes.map((hash) => ({ compositeHash: hash, name: hash.slice(0, 12), mimeType: null }))}
-          maxCount={maxCount}
-          mediaKind={kind}
-          title={kind === 'video' ? t({ ko: '영상 고르기', en: 'Choose videos' }) : t({ ko: '시트 고르기', en: 'Choose sheets' })}
-          applyLabel={t({ ko: '고르기', en: 'Choose' })}
+        <AttachModal
+          title={label}
           onClose={() => setOpen(false)}
-          onPick={(items) => { setOpen(false); onPick(items.map((item) => item.compositeHash)) }}
+          upload={canUpload ? { multiple: maxCount > 1, accept: kind === 'video' ? 'video/*,.mkv,.mov,.webm,.avi,.mp4' : 'image/png,image/webp,image/gif,image/jpeg', onPick: (files) => { setOpen(false); void upload(files) } } : undefined}
+          library={{
+            initial: initialHashes.map((hash) => ({ compositeHash: hash, name: hash.slice(0, 12), mimeType: null })),
+            maxCount,
+            mediaKind: kind,
+            applyLabel: t({ ko: '고르기', en: 'Choose' }),
+            onPick: (items) => { setOpen(false); onPick(items.map((item) => item.compositeHash)) },
+          }}
         />
       ) : null}
     </>

@@ -2,22 +2,19 @@ import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { ImagePlus, Loader2, RefreshCw, Trash2 } from 'lucide-react'
-import { SegmentedTabBar } from '@/components/common/segmented-tab-bar'
 import { MediaFileDropSurface } from '@/components/media/media-file-drop-surface'
 import { ImageSaveOptionsModal } from '@/components/media/image-save-options-modal'
-import { MediaLibraryBrowser } from '@/components/media/media-library-browser'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Button } from '@/components/ui/button'
 import { IconButton } from '@/components/ui/icon-button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useSnackbar } from '@/components/ui/snackbar-context'
-import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
+import { AttachModal, type AttachExtraTab } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { InlineMediaPreview } from '@/features/images/components/inline-media-preview'
 import { ImageList } from '@/features/images/components/image-list/image-list'
 import { getImageListDisplayName, getImageListItemId, getImageListPreviewUrl } from '@/features/images/components/image-list/image-list-utils'
-import { Modal } from '@/components/ui/modal'
-import { EditorFooter } from '@/components/ui/editor-footer'
 import { useI18n } from '@/i18n'
 import { useDropZoneState } from '@/features/upload/use-drop-zone-state'
 import { listGenerationSaveImages } from '@/lib/api-image-generation-history'
@@ -44,7 +41,6 @@ import {
 } from '../image-generation-shared'
 import { LibraryItemImageSource, type LibraryItemImage } from './library-item-image-source'
 
-type ImageAttachmentSource = 'library' | 'upload' | 'system' | 'save' | 'character' | 'style'
 /** Where a picked image came from when it is a character's or an art style's image (an art style's is a style reference). */
 export type ImageAttachmentOrigin = 'character' | 'art-style'
 
@@ -63,8 +59,8 @@ type ImageAttachmentPickerButtonProps = {
   open?: boolean
   onOpenChange?: (open: boolean) => void
   hideTrigger?: boolean
-  /** Extra first tab (e.g. a saved-asset library); the caller closes the picker when it handles a pick. */
-  librarySource?: { label: string; content: ReactNode }
+  /** Extra first tab (the screen's saved assets); the caller closes the picker when it handles a pick. */
+  savedSource?: { label: string; content: ReactNode }
 }
 
 type PendingImageSaveState = {
@@ -87,8 +83,6 @@ type ImageAttachmentBrowserSectionProps = {
   renderSelectedAction?: (image: ImageRecord) => ReactNode
 }
 
-const IMAGE_ATTACHMENT_SOURCE_VALUES: ImageAttachmentSource[] = ['upload', 'system', 'save']
-
 /** Convert one save-browser item into the shared image-list record shape. */
 function toSaveBrowserImageRecord(item: SaveBrowserImageRecord): ImageRecord {
   return {
@@ -103,16 +97,14 @@ function toSaveBrowserImageRecord(item: SaveBrowserImageRecord): ImageRecord {
   }
 }
 
-/** Build fallback source URLs for picker imports so paged items still import when one route is stale or missing. */
-function buildImageAttachmentImportSourceCandidates(image: ImageRecord) {
-  const candidates = [
-    image.composite_hash ? `/api/images/${encodeURIComponent(image.composite_hash)}/file` : null,
-    image.image_url,
-    getImageListPreviewUrl(image),
-    image.composite_hash ? `/api/images/${encodeURIComponent(image.composite_hash)}/thumbnail` : null,
-  ].filter((value): value is string => typeof value === 'string' && value.length > 0)
+/** Where a save-folder image can be read from. */
+function saveImageSources(image: ImageRecord) {
+  return [...new Set([image.image_url, getImageListPreviewUrl(image)].filter((value): value is string => Boolean(value)))]
+}
 
-  return Array.from(new Set(candidates))
+/** A library image's file, or its thumbnail when the file cannot be read. */
+function libraryImageSources(hash: string) {
+  return ['file', 'thumbnail'].map((part) => `/api/images/${encodeURIComponent(hash)}/${part}`)
 }
 
 /** Render one compact empty state using shared alert styling. */
@@ -120,7 +112,7 @@ function ImageAttachmentEmptyState({ title }: { title: string }) {
   return <EmptyState size="compact" title={title} />
 }
 
-/** Browse unregistered Save files; registered media uses MediaLibraryBrowser. */
+/** The Save tab: files of the save folder that are not in the library. */
 function ImageAttachmentBrowserSection({
   searchValue,
   searchPlaceholder,
@@ -185,7 +177,10 @@ export function selectedImageToFile(image: SelectedImageDraft) {
   return createFileFromBase64(base64, image.fileName || 'image.png', mimeType)
 }
 
-/** Render a shared image attachment button backed by upload/system/save picker sources. */
+/**
+ * One image for an input: the attach window (첨부 · 라이브러리 · Save · 캐릭터 · 스타일) behind a button, or with `uploadOnly`
+ * a drop area that only takes the person's own file.
+ */
 export function ImageAttachmentPickerButton({
   label,
   modalTitle,
@@ -199,7 +194,7 @@ export function ImageAttachmentPickerButton({
   open,
   onOpenChange,
   hideTrigger = false,
-  librarySource,
+  savedSource,
 }: ImageAttachmentPickerButtonProps) {
   const { showSnackbar } = useSnackbar()
   const { t } = useI18n()
@@ -210,11 +205,8 @@ export function ImageAttachmentPickerButton({
     setUncontrolledOpen(nextOpen)
     onOpenChange?.(nextOpen)
   }
-  const hasLibrarySource = Boolean(librarySource) && !uploadOnly
-  const librarySourceLabel = librarySource?.label
-  const [source, setSource] = useState<ImageAttachmentSource>('upload')
+  const [saveOpen, setSaveOpen] = useState(false)
   const [isImporting, setIsImporting] = useState(false)
-  const [selectedLibraryImage, setSelectedLibraryImage] = useState<ImageRecord | null>(null)
   const [selectedSaveIds, setSelectedSaveIds] = useState<string[]>([])
   const [saveSearch, setSaveSearch] = useState('')
   const debouncedSaveSearch = useDebouncedValue(saveSearch.trim())
@@ -224,30 +216,10 @@ export function ImageAttachmentPickerButton({
   const [imageSaveOptions, setImageSaveOptions] = useState<ImageSaveSettings>(DEFAULT_IMAGE_SAVE_SETTINGS)
   const [pendingImageSave, setPendingImageSave] = useState<PendingImageSaveState | null>(null)
   const { canViewImages } = useImagePermissions()
-  const canReadLibrary = useFeaturePermissions().canRead
+  const { canAttach, canBrowseLibrary, canPick } = useAttachAccess()
   // The character's or style's image being imported; set again by every import, so it never sticks to a later one.
   const originRef = useRef<ImageAttachmentOrigin | undefined>(undefined)
   const select = (image: SelectedImageDraft) => onSelect(image, originRef.current)
-  const sourceItems = useMemo(() => {
-    const values: ImageAttachmentSource[] = uploadOnly
-      ? ['upload']
-      : [...(hasLibrarySource ? ['library' as const] : []), ...IMAGE_ATTACHMENT_SOURCE_VALUES, ...(canViewImages && canReadLibrary ? ['character' as const, 'style' as const] : [])]
-    return values.map((value) => ({
-      value,
-      label: value === 'library'
-        ? librarySourceLabel ?? ''
-        : value === 'upload'
-        ? t({ ko: '업로드', en: 'Upload' })
-        : value === 'system'
-          ? t({ ko: '시스템', en: 'System' })
-          : value === 'character'
-            ? t({ ko: '캐릭터', en: 'Character' })
-            : value === 'style'
-              ? t({ ko: '스타일', en: 'Art style' })
-              : 'Save',
-    }))
-  }, [canReadLibrary, canViewImages, hasLibrarySource, librarySourceLabel, t, uploadOnly])
-
   const appSettingsQuery = useQuery({
     queryKey: ['image-viewer-settings'],
     enabled: canViewImages,
@@ -274,31 +246,19 @@ export function ImageAttachmentPickerButton({
     getNextPageParam: (page) => page.nextCursor,
     gcTime: 0,
     refetchOnWindowFocus: false,
-    enabled: canViewImages && isOpen && !uploadOnly && source === 'save' && saveSearch.trim() === debouncedSaveSearch,
+    enabled: canBrowseLibrary && isOpen && saveOpen && saveSearch.trim() === debouncedSaveSearch,
   })
 
   useEffect(() => {
-    if (!isOpen) {
-      setSource('upload')
-      return
-    }
-
-    setSource(hasLibrarySource ? 'library' : 'upload')
-    setSelectedLibraryImage(null)
+    if (!isOpen) return
+    setSaveOpen(false)
     setSelectedSaveIds([])
     setSaveSearch('')
-  }, [hasLibrarySource, isOpen])
-
-  useEffect(() => {
-    if (uploadOnly && source !== 'upload') {
-      setSource('upload')
-    }
-  }, [source, uploadOnly])
+  }, [isOpen])
 
   const saveImageRecords = useMemo(() => (saveImagesQuery.data?.pages ?? []).flatMap((page) => page.items.map(toSaveBrowserImageRecord)), [saveImagesQuery.data])
 
   const effectiveImageSaveSettings = appSettingsQuery.data?.imageSave ?? DEFAULT_IMAGE_SAVE_SETTINGS
-  const effectiveModalTitle = modalTitle ?? t({ ko: '이미지 선택', en: 'Select image' })
 
   useEffect(() => {
     if (!pendingImageSave) {
@@ -395,13 +355,9 @@ export function ImageAttachmentPickerButton({
     await handleImportUploadFile(file)
   }
 
-  /** Import one existing image URL and convert it back into the inline draft shape. */
-  const handleImportExistingImage = async (image: ImageRecord | null, fromLibrary = false) => {
-    if (!image) {
-      return
-    }
-
-    const sourceCandidates = buildImageAttachmentImportSourceCandidates(image)
+  /** Import one library or save-folder image and convert it back into the inline draft shape. */
+  const handleImportExistingImage = async (image: { name: string; mimeType?: string | null; sources: string[]; libraryHash?: string }) => {
+    const sourceCandidates = image.sources
     if (sourceCandidates.length === 0) {
       showSnackbar({ message: t({ ko: '선택한 이미지 URL을 찾지 못했어.', en: 'Could not find the selected image URL.' }), tone: 'error' })
       return
@@ -432,10 +388,10 @@ export function ImageAttachmentPickerButton({
         throw lastError ?? new Error('Failed to fetch image')
       }
 
-      await finalizeSelectedImage(getImageListDisplayName(image), {
+      await finalizeSelectedImage(image.name, {
         source: blob,
-        sourceMimeType: blob.type || image.mime_type || undefined,
-      }, fromLibrary ? image.composite_hash ?? undefined : undefined)
+        sourceMimeType: blob.type || image.mimeType || undefined,
+      }, image.libraryHash)
     } catch (error) {
       showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '이미지를 가져오지 못했어.', en: 'Could not import the image.' }), tone: 'error' })
     } finally {
@@ -473,7 +429,7 @@ export function ImageAttachmentPickerButton({
   }
 
   if (uploadOnly) {
-    const uploadDisabled = disabled || isImporting
+    const uploadDisabled = disabled || isImporting || !canAttach
 
     return (
       <>
@@ -536,115 +492,81 @@ export function ImageAttachmentPickerButton({
     )
   }
 
+  const extraTabs: AttachExtraTab[] = [
+    ...(savedSource && canBrowseLibrary ? [{ value: 'saved', label: savedSource.label, content: savedSource.content, leading: true }] : []),
+    ...(canBrowseLibrary ? [
+      {
+        value: 'save',
+        label: 'Save',
+        content: (
+          <ImageAttachmentBrowserSection
+            searchValue={saveSearch}
+            searchPlaceholder={t({ ko: 'save 이미지 이름 검색', en: 'Search save images by name' })}
+            items={saveImageRecords}
+            selectedIds={selectedSaveIds}
+            onSelectedIdsChange={handleSaveSelectionChange}
+            onSearchChange={setSaveSearch}
+            isLoading={saveImagesQuery.isLoading}
+            hasMore={saveImagesQuery.hasNextPage}
+            isLoadingMore={saveImagesQuery.isFetching}
+            onLoadMore={() => saveImagesQuery.fetchNextPage()}
+            renderSelectedAction={(image) => (
+              <Button
+                type="button"
+                size="icon-sm"
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  void handleImportExistingImage({ name: getImageListDisplayName(image), mimeType: image.mime_type, sources: saveImageSources(image) })
+                }}
+                disabled={isImporting}
+                aria-label={t({ ko: '이미지 선택', en: 'Select image' })}
+                title={t({ ko: '이미지 선택', en: 'Select image' })}
+              >
+                {isImporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
+              </Button>
+            )}
+          />
+        ),
+      },
+      ...([['character', t({ ko: '캐릭터', en: 'Character' })], ['style', t({ ko: '스타일', en: 'Art style' })]] as const).map(([kind, tabLabel]) => ({
+        value: kind,
+        label: tabLabel,
+        content: <LibraryItemImageSource key={kind} kind={kind} busy={isImporting} onPick={(image) => void handleImportLibraryItemImage(image, kind === 'style' ? 'art-style' : 'character')} />,
+      })),
+    ] : []),
+  ]
+
   return (
     <>
-      {hideTrigger ? null : (
+      {hideTrigger || !canPick ? null : (
         <IconButton variant="secondary" disabled={disabled} onClick={() => setIsOpen(true)} label={label}>
           <ImagePlus />
         </IconButton>
       )}
 
-      <Modal
-        open={isOpen}
-        onClose={() => {
-          if (!isImporting) {
-            setIsOpen(false)
-          }
-        }}
-        title={effectiveModalTitle}
-        size="xl" height="tall"
-      >
-        <div className={source === 'system' ? 'flex min-h-0 flex-1 flex-col gap-3' : 'space-y-5'}>
-          <input ref={inputRef} type="file" accept="image/*" hidden onChange={(event) => void handleUploadFileChange(event)} />
-
-          {!uploadOnly ? (
-            <div>
-              <SegmentedTabBar value={source} items={sourceItems} onChange={(value) => {
-                const nextSource = value as ImageAttachmentSource
-                if (nextSource === 'save' && source !== 'save') {
-                  refreshSaveOnOpen.current = true
-                  setSaveSession((session) => session + 1)
-                }
-                setSource(nextSource)
-              }} />
-            </div>
-          ) : null}
-
-          {hasLibrarySource && source === 'library' ? librarySource?.content : null}
-
-          {source === 'upload' ? (
-            <div className="pt-1">
-              <MediaFileDropSurface
-                ariaLabel={t({ ko: '첨부할 이미지 선택', en: 'Select image to attach' })}
-                active={uploadDropZone.isDragActive}
-                onClick={() => inputRef.current?.click()}
-                onDrop={uploadDropZone.handleDrop}
-                onDragEnter={uploadDropZone.handleDragEnter}
-                onDragOver={uploadDropZone.handleDragOver}
-                onDragLeave={uploadDropZone.handleDragLeave}
-              />
-            </div>
-          ) : null}
-
-          {!uploadOnly && source === 'system' ? (
-            <>
-              <MediaLibraryBrowser
-                mediaKind="image"
-                maxCount={1}
-                disabled={isImporting}
-                selectedIds={selectedLibraryImage?.composite_hash ? [selectedLibraryImage.composite_hash] : []}
-                onSelectedIdsChange={(ids, items) => setSelectedLibraryImage((current) => {
-                  const hash = ids[0]
-                  return hash ? items.find((item) => item.composite_hash === hash) ?? (current?.composite_hash === hash ? current : null) : null
-                })}
-              />
-              <EditorFooter
-                onSave={() => void handleImportExistingImage(selectedLibraryImage, true)}
-                canSave={canViewImages && Boolean(selectedLibraryImage)}
-                saving={isImporting}
-                saveLabel={t({ ko: '불러오기', en: 'Load' })}
-              >
-                <span className="mr-auto min-w-0 truncate text-sm text-muted-foreground">{selectedLibraryImage ? getImageListDisplayName(selectedLibraryImage) : t({ ko: '이미지 한 장을 골라줘.', en: 'Choose one image.' })}</span>
-              </EditorFooter>
-            </>
-          ) : null}
-
-          {!uploadOnly && (source === 'character' || source === 'style') ? (
-            <LibraryItemImageSource key={source} kind={source} busy={isImporting} onPick={(image) => void handleImportLibraryItemImage(image, source === 'style' ? 'art-style' : 'character')} />
-          ) : null}
-
-          {!uploadOnly && source === 'save' ? (
-            <ImageAttachmentBrowserSection
-              searchValue={saveSearch}
-              searchPlaceholder={t({ ko: 'save 이미지 이름 검색', en: 'Search save images by name' })}
-              items={saveImageRecords}
-              selectedIds={selectedSaveIds}
-              onSelectedIdsChange={handleSaveSelectionChange}
-              onSearchChange={setSaveSearch}
-              isLoading={saveImagesQuery.isLoading}
-              hasMore={saveImagesQuery.hasNextPage}
-              isLoadingMore={saveImagesQuery.isFetching}
-              onLoadMore={() => saveImagesQuery.fetchNextPage()}
-              renderSelectedAction={(image) => (
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  onMouseDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    void handleImportExistingImage(image)
-                  }}
-                  disabled={isImporting}
-                  aria-label={t({ ko: '이미지 선택', en: 'Select image' })}
-                  title={t({ ko: '이미지 선택', en: 'Select image' })}
-                >
-                  {isImporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
-                </Button>
-              )}
-            />
-          ) : null}
-        </div>
-      </Modal>
+      {isOpen ? (
+        <AttachModal
+          title={modalTitle ?? t({ ko: '이미지 선택', en: 'Select image' })}
+          busy={isImporting}
+          upload={{ accept: 'image/*', onPick: (files) => void handleImportUploadFile(files[0]) }}
+          library={{
+            maxCount: 1,
+            mediaKind: 'image',
+            applyLabel: t({ ko: '불러오기', en: 'Load' }),
+            onPick: ([image]) => void handleImportExistingImage({ name: image.name, mimeType: image.mimeType, sources: libraryImageSources(image.compositeHash), libraryHash: image.compositeHash }),
+          }}
+          extraTabs={extraTabs}
+          onTabChange={(tab) => {
+            if (tab === 'save' && !saveOpen) {
+              refreshSaveOnOpen.current = true
+              setSaveSession((session) => session + 1)
+            }
+            setSaveOpen(tab === 'save')
+          }}
+          onClose={() => setIsOpen(false)}
+        />
+      ) : null}
 
       <ImageSaveOptionsModal
         open={pendingImageSave !== null}

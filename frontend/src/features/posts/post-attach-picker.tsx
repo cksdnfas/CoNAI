@@ -1,12 +1,13 @@
-import { useState } from 'react'
-import { Archive, AudioLines, FileText, FolderTree, Images, Music, Newspaper, X } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { FileText, FolderTree, Music, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { CountBadge } from '@/components/ui/count-badge'
 import { IconButton } from '@/components/ui/icon-button'
-import { Modal, ModalFooter } from '@/components/ui/modal'
-import { TextTabs, type TextTabItem } from '@/components/common/text-tabs'
+import { ModalFooter } from '@/components/ui/modal'
 import { MediaCard } from '@/components/common/media-card'
 import { Tip } from '@/components/ui/tooltip'
+import { AttachModal } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useI18n } from '@/i18n'
 import { buildApiUrl } from '@/lib/api-url'
 import { storedFileThumbnailUrl } from '@/lib/api-files'
@@ -16,7 +17,6 @@ import { AttachFilesTab } from './post-attach-files-tab'
 import { AttachMediaTab } from './post-attach-media-tab'
 import { AttachPostsTab, coverSrc } from './post-attach-posts-tab'
 import { ExtensionTile, attachMarkdown, type AttachItem, type AttachTab, type PostInsertStyle } from './post-attach-shared'
-import { usePostPermissions } from './use-post-permissions'
 
 export type { AttachTab } from './post-attach-shared'
 
@@ -49,36 +49,31 @@ function TrayThumb({ item, position, onRemove }: { item: AttachItem; position: n
 }
 
 /**
- * Everything the app can put into a post, in one dialog: library media (or whole groups), audio takes, other posts
+ * Everything the app can put into a post, in the attach window: library media (or whole groups), audio takes, other posts
  * (as a card or a link) and store files. Picks from every tab go in together, in the order they were picked.
  */
 export function PostAttachPicker({ initialTab, onClose, onInsert }: { initialTab: AttachTab; onClose: () => void; onInsert: (lines: string[]) => void }) {
   const { t } = useI18n()
-  const { canViewImages, canViewAudio, canUseFiles } = usePostPermissions()
-  const tabs: Array<TextTabItem<AttachTab>> = [
-    ...(canViewImages ? [{ value: 'media' as const, label: t({ ko: '미디어', en: 'Media' }), icon: Images }] : []),
-    ...(canViewAudio ? [{ value: 'audio' as const, label: t({ ko: '오디오', en: 'Audio' }), icon: AudioLines }] : []),
-    { value: 'post', label: t({ ko: '게시물', en: 'Posts' }), icon: Newspaper },
-    ...(canUseFiles ? [{ value: 'file' as const, label: t({ ko: '파일', en: 'Files' }), icon: Archive }] : []),
-  ]
-  const [tab, setTab] = useState<AttachTab>(tabs.some((item) => item.value === initialTab) ? initialTab : 'post')
+  const { canBrowseLibrary } = useAttachAccess()
   const [selected, setSelected] = useState<AttachItem[]>([])
   const [postStyle, setPostStyle] = useState<PostInsertStyle>('card')
 
+  const tabs: Array<{ value: AttachTab; label: string; content: ReactNode }> = [
+    ...(canBrowseLibrary ? [
+      { value: 'media' as const, label: t({ ko: '라이브러리', en: 'Library' }), content: <AttachMediaTab selected={selected} setSelected={setSelected} /> },
+      { value: 'file' as const, label: t({ ko: '보관함', en: 'Files' }), content: <AttachFilesTab selected={selected} setSelected={setSelected} /> },
+      { value: 'audio' as const, label: t({ ko: '오디오', en: 'Audio' }), content: <AttachAudioTab selected={selected} setSelected={setSelected} /> },
+    ] : []),
+    { value: 'post', label: t({ ko: '게시물', en: 'Posts' }), content: <AttachPostsTab selected={selected} setSelected={setSelected} postStyle={postStyle} onPostStyleChange={setPostStyle} /> },
+  ]
+
   return (
-    <Modal
-      open
-      onClose={onClose}
-      size="xl"
-      height="tall"
+    <AttachModal
       title={t({ ko: '앱 자료 넣기', en: 'Insert from the app' })}
-      headerContent={<TextTabs value={tab} onChange={setTab} items={tabs} ariaLabel={t({ ko: '넣을 자료', en: 'What to insert' })} hairline={false} />}
-    >
-      {tab === 'media' ? <AttachMediaTab selected={selected} setSelected={setSelected} />
-        : tab === 'audio' ? <AttachAudioTab selected={selected} setSelected={setSelected} />
-        : tab === 'file' ? <AttachFilesTab selected={selected} setSelected={setSelected} />
-        : <AttachPostsTab selected={selected} setSelected={setSelected} postStyle={postStyle} onPostStyleChange={setPostStyle} />}
-      <ModalFooter className="flex-nowrap">
+      onClose={onClose}
+      extraTabs={tabs}
+      initialTab={initialTab}
+      footer={<ModalFooter className="flex-nowrap">
         <div className={cn('-ml-1 flex min-w-0 flex-1 items-center gap-2.5 scroll-x p-1', !selected.length && 'hidden')}>
           {selected.map((item, index) => <TrayThumb key={item.key} item={item} position={index + 1} onRemove={() => setSelected((current) => current.filter((entry) => entry.key !== item.key))} />)}
         </div>
@@ -86,7 +81,7 @@ export function PostAttachPicker({ initialTab, onClose, onInsert }: { initialTab
         <IconButton variant="ghost" disabled={!selected.length} label={t({ ko: '선택 해제', en: 'Clear selection' })} onClick={() => setSelected([])}><X /></IconButton>
         <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t({ ko: '취소', en: 'Cancel' })}</Button>
         <Button type="button" size="sm" variant="default" disabled={!selected.length} onClick={() => onInsert(selected.map((item) => attachMarkdown(item, postStyle)))}>{t({ ko: '넣기', en: 'Insert' })}</Button>
-      </ModalFooter>
-    </Modal>
+      </ModalFooter>}
+    />
   )
 }

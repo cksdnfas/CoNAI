@@ -3,17 +3,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ChevronDown, Files, RefreshCw, TriangleAlert } from 'lucide-react'
 import { EmptyState } from '@/components/ui/empty-state'
-import { CONTENT_PERMISSIONS, copyChatPageData, type ChatPageData, type GenerationLayoutSurface, type PluginInstance, type PluginLaunch, type PluginMediaPickOptions, type PluginMediaPickItem, type PluginSnapshot, type PluginWorkspaceProposal, type PluginMediaProposal, type StoredFileEntry } from '@conai/shared'
+import { copyChatPageData, type ChatPageData, type GenerationLayoutSurface, type PluginInstance, type PluginLaunch, type PluginMediaPickOptions, type PluginMediaPickItem, type PluginSnapshot, type PluginWorkspaceProposal, type PluginMediaProposal, type StoredFileEntry } from '@conai/shared'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { IconButton } from '@/components/ui/icon-button'
-import { Modal, ModalBody } from '@/components/ui/modal'
 import { LoadingState } from '@/components/ui/loading-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { PageToolbar } from '@/components/common/page-toolbar'
-import { FileBrowser } from '@/features/files/file-browser'
-import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
-import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import type { ImageSourceLocationState } from '@/features/images/image-source-navigation'
 import { useChatPage, useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
 import { closePlugin, listPlugins, openPlugin, pluginRequest, proposePluginWrite, PLUGINS_QUERY_KEY } from '@/lib/api-plugins'
@@ -32,7 +28,9 @@ import { fetchPluginNative, pluginNativeResponse } from './plugin-native-api'
 import { createRuntimeEventStream } from '@/lib/runtime-event-stream'
 import { useCodexChat } from '@/features/codex-chat/codex-chat-context'
 import { getCodexChatThread } from '@/lib/api-codex-chat'
-import { MediaLibraryPicker, type MediaLibrarySelection } from '@/components/media/media-library-picker'
+import { AttachModal, type MediaLibrarySelection } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
+import { FeaturePermissionsContext, useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { getImagesBatch, IMAGE_BATCH_MAX_COUNT } from '@/lib/api-images'
 import { openPluginLendWindow } from '@/lib/plugin-lend-window'
 import { ImagePermissionsContext, useImagePermissions } from '@/features/auth/use-image-permissions'
@@ -66,7 +64,6 @@ function hostTheme() {
 }
 
 export function PluginPage() {
-  const auth = useAuthStatusQuery()
   const { pluginId = '', pageId = '' } = useParams()
   const [params, setParams] = useSearchParams()
   const files = params.get('files') ?? ''
@@ -83,7 +80,7 @@ export function PluginPage() {
   const definition = shared && !plugin?.publicPages?.includes(pageId) ? undefined : plugin?.manifest
   const page = definition?.pages.find((item) => item.id === pageId)
   const [picker, setPicker] = useState(false)
-  const [folder, setFolder] = useState<string | null>(null)
+  const { canBrowseLibrary } = useAttachAccess()
   const { t } = useI18n()
   const pick = (items: StoredFileEntry[]) => {
     setParams((previous) => { const next = new URLSearchParams(previous); if (items.length) next.set('files', items.map((item) => item.id).join(',')); else next.delete('files'); return next })
@@ -92,9 +89,8 @@ export function PluginPage() {
   const discardDraft = async () => !hasDraft || await confirm({ title: t({ ko: '지금 초안과 검토를 닫고 다시 열까?', en: 'Discard current drafts and reopen?' }) })
   if (plugins.isPending) return <LoadingState />
   if (!page || !definition) return <ErrorState description={shared && plugin ? t({ ko: '공용으로 열린 페이지가 아니야.', en: 'This page is not shared.' }) : t({ ko: '플러그인이 없거나 꺼져 있어.', en: 'The plugin is unavailable or disabled.' })} />
-  const canFiles = hasAuthPermission(auth.data?.permissionKeys, CONTENT_PERMISSIONS.read)
   // Only pages that declare the file types they open need a host file picker; other plugins manage their own inputs.
-  const usesFiles = canFiles && page.accepts.length > 0
+  const usesFiles = canBrowseLibrary && page.accepts.length > 0
   const fileCount = files ? files.split(',').filter(Boolean).length : 0
   return <div>
     <PageToolbar
@@ -102,10 +98,8 @@ export function PluginPage() {
       start={usesFiles ? <div className="flex min-w-0 flex-wrap items-center gap-1"><Button variant="field" size="field" onClick={() => setPicker(true)}><Files />{t({ ko: '파일 {count}개', en: '{count} files' }, { count: fileCount })}<ChevronDown /></Button></div> : undefined}
       actions={<IconButton variant="ghost" label={t({ ko: '다시 열기', en: 'Reopen' })} onClick={() => { void (async () => { if (await discardDraft()) setReload(value => value + 1) })() }}><RefreshCw /></IconButton>}
     />
-    {files || page.accepts.length === 0 ? <PluginConnection key={`${pluginId}/${pageId}/${files}/${imageHash}/${reload}`} pluginId={pluginId} pageId={pageId} fileIds={files} imageHash={page.opensImages ? imageHash : ''} onDirty={setHasDraft} /> : <EmptyState icon={Files} title={t({ ko: '열린 파일이 없어', en: 'No files open' })} action={canFiles ? <IconButton label={t({ ko: '파일 고르기', en: 'Choose files' })} onClick={() => setPicker(true)}><Files /></IconButton> : undefined} />}
-    <Modal open={picker} onClose={() => setPicker(false)} title={t({ ko: '플러그인에 연결할 파일', en: 'Files for this plugin' })} size="xl"><ModalBody>
-      <FileBrowser parentId={folder} onNavigate={setFolder} onPick={pick} accept={page.accepts.length ? page.accepts : undefined} pickLabel={(count) => t({ ko: '{count}개 연결', en: 'Connect {count}' }, { count })} />
-    </ModalBody></Modal>
+    {files || page.accepts.length === 0 ? <PluginConnection key={`${pluginId}/${pageId}/${files}/${imageHash}/${reload}`} pluginId={pluginId} pageId={pageId} fileIds={files} imageHash={page.opensImages ? imageHash : ''} onDirty={setHasDraft} /> : <EmptyState icon={Files} title={t({ ko: '열린 파일이 없어', en: 'No files open' })} action={canBrowseLibrary ? <IconButton label={t({ ko: '파일 고르기', en: 'Choose files' })} onClick={() => setPicker(true)}><Files /></IconButton> : undefined} />}
+    {picker ? <AttachModal title={t({ ko: '플러그인에 연결할 파일', en: 'Files for this plugin' })} onClose={() => setPicker(false)} files={{ accept: page.accepts.length ? page.accepts : undefined, pickLabel: (count) => t({ ko: '{count}개 연결', en: 'Connect {count}' }, { count }), onPick: pick }} /> : null}
   </div>
 }
 
@@ -141,6 +135,9 @@ function PluginFrame({ instance, onDirty, embed, launch }: { instance: PluginIns
   const alive = useRef(true)
   const requests = useRef(new Map<string, { controller: AbortController; finish: () => void }>())
   const imagePermissions = useImagePermissions()
+  const featurePermissions = useFeaturePermissions()
+  // A shared page that declares media.pick lends the library to its picker (the server checks the same).
+  const shared = useQuery({ queryKey: PLUGINS_QUERY_KEY, queryFn: listPlugins }).data?.find((item) => item.manifest.id === instance.plugin.id)?.publicPages?.includes(instance.page.id) === true
   const sharedPlugins = useQuery({ queryKey: PLUGINS_QUERY_KEY, queryFn: listPlugins })
   // A shared page that declares media.pick lends its library view to the host picker (backend pluginAppRoutes); a ref so
   // the channel handler, bound once, reads the current answer.
@@ -472,9 +469,9 @@ function PluginFrame({ instance, onDirty, embed, launch }: { instance: PluginIns
     {connectionError ? <Alert variant="warning" className="mb-2"><TriangleAlert /><AlertDescription className="flex flex-wrap items-center gap-2"><span className="min-w-0 flex-1">{connectionError}</span>{closed ? null : <Button size="sm" variant="secondary" onClick={() => void checkConnection()}>{t({ ko: '다시 확인', en: 'Retry' })}</Button>}</AlertDescription></Alert> : null}
     {blockedFrame ? null : <iframe ref={frame} title={instance.page.title} allow="autoplay" referrerPolicy="no-referrer" src={`/api/plugin-assets/${instance.plugin.id}/${instance.plugin.version}/${instance.page.entry}`} onLoad={connect} style={embed ? { height: embed.height } : undefined} className={cn('w-full rounded-sm border-0', !embed && // Everything around the frame: shell header, page toolbar (3.5rem) and the shell's bottom padding.
       'h-[max(420px,calc(100dvh-var(--theme-shell-header-height)-var(--theme-shell-main-padding-bottom)-var(--shell-bottom-inset,0px)-3.5rem))]')} />}
-    {mediaPicks[0] ? <ImagePermissionsContext.Provider value={pickLends.current ? { ...imagePermissions, canViewImages: true } : imagePermissions}>
-      <MediaLibraryPicker key={mediaPicks[0].id} initial={[]} mediaKind={mediaPicks[0].input.kind ?? 'all'} maxCount={mediaPicks[0].input.max ?? Infinity} title={mediaPicks[0].input.title} onPick={mediaPicks[0].resolve} onClose={() => mediaPicks[0].resolve([])} />
-    </ImagePermissionsContext.Provider> : null}
+    {mediaPicks[0] ? <FeaturePermissionsContext.Provider value={pickLends.current && shared ? { ...featurePermissions, canBrowseLibrary: true } : featurePermissions}><ImagePermissionsContext.Provider value={pickLends.current ? { ...imagePermissions, canViewImages: true } : imagePermissions}>
+      <AttachModal key={mediaPicks[0].id} title={mediaPicks[0].input.title ?? t({ ko: '라이브러리에서 고르기', en: 'Choose from the library' })} onClose={() => mediaPicks[0].resolve([])} library={{ mediaKind: mediaPicks[0].input.kind ?? 'all', maxCount: mediaPicks[0].input.max ?? Infinity, onPick: mediaPicks[0].resolve }} />
+    </ImagePermissionsContext.Provider></FeaturePermissionsContext.Provider> : null}
     {/* App operations started here report their job result back to the plugin page. */}
     {appRequests.filter(request => request.jobId).map(request => <AppRequestJob key={request.id} jobId={request.jobId!} showProgress={false} onFinished={result => { channel.current?.postMessage({ type: 'saved', proposalId: request.id, result }); setAppResult(appResultSummary(result)) }} />)}
     <PluginReviewBar

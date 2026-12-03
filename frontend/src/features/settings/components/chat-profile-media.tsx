@@ -9,7 +9,8 @@ import { IconButton } from '@/components/ui/icon-button'
 import { Modal, ModalBody } from '@/components/ui/modal'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { Tip } from '@/components/ui/tooltip'
-import { MediaLibraryPicker } from '@/components/media/media-library-picker'
+import { AttachModal } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useI18n } from '@/i18n'
 import { chatAssetUrl, chatMediaThumbnailUrl, chatMediaUrl, getChatMediaInfo, localizeChatImages, type ChatMediaInfo } from '@/lib/api-codex-chat'
 import { getErrorMessage } from '@/lib/error-message'
@@ -227,6 +228,7 @@ export function ChatProfileMediaRow({ draft, patch, localize, lastTextarea, open
   const [selected, setSelected] = useState<string | null>(null)
   const [preview, setPreview] = useState<MediaEntry | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const { canBrowseLibrary } = useAttachAccess()
 
   const stateOf = (entry: MediaEntry): MediaState => {
     // A web link the browser cannot show (hotlink blocks) is still just a web link: the server may fetch it fine.
@@ -391,7 +393,7 @@ export function ChatProfileMediaRow({ draft, patch, localize, lastTextarea, open
       >
         <div className="columns-3 gap-2 sm:columns-5">
           {entries.map(tile)}
-          <Tip content={t({ ko: '라이브러리에서 넣기', en: 'Insert from the library' })}>
+          {canBrowseLibrary ? <Tip content={t({ ko: '라이브러리에서 넣기', en: 'Insert from the library' })}>
             {/* eslint-disable-next-line no-restricted-syntax -- a tile in the masonry; Button would not fill the column */}
             <button
               type="button"
@@ -401,19 +403,16 @@ export function ChatProfileMediaRow({ draft, patch, localize, lastTextarea, open
             >
               <Plus className="size-5" />
             </button>
-          </Tip>
+          </Tip> : null}
         </div>
         {detail}
       </CollapsibleRow>
       {preview ? <MediaPreview entry={preview} onClose={() => setPreview(null)} /> : null}
       {pickerOpen ? (
-        <MediaLibraryPicker
-          initial={[]}
-          maxCount={20}
+        <AttachModal
           title={t({ ko: '라이브러리에서 넣기', en: 'Insert from the library' })}
-          applyLabel={t({ ko: '넣기', en: 'Insert' })}
-          onPick={insertPicked}
           onClose={() => setPickerOpen(false)}
+          library={{ maxCount: 20, applyLabel: t({ ko: '넣기', en: 'Insert' }), onPick: insertPicked }}
         />
       ) : null}
     </>

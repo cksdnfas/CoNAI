@@ -11,7 +11,7 @@ import { FileStoreError } from '../services/fileStoreService'
 import { CodexChatStore } from '../services/codex-chat/codexChatStore'
 import { getRequester, getRequesterAccountId, getRequesterAccountType } from './requester-session-helpers'
 import { ChatPageContextError, requireChatPageAccess, requireChatPageActionAccess, requireChatPageProposalBinding } from '../services/codex-chat/chatPageContext'
-import { chatProfileScopes, requireChatMcpAccountAccess } from '../services/codex-chat/codexChatAccess'
+import { requireChatMcpAccountAccess } from '../services/codex-chat/codexChatAccess'
 import { ChatProfileStore } from '../services/codex-chat/chatProfiles'
 import type { ChatProposal } from '@conai/shared'
 import { requireChatWorkflowModules } from '../services/codex-chat/chatWorkflowContext'
@@ -46,7 +46,7 @@ function pageProposal(req: Request, res: Response, receipt = false): Extract<Cha
     requireChatMcpAccountAccess({ requester, scopes: ['read'], source: thread.engine === 'codex' ? 'codex-chat' : 'llm-chat', chatContext: { threadId: thread.id, profileId: profile.id, kind: 'direct', page } }, tool, page)
     if (proposal.kind === 'workflow_graph') requireRequesterRight(requester, 'read')
     requireChatPageAccess(requester, proposal.page)
-    if (proposal.kind === 'page_action') requireChatPageActionAccess(requester, proposal.page, proposal.action.id, proposal.arguments, chatProfileScopes(profile))
+    if (proposal.kind === 'page_action') requireChatPageActionAccess(requester, proposal.page, proposal.action.id, proposal.arguments)
     const undo = req.body?.undo === true
     if (proposal.dismissed || (!receipt && !undo && proposal.saved)) throw new ChatPageContextError('이미 적용하거나 무시한 제안이야.', 409)
     const started = receipt && (proposal.saved === true || ChatProposalStore.pageApplicationStarted(id))

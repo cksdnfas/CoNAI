@@ -12,7 +12,7 @@ export * from './utils/index';
 // Export all constants
 export * from './constants/index';
 
-export { PERMISSION_CATALOG, PERMISSION_KEYS, ADMIN_PAGE_PERMISSION, IMAGE_DETAIL_PAGE_PERMISSION, METADATA_EDITOR_PAGE_PERMISSION, CONTENT_PERMISSIONS, resolvePermissionKeys, hasContentRight, scopeRequirement, type PermissionKey, type PermissionSection, type ContentRight } from './constants/permissions';
+export { PERMISSION_CATALOG, PERMISSION_KEYS, ADMIN_PAGE_PERMISSION, ATTACH_PERMISSION, LIBRARY_PERMISSION, IMAGE_DETAIL_PAGE_PERMISSION, METADATA_EDITOR_PAGE_PERMISSION, CONTENT_PERMISSIONS, resolvePermissionKeys, hasContentRight, scopeRequirement, type PermissionKey, type PermissionSection, type ContentRight } from './constants/permissions';
 
 // Version info
 export const VERSION = '26.11.22';

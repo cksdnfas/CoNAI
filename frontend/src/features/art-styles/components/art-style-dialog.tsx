@@ -87,7 +87,7 @@ export function ArtStyleDialog({ library }: { library: ArtStyleLibrary }) {
 function ArtStyleBody({ library }: { library: ArtStyleLibrary }) {
   const { t } = useI18n()
   const { showSnackbar } = useSnackbar()
-  const { editor, canEdit, canViewImages, canUpload, canPickFiles } = library
+  const { editor, canEdit, canViewImages, canUpload } = library
   const { base, draft, busy } = editor
   const [promptTab, setPromptTab] = useState<'positive' | 'negative'>('positive')
   // Suggestions come from every badge in use, not only the listed scope's.
@@ -151,7 +151,7 @@ function ArtStyleBody({ library }: { library: ArtStyleLibrary }) {
               source={imageSource}
               // Picks and uploads wait in the draft (uploads staged, never in the library); 저장 copies them into the style.
               adder={{
-                button: (disabled) => <ArtStyleImageAdd disabled={disabled} busy={busy} room={ART_STYLE_LIMITS.images - images.length} canUpload={canUpload} canPickFiles={canPickFiles} onAdd={appendImages} onUpload={(files) => void editor.stageUploads(files)} />,
+                button: (disabled) => <ArtStyleImageAdd disabled={disabled} busy={busy} room={ART_STYLE_LIMITS.images - images.length} canUpload={canUpload} onAdd={appendImages} onUpload={(files) => void editor.stageUploads(files)} />,
                 upload: canUpload ? (files) => editor.stageUploads(files.slice(0, ART_STYLE_LIMITS.images - editor.draftRef.current.images.length)) : null,
               }}
               editable={editable}

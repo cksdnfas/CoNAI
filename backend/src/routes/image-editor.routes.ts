@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { asyncHandler } from '../middleware/asyncHandler';
-import { allowRead } from '../middleware/authMiddleware';
+import { allowRead, requireLibrary } from '../middleware/authMiddleware';
 import multer from 'multer';
 import { AiWorkerError } from '../services/aiWorker/aiWorkerClient';
 import { inpaintImage } from '../services/aiWorker/aiInpaintService';
@@ -15,7 +15,7 @@ router.use((req, res, next) => req.method === 'GET' || req.method === 'HEAD' ? a
  * List save-folder images for attachment picker UIs.
  * GET /api/image-editor/save-images
  */
-router.get('/save-images', asyncHandler(async (req: Request, res: Response) => {
+router.get('/save-images', requireLibrary, asyncHandler(async (req: Request, res: Response) => {
   let options: ReturnType<typeof parseDirectoryPageRequest>;
   try {
     options = parseDirectoryPageRequest(req.query);

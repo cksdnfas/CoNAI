@@ -10,7 +10,7 @@ import {
 import { AuthAccessControlService, getResolvedAuthAccessEpoch, isActiveAdminAccount, isActiveAdminRecord } from '../services/authAccessControlService';
 import { isDirectLoopbackRequest } from '../utils/bootstrapAccess';
 import { wallpaperRuntimeSessionGrantsImageView } from '../services/wallpaperRuntimeAccess';
-import { CONTENT_PERMISSIONS } from '@conai/shared';
+import { ATTACH_PERMISSION, CONTENT_PERMISSIONS, LIBRARY_PERMISSION } from '@conai/shared';
 
 /** Keep trusted bootstrap mode on the local console only. */
 function allowLocalBootstrapOrReject(req: Request, res: Response, next: NextFunction): void {
@@ -208,15 +208,16 @@ function resolveRequestPermissionKeys(req: Request): { permissionKeys: string[];
 }
 
 /**
- * Require one resolved permission key for the current account.
- * Returns 403 when the authenticated session lacks the permission.
+ * Require one of the given permission keys for the current account.
+ * Returns 403 when the authenticated session holds none of them.
  */
-export const requirePermission = (permissionKey: string) => (req: Request, res: Response, next: NextFunction): void => {
+export const requirePermission = (...anyOf: string[]) => (req: Request, res: Response, next: NextFunction): void => {
   const hasCredentials = hasConfiguredAuth();
+  const held = (keys: readonly string[] = []) => anyOf.some((key) => keys.includes(key));
 
   if (!hasCredentials) {
     allowLocalBootstrapOrReject(req, res, () => {
-      if (req.session.permissionKeys?.includes(permissionKey)) {
+      if (held(req.session.permissionKeys)) {
         next();
         return;
       }
@@ -235,7 +236,7 @@ export const requirePermission = (permissionKey: string) => (req: Request, res: 
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
-  if (permissionKeys.includes(permissionKey) || withPluginLentKeys(req, []).includes(permissionKey)) {
+  if (held(permissionKeys) || held(withPluginLentKeys(req, []))) {
     next();
     return;
   }
@@ -268,6 +269,11 @@ export const requireRead = requirePermission(CONTENT_PERMISSIONS.read);
 export const requireEdit = requirePermission(CONTENT_PERMISSIONS.edit);
 export const requireDelete = requirePermission(CONTENT_PERMISSIONS.delete);
 export const allowRead = allowAnonymousPermission(CONTENT_PERMISSIONS.read);
+
+/** The attach window. A picked library item reaches a generation input through the same upload, so either right opens it. */
+export const requireAttach = requirePermission(ATTACH_PERMISSION);
+export const requireLibrary = requirePermission(LIBRARY_PERMISSION);
+export const requireAttachOrLibrary = requirePermission(ATTACH_PERMISSION, LIBRARY_PERMISSION);
 
 /**
  * Optional authentication middleware.

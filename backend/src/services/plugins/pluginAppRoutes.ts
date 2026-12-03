@@ -26,7 +26,7 @@ export const PLUGIN_APP_ROUTES = {
   'workflows.read': { keys: ['content.read'], rules: [[READ, /^\/api\/workflows(?:\/\d+(?:\/servers)?)?$/]] },
   'custom-dropdown-lists.read': { keys: ['content.read'], rules: [[READ, /^\/api\/custom-dropdown-lists(?:\/by-name\/[^/]+|\/\d+)?$/]] },
   /** Upload, read and release the viewer's own workflow input files. */
-  'workflow-input-assets': { keys: ['content.read'], rules: [[['POST'], /^\/api\/workflow-input-assets$/], [['GET', 'HEAD', 'DELETE'], /^\/api\/workflow-input-assets\/[a-f0-9]{32}$/]] },
+  'workflow-input-assets': { keys: ['content.read', 'files.attach'], rules: [[['POST'], /^\/api\/workflow-input-assets$/], [['GET', 'HEAD', 'DELETE'], /^\/api\/workflow-input-assets\/[a-f0-9]{32}$/]] },
   /** The viewer's own generation records (the route scopes non-administrators to their account). */
   'generation-history.read': { keys: ['content.read'], rules: [[READ, /^\/api\/generation-history(?:\/\d+(?:\/[a-z]+)?)?$/]] },
   /** Queue a ComfyUI workflow run, follow it and cancel it (own jobs only; the workflow's role limits still apply). */

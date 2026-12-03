@@ -5,6 +5,7 @@ import { IconButton } from '@/components/ui/icon-button'
 import { EditorFooter } from '@/components/ui/editor-footer'
 import { Select } from '@/components/ui/select'
 import { Modal } from '@/components/ui/modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useI18n } from '@/i18n'
 import { triggerBlobDownload } from '@/lib/api-client'
 import { deleteWorkflowInputAsset, uploadWorkflowInputAsset, type WorkflowInputAssetRef } from '@/lib/api-workflow-input-assets'
@@ -35,6 +36,7 @@ export function MiniMaxH3DirectorPackPanel({ value, onChange, allowFiles, allowP
   const [busy, setBusy] = useState(false)
   const packInput = useRef<HTMLInputElement>(null)
   const mediaInput = useRef<HTMLInputElement>(null)
+  const { canAttach } = useAttachAccess()
   const effectiveScope = allowFiles && allowPrompt ? scope : allowFiles ? 'files' : 'prompt'
 
   const loadFile = async (file: File) => {
@@ -120,7 +122,7 @@ export function MiniMaxH3DirectorPackPanel({ value, onChange, allowFiles, allowP
           <div className="text-sm font-medium">{pack.model_mode}</div>
           {effectiveScope !== 'prompt' && pack.items ? <>
             <ul className="max-h-48 overflow-y-auto text-xs text-muted-foreground">{pack.items.map((item, index) => <li key={index} className="break-all">{mediaFileName(item.value)}</li>)}</ul>
-            <Button type="button" variant="secondary" disabled={busy} onClick={() => mediaInput.current?.click()}>{t({ ko: '미디어 파일 연결', en: 'Attach media files' })}{media.length > 0 ? ` (${media.length})` : ''}</Button>
+            <Button type="button" variant="secondary" disabled={busy || !canAttach} onClick={() => mediaInput.current?.click()}>{t({ ko: '미디어 파일 연결', en: 'Attach media files' })}{media.length > 0 ? ` (${media.length})` : ''}</Button>
             <input ref={mediaInput} type="file" accept="image/*,video/*,audio/*" multiple hidden onChange={(event) => { setMedia(Array.from(event.target.files ?? [])); event.target.value = '' }} />
           </> : null}
           <div className="flex items-center gap-2">

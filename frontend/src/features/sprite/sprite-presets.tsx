@@ -9,7 +9,8 @@ import { Modal, ModalBody } from '@/components/ui/modal'
 import { EditorFooter } from '@/components/ui/editor-footer'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
-import { MediaLibraryPicker } from '@/components/media/media-library-picker'
+import { AttachModal } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useI18n } from '@/i18n'
 import { createSpritePreset, deleteSpritePreset, getSpriteSheetSettings, listSpritePresets, updateSpritePreset, type SpriteExtractOptions, type SpritePreset } from '@/lib/api-sprite'
 import { getErrorMessage } from '@/lib/error-message'
@@ -34,6 +35,7 @@ export function SpritePresetMenu({ activeId, current, onApply, onActiveChange }:
   const active = presets.data?.find((preset) => preset.id === activeId) ?? null
   const [naming, setNaming] = useState(false)
   const [picking, setPicking] = useState(false)
+  const { canBrowseLibrary } = useAttachAccess()
   const fail = (error: unknown) => showSnackbar({ tone: 'error', message: getErrorMessage(error, t({ ko: '프리셋을 저장하지 못했어.', en: 'Could not save the preset.' })) })
   const refresh = () => queryClient.invalidateQueries({ queryKey: PRESETS_QUERY_KEY })
 
@@ -89,7 +91,7 @@ export function SpritePresetMenu({ activeId, current, onApply, onActiveChange }:
           {presets.data?.length ? <DropdownMenuSeparator /> : null}
           {canEdit ? <DropdownMenuItem onSelect={() => setNaming(true)}><Save />{t({ ko: '지금 설정을 새 프리셋으로', en: 'Save as a new preset' })}</DropdownMenuItem> : null}
           {canEdit && active ? <DropdownMenuItem onSelect={() => overwrite.mutate(active)}><RefreshCw />{t({ ko: '"{name}" 덮어쓰기', en: 'Save over "{name}"' }, { name: active.name })}</DropdownMenuItem> : null}
-          <DropdownMenuItem onSelect={() => setPicking(true)}><FileInput />{t({ ko: '라이브러리 시트에서 가져오기', en: 'Load from a library sheet' })}</DropdownMenuItem>
+          {canBrowseLibrary ? <DropdownMenuItem onSelect={() => setPicking(true)}><FileInput />{t({ ko: '라이브러리 시트에서 가져오기', en: 'Load from a library sheet' })}</DropdownMenuItem> : null}
           {canDelete && active ? (
             <DropdownMenuItem variant="destructive" onSelect={() => void (async () => {
               if (await confirm({ title: t({ ko: '프리셋 지우기', en: 'Delete preset' }), description: t({ ko: '"{name}"을(를) 모두의 목록에서 지울까?', en: 'Delete "{name}" for everyone?' }, { name: active.name }), confirmLabel: t({ ko: '지우기', en: 'Delete' }) })) remove.mutate(active)
@@ -114,15 +116,10 @@ export function SpritePresetMenu({ activeId, current, onApply, onActiveChange }:
         />
       ) : null}
       {picking ? (
-        <MediaLibraryPicker
-          initial={[]}
-          maxCount={1}
-          mediaKind="image"
-          initialGroupPath="스프라이트"
+        <AttachModal
           title={t({ ko: '설정을 가져올 시트', en: 'Sheet to load settings from' })}
-          applyLabel={t({ ko: '가져오기', en: 'Load' })}
           onClose={() => setPicking(false)}
-          onPick={(items) => { setPicking(false); if (items[0]) void importSheet(items[0].compositeHash) }}
+          library={{ maxCount: 1, mediaKind: 'image', initialGroupPath: '스프라이트', applyLabel: t({ ko: '가져오기', en: 'Load' }), onPick: (items) => { setPicking(false); if (items[0]) void importSheet(items[0].compositeHash) } }}
         />
       ) : null}
     </>

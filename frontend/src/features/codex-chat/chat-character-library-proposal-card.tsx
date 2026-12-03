@@ -20,7 +20,7 @@ import {
 } from '@/lib/api-character-library'
 import { dismissChatProposal, markChatProposalSaved, type CodexChatToolCall } from '@/lib/api-codex-chat'
 import { getErrorMessage } from '@/lib/error-message'
-import { ChatMediaAttachments } from './chat-media-picker'
+import { ChatMediaAttachments } from './chat-media-attachments'
 import { useAutoApproveCard } from './chat-auto-approve'
 import { codexChatThreadQueryKey } from './codex-chat-context'
 import { ProposalFooter, ProposalFrame, ProposalRow as Row } from './chat-proposal-parts'

@@ -1,7 +1,7 @@
 import { CONTENT_PERMISSIONS } from '@conai/shared'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useNavigate } from 'react-router-dom'
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AudioLines, ClipboardPaste, Download, FilePlus, Folder, FolderUp, FolderInput, FolderPlus, LayoutGrid, List, Pencil, Puzzle, RefreshCw, Reply, Scissors, Search, Trash2, Upload } from 'lucide-react'
 import type { FileSearchStatus, StoredFileEntry, StoredFileSearchHit } from '@conai/shared'
@@ -21,7 +21,7 @@ import { ErrorState } from '@/components/ui/error-state'
 import { IconButton } from '@/components/ui/icon-button'
 import { LoadingState } from '@/components/ui/loading-state'
 import { ListRow } from '@/components/ui/list-row'
-import { Modal, ModalBody } from '@/components/ui/modal'
+import { ModalBody } from '@/components/ui/modal'
 import { EditorFooter } from '@/components/ui/editor-footer'
 import { SidebarNav } from '@/components/ui/sidebar'
 import { useSnackbar } from '@/components/ui/snackbar-context'
@@ -124,24 +124,30 @@ function SearchHits({ hits, terms, truncated, search, onOpen, onRetry, retrying 
   )
 }
 
+/** The file store as a picker (the attach window's 보관함 tab). */
+export interface FileBrowserPicker {
+  /** The chosen entries (folders too with `pickFolders`). The choice survives moving between folders. */
+  onPick: (files: StoredFileEntry[]) => void
+  /** Folders get a checkbox as files do (they still open on a click). */
+  pickFolders?: boolean
+  /** The confirm button's text for `count` chosen entries (default: attach). */
+  pickLabel?: (count: number) => string
+  /** Only files with these extensions (lowercase, with the dot) can be chosen; the others are dimmed. */
+  accept?: readonly string[]
+  /** Entries (folders too) that can be neither chosen nor opened; they are dimmed. */
+  refuse?: (entry: StoredFileEntry) => boolean
+  /** Why `refuse` dims an entry, shown on hover. */
+  refuseReason?: string
+  /** What is ticked, when the owner keeps it (the attach window does, across its tabs). */
+  picked?: [StoredFileEntry[], Dispatch<SetStateAction<StoredFileEntry[]>>]
+}
+
 /** Shared file store, also used as a file/folder picker. */
-export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolders = false, accept, refuse, refuseReason, system = null, onSystemNavigate, workspaces }: {
+export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolders = false, accept, refuse, refuseReason, picked, system = null, onSystemNavigate, workspaces }: Partial<FileBrowserPicker> & {
   /** The files page: project workspaces as the first sidebar group. */
   workspaces?: { onOpen: (id: string) => void; onCreate?: () => void }
   parentId: string | null
   onNavigate: (id: string | null) => void
-  /** Picker: the chosen entries (folders too with `pickFolders`). The choice survives moving between folders. */
-  onPick?: (files: StoredFileEntry[]) => void
-  /** Picker: folders get a checkbox as files do (they still open on a click). */
-  pickFolders?: boolean
-  /** Picker: the confirm button's text for `count` chosen entries (default: attach). */
-  pickLabel?: (count: number) => string
-  /** Picker: only files with these extensions (lowercase, with the dot) can be chosen; the others are dimmed. */
-  accept?: readonly string[]
-  /** Picker: entries (folders too) that can be neither chosen nor opened; they are dimmed. */
-  refuse?: (entry: StoredFileEntry) => boolean
-  /** Picker: why `refuse` dims an entry, shown on hover. */
-  refuseReason?: string
   /** Server folder shown instead of the store (administrators); null shows the store. */
   system?: SystemFolderLocation | null
   /** With it, administrators get the "서버 폴더" sidebar group. */
@@ -168,7 +174,8 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const [offset, setOffset] = useState(0)
   const [marked, setSelected] = useState<string[]>([])
   /** Picker only: what is ticked, kept across folders (the list shows one folder at a time). */
-  const [chosen, setChosen] = useState<StoredFileEntry[]>([])
+  const ownPicked = useState<StoredFileEntry[]>([])
+  const [chosen, setChosen] = picked ?? ownPicked
   const [nameDialog, setNameDialog] = useState<NameDialog>(null)
   const [moveOpen, setMoveOpen] = useState(false)
   const [moveTarget, setMoveTarget] = useState('')
@@ -212,7 +219,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const selectable = isPicker ? entries.filter(pickable) : entries
   const checked = isPicker ? chosen.map((entry) => entry.id) : selected
   const audioSelection = selection.length > 0 && selection.every((entry) => entry.kind === 'file' && mediaKind(entry) === 'audio')
-  // "채팅에 참조": files go on the docked chat's next message, the same reference as the paperclip's "보관함에서 고르기".
+  // "채팅에 참조": files go on the docked chat's next message, the same reference as the paperclip's 보관함 tab.
   const chatDocked = useChatDockedBesidePage()
   const chatReference = useCodexChatReference()
   const chatRef = !isPicker && chatDocked ? chatReference : null
@@ -632,7 +639,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
           storageKey="files"
           sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })}
           sidebar={sidebar}
-          toolbar={<PageToolbar sticky start={canSearch && searchOpen ? searchField : breadcrumbs} actions={actions} />}
+          toolbar={<PageToolbar sticky start={canSearch && searchOpen ? searchField : breadcrumbs} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}
         >
           {body}
         </PageWithSidebar>
@@ -690,31 +697,5 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
         />
       ) : null}
     </>
-  )
-}
-
-/** Choose stored files (and, with `pickFolders`, folders) to attach or link. The ticks stay while you move between folders. */
-export function FilePicker({ onClose, onPick, pickFolders, title, pickLabel, accept, refuse, refuseReason, initialParentId = null }: {
-  onClose: () => void
-  onPick: (entries: StoredFileEntry[]) => void
-  /** Folders get a checkbox too. */
-  pickFolders?: boolean
-  title?: string
-  pickLabel?: (count: number) => string
-  /** Only files with these extensions can be chosen; the others are dimmed. */
-  accept?: readonly string[]
-  /** Entries (folders too) that can be neither chosen nor opened; they are dimmed. */
-  refuse?: (entry: StoredFileEntry) => boolean
-  /** Why `refuse` dims an entry, shown on hover. */
-  refuseReason?: string
-  /** The folder it opens in (null: the top). */
-  initialParentId?: string | null
-}) {
-  const { t } = useI18n()
-  const [parentId, setParentId] = useState<string | null>(initialParentId)
-  return (
-    <Modal open title={title ?? t({ ko: '보관함에서 첨부', en: 'Attach from files' })} onClose={onClose} size="lg" height="tall">
-      <FileBrowser parentId={parentId} onNavigate={setParentId} onPick={onPick} pickLabel={pickLabel} pickFolders={pickFolders} accept={accept} refuse={refuse} refuseReason={refuseReason} />
-    </Modal>
   )
 }

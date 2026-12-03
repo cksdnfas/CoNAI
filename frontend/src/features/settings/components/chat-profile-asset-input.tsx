@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { ChevronDown, Folder, Image, Link, Trash2, Upload, Wand } from 'lucide-react'
+import { ChevronDown, Image, Link, Trash2, Wand } from 'lucide-react'
 import { NameDialog } from '@/components/common/entry-dialogs'
 import { Button } from '@/components/ui/button'
 import { IconButton } from '@/components/ui/icon-button'
@@ -8,8 +8,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Spinner } from '@/components/ui/loading-state'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
-import { MediaLibraryPicker } from '@/components/media/media-library-picker'
-import { FilePicker } from '@/features/files/file-browser'
+import { AttachModal } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useI18n } from '@/i18n'
 import { downloadChatProfileAsset, importChatProfileAssetFromFileStore, uploadChatProfileAsset, type ChatAssetUploadTarget, type ChatProfileAssetResult } from '@/lib/api-codex-chat'
 import { getErrorMessage } from '@/lib/error-message'
@@ -40,8 +40,8 @@ export function useChatProfileAssetImport(onChange: (hash: string) => void, onBu
 }
 
 /**
- * The one "이미지 바꾸기 ▾" menu of reference images, avatars, expression slots and backgrounds: pick from the
- * library, upload, import from a URL or the file store, generate (`onGenerate`) or clear (`onClear`). Imports land
+ * The one "이미지 바꾸기 ▾" menu of reference images, avatars, expression slots and backgrounds: pick one in the attach
+ * window (upload, library, file store), import from a URL, generate (`onGenerate`) or clear (`onClear`). Imports land
  * with the `target` (a profile's character name, or a library setting, resolved when the import starts so a new one
  * can be saved first); without a target only the library pick and the owner's own entries are offered.
  */
@@ -53,7 +53,7 @@ export function ChatProfileAssetInput({ target, libraryGroupId = null, onChange,
   onBusyChange: (busy: boolean) => void
   busy?: boolean
   uploadRef?: RefObject<HTMLInputElement | null>
-  /** False when the owner shows its own upload key (wired through `uploadRef`), so the menu does not repeat it. */
+  /** False when the owner shows its own upload key (wired through `uploadRef`), so the window does not repeat it. */
   uploadEntry?: boolean
   /** The menu key's words (default 이미지 바꾸기). */
   label?: string
@@ -75,12 +75,15 @@ export function ChatProfileAssetInput({ target, libraryGroupId = null, onChange,
   const { showSnackbar } = useSnackbar()
   const localRef = useRef<HTMLInputElement>(null)
   const fileRef = uploadRef ?? localRef
-  const [picker, setPicker] = useState<'library' | 'files' | null>(null)
+  const { canAttach, canBrowseLibrary } = useAttachAccess()
+  const [picking, setPicking] = useState(false)
   const [urlOpen, setUrlOpen] = useState(false)
   const [url, setUrl] = useState('')
   const mutation = useChatProfileAssetImport(onChange, onBusyChange)
   const disabled = busy || mutation.isPending || !canViewImages
+  const uploads = Boolean(target) && uploadEntry && canAttach
   const resolve = async () => (typeof target === 'function' ? target() : target!)
+  const upload = (file: File) => mutation.mutate(async () => uploadChatProfileAsset(file, await resolve()))
   // A profile's own images sit in "채팅 캐릭터/<name>" (characterMediaGroupPath on the server).
   const initialGroupPath = target && typeof target !== 'function' && 'characterName' in target ? `채팅 캐릭터/${characterGroupName(target.characterName)}` : undefined
   return <>
@@ -92,12 +95,8 @@ export function ChatProfileAssetInput({ target, libraryGroupId = null, onChange,
         </Button>}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-52">
-        <DropdownMenuItem disabled={disabled} onSelect={() => setPicker('library')}><Image />{t({ ko: '라이브러리에서 고르기', en: 'Choose from library' })}</DropdownMenuItem>
-        {target && uploadEntry ? <DropdownMenuItem disabled={disabled} onSelect={() => fileRef.current?.click()}><Upload />{t({ ko: '파일 올리기', en: 'Upload a file' })}</DropdownMenuItem> : null}
-        {target ? <>
-          <DropdownMenuItem disabled={disabled} onSelect={() => setUrlOpen(true)}><Link />{t({ ko: 'URL로 가져오기', en: 'Import from URL' })}</DropdownMenuItem>
-          <DropdownMenuItem disabled={disabled} onSelect={() => setPicker('files')}><Folder />{t({ ko: '파일 보관함에서', en: 'From the file store' })}</DropdownMenuItem>
-        </> : null}
+        {canBrowseLibrary || uploads ? <DropdownMenuItem disabled={disabled} onSelect={() => setPicking(true)}><Image />{t({ ko: '이미지 고르기', en: 'Choose image' })}</DropdownMenuItem> : null}
+        {target && canAttach ? <DropdownMenuItem disabled={disabled} onSelect={() => setUrlOpen(true)}><Link />{t({ ko: 'URL로 가져오기', en: 'Import from URL' })}</DropdownMenuItem> : null}
         {onGenerate ? (
           <DropdownMenuItem disabled={busy || Boolean(generateBlocked)} onSelect={onGenerate}>
             <Wand />
@@ -113,10 +112,10 @@ export function ChatProfileAssetInput({ target, libraryGroupId = null, onChange,
         </> : null}
       </DropdownMenuContent>
     </DropdownMenu>
-    <input ref={fileRef} type="file" accept={PROFILE_IMAGE_ACCEPT} className="hidden" disabled={disabled} onChange={(event) => {
+    <input ref={fileRef} type="file" accept={PROFILE_IMAGE_ACCEPT} className="hidden" disabled={disabled || !canAttach} onChange={(event) => {
       const file = event.target.files?.[0]
       event.target.value = ''
-      if (file && !disabled) mutation.mutate(async () => uploadChatProfileAsset(file, await resolve()))
+      if (file && !disabled) upload(file)
     }} />
     {urlOpen ? (
       <NameDialog
@@ -135,13 +134,24 @@ export function ChatProfileAssetInput({ target, libraryGroupId = null, onChange,
         }}
       />
     ) : null}
-    {picker === 'library' ? <MediaLibraryPicker initial={[]} maxCount={1} mediaKind="image" initialGroupId={libraryGroupId ?? undefined} initialGroupPath={initialGroupPath} title={t({ ko: '이미지 고르기', en: 'Choose image' })} applyLabel={t({ ko: '선택', en: 'Select' })} onClose={() => setPicker(null)} onPick={(items) => { if (disabled) return; if (items[0]) onChange(items[0].compositeHash); setPicker(null) }} /> : null}
-    {picker === 'files' ? <FilePicker accept={FILE_EXTENSIONS} title={t({ ko: '보관함 이미지 고르기', en: 'Choose stored image' })} pickLabel={() => t({ ko: '선택', en: 'Select' })} onClose={() => setPicker(null)} onPick={(items) => {
-      if (disabled) return
-      if (items.length !== 1) { showSnackbar({ message: t({ ko: '이미지 한 장을 골라줘.', en: 'Choose one image.' }), tone: 'error' }); return }
-      setPicker(null)
-      const fileId = items[0].id
-      mutation.mutate(async () => importChatProfileAssetFromFileStore(fileId, await resolve()))
-    }} /> : null}
+    {picking ? (
+      <AttachModal
+        title={t({ ko: '이미지 고르기', en: 'Choose image' })}
+        onClose={() => setPicking(false)}
+        upload={uploads ? { accept: PROFILE_IMAGE_ACCEPT, onPick: ([file]) => { setPicking(false); if (!disabled) upload(file) } } : undefined}
+        library={{ maxCount: 1, mediaKind: 'image', initialGroupId: libraryGroupId ?? undefined, initialGroupPath, onPick: ([item]) => { setPicking(false); if (!disabled) onChange(item.compositeHash) } }}
+        files={target ? {
+          accept: FILE_EXTENSIONS,
+          pickLabel: () => t({ ko: '선택', en: 'Select' }),
+          onPick: (items) => {
+            if (disabled) return
+            if (items.length !== 1) { showSnackbar({ message: t({ ko: '이미지 한 장을 골라줘.', en: 'Choose one image.' }), tone: 'error' }); return }
+            setPicking(false)
+            const fileId = items[0].id
+            mutation.mutate(async () => importChatProfileAssetFromFileStore(fileId, await resolve()))
+          },
+        } : undefined}
+      />
+    ) : null}
   </>
 }

@@ -22,6 +22,7 @@ import { useI18n } from '@/i18n'
 import { getGenerationCustomDropdownLists } from '@/lib/api-image-generation-workflows'
 import { deleteWorkflowInputAsset, uploadWorkflowInputAsset, type WorkflowInputAssetRef } from '@/lib/api-workflow-input-assets'
 import { cn } from '@/lib/utils'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { ImageAttachmentPickerButton, selectedImageToFile } from './image-attachment-picker'
 import { isWorkflowInputAssetRef } from './minimax-h3-director-dasiwa-utils'
 import { PathOptionTreeSelect } from './path-option-tree-select'
@@ -52,7 +53,8 @@ type SnapRefPictureTileProps = {
   previewUrl?: string
   strength: number
   onStrengthCommit: (value: string) => void
-  onPick: () => void
+  /** Omit when this account may not put a picture here. */
+  onPick?: () => void
   onDropFiles: (files: File[]) => void
   /** Omit for a picture that cannot be removed. */
   onRemove?: () => void
@@ -84,7 +86,7 @@ function SnapRefPictureTile({ index, name, previewUrl, strength, onStrengthCommi
         <div className={cn('absolute right-1.5 top-1.5 z-10 transition-opacity', shown && 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100')}>
           <Panel treatment="floating" padding="toolbar">
             <div className="flex items-center gap-1">
-              <IconButton size="icon-xs" variant="ghost" onClick={onPick} label={t({ ko: '이미지 교체', en: 'Replace image' })}><RefreshCw /></IconButton>
+              {onPick ? <IconButton size="icon-xs" variant="ghost" onClick={onPick} label={t({ ko: '이미지 교체', en: 'Replace image' })}><RefreshCw /></IconButton> : null}
               {onRemove ? <IconButton size="icon-xs" variant="ghost" onClick={onRemove} label={t('image-generation.components.nai.common.remove')}><X /></IconButton> : null}
             </div>
           </Panel>
@@ -112,6 +114,8 @@ export function SnapRefSimpleInput({ value, onChange, loraOptions, isRefreshingL
   const { t } = useI18n()
   // Slot index the picker fills; an index past the used slots adds a picture.
   const [pickerIndex, setPickerIndex] = useState<number | null>(null)
+  const { canAttach, canPick } = useAttachAccess()
+  const canPickPictures = allowBrowse ? canPick : canAttach
   const fileInputRef = useRef<HTMLInputElement>(null)
   const fileIndexRef = useRef(0)
   const [status, setStatus] = useState<string | null>(null)
@@ -177,7 +181,9 @@ export function SnapRefSimpleInput({ value, onChange, loraOptions, isRefreshingL
     fileInputRef.current?.click()
   }
 
-  const addDrop = useDropZoneState<HTMLButtonElement>({ onDropFiles: (files) => void placePictures(slots.length, files) })
+  /** The person's own files (dropped or chosen here) need the attach right; a library pick comes in as a file too. */
+  const placeOwnPictures = (index: number, files: File[]) => { if (canAttach) void placePictures(index, files) }
+  const addDrop = useDropZoneState<HTMLButtonElement>({ onDropFiles: (files) => placeOwnPictures(slots.length, files) })
 
   const removePicture = (index: number) => {
     writeSlots(slots.filter((_, slotIndex) => slotIndex !== index))
@@ -234,13 +240,13 @@ export function SnapRefSimpleInput({ value, onChange, loraOptions, isRefreshingL
                 previewUrl={picture.previewUrl}
                 strength={slot.strength}
                 onStrengthCommit={(nextValue) => writeSlots(slots.map((entry, slotIndex) => slotIndex === index ? { ...entry, strength: Number(nextValue) } : entry))}
-                onPick={() => pickPicture(index)}
-                onDropFiles={(files) => void placePictures(index, files)}
+                onPick={canPickPictures ? () => pickPicture(index) : undefined}
+                onDropFiles={(files) => placeOwnPictures(index, files)}
                 onRemove={index === 0 ? undefined : () => removePicture(index)}
               />
             )
           })}
-          {slots.length < SNAPREF_SIMPLE_MAX_REFERENCES ? (
+          {canPickPictures && slots.length < SNAPREF_SIMPLE_MAX_REFERENCES ? (
             <Panel asChild tone="lowest" padding="none" interactive treatment="drop" data-drag-active={addDrop.isDragActive}>
               <button
                 type="button"
@@ -263,7 +269,7 @@ export function SnapRefSimpleInput({ value, onChange, loraOptions, isRefreshingL
       <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={(event) => {
         const files = Array.from(event.target.files ?? [])
         event.target.value = ''
-        void placePictures(fileIndexRef.current, files)
+        placeOwnPictures(fileIndexRef.current, files)
       }} />
       {allowBrowse ? (
         <ImageAttachmentPickerButton

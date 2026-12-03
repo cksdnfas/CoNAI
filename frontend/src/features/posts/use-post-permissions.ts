@@ -23,6 +23,5 @@ export function usePostPermissions() {
     canReview: bootstrap || auth?.isAdmin === true || has(CONTENT_PERMISSIONS.edit),
     canViewImages: canRead,
     canViewAudio: canRead,
-    canUseFiles: canRead,
   }
 }

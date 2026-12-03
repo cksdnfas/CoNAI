@@ -8,7 +8,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-import { ChatAttachButton, ChatAttachDialogs, ChatAttachMenu, useChatAttach } from './chat-attachments'
+import { ChatAttachButton, ChatAttachDialog, useChatAttach } from './chat-attachments'
 import { ChatFlagButton } from './chat-flags'
 import { ChatPageConnectButton, useChatPage } from './chat-page-context'
 import { ChatSuggestButton, type ReplySuggestions } from './chat-suggestions'
@@ -173,7 +173,12 @@ export function ChatComposerActions({ chat, selectionKey, toolsTarget, trayHost,
     else setToolsOpen(true)
   }
   const pressChip = (id: ItemId) => {
-    if (id === 'page') page?.toggle()
+    if (id === 'attach') {
+      // The stack's row goes away with the stack: the window hands focus back to the key that stays.
+      anchorFor('attach', attachKeyRef).current?.focus()
+      closeTrays()
+      attach.setOpen(true)
+    } else if (id === 'page') page?.toggle()
     else if (id === 'flags' || id === 'suggest') {
       openTool(id)
       anchorFor(id, id === 'flags' ? flags.buttonRef : suggest.buttonRef).current?.focus()
@@ -205,7 +210,7 @@ export function ChatComposerActions({ chat, selectionKey, toolsTarget, trayHost,
 
   return (
     <>
-      {attach.available ? <ChatAttachDialogs chat={chat} attach={attach} /> : null}
+      {attach.available ? <ChatAttachDialog chat={chat} attach={attach} /> : null}
       {collapsed ? (
         <IconButton
           ref={plusRef}
@@ -228,7 +233,7 @@ export function ChatComposerActions({ chat, selectionKey, toolsTarget, trayHost,
             const pinned = pins.includes(id)
             const row = (
               <ListRow asChild interactive size="sm" selected={on[id]} leading={<Icon className="size-4" aria-hidden />}>
-                <button type="button" disabled={disabled[id]} aria-pressed={id === 'page' || id === 'auto' ? on[id] : undefined} onClick={id === 'attach' ? undefined : () => pressChip(id)}>
+                <button type="button" disabled={disabled[id]} aria-pressed={id === 'page' || id === 'auto' ? on[id] : undefined} onClick={() => pressChip(id)}>
                   <span className="shrink-0 font-semibold">{label[id]}</span>
                   {state[id] ? <span className="min-w-0 truncate text-xs text-muted-foreground">{state[id]}</span> : null}
                 </button>
@@ -238,7 +243,7 @@ export function ChatComposerActions({ chat, selectionKey, toolsTarget, trayHost,
               <div key={id} className="flex items-center gap-1">
                 {/* Alone in its cell, the row is a last row: no hairline that would stop short of the pin. */}
                 <div className="min-w-0 flex-1">
-                  {id === 'attach' ? <ChatAttachMenu attach={attach} side="right" returnFocusRef={anchorFor('attach', attachKeyRef)} onPick={closeTrays}>{row}</ChatAttachMenu> : row}
+                  {row}
                 </div>
                 <Tip content={pinned ? t({ ko: '고정 해제', en: 'Unpin' }) : t({ ko: '입력줄에 고정', en: 'Pin to the row' })} side="right">
                   <IconButton variant="ghost" size="icon-sm" tooltip={false} active={pinned} label={t({ ko: '{item} 고정', en: 'Pin {item}' }, { item: label[id] })} onClick={() => togglePin(id)}>

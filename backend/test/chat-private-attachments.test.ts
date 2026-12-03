@@ -38,7 +38,7 @@ test('chat-only uploads stay account-private through send, shared APIs, tools an
   auth.prepare("DELETE FROM auth_group_permissions WHERE group_id = (SELECT id FROM auth_permission_groups WHERE group_key = 'guest')").run()
   auth.prepare(`INSERT INTO auth_group_permissions (group_id, permission_id, allowed)
     SELECT g.id, p.id, 1 FROM auth_permission_groups g, auth_permissions p
-    WHERE g.group_key = 'guest' AND p.permission_key = 'chat.use'`).run()
+    WHERE g.group_key = 'guest' AND p.permission_key = 'files.attach'`).run()
   invalidateConfiguredAuthCache()
   invalidateResolvedAuthAccessCache()
   ;(await import('../src/models/ExternalApiProvider')).ExternalApiProvider.create({ provider_name: 'attachment-test', display_name: 'attachment-test', provider_type: 'llm_openai_compatible', base_url: 'http://unused.invalid', is_enabled: true, additional_config: { default_model: 'unused' } })
@@ -75,6 +75,13 @@ test('chat-only uploads stay account-private through send, shared APIs, tools an
   body.append('files', new Blob(['account-private attachment body']), 'private.txt')
   const uploaded = await fetch(`${origin}/api/codex-chat/attachments/upload?threadId=${threadId}`, { method: 'POST', headers: { 'x-test-account': String(owner) }, body })
   assert.equal(uploaded.status, 201, await uploaded.clone().text())
+  auth.prepare("DELETE FROM auth_group_permissions WHERE group_id = (SELECT id FROM auth_permission_groups WHERE group_key = 'guest')").run()
+  invalidateResolvedAuthAccessCache()
+  const refused = new FormData()
+  refused.append('files', new Blob(['x']), 'refused.txt')
+  assert.equal((await fetch(`${origin}/api/codex-chat/attachments/upload?threadId=${threadId}`, { method: 'POST', headers: { 'x-test-account': String(owner) }, body: refused })).status, 403, 'uploading needs the attach right')
+  auth.prepare("INSERT INTO auth_group_permissions (group_id, permission_id, allowed) SELECT g.id, p.id, 1 FROM auth_permission_groups g, auth_permissions p WHERE g.group_key = 'guest' AND p.permission_key = 'files.attach'").run()
+  invalidateResolvedAuthAccessCache()
   const [file] = (await uploaded.json() as { data: Array<{ id: string }> }).data
   const attachments = validateChatAttachments(requester, [file.id])
   const { ensureAutomationRoom } = await import('../src/services/codex-chat/chatRoomWake')

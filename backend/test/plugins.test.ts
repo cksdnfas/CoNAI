@@ -231,16 +231,15 @@ test('trusted extensions preserve package, caller, explicit approval and externa
     const { isContextToolAllowed } = await import('../src/mcp/toolAccess')
     const { isDirectChatTool } = await import('../src/mcp/toolCatalog')
     const discoveryContext = { source: 'llm-chat' as const, scopes: ['read' as const], requester, chatContext: { threadId: 1, profileId: 1, kind: 'direct' as const, page } }
-    assert.equal(isContextToolAllowed({ ...discoveryContext, scopes: [] }, 'list_plugin_pages', false), false, 'a connected extension page does not lift the profile tool scopes')
-    assert.equal(isContextToolAllowed(discoveryContext, 'list_plugin_pages', false), true, 'with read, the connected extension offers its discovery tools directly')
+    assert.equal(isContextToolAllowed({ ...discoveryContext, scopes: [] }, 'list_plugin_pages', false), true, 'a connected extension page opens its discovery tools past the profile scopes')
+    assert.equal(isContextToolAllowed({ ...discoveryContext, scopes: [] }, 'list_files', false), false, 'and no other screen\'s tools')
     assert.equal(isDirectChatTool(discoveryContext, 'list_plugin_pages'), true)
     const server = new McpServer({ name: 'plugin-page-test', version: '1' })
     const { registerChatReply } = await import('../src/services/codex-chat/chatReplyRegistry')
     const replyContext = { threadId: 1, profileId: 1, kind: 'direct' as const, replyId: randomUUID(), page }
     // Page commands are routed only from a reply that is still running.
     const releaseReply = registerChatReply(replyContext, new AbortController().signal, () => ({ replyTo: null, recipients: ['user'] }))
-    // The page's script acts with everything the plugin reaches (its file writes need organize), so the profile must allow it.
-    registerChatPageActionTools(server, { source: 'llm-chat', scopes: ['read', 'organize'], requester, chatContext: replyContext })
+    registerChatPageActionTools(server, { source: 'llm-chat', scopes: [], requester, chatContext: replyContext })
     const client = new Client({ name: 'plugin-page-test', version: '1' })
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
     let dispatched = 0

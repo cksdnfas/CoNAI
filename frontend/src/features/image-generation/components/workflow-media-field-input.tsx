@@ -5,6 +5,7 @@ import { IconButton } from '@/components/ui/icon-button'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { audioPlayer, useAudioPlayerFor } from '@/features/audio/audio-player'
 import { WaveformThumb } from '@/features/audio/audio-waveform'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useDropZoneState } from '@/features/upload/use-drop-zone-state'
 import { useI18n } from '@/i18n'
 import {
@@ -46,11 +47,12 @@ export function WorkflowMediaFieldInput({ kind, value, label, invalid = false, e
   const { t } = useI18n()
   const { showSnackbar } = useSnackbar()
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const { canAttach } = useAttachAccess()
   const [isUploading, setIsUploading] = useState(false)
   const kindLabel = kind === 'audio' ? t({ ko: '오디오', en: 'audio' }) : t({ ko: '비디오', en: 'video' })
 
   const upload = async (file: File | null) => {
-    if (!file || isUploading) return
+    if (!file || isUploading || !canAttach) return
     if (!acceptsFile(kind, file)) {
       showSnackbar({ message: t({ ko: '{kind} 파일만 넣을 수 있어.', en: 'Only {kind} files can be attached.' }, { kind: kindLabel }), tone: 'error' })
       return
@@ -100,7 +102,7 @@ export function WorkflowMediaFieldInput({ kind, value, label, invalid = false, e
           <MediaFileDropSurface
             ariaLabel={t({ ko: '{label} 업로드', en: 'Upload {label}' }, { label })}
             active={dropZone.isDragActive}
-            disabled={isUploading}
+            disabled={isUploading || !canAttach}
             contentClassName="min-h-24"
             onClick={() => inputRef.current?.click()}
             onDrop={dropZone.handleDrop}
@@ -126,7 +128,7 @@ export function WorkflowMediaFieldInput({ kind, value, label, invalid = false, e
       )}
       <div className="flex min-w-0 items-center gap-1">
         <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">{readableUploadName(value.fileName)}</span>
-        <IconButton size="icon-sm" variant="ghost" disabled={isUploading} onClick={() => inputRef.current?.click()} label={t({ ko: '{kind} 바꾸기', en: 'Replace {kind}' }, { kind: kindLabel })}>
+        <IconButton size="icon-sm" variant="ghost" disabled={isUploading || !canAttach} onClick={() => inputRef.current?.click()} label={t({ ko: '{kind} 바꾸기', en: 'Replace {kind}' }, { kind: kindLabel })}>
           {isUploading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
         </IconButton>
         <IconButton size="icon-sm" variant="ghost" disabled={isUploading} onClick={remove} label={t({ ko: '{kind} 빼기', en: 'Remove {kind}' }, { kind: kindLabel })}>

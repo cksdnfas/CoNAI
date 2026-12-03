@@ -230,9 +230,8 @@ export function useArtStyleLibrary() {
     canEdit,
     canDelete: permissions.canDelete,
     canViewImages,
-    /** Uploads are staged as generation inputs; the library pick is for every editor. */
-    canUpload: canEdit && canViewImages,
-    canPickFiles: canEdit && canViewImages,
+    /** Uploads are staged as generation inputs. */
+    canUpload: canEdit && canViewImages && permissions.canAttach,
     // List state (URL)
     query, searchText, setSearchText, search,
     sort, favoriteOnly, badges, setListView, toggleBadge,

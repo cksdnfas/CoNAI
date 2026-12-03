@@ -1,13 +1,14 @@
-import { useRef, useState, type DragEvent } from 'react'
+import { useState, type DragEvent } from 'react'
 import { useQueries } from '@tanstack/react-query'
-import { Check, FolderOpen, Images, Loader2, Trash2, Upload, X } from 'lucide-react'
+import { Check, FolderOpen, Loader2, Plus, Trash2, X } from 'lucide-react'
 import { ActionContextMenu } from '@/components/ui/action-menu'
 import { Chip } from '@/components/ui/chip'
 import { IconButton } from '@/components/ui/icon-button'
 import { ListRow } from '@/components/ui/list-row'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
-import { MediaLibraryPicker } from '@/components/media/media-library-picker'
+import { AttachModal } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useI18n } from '@/i18n'
 import { uploadMultipleImages } from '@/lib/api-images'
 import { getSpriteVideoInfo, libraryThumbnailUrl, type SpriteBatchItem } from '@/lib/api-sprite'
@@ -66,8 +67,8 @@ export function SpriteQueue({ hashes, selected, statuses, locked, onSelect, onCh
   const [picking, setPicking] = useState(false)
   const [uploading, setUploading] = useState(0)
   const [dragOver, setDragOver] = useState(false)
-  const inputRef = useRef<HTMLInputElement | null>(null)
-  const canUpload = canEdit
+  const { canAttach, canBrowseLibrary } = useAttachAccess()
+  const canUpload = canEdit && canAttach
   const infos = useQueries({ queries: hashes.map((hash) => ({ queryKey: ['sprite-video-info', hash], queryFn: () => getSpriteVideoInfo(hash), retry: false, staleTime: 5 * 60_000 })) })
 
   const append = (next: string[]) => {
@@ -112,8 +113,7 @@ export function SpriteQueue({ hashes, selected, statuses, locked, onSelect, onCh
       <div className="flex min-h-8 items-center justify-between gap-2">
         <h2 className="text-sm font-semibold">{t({ ko: '영상', en: 'Videos' })} <span className="font-mono font-normal text-muted-foreground">{hashes.length}</span></h2>
         <div className="flex items-center gap-0.5">
-          <IconButton variant="ghost" size="icon-sm" disabled={locked} label={t({ ko: '라이브러리에서 영상 고르기', en: 'Choose videos from the library' })} onClick={() => setPicking(true)}><Images /></IconButton>
-          {canUpload ? <IconButton variant="ghost" size="icon-sm" disabled={locked || uploading > 0} label={t({ ko: '영상 올리기', en: 'Upload videos' })} onClick={() => inputRef.current?.click()}><Upload /></IconButton> : null}
+          {canUpload || canBrowseLibrary ? <IconButton variant="ghost" size="icon-sm" disabled={locked || uploading > 0} label={t({ ko: '영상 넣기', en: 'Add videos' })} onClick={() => setPicking(true)}><Plus /></IconButton> : null}
           <IconButton variant="ghost" size="icon-sm" disabled={locked || hashes.length === 0} label={t({ ko: '목록 비우기', en: 'Clear the list' })} onClick={() => onChange([])}><Trash2 /></IconButton>
         </div>
       </div>
@@ -123,7 +123,6 @@ export function SpriteQueue({ hashes, selected, statuses, locked, onSelect, onCh
           {uploading > 0 ? t({ ko: '{count}개 올리는 중', en: 'Uploading {count}' }, { count: uploading }) : t({ ko: '영상·폴더를 끌어다 놓기', en: 'Drop videos or folders' })}
         </div>
       ) : null}
-      <input ref={inputRef} type="file" hidden multiple accept="video/*,.mkv,.mov,.webm,.avi,.mp4,.m4v" onChange={(event) => { const files = [...(event.target.files ?? [])]; event.target.value = ''; void upload(files) }} />
       <ul className="flex flex-col">
         {hashes.map((hash, index) => {
           const info = infos[index]?.data
@@ -157,14 +156,11 @@ export function SpriteQueue({ hashes, selected, statuses, locked, onSelect, onCh
         })}
       </ul>
       {picking ? (
-        <MediaLibraryPicker
-          initial={[]}
-          maxCount={Math.max(1, MAX_QUEUE_VIDEOS - hashes.length)}
-          mediaKind="video"
-          title={t({ ko: '영상 고르기', en: 'Choose videos' })}
-          applyLabel={t({ ko: '넣기', en: 'Add' })}
+        <AttachModal
+          title={t({ ko: '영상 넣기', en: 'Add videos' })}
           onClose={() => setPicking(false)}
-          onPick={(items) => { setPicking(false); append(items.map((item) => item.compositeHash)) }}
+          upload={canUpload ? { multiple: true, accept: 'video/*,.mkv,.mov,.webm,.avi,.mp4,.m4v', onPick: (files) => { setPicking(false); void upload(files) } } : undefined}
+          library={{ maxCount: Math.max(1, MAX_QUEUE_VIDEOS - hashes.length), mediaKind: 'video', applyLabel: t({ ko: '넣기', en: 'Add' }), onPick: (items) => { setPicking(false); append(items.map((item) => item.compositeHash)) } }}
         />
       ) : null}
     </section>

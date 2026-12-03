@@ -3,7 +3,8 @@ import { ImagePlus } from 'lucide-react'
 import { MediaCard } from '@/components/common/media-card'
 import { IconButton } from '@/components/ui/icon-button'
 import { Select } from '@/components/ui/select'
-import { MediaLibraryPicker } from '@/components/media/media-library-picker'
+import { AttachModal } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useI18n } from '@/i18n'
 import { buildApiUrl } from '@/lib/api-client'
 import { WALLPAPER_CANVAS_MAX, WALLPAPER_CANVAS_MIN, WALLPAPER_CUSTOM_CANVAS_ID } from './wallpaper-canvas-presets'
@@ -35,6 +36,7 @@ const lastBackgroundByKind = new Map<WallpaperBackgroundKind, WallpaperBackgroun
 /** Shown while nothing is selected: the canvas, its theme and its background. */
 export function WallpaperBackgroundInspector({ layout, groups, onChangeBackground, onChangeCanvas, onChangeThemeMode, onChangeOptions }: WallpaperBackgroundInspectorProps) {
   const { t } = useI18n()
+  const { canBrowseLibrary } = useAttachAccess()
   const [isPickerOpen, setIsPickerOpen] = useState(false)
   const background = layout.background
   const overlay = { dim: background.dim ?? 0, blur: background.blur ?? 0, vignette: background.vignette ?? 0 }
@@ -121,14 +123,15 @@ export function WallpaperBackgroundInspector({ layout, groups, onChangeBackgroun
               <MediaCard
                 className="w-full"
                 aria-label={background.kind === 'video' ? t({ ko: '라이브러리에서 영상 고르기', en: 'Pick a video from the library' }) : t({ ko: '라이브러리에서 이미지 고르기', en: 'Pick an image from the library' })}
+                disabled={!canBrowseLibrary}
                 onClick={() => setIsPickerOpen(true)}
                 media={<img src={buildApiUrl(`/api/images/${background.compositeHash}/thumbnail`)} alt="" className="aspect-video w-full object-cover" />}
               />
-            ) : (
+            ) : canBrowseLibrary ? (
               <IconButton variant="secondary" onClick={() => setIsPickerOpen(true)} label={background.kind === 'video' ? t({ ko: '라이브러리에서 영상 고르기', en: 'Pick a video from the library' }) : t({ ko: '라이브러리에서 이미지 고르기', en: 'Pick an image from the library' })}>
                 <ImagePlus />
               </IconButton>
-            )}
+            ) : null}
             {fitSegments(background.fit)}
           </>
         ) : null}
@@ -236,16 +239,17 @@ export function WallpaperBackgroundInspector({ layout, groups, onChangeBackgroun
       </div>
 
       {isPickerOpen && (background.kind === 'image' || background.kind === 'video') ? (
-        <MediaLibraryPicker
-          initial={[]}
-          maxCount={1}
-          mediaKind={background.kind}
+        <AttachModal
           title={background.kind === 'video' ? t({ ko: '배경 영상', en: 'Background video' }) : t({ ko: '배경 이미지', en: 'Background image' })}
-          applyLabel={t({ ko: '적용', en: 'Apply' })}
           onClose={() => setIsPickerOpen(false)}
-          onPick={(items) => {
-            setIsPickerOpen(false)
-            if (items[0]) patch({ compositeHash: items[0].compositeHash } as Partial<WallpaperBackground>, 'compositeHash')
+          library={{
+            maxCount: 1,
+            mediaKind: background.kind,
+            applyLabel: t({ ko: '적용', en: 'Apply' }),
+            onPick: (items) => {
+              setIsPickerOpen(false)
+              if (items[0]) patch({ compositeHash: items[0].compositeHash } as Partial<WallpaperBackground>, 'compositeHash')
+            },
           }}
         />
       ) : null}

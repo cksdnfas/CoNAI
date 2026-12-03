@@ -17,6 +17,7 @@ import { getErrorMessage } from '@/lib/error-message'
 import { uploadChatProfileAsset } from '@/lib/api-codex-chat'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { ChatProfileCandidateArchive } from './chat-profile-asset-groups'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { ChatProfileAssetInput } from './chat-profile-asset-input'
 import { REFERENCE_SLOT, type AssetRuns } from './chat-profile-asset-runs'
 import { AssetCandidateTray, ExpressionSlots, type CharacterGroupSource } from './chat-profile-asset-slots'
@@ -83,6 +84,7 @@ export function CharacterAppearanceEditor({ value, onChange, onAvatarChange, ref
   const { showSnackbar } = useSnackbar()
   const [cropOpen, setCropOpen] = useState(false)
   const referenceUpload = useRef<HTMLInputElement>(null)
+  const { canAttach } = useAttachAccess()
   const active = useRef(true)
   const controller = useRef<AbortController | null>(null)
   const reportBusy = useRef(onBusyChange)
@@ -200,7 +202,7 @@ export function CharacterAppearanceEditor({ value, onChange, onAvatarChange, ref
               )}
               editable={imagesEditable && generation && expressionsEditable}
               generation={generation}
-              onDropFile={uploadTarget ? dropExpression : undefined}
+              onDropFile={uploadTarget && canAttach ? dropExpression : undefined}
               onBusyChange={onBusyChange}
             />
           )
@@ -219,7 +221,7 @@ export function CharacterAppearanceEditor({ value, onChange, onAvatarChange, ref
             </div>
             {imagesEditable ? (
               <div className="grid min-w-0 flex-1 grid-cols-2 gap-1.5">
-                {uploadTarget ? <Button size="sm" variant="secondary" disabled={busy} onClick={() => referenceUpload.current?.click()}>{t({ ko: '올리기', en: 'Upload' })}</Button> : null}
+                {uploadTarget && canAttach ? <Button size="sm" variant="secondary" disabled={busy} onClick={() => referenceUpload.current?.click()}>{t({ ko: '올리기', en: 'Upload' })}</Button> : null}
                 <ChatProfileAssetInput
                   target={uploadTarget}
                   libraryGroupId={libraryGroupId}

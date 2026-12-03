@@ -27,6 +27,7 @@ import { ApiRequestError } from '@/lib/api-request'
 import { getErrorMessage } from '@/lib/error-message'
 import { usePageSaveShortcut } from '@/lib/keyboard-shortcut'
 import { replaceExactText, type ExactTextEdit } from '@/lib/exact-text-edits'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { PostAttachPicker, type AttachTab } from './post-attach-picker'
 import { mediaHashesOf, PostMarkdown } from './post-markdown'
 import { PostMediaContext } from './post-media'
@@ -127,7 +128,8 @@ export function PostEditor({ post, categories, defaultCategoryId, onSaved, onCan
   const { t } = useI18n()
   const { showSnackbar } = useSnackbar()
   const queryClient = useQueryClient()
-  const { isAdmin, canUseFiles, canViewImages, canViewAudio } = usePostPermissions()
+  const { isAdmin } = usePostPermissions()
+  const { canBrowseLibrary } = useAttachAccess()
   const [title, setTitle] = useState(post?.title ?? '')
   const [body, setBody] = useState(post?.body ?? '')
   const [categoryId, setCategoryId] = useState<number | null>(post ? post.categoryId : defaultCategoryId)
@@ -342,10 +344,10 @@ export function PostEditor({ post, categories, defaultCategoryId, onSaved, onCan
           />
           <div className="flex items-center gap-0.5 px-1">
             <IconButton size="icon-sm" variant="ghost" label={t({ ko: '게시물 넣기', en: 'Insert a post' })} onClick={() => setPicker('post')}><LinkIcon /></IconButton>
-            {canViewImages ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '이미지·영상 넣기', en: 'Insert images or videos' })} onClick={() => setPicker('media')}><ImageIcon /></IconButton> : null}
-            {canViewAudio ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '오디오 넣기', en: 'Insert audio' })} onClick={() => setPicker('audio')}><AudioLines /></IconButton> : null}
-            {canViewImages ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '그룹 넣기', en: 'Insert group' })} onClick={() => setPicker('media')}><FolderTree /></IconButton> : null}
-            {canUseFiles ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '보관함 파일 넣기', en: 'Insert file' })} onClick={() => setPicker('file')}><Paperclip /></IconButton> : null}
+            {canBrowseLibrary ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '이미지·영상 넣기', en: 'Insert images or videos' })} onClick={() => setPicker('media')}><ImageIcon /></IconButton> : null}
+            {canBrowseLibrary ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '오디오 넣기', en: 'Insert audio' })} onClick={() => setPicker('audio')}><AudioLines /></IconButton> : null}
+            {canBrowseLibrary ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '그룹 넣기', en: 'Insert group' })} onClick={() => setPicker('media')}><FolderTree /></IconButton> : null}
+            {canBrowseLibrary ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '보관함 파일 넣기', en: 'Insert file' })} onClick={() => setPicker('file')}><Paperclip /></IconButton> : null}
           </div>
         </div>
         {tab === 'write' ? (

@@ -11,7 +11,7 @@ import { validateMcpToolArguments } from './requestSecurity';
 import { currentMcpChatPage } from './context';
 import { findExternalMcpTool } from '../services/externalMcp/externalMcpServers';
 import { findPluginServerTool } from '../services/plugins/pluginServerTools';
-import { CHAT_BLOCKED_TOOLS, CHAT_PAGE_TOOLS, CHAT_ROOM_TOOLS, CHAT_SETTINGS_TOOLS, CHAT_VISION_BUILTIN_TOOLS, GENERATION_PRESET_BLOCKED_TOOLS, GROUP_ONLY_CHAT_TOOLS, isPublicChatPage, getMcpToolScope, isChatGenerationTool, isChatMcpSource, isConnectedChatPageTool, isMcpToolAllowed, nativeMcpToolNames, type McpRequestContext, type McpRequester } from './context';
+import { CHAT_BLOCKED_TOOLS, CHAT_PAGE_TOOLS, CHAT_ROOM_TOOLS, CHAT_SETTINGS_TOOLS, CHAT_VISION_BUILTIN_TOOLS, GENERATION_PRESET_BLOCKED_TOOLS, GROUP_ONLY_CHAT_TOOLS, isPublicChatPage, getMcpToolScope, isAssistedPageTool, isChatGenerationTool, isChatMcpSource, isMcpToolAllowed, nativeMcpToolNames, type McpRequestContext, type McpRequester } from './context';
 
 /**
  * Tools that need only a signed-in account (or an HTTP key): the chat's and plugin pages' own plumbing, the jobs and
@@ -159,8 +159,8 @@ function keyHoldsTool(context: McpRequestContext, toolName: string): boolean {
 
 /**
  * The one decision on whether a tool is offered and may run: the account holds what the web would require, the chat's
- * own tools are always there, and everything else follows the profile's scopes and tool list. Ordinary page connections
- * keep those grants; public pages retain their restricted tools. Page content never supplies authorization.
+ * own tools are always there, a page connected to an assistant profile opens that screen's tools, and everything else
+ * follows the profile's scopes and tool list. Public pages retain their restricted tools. Page content never supplies authorization.
  * `requireMcpToolAccess` re-runs this before each call, then rechecks the account with explicit errors.
  */
 export function isContextToolAllowed(context: McpRequestContext, toolName: string, accountChecks = true): boolean {
@@ -194,8 +194,8 @@ export function isContextToolAllowed(context: McpRequestContext, toolName: strin
   if (CHAT_ROOM_TOOLS.has(toolName)) return Boolean(context.chatContext) && (!GROUP_ONLY_CHAT_TOOLS.has(toolName) || context.chatContext?.kind === 'group');
   if (CHAT_VISION_BUILTIN_TOOLS.has(toolName) && context.chatContext) return true;
   if ((context.generationPresetIds?.length ?? 0) > 0 && GENERATION_PRESET_BLOCKED_TOOLS.has(toolName)) return false;
-  // A connected page lists its domain tools directly, but they still follow the profile's tool list and scopes below.
-  if (CHAT_PAGE_TOOLS.has(toolName) && isConnectedChatPageTool(context, toolName) && (!accountChecks || !context.requester || factsFor(context).profile?.pageAssist)) return true;
+  // With the page assistant on, a connected page opens its own tools past the profile's tool list and scopes below.
+  if (isAssistedPageTool(context, toolName) && (!accountChecks || !context.requester || factsFor(context).profile?.pageAssist)) return true;
   if (isChatMcpSource(context.source) && CHAT_PAGE_TOOLS.has(toolName)) return false;
   if (publicPage && !isChatGenerationTool(toolName)) return false;
   if (context.toolAllowlist && !context.toolAllowlist.includes(toolName)) return false;

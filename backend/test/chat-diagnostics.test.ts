@@ -572,7 +572,7 @@ test('chat diagnostics: capture, read-time permissions, alternatives, branches a
       seedAccessControlDefaults(auth)
       const keys = (group: string) => (auth.prepare(`SELECT p.permission_key FROM auth_group_permissions gp JOIN auth_permissions p ON p.id = gp.permission_id
         JOIN auth_permission_groups g ON g.id = gp.group_id WHERE g.group_key = ? AND gp.allowed = 1 ORDER BY p.permission_key`).all(group) as Array<{ permission_key: string }>).map((row) => row.permission_key)
-      const chatReader = ['content.read', 'page.chat.view', 'page.groups.view', 'page.home.view', 'page.wallpaper.runtime.view', 'page.wallpaper.view']
+      const chatReader = ['content.read', 'library.browse', 'page.chat.view', 'page.groups.view', 'page.home.view', 'page.wallpaper.runtime.view', 'page.wallpaper.view']
       assert.deepEqual(keys('llm-test'), chatReader, 'raw prompts and diagnostics are no longer grantable keys')
       assert.deepEqual(keys('codex-test'), chatReader, 'older conversions still run first on an old database')
       assert.deepEqual(keys('no-chat-test'), [], 'bot tool keys are gone; the account feature keys decide')

@@ -16,7 +16,7 @@ import { CHAT_DOCK_MIN_WIDTH_PX, CODEX_CHAT_ROUTE, codexChatMediaQueryKey, useCo
 
 /**
  * "참조": attach a library image seen in the chat to the next message (it goes along as an app-media attachment, the
- * same thing the paperclip's "앱 미디어에서 고르기" produces). Pressed while it is in the draft; pressing again detaches.
+ * same thing the attach window's 라이브러리 tab produces). Pressed while it is in the draft; pressing again detaches.
  * `delivered` (see isChatResultImage): the conversation brought the image in itself, which the server takes back from a
  * reader without gallery access.
  */
@@ -33,8 +33,8 @@ export function useChatReference(compositeHash: string | null | undefined, mimeT
   return { available: allowed && chat !== null && Boolean(compositeHash), active, toggle }
 }
 
-export function ChatReferenceButton({ compositeHash, mimeType, delivered, size = 'icon-sm', className }: {
-  compositeHash: string | null | undefined; mimeType: string | null; delivered?: boolean; size?: 'icon' | 'icon-sm' | 'icon-xs'; className?: string
+export function ChatReferenceButton({ compositeHash, mimeType, delivered, size = 'icon-sm', className, tabIndex }: {
+  compositeHash: string | null | undefined; mimeType: string | null; delivered?: boolean; size?: 'icon' | 'icon-sm' | 'icon-xs'; className?: string; tabIndex?: number
 }) {
   const { t } = useI18n()
   const reference = useChatReference(compositeHash, mimeType, delivered)
@@ -44,6 +44,7 @@ export function ChatReferenceButton({ compositeHash, mimeType, delivered, size =
       variant="overlay"
       size={size}
       className={className}
+      tabIndex={tabIndex}
       active={reference.active}
       label={reference.active ? t({ ko: '참조 빼기', en: 'Remove reference' }) : t({ ko: '다음 메시지에 참조', en: 'Reference in next message' })}
       onClick={(event) => { event.stopPropagation(); reference.toggle() }}

@@ -11,6 +11,7 @@ type MediaFileDropSurfaceProps = {
   actions?: ReactNode
   /** Caption under the empty-state icon; defaults to a generic drop/browse hint. */
   hint?: ReactNode
+  className?: string
   contentClassName?: string
   disabled?: boolean
   onClick: () => void
@@ -27,6 +28,7 @@ export function MediaFileDropSurface({
   children,
   actions,
   hint,
+  className,
   contentClassName,
   disabled = false,
   onClick,
@@ -38,7 +40,7 @@ export function MediaFileDropSurface({
   const { t } = useI18n()
 
   return (
-    <div className={cn('relative', disabled && 'pointer-events-none opacity-60')}>
+    <div className={cn('relative', disabled && 'pointer-events-none opacity-60', className)}>
       {/* Recessed tray with a dashed outline: the dash is the drop affordance, not a section divider. */}
       <Panel
         asChild

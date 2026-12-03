@@ -6,6 +6,7 @@ import { NumberStepperInput } from '@/components/ui/number-stepper-input'
 import { Section } from '@/components/ui/section'
 import { Textarea } from '@/components/ui/textarea'
 import { Tip } from '@/components/ui/tooltip'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useI18n } from '@/i18n'
 import type { StoredNaiVibeAsset } from '@/lib/api-image-generation-types'
 import { Field } from '@/components/ui/field'
@@ -68,6 +69,7 @@ export function NaiVibesEditor({
   library,
 }: NaiVibesEditorProps) {
   const { t } = useI18n()
+  const { canPick } = useAttachAccess()
   const [isOpen, setIsOpen] = useState(defaultOpen)
   const [picker, setPicker] = useState<PickerState>(null)
   const { assets, emptyMessage, onSelect, ...browserProps } = library
@@ -101,7 +103,7 @@ export function NaiVibesEditor({
       actions={(
         <>
           <span className="px-1 text-xs tabular-nums text-muted-foreground">{vibes.length}</span>
-          {supportsVibes ? (
+          {!canPick ? null : supportsVibes ? (
             <IconButton size="icon-sm" variant="ghost" onClick={() => setPicker({ mode: 'add' })} label={t('image-generation.components.nai.vibes.section.add.vibe')}>
               <Plus />
             </IconButton>
@@ -128,7 +130,7 @@ export function NaiVibesEditor({
                 setPicker(null)
               }
             }}
-            librarySource={picker?.mode === 'add' ? {
+            savedSource={picker?.mode === 'add' ? {
               label: t({ ko: '저장됨', en: 'Saved' }),
               content: (
                 <NaiSavedAssetBrowser

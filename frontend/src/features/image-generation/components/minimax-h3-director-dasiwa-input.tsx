@@ -51,6 +51,7 @@ import {
   type MiniMaxH3DirectorVideoMode,
   type MiniMaxH3DirectorVisibleField,
 } from './minimax-h3-director-dasiwa-utils'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { ImageAttachmentPickerButton, selectedImageToFile } from './image-attachment-picker'
 import { MiniMaxH3DirectorMediaCard } from './minimax-h3-director-media-card'
 import { MiniMaxH3DirectorPostprocessPanel } from './minimax-h3-director-postprocess-panel'
@@ -101,6 +102,8 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
   const [replacementItemId, setReplacementItemId] = useState<string | null>(null)
   // The in-app picker's target: a frame slot (or the next free place) for a new image, or the image to replace.
   const [imageBrowse, setImageBrowse] = useState<{ slot: number | null; itemId?: string } | null>(null)
+  const { canAttach, canPick } = useAttachAccess()
+  const canPickImages = allowBrowse ? canPick : canAttach
   const [sortingItemId, setSortingItemId] = useState<string | null>(null)
   const [selectedLane, setSelectedLane] = useState<MediaLane>('image')
   const [status, setStatus] = useState<string | null>(null)
@@ -401,9 +404,14 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
     }
   }
 
+  /** The person's own files (dropped, pasted or chosen here) need the attach right; a library pick comes in as a file too. */
+  const handleOwnFiles = (files: File[], lane: MediaLane, requestedFrameSlot?: number | null) => {
+    if (canAttach) void handleFiles(files, lane, requestedFrameSlot)
+  }
+
   const handleLaneDrop = (event: DragEvent<HTMLElement>, lane: MediaLane, requestedFrameSlot?: number | null) => {
     event.preventDefault()
-    void handleFiles(Array.from(event.dataTransfer.files), lane, requestedFrameSlot)
+    handleOwnFiles(Array.from(event.dataTransfer.files), lane, requestedFrameSlot)
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
@@ -418,7 +426,7 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
         if (file) files.push(file)
       }
     }
-    if (files.length === 0) return
+    if (files.length === 0 || !canAttach) return
 
     event.preventDefault()
     event.stopPropagation()
@@ -434,7 +442,7 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
       }
     }
 
-    void handleFiles(files, selectedLane)
+    handleOwnFiles(files, selectedLane)
   }
 
   const swapTimelineItems = (sourceItemId: string, targetItemId: string) => {
@@ -469,6 +477,7 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
   const requestReplacement = (itemId: string) => {
     setMenuItemId(null)
     if (allowBrowse && timeline.items.find((item) => item.id === itemId)?.type === 'image') { setImageBrowse({ slot: null, itemId }); return }
+    if (!canAttach) return
     setReplacementItemId(itemId)
     window.setTimeout(() => replacementInputRef.current?.click(), 0)
   }
@@ -597,13 +606,13 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
         {inputKey ? renderInputPort?.(inputKey) : null}
         <Panel
           asChild
-          interactive={!isUploading}
+          interactive={!isUploading && canPickImages}
           padding="md"
           className="min-h-24 w-full min-w-0"
         >
         <button
           type="button"
-          disabled={isUploading}
+          disabled={isUploading || !canPickImages}
           className="flex flex-col items-center justify-center gap-2 text-xs whitespace-normal"
           onClick={() => pickImages(slot)}
           onDragOver={(event) => event.preventDefault()}
@@ -864,7 +873,7 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
               </IconButton>
             ) : null}
             {mode !== 'T2VA' ? (
-              <IconButton size="icon-sm" variant="secondary" disabled={isUploading || baseFrameCapacityReached} onClick={() => pickImages()} label={isReferenceMediaMode ? t({ ko: '참조 이미지 추가', en: 'Add reference image' }) : t({ ko: '키 프레임 이미지 추가', en: 'Add key frame image' })}>
+              <IconButton size="icon-sm" variant="secondary" disabled={isUploading || baseFrameCapacityReached || !canPickImages} onClick={() => pickImages()} label={isReferenceMediaMode ? t({ ko: '참조 이미지 추가', en: 'Add reference image' }) : t({ ko: '키 프레임 이미지 추가', en: 'Add key frame image' })}>
                 <Plus className="h-4 w-4" />
               </IconButton>
             ) : null}
@@ -872,7 +881,7 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
           <input ref={visualInputRef} type="file" accept="image/*" multiple={isReferenceMediaMode || mode === 'FL2VA'} hidden onChange={(event) => {
             const requestedFrameSlot = requestedFrameSlotRef.current
             requestedFrameSlotRef.current = null
-            void handleFiles(Array.from(event.target.files ?? []), 'image', requestedFrameSlot)
+            handleOwnFiles(Array.from(event.target.files ?? []), 'image', requestedFrameSlot)
             event.target.value = ''
           }} />
         </div>
@@ -897,6 +906,7 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
           t({ ko: '참조 이미지 추가 (여기에 끌어다 놓아도 돼)', en: 'Add reference images (or drop them here)' }),
           <ImagePlus className="h-4 w-4" />,
           () => pickImages(),
+          !canPickImages,
         )}
       </div>
       ) : null}
@@ -907,9 +917,9 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
             {renderLaneTitle(<Film className="h-4 w-4" />, t({ ko: '영상 참조', en: 'Video references' }))}
             <div className="flex items-center gap-1">
               {videoItems.length > 0 ? <IconButton size="icon-sm" variant="ghost" disabled={isUploading} onClick={() => clearLane('video')} label={t({ ko: '영상 모두 비우기', en: 'Clear all videos' })}><RotateCcw className="h-4 w-4" /></IconButton> : null}
-              <IconButton size="icon-sm" variant="secondary" disabled={isUploading} onClick={() => videoInputRef.current?.click()} label={t({ ko: '참조 영상 추가', en: 'Add reference video' })}><Plus className="h-4 w-4" /></IconButton>
+              <IconButton size="icon-sm" variant="secondary" disabled={isUploading || !canAttach} onClick={() => videoInputRef.current?.click()} label={t({ ko: '참조 영상 추가', en: 'Add reference video' })}><Plus className="h-4 w-4" /></IconButton>
             </div>
-            <input ref={videoInputRef} type="file" accept="video/*" multiple hidden onChange={(event) => { void handleFiles(Array.from(event.target.files ?? []), 'video'); event.target.value = '' }} />
+            <input ref={videoInputRef} type="file" accept="video/*" multiple hidden onChange={(event) => { handleOwnFiles(Array.from(event.target.files ?? []), 'video'); event.target.value = '' }} />
           </div>
           {renderInputPort?.('reference_video')}
           {videoItems.length > 0 ? <div className="grid items-start gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 14rem), 1fr))' }}>{videoItems.map((item, index) => renderMediaCard(item, index + 1))}</div>
@@ -917,7 +927,7 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
                 t({ ko: '참조 영상 추가 (여기에 끌어다 놓아도 돼)', en: 'Add reference video (or drop it here)' }),
                 <Film className="h-4 w-4" />,
                 () => videoInputRef.current?.click(),
-                isUploading,
+                isUploading || !canAttach,
               )}
         </div>
       ) : null}
@@ -934,12 +944,12 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
               </IconButton>
             ) : null}
             {isReferenceMediaMode ? (
-              <IconButton size="icon-sm" variant="secondary" disabled={isUploading} onClick={() => audioInputRef.current?.click()} label={t({ ko: '참조 오디오 추가', en: 'Add reference audio' })}>
+              <IconButton size="icon-sm" variant="secondary" disabled={isUploading || !canAttach} onClick={() => audioInputRef.current?.click()} label={t({ ko: '참조 오디오 추가', en: 'Add reference audio' })}>
                 <Plus className="h-4 w-4" />
               </IconButton>
             ) : null}
           </div>
-          <input ref={audioInputRef} type="file" accept="audio/*,video/*" multiple hidden onChange={(event) => { void handleFiles(Array.from(event.target.files ?? []), 'audio'); event.target.value = '' }} />
+          <input ref={audioInputRef} type="file" accept="audio/*,video/*" multiple hidden onChange={(event) => { handleOwnFiles(Array.from(event.target.files ?? []), 'audio'); event.target.value = '' }} />
         </div>
         {isReferenceMediaMode ? renderInputPort?.('reference_audio') : null}
         {!isReferenceMediaMode ? null : audioItems.length > 0 ? (

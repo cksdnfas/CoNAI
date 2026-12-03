@@ -2,6 +2,7 @@ import fs from 'fs'
 import { Router, type NextFunction, type Request, type Response } from 'express'
 import multer from 'multer'
 import { asyncHandler } from '../middleware/asyncHandler'
+import { requireAttach } from '../middleware/authMiddleware'
 import { createUploadStorage, wrapUploadMiddleware, MAX_UPLOAD_FILE_SIZE_BYTES, MAX_MULTIPLE_UPLOAD_FILES, MAX_MULTIPLE_UPLOAD_TOTAL_BYTES } from '../middleware/upload'
 import { FileStoreError, FileStoreService, assertFileTypeAllowed, chatAttachmentOwner, parseFileId } from '../services/fileStoreService'
 import { ensureFileStoreDirectories, fileStoreIncoming } from '../services/fileStorePaths'
@@ -29,7 +30,7 @@ const upload = wrapUploadMiddleware(multer({
   },
 }).array('files', MAX_MULTIPLE_UPLOAD_FILES))
 
-router.post('/upload', (req, res, next) => {
+router.post('/upload', requireAttach, (req, res, next) => {
   requireUploadThread(req)
   ensureFileStoreDirectories()
   res.locals.allowAnyType = isAdminRequest(req)

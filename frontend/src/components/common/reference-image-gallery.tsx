@@ -3,6 +3,7 @@ import { Upload } from 'lucide-react'
 import { OverlayCard } from '@/components/common/overlay-card'
 import type { ActionMenuEntry } from '@/components/ui/action-menu'
 import { useSnackbar } from '@/components/ui/snackbar-context'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { ChatProfileImage } from '@/features/codex-chat/chat-profile-image'
 import { MediaLightbox } from '@/features/images/components/media-lightbox'
@@ -92,8 +93,9 @@ export function ReferenceImageGallery({ items, shown = items, source, adder, edi
   const { t } = useI18n()
   const { canViewImages } = useImagePermissions()
   const { showSnackbar } = useSnackbar()
+  const { canAttach } = useAttachAccess()
   const canEdit = editable && canViewImages
-  const uploadsAllowed = canEdit && (adder ? adder.upload !== null : uploadTarget !== null)
+  const uploadsAllowed = canEdit && canAttach && (adder ? adder.upload !== null : uploadTarget !== null)
   const root = useRef<HTMLElement>(null)
   const active = useRef(true)
   const dragged = useRef<string | null>(null)

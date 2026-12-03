@@ -1568,7 +1568,7 @@ export const CodexChatService = {
         const rejected = pendingRejectedLore(threadId, profile, sent)
         const outcomes = pendingGenerationOutcomes(threadId, history.filter((entry) => entry.id < userMessageId), sent, { source: historySource, before: userMessageId })
         const replyGuide = pendingReplyGuidance(sent)
-        const pageReference = pendingPageReference(knowledgePage, requester, sent, profileContentLimit(profile), scopes)
+        const pageReference = pendingPageReference(knowledgePage, requester, sent, profileContentLimit(profile))
         const cards = pendingProposalOutcomes(threadId, sent)
         // The judge's yes items add their directives (Codex keeps its tools for the whole thread, so none are steered).
         turn.judged = await judgeBeforeReply({ profile, threadId, replyId: turn.delivery.context.replyId ?? null, availableTools: null, messages: history, signal: controller.signal }).catch((error: unknown) => {

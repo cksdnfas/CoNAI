@@ -7,6 +7,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { IconButton } from '@/components/ui/icon-button'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { Tip } from '@/components/ui/tooltip'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { LinkFilePicker } from '@/features/settings/components/chat-profile-linked-files'
 import { useI18n } from '@/i18n'
 import { getThreadLinkedFiles, threadLinkedFilesQueryKey, updateCodexChatThreadContext, type LinkedFileLink, type LinkedFileView } from '@/lib/api-codex-chat'
@@ -28,6 +29,7 @@ export function LinkedFilesBlock({ threadId, group = false }: { threadId: number
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [picking, setPicking] = useState(false)
+  const { canBrowseLibrary } = useAttachAccess()
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const query = useQuery({ queryKey: threadLinkedFilesQueryKey(threadId), queryFn: () => getThreadLinkedFiles(threadId) })
   const views = query.data ?? []
@@ -61,7 +63,7 @@ export function LinkedFilesBlock({ threadId, group = false }: { threadId: number
       <div className="flex min-h-8 items-center justify-between gap-2">
         <span className="text-sm">{t({ ko: '연결 파일', en: 'Linked files' })}</span>
         <div className="flex items-center gap-0.5">
-          <IconButton variant="ghost" size="icon-sm" disabled={mutation.isPending || own.length >= MAX_LINKS} onClick={() => setPicking(true)} label={t({ ko: '폴더·파일 연결', en: 'Link a folder or file' })}><FolderPlus /></IconButton>
+          {canBrowseLibrary ? <IconButton variant="ghost" size="icon-sm" disabled={mutation.isPending || own.length >= MAX_LINKS} onClick={() => setPicking(true)} label={t({ ko: '폴더·파일 연결', en: 'Link a folder or file' })}><FolderPlus /></IconButton> : null}
           <IconButton variant="ghost" size="icon-sm" onClick={() => navigate('/files')} label={t({ ko: '파일 보관함 열기', en: 'Open the file store' })}><FolderOpen /></IconButton>
         </div>
       </div>

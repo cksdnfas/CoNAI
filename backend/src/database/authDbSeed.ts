@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { PERMISSION_CATALOG, PERMISSION_KEYS } from '@conai/shared';
+import { ATTACH_PERMISSION, LIBRARY_PERMISSION, PERMISSION_CATALOG, PERMISSION_KEYS } from '@conai/shared';
 import { carryChatAgentAudience } from './chatPermissionsV3Migration';
 
 const ANONYMOUS_GUEST_SIGNUP_SEED_KEY = 'anonymous_guest_signup_enabled_v1';
@@ -195,6 +195,7 @@ export function seedAccessControlDefaults(db: Database.Database): void {
   })();
   grantPluginsViewToGuestGroupOnce(db);
   migratePermissionsV3(db);
+  grantAttachAndLibraryOnce(db);
   removeUncataloguedPermissions(db);
   grantAllCatalogPermissionsToAdminGroup(db);
   applyAnonymousGuestSignupDefault(db);
@@ -265,6 +266,26 @@ function grantPluginsViewToGuestGroupOnce(db: Database.Database): void {
     db.prepare(`INSERT OR IGNORE INTO auth_group_permissions (group_id, permission_id, allowed)
       SELECT g.id, p.id, 1 FROM auth_permission_groups g JOIN auth_permissions p ON p.permission_key = 'plugins.view'
       WHERE g.group_key = 'guest'`).run();
+    db.prepare('INSERT INTO auth_seed_state (seed_key) VALUES (?)').run(version);
+  }).immediate();
+}
+
+/**
+ * Attaching was open to every signed-in account and browsing the library to everyone who could read; both keep that once
+ * per auth database, later edits stay. Visitors cannot attach, so what they read is carried by the guest group.
+ */
+function grantAttachAndLibraryOnce(db: Database.Database): void {
+  db.transaction(() => {
+    const version = 'attach_library_v1';
+    if (db.prepare('SELECT 1 FROM auth_seed_state WHERE seed_key = ?').get(version)) return;
+    const readers = (db.prepare(`SELECT DISTINCT g.group_key FROM auth_group_permissions gp
+      JOIN auth_permissions p ON p.id = gp.permission_id JOIN auth_permission_groups g ON g.id = gp.group_id
+      WHERE gp.allowed = 1 AND p.permission_key IN ('content.read', 'content.edit', 'content.delete')`).all() as Array<{ group_key: string }>).map((row) => row.group_key);
+    const everyone = readers.includes('anonymous') || readers.includes('guest');
+    const grant = db.prepare(`INSERT OR IGNORE INTO auth_group_permissions (group_id, permission_id, allowed)
+      SELECT g.id, p.id, 1 FROM auth_permission_groups g JOIN auth_permissions p ON p.permission_key = ? WHERE g.group_key = ?`);
+    grant.run(ATTACH_PERMISSION, 'guest');
+    for (const group of everyone ? ['guest'] : readers) grant.run(LIBRARY_PERMISSION, group);
     db.prepare('INSERT INTO auth_seed_state (seed_key) VALUES (?)').run(version);
   }).immediate();
 }

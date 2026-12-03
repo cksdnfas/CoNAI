@@ -12,7 +12,6 @@ import { contextSource } from './chatContextDiagnostics'
 import { pendingGeneratedImages } from './chatGenerationPrompting'
 import { ChatGroupStore } from './chatGroupStore'
 import { PAGE_VIEW_KEY, pendingPageReference, pendingProposalOutcomes } from './chatPageContext'
-import { chatProfileScopes } from './codexChatAccess'
 import { profileContentLimit } from './chatContentRating'
 import type { ChatProfile } from './chatProfiles'
 import { buildReplyContext } from './chatReplyContext'
@@ -140,7 +139,7 @@ export async function buildClaudeSessionTurn(params: {
   const state = pendingBlockState(thread, profile, history, sent, undefined, params.historySource)
   const rejected = pendingRejectedLore(threadId, profile, sent)
   const outcomes = pendingGenerationOutcomes(threadId, earlier, sent, params.historySource ? { source: params.historySource, before: latest?.id } : undefined)
-  const pageReference = pendingPageReference(params.page, requester, sent, profileContentLimit(profile), chatProfileScopes(profile))
+  const pageReference = pendingPageReference(params.page, requester, sent, profileContentLimit(profile))
   const cards = pendingProposalOutcomes(threadId, sent)
   const agentResults = latest ? pendingAgentResults(threadId, latest.id, sent, { recap: !resumeId || Boolean(recap) }) : { text: '', keys: [] }
   const mediaRequester = requester

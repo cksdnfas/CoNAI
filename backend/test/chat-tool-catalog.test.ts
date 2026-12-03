@@ -56,7 +56,7 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
 
   const text = (result: unknown) => ((result as { content?: Array<{ text?: string }> }).content ?? []).map((part) => part.text ?? '').join('\n')
 
-  await t.test('a connected page lends no domain tools; page tools follow navigation without escaping public or preset restrictions', async () => {
+  await t.test('a connected page lends its own domain tools; page tools follow navigation without escaping public or preset restrictions', async () => {
     const { rememberChatPage } = await import('../src/services/codex-chat/chatPageBridge')
     const { isContextToolAllowed } = await import('../src/mcp/toolAccess')
     const { normalizeChatPageSnapshot } = await import('@conai/shared')
@@ -67,12 +67,15 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
     const release = registerChatReply(execution, controller.signal, () => ({ replyTo: null, recipients: ['user'] }))
     const bridge = await openChatMcpBridge(admin, [], [], { chatContext: execution })
     try {
-      assert.ok(!bridge.tools.some(tool => tool.function.name === 'search_images'), 'the library page lends no library tools to a profile without them')
+      const offered = (name: string) => bridge.tools.some(tool => tool.function.name === name) || bridge.catalogTools.has(name)
+      assert.ok(offered('search_images'), 'the library page lends its tools to a profile without them')
+      assert.ok(!offered('list_files'), 'and no other screen\'s')
       assert.ok(bridge.tools.some(tool => tool.function.name === 'get_chat_settings'), 'small tool sets retain settings discovery')
-      assert.equal((await bridge.call('search_images', {})).isError, true, 'calling it directly is refused too')
+      assert.equal((await bridge.call('list_files', {})).isError, true, 'calling it directly is refused too')
       const files = normalizeChatPageSnapshot({ ...page, instanceId: 'catalog-files', kind: 'files', path: '/files' })
       rememberChatPage(admin, files)
-      assert.equal((await bridge.call('list_files', {})).isError, true, 'nor does the files page')
+      assert.notEqual((await bridge.call('list_files', {})).isError, true, 'the files page opens the file tools')
+      assert.equal((await bridge.call('search_images', {})).isError, true, 'leaving the library closes its tools')
       const editor = normalizeChatPageSnapshot({ ...page, instanceId: 'catalog-editor', kind: 'workflow', path: '/generation', resourceId: 'workflow:draft:catalog', workflow: { revision: 'catalog-graph', name: 'Draft', description: '', nodes: [], edges: [] } })
       rememberChatPage(admin, editor)
       assert.notEqual((await bridge.call('list_workflow_modules', {})).isError, true, 'an initially ordinary page can enter the node editor')

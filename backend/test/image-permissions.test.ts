@@ -66,7 +66,7 @@ test('permissions: independent pages, features, migration, grants, scopes and ro
     assert.deepEqual(keys('uploader'), ['content.edit', 'page.upload.view'])
     assert.deepEqual(keys('agent'), ['page.chat.view'], 'reading is inherited; bot tool keys are gone')
     assert.deepEqual(keys('anonymous'), VISITOR_PAGES, 'visitors keep only what a signed-out visitor can use')
-    assert.deepEqual(keys('guest'), ['page.characters.view', 'page.extensions.view', 'page.prompts.view'], 'member-only anonymous grants moved to the group every account inherits')
+    assert.deepEqual(keys('guest'), ['files.attach', 'library.browse', 'page.characters.view', 'page.extensions.view', 'page.prompts.view'], 'member-only anonymous grants moved to the group every account inherits')
     assert.deepEqual(keys('stale'), [], 'a page stored before v2 never survives')
     assert.deepEqual(keys('admin'), [...PERMISSION_KEYS].sort())
     assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM auth_permissions WHERE permission_key NOT IN (${PERMISSION_KEYS.map(() => '?').join(', ')})`).get(...PERMISSION_KEYS) as { n: number }).n, 0)
@@ -107,6 +107,33 @@ test('permissions: independent pages, features, migration, grants, scopes and ro
     seedAccessControlDefaults(db)
     assert.ok(!keys('curator').includes('content.delete'), 'the conversion runs once')
     db.close()
+  })
+
+  await t.test('attaching and the library are granted once to those who had them', () => {
+    const start = (readers: string[]) => {
+      const db = new Database(':memory:')
+      createAuthTables(db)
+      seedAccessControlDefaults(db)
+      db.exec("DELETE FROM auth_seed_state WHERE seed_key = 'attach_library_v1'; DELETE FROM auth_group_permissions WHERE permission_id IN (SELECT id FROM auth_permissions WHERE permission_key IN ('files.attach', 'library.browse'))")
+      db.prepare("INSERT INTO auth_permission_groups (group_key, name) VALUES ('reader', 'reader'), ('other', 'other')").run()
+      for (const group of readers) db.prepare("INSERT INTO auth_group_permissions (group_id, permission_id, allowed) SELECT g.id, p.id, 1 FROM auth_permission_groups g, auth_permissions p WHERE g.group_key = ? AND p.permission_key = 'content.read'").run(group)
+      seedAccessControlDefaults(db)
+      return db
+    }
+    const holders = (db: InstanceType<typeof Database>, key: string) => ['anonymous', 'guest', 'reader', 'other', 'admin'].filter((group) => keysOf(db, group).includes(key))
+    const closed = start([])
+    assert.deepEqual(holders(closed, 'files.attach'), ['guest', 'admin'], 'every signed-in account could attach')
+    assert.deepEqual(holders(closed, 'library.browse'), ['admin'])
+    closed.close()
+    const some = start(['reader'])
+    assert.deepEqual(holders(some, 'library.browse'), ['reader', 'admin'])
+    some.prepare("DELETE FROM auth_group_permissions WHERE group_id = (SELECT id FROM auth_permission_groups WHERE group_key = 'guest')").run()
+    seedAccessControlDefaults(some)
+    assert.deepEqual(holders(some, 'files.attach'), ['admin'], 'a later revocation stays')
+    some.close()
+    const everyone = start(['anonymous', 'reader'])
+    assert.deepEqual(holders(everyone, 'library.browse'), ['guest', 'admin'], 'visitors cannot attach; every account carries guest')
+    everyone.close()
   })
 
   await t.test('only the 15 menu pages are stored; image detail, metadata editor and settings are derived', () => {
@@ -440,7 +467,12 @@ test('permissions: independent pages, features, migration, grants, scopes and ro
       await deniedRange.arrayBuffer()
     }
     assert.equal(await status('/api/workflow-input-assets/bad', accountId), 403, 'permission checked before asset resolution')
-    assert.equal(await status('/api/workflow-input-assets', accountId, 'POST'), 400, 'uploading an input only needs sign-in')
+    assert.equal(await status('/api/workflow-input-assets', accountId, 'POST'), 403, 'uploading needs a right')
+    assert.equal(await status('/api/graph-workflows/input-images', accountId, 'POST'), 403)
+    AuthPermissionGroup.updateCustomGroup(group.id, { name: group.name, permissionKeys: ['library.browse'] })
+    assert.equal(await status('/api/workflow-input-assets', accountId, 'POST'), 400, 'a library pick goes through the same upload')
+    AuthPermissionGroup.updateCustomGroup(group.id, { name: group.name, permissionKeys: ['files.attach'] })
+    assert.equal(await status('/api/workflow-input-assets', accountId, 'POST'), 400)
     // A Korean file name comes back as it was sent (multer's latin1 default would turn it into mojibake).
     const named = new FormData()
     named.append('file', new Blob([new Uint8Array(fixtures[0].bytes)], { type: 'image/png' }), '오디오 로드-audio.png')
@@ -1198,15 +1230,17 @@ test('permissions: independent pages, features, migration, grants, scopes and ro
     assert.equal(readerDraftOwner, resolveAccountDraftOwner({ authenticated: true, hasCredentials: true, accountId }), 'same-account reload keeps its draft namespace')
     assert.notEqual(readerDraftOwner, resolveAccountDraftOwner({ authenticated: true, hasCredentials: true, accountId: adminId }), 'another account never shares the draft namespace')
     assert.notEqual(resolveAccountDraftOwner({ authenticated: true, hasCredentials: false, accountId: null }), resolveAccountDraftOwner({ authenticated: false, hasCredentials: true, accountId: null }), 'bootstrap drafts are not anonymous drafts after setup')
-    const none = { isAdmin: false, canRead: false, canEdit: false, canDelete: false }
+    const none = { isAdmin: false, canRead: false, canEdit: false, canDelete: false, canAttach: false, canBrowseLibrary: false }
     assert.deepEqual(resolveFeaturePermissions(['page.generation.view', 'page.prompts.view'], true), none, 'pages grant no action')
     assert.deepEqual(resolveFeaturePermissions(['content.read', 'content.edit', 'content.delete'], false), none, 'signed out holds nothing')
     assert.deepEqual(resolveFeaturePermissions(['content.read', 'content.delete'], true), { ...none, canRead: true, canDelete: true })
+    assert.deepEqual(resolveFeaturePermissions(['files.attach', 'library.browse'], true), { ...none, canAttach: true }, 'the library also needs reading')
+    assert.deepEqual(resolveFeaturePermissions(['content.read', 'library.browse'], true), { ...none, canRead: true, canBrowseLibrary: true })
     const keys = ['page.home.view', 'content.read', 'content.edit', 'content.edit']
     assert.deepEqual(setPermissionGrant(keys, 'page.home.view', false), keys.slice(1))
     const available = AuthPermissionGroup.listBuiltInEditablePermissions().map((row) => ({ permissionKey: row.permission_key, label: row.description ?? row.permission_key, description: row.description }))
     const member = buildPermissionLayout(available, 'guest')
-    assert.deepEqual(member.rights.map((row) => row.key), ['content.read', 'content.edit', 'content.delete'], 'guest signup is only for visitors')
+    assert.deepEqual(member.rights.map((row) => row.key), ['content.read', 'content.edit', 'content.delete', 'files.attach', 'library.browse'], 'guest signup is only for visitors')
     assert.equal(member.pages.length, 15)
     assert.ok(member.pages.every((row) => /^page\.[a-z.]+\.view$/.test(row.key)))
     const visitor = buildPermissionLayout(available, 'anonymous')

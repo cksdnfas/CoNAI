@@ -9,6 +9,7 @@ import { CHAT_TYPEFACE_FAMILY, chatTranscriptStyle, DEFAULT_CHAT_APPEARANCE } fr
 import { ChatMarkdown } from '@/features/codex-chat/chat-markdown'
 import { useI18n } from '@/i18n'
 import type { ChatStyle, ChatTypeface } from '@/lib/api-codex-chat'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { ChatProfileAssetInput } from './chat-profile-asset-input'
 import { SwitchLine } from '@/components/ui/switch-line'
 import { ChatProfileImage } from '@/features/codex-chat/chat-profile-image'
@@ -59,6 +60,7 @@ export function ChatProfileLook({ style, defaults, backgroundUrl, onStyleChange,
 }) {
   const { t } = useI18n()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const { canAttach } = useAttachAccess()
 
   const patch = (next: Partial<ChatStyle>) => onStyleChange({ ...style, ...next })
   const setColor = (key: ColorKey, value: string) => patch({ colors: { ...style.colors, [key]: value } })
@@ -91,7 +93,7 @@ export function ChatProfileLook({ style, defaults, backgroundUrl, onStyleChange,
               <button
                 type="button"
                 aria-label={t({ ko: '배경 고르기', en: 'Pick a background' })}
-                disabled={busy}
+                disabled={busy || !canAttach}
                 onClick={() => fileInputRef.current?.click()}
                 className="flex aspect-video w-full cursor-pointer items-center justify-center overflow-hidden rounded-md border border-dashed border-line bg-cover bg-center text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/40"
               >
