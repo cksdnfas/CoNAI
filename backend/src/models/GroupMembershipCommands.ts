@@ -83,14 +83,17 @@ export async function addImagesManuallyInPages(groupId: number, hashes: string[]
   return { addedCount: counts.added, convertedCount: counts.converted, skippedCount: counts.skipped, errors };
 }
 
+/** Removes each image from the group and every descendant group, since a parent group lists its subgroups' images. */
 export async function removeImagesInPages(groupId: number, hashes: string[]): Promise<GroupBulkRemoveCounts> {
-  const remove = db.prepare('DELETE FROM image_groups WHERE group_id = ? AND composite_hash = ?');
+  const remove = db.prepare(`DELETE FROM image_groups WHERE composite_hash = ? AND group_id IN (
+    WITH RECURSIVE subtree(id) AS (SELECT ? UNION ALL SELECT g.id FROM groups g JOIN subtree s ON g.parent_id = s.id)
+    SELECT id FROM subtree)`);
   const counts: GroupBulkRemoveCounts = { removedCount: 0, skippedCount: 0, errors: [] };
   const apply = db.transaction((page: string[]) => {
     requireGroup(groupId);
     for (const hash of page) {
       try {
-        if (remove.run(groupId, hash).changes) counts.removedCount++;
+        if (remove.run(hash, groupId).changes) counts.removedCount++;
         else counts.skippedCount++;
       } catch (error) {
         counts.errors.push(`Image ${hash}: ${(error as Error).message}`);

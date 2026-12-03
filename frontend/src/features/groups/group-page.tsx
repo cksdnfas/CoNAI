@@ -224,7 +224,7 @@ export function GroupPage() {
     removeImages: async () => {
       if (!selectedGroupId || !selectedGroupCompositeHashes.length) throw new Error('선택한 이미지가 없어.')
       const result = await removeGroupImagesMutation.mutateAsync({ groupId: selectedGroupId, compositeHashes: selectedGroupCompositeHashes })
-      if (result.errors?.length || result.skipped_count) throw new Error(result.errors?.join(', ') || '하위 그룹의 이미지는 해당 그룹에서 제거해야 해.')
+      if (result.errors?.length) throw new Error(result.errors.join(', '))
     },
     deleteImages: async () => {
       if (!selectedGroupCompositeHashes.length) throw new Error('선택한 이미지가 없어.')

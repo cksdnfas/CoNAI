@@ -479,6 +479,15 @@ test('bulk group add counts duplicates as skipped, converts auto rows and report
   assert.match(result.errors[0], /^Image f{48}: /)
   const removed = await ImageGroupModel.removeImagesInPages(groupId, [...hashes.slice(0, 700), 'e'.repeat(48)])
   assert.deepEqual([removed.removedCount, removed.skippedCount, removed.errors.length], [700, 1, 0])
+  const childId = Number(db.prepare("INSERT INTO groups (name, parent_id) VALUES ('bulk-child', ?)").run(groupId).lastInsertRowid)
+  const grandchildId = Number(db.prepare("INSERT INTO groups (name, parent_id) VALUES ('bulk-grandchild', ?)").run(childId).lastInsertRowid)
+  const siblingId = Number(db.prepare("INSERT INTO groups (name) VALUES ('bulk-sibling')").run().lastInsertRowid)
+  for (const id of [childId, grandchildId, siblingId]) {
+    db.prepare("INSERT INTO image_groups (group_id, composite_hash, collection_type) VALUES (?, ?, 'auto')").run(id, hashOf('g', 0))
+  }
+  const fromParent = await ImageGroupModel.removeImagesInPages(groupId, [hashOf('g', 0), hashOf('g', 800)])
+  assert.deepEqual([fromParent.removedCount, fromParent.skippedCount], [2, 0], 'removing from a parent also clears subgroup memberships')
+  assert.deepEqual(db.prepare('SELECT group_id FROM image_groups WHERE composite_hash = ? AND group_id IN (?, ?, ?, ?)').all(hashOf('g', 0), groupId, childId, grandchildId, siblingId), [{ group_id: siblingId }], 'groups outside the subtree keep the image')
 })
 
 test('maintenance routes answer 202 with a job, and a cancelled job stops after one page', { timeout: 60000 }, async () => {

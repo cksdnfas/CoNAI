@@ -525,7 +525,7 @@ export function useGroupPageActions({
 
     const confirmed = await confirm({
       title: t({ ko: '그룹에서 제거', en: 'Remove from group' }),
-      description: t({ ko: '선택한 {count}개 이미지를 현재 그룹에서 제거할까?', en: 'Remove {count} selected images from the current group?' }, { count: formatNumber(selectedGroupCompositeHashes.length) }),
+      description: t({ ko: '선택한 {count}개 이미지를 이 그룹과 하위 그룹에서 제거할까?', en: 'Remove {count} selected images from this group and its subgroups?' }, { count: formatNumber(selectedGroupCompositeHashes.length) }),
       confirmLabel: t({ ko: '제거', en: 'Remove' }),
       tone: 'destructive',
     })

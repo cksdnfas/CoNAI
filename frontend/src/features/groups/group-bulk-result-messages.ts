@@ -46,8 +46,7 @@ export function formatGroupBulkAddNotice(result: GroupBulkAddResult, t: Translat
 /**
  * Build a localized notice from bulk-remove counts.
  *
- * The server only removes direct memberships, so images shown here through a subgroup come back as
- * skipped; say so instead of letting them silently stay.
+ * The server removes the image from this group and all its subgroups; skipped ones were in none of them.
  */
 export function formatGroupBulkRemoveNotice(result: GroupBulkRemoveResult, t: Translate, formatNumber: FormatNumber): GroupBulkResultNotice {
   const failedCount = result.errors?.length ?? 0
@@ -58,7 +57,7 @@ export function formatGroupBulkRemoveNotice(result: GroupBulkRemoveResult, t: Tr
 
   if (result.skipped_count > 0) {
     details.push(t(
-      { ko: '하위 그룹 이미지 {count}개는 그 하위 그룹에서 빼야 해', en: '{count} subgroup images must be removed from their own subgroup' },
+      { ko: '{count}개는 이미 그룹에 없음', en: '{count} not in the group' },
       { count: formatNumber(result.skipped_count) },
     ))
   }
