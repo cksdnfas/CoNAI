@@ -37,7 +37,7 @@ import { clearGenerationQueueLiveProgress, getGenerationQueueLiveProgress, setGe
 import { publishQueueJobEvent, publishQueueJobProgressEvent } from '../runtime-events/runtimeEventPublishers'
 import { requireMcpToolAccess } from '../../mcp/toolAccess'
 import { requesterHasRight, requireRequesterRight } from '../../middleware/featureAccess'
-import { isPluginPublicQueueImageGrant, requireMcpQueueImageGrant } from './queueMcpImageGrant'
+import { isGraphQueueImageGrant, isPluginPublicQueueImageGrant, requireMcpQueueImageGrant } from './queueMcpImageGrant'
 import { isChatMcpSource, type McpRequester, type McpRequestContext } from '../../mcp/context'
 import { parseStoredRequestPayload } from './queuePayloads'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
@@ -229,7 +229,8 @@ async function executeComfyUiJob(job: GenerationQueueJobRecord, assignedServer: 
   const comfyService = createComfyUIService(apiEndpoint, assignedServer)
   const markedFields = workflow.marked_fields ? JSON.parse(workflow.marked_fields) : []
   if (validateComfyPromptData(markedFields, payload.promptData)) {
-    if (job.requested_by_account_id == null && payload.mcpImageGrant !== undefined && !isPluginPublicQueueImageGrant(payload.mcpImageGrant)) {
+    if (isGraphQueueImageGrant(payload.mcpImageGrant)
+      || (job.requested_by_account_id == null && payload.mcpImageGrant !== undefined && !isPluginPublicQueueImageGrant(payload.mcpImageGrant))) {
       requireMcpQueueImageGrant(payload.mcpImageGrant, workflow.id, payload.promptData)
     } else if (isPluginPublicQueueImageGrant(payload.mcpImageGrant) && !(requester && requesterHasRight(requester, 'read'))) {
       // Submitted from a shared plugin page that lent reading: valid while that page still lends it.

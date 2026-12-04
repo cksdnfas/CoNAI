@@ -146,7 +146,6 @@ export function ComfyWorkflowAuthoringModal({
     parsedGraph,
     patchDraft,
     reactFlowColorMode,
-    roleLimitGroups,
     searchIndex,
     searchQuery,
     selectedField,
@@ -458,7 +457,7 @@ export function ComfyWorkflowAuthoringModal({
             {jsonError ? <div role="alert" className="shrink-0 bg-destructive-soft/40 px-4 py-3 text-xs text-destructive-soft-foreground">{jsonError}</div> : null}
           </div>
         ) : (
-          <ComfyWorkflowAuthoringSettings draft={draft} roleLimitGroups={roleLimitGroups} onPatch={patchDraft} />
+          <ComfyWorkflowAuthoringSettings draft={draft} onPatch={patchDraft} />
         )}
       </div>
       <div

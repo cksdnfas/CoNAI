@@ -30,8 +30,7 @@ export const DEFAULT_COMFY_MODEL_API_PATHS = [
 ]
 
 export function buildComfyModelThumbnailUrl(folder: string, value: string) {
-  const searchParams = new URLSearchParams({ folder, value })
-  return buildApiUrl(`/api/custom-dropdown-lists/comfy-model-thumbnail?${searchParams.toString()}`)
+  return buildApiUrl(withPublicWorkflowScope('/api/custom-dropdown-lists/comfy-model-thumbnail', new URLSearchParams({ folder, value })))
 }
 
 interface WorkflowListResponse {

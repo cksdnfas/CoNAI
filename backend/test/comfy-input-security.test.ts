@@ -20,7 +20,6 @@ import { createGenerationQueueActionRoutes } from '../src/routes/generation-queu
 import { prepareComfyPromptData } from '../src/services/prepareComfyPromptData'
 import { getIncomingArtifacts } from '../src/services/graph-workflow-executor/artifacts'
 import { executeComfyModule } from '../src/services/graph-workflow-executor/execute-comfy'
-import { executeLoadImageFromReference, executeRandomImageFromLibrary, executeRandomVideoFromLibrary } from '../src/services/graph-workflow-executor/system-reference-operations'
 import { executeGenerationQueueJob } from '../src/services/generation-queue/queueJobExecutors'
 import { isQueueInputRef, storeQueueInputBuffer } from '../src/services/generation-queue/queueInputStore'
 import { storeWorkflowInputAssetFile } from '../src/services/workflowInputAssetStore'
@@ -106,9 +105,6 @@ test('ComfyUI media inputs reject client paths while trusted references remain u
     getAbortReason: () => null,
   } as any
   const graphNode = { id: 'target', input_values: { image: { storagePath: secret } } } as any
-  await assert.rejects(executeLoadImageFromReference(graphContext, graphNode, {} as any, { composite_hash: 'a'.repeat(48) }), /content.read/)
-  await assert.rejects(executeRandomImageFromLibrary(graphContext, graphNode, {} as any), /content.read/)
-  await assert.rejects(executeRandomVideoFromLibrary(graphContext, graphNode, {} as any), /content.read/)
   const directModule = { name: 'direct', template_defaults: { workflow_json: {}, marked_fields: fields, api_endpoint: 'http://127.0.0.1:1' } } as any
   await assert.rejects(executeComfyModule(graphContext, graphNode, directModule, graphNode.input_values), /경로/)
   const queuedModule = { name: 'queued', source_workflow_id: workflowId, template_defaults: {} } as any

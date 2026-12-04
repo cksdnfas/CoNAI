@@ -72,7 +72,7 @@ function publishExecutionStatusById(id: number) {
   try {
     const db = getUserSettingsDb()
     const row = db.prepare(`
-      SELECT id, graph_workflow_id, status, trigger_type, schedule_id
+      SELECT id, graph_workflow_id, status, trigger_type, schedule_id, requested_by_account_id
       FROM graph_executions
       WHERE id = ?
     `).get(id) as {
@@ -81,6 +81,7 @@ function publishExecutionStatusById(id: number) {
       status: GraphExecutionStatus
       trigger_type: GraphExecutionTriggerType
       schedule_id: number | null
+      requested_by_account_id: number | null
     } | undefined
 
     if (!row) {
@@ -93,7 +94,7 @@ function publishExecutionStatusById(id: number) {
       status: row.status,
       trigger_type: row.trigger_type,
       schedule_id: row.schedule_id ?? null,
-    })
+    }, row.requested_by_account_id ?? null)
   } catch (error) {
     console.warn(`⚠️ Failed to publish graph execution event for execution ${id}:`, error instanceof Error ? error.message : error)
   }
@@ -232,19 +233,18 @@ export class GraphExecutionModel {
    * Each workflow's newest image result that is in the library, keyed by workflow id: the face the workflow pickers
    * and autorun lists show.
    */
-  static findLatestImageCovers(): Record<number, string> {
-    const rows = getUserSettingsDb().prepare(`
-      SELECT workflow_id, composite_hash FROM (
-        SELECT e.graph_workflow_id AS workflow_id, json_extract(o.value, '$.composite_hash') AS composite_hash,
+  static findLatestImageCovers(accountId?: number | null): Array<{ workflow_id: number; execution_id: number; composite_hash: string }> {
+    return getUserSettingsDb().prepare(`
+      SELECT workflow_id, execution_id, composite_hash FROM (
+        SELECT e.graph_workflow_id AS workflow_id, e.id AS execution_id, json_extract(o.value, '$.composite_hash') AS composite_hash,
           ROW_NUMBER() OVER (PARTITION BY e.graph_workflow_id ORDER BY e.id DESC, o.key DESC) AS rank
         FROM graph_executions e, json_each(e.outputs) o
-        WHERE e.outputs IS NOT NULL
+        WHERE e.outputs IS NOT NULL${accountId === undefined ? '' : ' AND e.requested_by_account_id = ?'}
           AND json_extract(o.value, '$.type') = 'image'
           AND json_extract(o.value, '$.composite_hash') IS NOT NULL
       )
       WHERE rank = 1
-    `).all() as Array<{ workflow_id: number; composite_hash: string }>
-    return Object.fromEntries(rows.map((row) => [row.workflow_id, row.composite_hash]))
+    `).all(...(accountId === undefined ? [] : [accountId])) as Array<{ workflow_id: number; execution_id: number; composite_hash: string }>
   }
 
   /**
@@ -273,18 +273,19 @@ export class GraphExecutionModel {
     return row || null
   }
 
-  static findByWorkflow(workflowId: number, limit = 20, offset = 0): GraphExecutionRecord[] {
+  /** `accountId`: only that account's runs; undefined lists every run. */
+  static findByWorkflow(workflowId: number, limit = 20, offset = 0, accountId?: number | null): GraphExecutionRecord[] {
     const db = getUserSettingsDb()
     return db.prepare(`
       SELECT * FROM graph_executions
-      WHERE graph_workflow_id = ?
+      WHERE graph_workflow_id = ?${accountId === undefined ? '' : ' AND requested_by_account_id = ?'}
       ORDER BY created_date DESC, id DESC
       LIMIT ? OFFSET ?
-    `).all(workflowId, limit, offset) as GraphExecutionRecord[]
+    `).all(workflowId, ...(accountId === undefined ? [] : [accountId]), limit, offset) as GraphExecutionRecord[]
   }
 
   /** Count every run of one workflow plus its active (queued/running) runs, independent of list paging. */
-  static countByWorkflow(workflowId: number): { total: number; queued_count: number; running_count: number } {
+  static countByWorkflow(workflowId: number, accountId?: number | null): { total: number; queued_count: number; running_count: number } {
     const db = getUserSettingsDb()
     const row = db.prepare(`
       SELECT
@@ -292,8 +293,8 @@ export class GraphExecutionModel {
         COALESCE(SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END), 0) as queued_count,
         COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0) as running_count
       FROM graph_executions
-      WHERE graph_workflow_id = ?
-    `).get(workflowId) as { total?: number; queued_count?: number; running_count?: number } | undefined
+      WHERE graph_workflow_id = ?${accountId === undefined ? '' : ' AND requested_by_account_id = ?'}
+    `).get(workflowId, ...(accountId === undefined ? [] : [accountId])) as { total?: number; queued_count?: number; running_count?: number } | undefined
 
     return {
       total: Number(row?.total ?? 0),
@@ -477,11 +478,11 @@ export class GraphExecutionModel {
       UPDATE graph_executions SET status = 'cancelled', updated_date = CURRENT_TIMESTAMP,
         completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP)
       WHERE status = 'queued' AND schedule_id IN (SELECT value FROM json_each(?))
-      RETURNING id AS execution_id, graph_workflow_id, status, trigger_type, schedule_id
-    `).all(JSON.stringify(scheduleIds)) as Parameters<typeof publishGraphExecutionEvent>[0][] : []
+      RETURNING id AS execution_id, graph_workflow_id, status, trigger_type, schedule_id, requested_by_account_id
+    `).all(JSON.stringify(scheduleIds)) as Array<Parameters<typeof publishGraphExecutionEvent>[0] & { requested_by_account_id: number | null }> : []
     return {
       cancelled: events.length,
-      publish: () => events.forEach(event => publishGraphExecutionEvent(event)),
+      publish: () => events.forEach(({ requested_by_account_id, ...event }) => publishGraphExecutionEvent(event, requested_by_account_id)),
     }
   }
 

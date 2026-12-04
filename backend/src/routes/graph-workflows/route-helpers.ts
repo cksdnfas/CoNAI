@@ -1,8 +1,11 @@
 import type { Request, RequestHandler, Response } from 'express'
+import { GraphExecutionModel } from '../../models/GraphExecution'
 import { GraphWorkflowModel } from '../../models/GraphWorkflow'
 import { GraphWorkflowFolderModel } from '../../models/GraphWorkflowFolder'
 import { GraphWorkflowScheduleModel } from '../../models/GraphWorkflowSchedule'
-import { getRequesterAccountId, isAdminRequest } from '../requester-session-helpers'
+import { requesterHasRight } from '../../middleware/featureAccess'
+import type { GraphWorkflowViewScope } from '../../services/graphWorkflowViewService'
+import { getRequester, getRequesterAccountId, isAdminRequest } from '../requester-session-helpers'
 import { parseRouteIntegerParam, sendRouteBadRequest } from '../routeValidation'
 import type {
   GraphWorkflowScheduleFailurePolicy,
@@ -144,6 +147,27 @@ export function findScheduleWorkflowContextOrRespond(res: Response, scheduleId: 
   }
 
   return { schedule, workflow }
+}
+
+/**
+ * A run and its results belong to the account that started it: administrators see every run (undefined, no filter),
+ * everyone else only their own. Without an account nothing matches (-1), as no run is theirs.
+ */
+export function executionAccountScope(req: Request): number | undefined {
+  return isAdminRequest(req) ? undefined : getRequesterAccountId(req) ?? -1
+}
+
+/** What lists show: own runs (see executionAccountScope); own schedules and covers for someone who may not read content. */
+export function graphViewScope(req: Request): GraphWorkflowViewScope {
+  const reader = requesterHasRight(getRequester(req), 'read') ? undefined : getRequesterAccountId(req) ?? -1
+  return { executions: executionAccountScope(req), schedules: reader, covers: reader }
+}
+
+/** Another account's run answers as if it were not there. */
+export function findOwnExecution(req: Request, executionId: number) {
+  const execution = GraphExecutionModel.findById(executionId)
+  const scope = executionAccountScope(req)
+  return execution && (scope === undefined || execution.requested_by_account_id === scope) ? execution : null
 }
 
 /** A schedule is its saver's own: they may change or remove it; anyone else needs the given right (edit or delete). */

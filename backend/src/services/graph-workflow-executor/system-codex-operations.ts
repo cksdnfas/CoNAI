@@ -9,6 +9,7 @@ import { ImageUploadService } from '../imageUploadService'
 import { saveCanonicalMediaArtifactReference, shouldMaterializeRuntimeArtifactValue } from './artifacts'
 import {
   bufferToDataUrl,
+  graphRunOwner,
   normalizeOptionalString,
   parsePositiveIntegerish,
   type ExecutionContext,
@@ -325,7 +326,7 @@ export async function executeCodexImageGenerationNode(
     const [jobId] = enqueueGenerationJobs({
       service_type: 'codex',
       workflow_name: moduleDefinition.name,
-      requested_by_account_id: context.requestedByAccountId ?? null,
+      ...graphRunOwner(context),
       request_payload: externalizeQueueInputDataUrls({
         ...requestPayload,
         _debug: {

@@ -82,7 +82,6 @@ export async function executeCallLlmNode(
     target: {
       profileId,
       modelSlotId,
-      requesterAccountId: context.requestedByAccountId ?? null,
       legacy: { providerName: normalizeOptionalString(resolvedInputs.provider_name), model: normalizeOptionalString(resolvedInputs.model) },
     },
     systemPrompt,

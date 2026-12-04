@@ -64,8 +64,9 @@ export const RUNTIME_EVENT_TOPIC_PERMISSIONS: Record<RuntimeEventTopic, string |
   'generation-queue': null,
   'runtime-job': null,
   'generation-history': 'content.read',
-  'graph-schedule': 'content.read',
-  'graph-execution': 'content.read',
+  // Anyone may run a workflow: run states reach only their runner, schedule events carry ids only.
+  'graph-schedule': null,
+  'graph-execution': null,
   posts: 'content.read',
   workspaces: 'content.read',
   plugins: null,

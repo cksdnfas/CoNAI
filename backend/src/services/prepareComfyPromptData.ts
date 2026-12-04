@@ -122,26 +122,32 @@ function resolveSnapRefSimpleValue(field: ComfyPromptFieldLike, value: unknown):
   return effective
 }
 
-/** Validate every uploadable field before any upload; return whether a library image is referenced. */
+const readRecord = (value: unknown) => (isRecord(value) ? value : {})
+
+/** Validate every uploadable field before any upload; return whether the caller brings in a library image. One the workflow itself stores is its maker's. */
 export function validateComfyPromptData(
   markedFields: ComfyPromptFieldLike[],
   promptData: Record<string, unknown>,
 ): boolean {
   let usesLibrary = false
+  const check = (value: unknown, stored: unknown) => {
+    if (validateMediaValue(value) && readRecord(value).composite_hash !== readRecord(stored).composite_hash) usesLibrary = true
+  }
   for (const field of markedFields) {
     const value = promptData[field.id]
     if (field.type === 'image' || isWorkflowMediaFieldType(field.type)) {
-      usesLibrary = validateMediaValue(value) || usesLibrary
+      check(value, field.default_value)
     } else if (field.type === 'node' && field.node_editor === MINIMAX_H3_DIRECTOR_EDITOR && isRecord(value)) {
       const meta = value[MINIMAX_H3_DIRECTOR_META_KEY]
       if (isRecord(meta) && isRecord(meta.assets)) {
-        for (const asset of Object.values(meta.assets)) usesLibrary = validateMediaValue(asset) || usesLibrary
+        const storedAssets = readRecord(readRecord(readRecord(field.default_value)[MINIMAX_H3_DIRECTOR_META_KEY]).assets)
+        for (const [key, asset] of Object.entries(meta.assets)) check(asset, storedAssets[key])
       }
     } else if (field.type === 'node' && field.node_editor === SNAPREF_SIMPLE_NODE_EDITOR && value !== undefined) {
       const effective = resolveSnapRefSimpleValue(field, value)
       for (let slot = 1; slot <= SNAPREF_SIMPLE_MAX_REFERENCES; slot++) {
         const key = snapRefSimpleReferenceKey(slot)
-        usesLibrary = validateMediaValue(effective[key]) || usesLibrary
+        check(effective[key], readRecord(field.default_value)[key])
         if (isRecord(effective[key]) && !isUploadableSnapRefPicture(effective[key])) {
           throw new ComfyInputValidationError(`${field.label || field.id}: ${key} is not a usable picture. Give { composite_hash } of a CoNAI library image, { fileName, dataUrl } with a data:image/...;base64 URL, an uploaded workflow input, or a file name in the ComfyUI server input folder`)
         }

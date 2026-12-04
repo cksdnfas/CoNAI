@@ -125,8 +125,8 @@ export function GenerationQueueHeaderWidget() {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const closePopup = useCallback(() => setIsOpen(false), [])
 
-  const canRead = (authStatusQuery.data?.permissionKeys ?? []).includes(CONTENT_PERMISSIONS.read)
-  // 큐 목록 REST 는 인증만 요구한다(permission-neutral). 페이지 권한은 워크플로 필터 목록과
+  const canRunWorkflows = (authStatusQuery.data?.permissionKeys ?? []).some((key) => key === CONTENT_PERMISSIONS.read || key === 'page.generation.view')
+  // 큐 목록 REST 는 인증만 요구한다(permission-neutral). 워크플로 실행 권한은 워크플로 필터 목록과
   // 예약 탭에만 필요하므로, 큐 조회 자체는 인증 세션 기준으로 켠다.
   const canViewQueue = authStatusQuery.data !== undefined
     && (authStatusQuery.data.hasCredentials !== true || authStatusQuery.data.authenticated === true)
@@ -136,7 +136,7 @@ export function GenerationQueueHeaderWidget() {
     queryKey: ['image-generation-workflows'],
     queryFn: () => getGenerationWorkflows(true, 'all'),
     staleTime: 60_000,
-    enabled: isOpen && canRead,
+    enabled: isOpen && canRunWorkflows,
   })
 
   const workflows = useMemo(() => workflowsQuery.data ?? [], [workflowsQuery.data])
@@ -176,14 +176,14 @@ export function GenerationQueueHeaderWidget() {
   const reservationWorkflowQuery = useQuery({
     queryKey: ['graph-workflows', 'header-widget', 'names'],
     queryFn: () => getGraphWorkflowNames(true),
-    enabled: isOpen && canRead,
+    enabled: isOpen && canRunWorkflows,
     staleTime: 60_000,
   })
 
   const reservationSchedulesQuery = useQuery({
     queryKey: ['graph-workflow-schedules', 'header-widget'],
     queryFn: () => getGraphWorkflowSchedules(),
-    enabled: isOpen && canRead,
+    enabled: isOpen && canRunWorkflows,
     staleTime: 30_000,
     refetchInterval: (query) => {
       const activeCount = query.state.data?.filter((schedule) => schedule.status === 'active').length ?? 0
@@ -242,8 +242,8 @@ export function GenerationQueueHeaderWidget() {
   }, [isOpen, latestQueueJobId])
 
   const hasUnreadQueueUpdate = isNotificationBaselineReady && latestQueueJobId > (lastSeenQueueJobId ?? 0)
-  // 예약 탭은 읽기 권한이 없으면 백엔드가 403 을 주는 표면이므로 그런 계정에는 숨긴다.
-  const effectiveTab: HeaderPopupTab = canRead ? activeTab : 'jobs'
+  // 예약 탭은 워크플로를 실행할 수 없는 계정에는 백엔드가 403 을 주므로 숨긴다.
+  const effectiveTab: HeaderPopupTab = canRunWorkflows ? activeTab : 'jobs'
 
   const handleRefresh = async () => {
     const refreshTargets = getGenerationQueueHeaderRefreshTargets({
@@ -334,7 +334,7 @@ export function GenerationQueueHeaderWidget() {
             value={effectiveTab}
             items={[
               { value: 'jobs', label: t('image-generation.components.generation.queue.header.widget.job.queue') },
-              ...(canRead
+              ...(canRunWorkflows
                 ? [{
                     value: 'reservations',
                     // The active count rides on the label (the tab has no summary row).
@@ -362,7 +362,7 @@ export function GenerationQueueHeaderWidget() {
             selectedFilter={selectedFilter}
             onFilterChange={setSelectedFilter}
             workflows={workflows}
-            showWorkflowListError={canRead && workflowsQuery.isError}
+            showWorkflowListError={canRunWorkflows && workflowsQuery.isError}
             filteredActiveCount={filteredActiveCount}
             records={records}
             isPending={activeQueueQuery.isPending}

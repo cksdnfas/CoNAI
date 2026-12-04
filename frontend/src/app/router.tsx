@@ -13,7 +13,7 @@ import {
   ImageGenerationRoute,
   ImageMetadataEditRoute,
   LoginRoute,
-  PublicComfyWorkflowRoute,
+  PublicWorkflowRoute,
   WildcardRoute,
   NotFoundRoute,
   PromptRoute,
@@ -172,7 +172,7 @@ export const appRouter = createHashRouter([
       { path: 'chat/judge', element: <ChatLegacyRedirect /> },
       {
         path: 'public/workflows/:slug',
-        element: <PublicComfyWorkflowRoute />,
+        element: <PublicWorkflowRoute />,
       },
       {
         // A page an administrator shared: any signed-in account opens it; the server checks the share on every call.

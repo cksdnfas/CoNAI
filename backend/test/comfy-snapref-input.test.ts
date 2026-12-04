@@ -52,6 +52,11 @@ test('SnapRef node field: normalize, validate, upload and substitute', async () 
   assert.doesNotThrow(() => validateComfyPromptData(fields, { snapref: { ...snapRefInputs, mode: 'Style' } }))
   assert.throws(() => validateComfyPromptData(fields, { snapref: { reference_2: { path: 'C:/secret.png' } } }), /경로/)
   assert.equal(validateComfyPromptData(fields, { snapref: { reference: { composite_hash: 'a'.repeat(32) } } }), true)
+  // A picture the workflow stores is its maker's: only one the caller brings in counts as theirs.
+  const stored = [{ ...field, default_value: { ...snapRefInputs, reference: { composite_hash: 'a'.repeat(32) } } }, { id: 'pic', type: 'image', default_value: { composite_hash: 'b'.repeat(32) } }]
+  assert.equal(validateComfyPromptData(stored, { snapref: { mode: 'Style' }, pic: { composite_hash: 'b'.repeat(32), width: 5 } }), false)
+  assert.equal(validateComfyPromptData(stored, { snapref: { reference_2: { composite_hash: 'a'.repeat(32) } } }), true)
+  assert.equal(validateComfyPromptData(stored, { pic: { composite_hash: 'a'.repeat(32) } }), true)
 
   const schema = (describeMcpMarkedField(field) as { value_schema?: { max_pictures?: number; properties?: Record<string, unknown> } }).value_schema
   assert.equal(schema?.max_pictures, 8)

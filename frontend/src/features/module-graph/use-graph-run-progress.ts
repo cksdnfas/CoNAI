@@ -46,7 +46,7 @@ export function useGraphRunStageProgress(execution: GraphExecutionRecord | null,
   const isRunning = execution.status === 'running'
   const runningNode = nodes.find((node) => node.state === 'now')
   return {
-    title: (isRunning && runningNode?.label) || getGraphExecutionStatusLabel(execution.status, t),
+    title: (isRunning && !graph?.run_only && runningNode?.label) || getGraphExecutionStatusLabel(execution.status, t),
     detail: isRunning
       ? nodes.length > 0 ? t({ ko: '노드 {done}/{total}', en: 'Nodes {done}/{total}' }, { done: formatNumber(doneCount), total: formatNumber(nodes.length) }) : null
       : execution.queue_position ? t({ ko: '순번 {position}', en: 'position {position}' }, { position: execution.queue_position }) : null,

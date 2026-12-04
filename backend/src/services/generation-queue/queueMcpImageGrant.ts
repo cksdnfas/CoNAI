@@ -15,8 +15,9 @@ type McpQueueImageGrant = {
   signature: string
 }
 
+/** 'graph': queued by a workflow run, whoever runs it. 'legacy-schedule' remains only on jobs stored before that. */
 type TrustedQueueImageGrant = {
-  kind: 'stdio' | 'legacy-schedule'
+  kind: 'stdio' | 'legacy-schedule' | 'graph'
   signature: string
 }
 
@@ -37,6 +38,8 @@ var pluginPublicLendsImages: ((scope: PluginPublicScope) => boolean) | undefined
 export function setPluginPublicImageLending(next: (scope: PluginPublicScope) => boolean) { pluginPublicLendsImages = next }
 export const isPluginPublicQueueImageGrant = (value: unknown): boolean =>
   !!value && typeof value === 'object' && (value as { kind?: unknown }).kind === 'plugin-public'
+export const isGraphQueueImageGrant = (value: unknown): boolean =>
+  !!value && typeof value === 'object' && (value as { kind?: unknown }).kind === 'graph'
 
 /** Read the key file, not the per-process settings cache: API and queue workers can be separate processes. */
 export function requireCurrentMcpKeyImagePermission(keyId: string): string {
@@ -117,7 +120,7 @@ export function requireMcpQueueImageGrant(value: unknown, workflowId: number, pr
     if (!pluginPublicLendsImages?.(scope)) throw new Error('Permission required: content.read')
     return
   }
-  if ((grant.kind === 'stdio' || grant.kind === 'legacy-schedule')
+  if ((grant.kind === 'stdio' || grant.kind === 'legacy-schedule' || grant.kind === 'graph')
     && typeof grant.signature === 'string' && /^[a-f0-9]{64}$/.test(grant.signature)) {
     const expected = signTrustedGrant(grant.kind, workflowId, promptData)
     if (!crypto.timingSafeEqual(Buffer.from(grant.signature, 'hex'), Buffer.from(expected, 'hex'))) {

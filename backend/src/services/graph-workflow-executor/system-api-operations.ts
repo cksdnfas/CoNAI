@@ -9,7 +9,6 @@ import { isLibraryImageRef } from '../workflowInputImages'
 import { isQueueInputRef, resolveQueueInputFilePath } from '../generation-queue/queueInputStore'
 import { isWorkflowInputAssetRef, resolveWorkflowInputAssetFilePath } from '../workflowInputAssetStore'
 import { assertNoApiFilePaths } from './apiFileInput'
-import { requireGraphImageAuthority } from './graphImageAuthority'
 import { getTrustedGraphMedia } from './trustedGraphMedia'
 import { throwIfExecutionAborted } from './execution-abort'
 import { buildRuntimeArtifact, completeSystemNode } from './system-module-artifacts'
@@ -275,7 +274,7 @@ function inferMimeTypeFromPath(filePath: string) {
   return 'application/octet-stream'
 }
 
-function resolveApiFileReference(context: ExecutionContext, value: unknown): ApiFileReference | null {
+function resolveApiFileReference(value: unknown): ApiFileReference | null {
   const trusted = getTrustedGraphMedia(value)
   if (trusted) return trusted
   if (isQueueInputRef(value)) {
@@ -289,7 +288,6 @@ function resolveApiFileReference(context: ExecutionContext, value: unknown): Api
     return { filePath, fileName: value.fileName, mimeType: value.mimeType || inferMimeTypeFromPath(value.fileName) }
   }
   if (isLibraryImageRef(value)) {
-    requireGraphImageAuthority(context)
     const storedPath = ImageUploadService.getActiveFilePath(value.composite_hash)
     if (!storedPath) throw new ComfyInputValidationError('라이브러리에서 이미지를 찾을 수 없어.')
     const filePath = resolveUploadsPath(storedPath)
@@ -298,25 +296,25 @@ function resolveApiFileReference(context: ExecutionContext, value: unknown): Api
   return null
 }
 
-async function materializeApiFileReferenceValue(context: ExecutionContext, value: unknown): Promise<unknown> {
+async function materializeApiFileReferenceValue(value: unknown): Promise<unknown> {
   if (parseDataUrl(value)) {
     return value
   }
 
-  const fileReference = resolveApiFileReference(context, value)
+  const fileReference = resolveApiFileReference(value)
   if (fileReference) {
     const buffer = await fs.promises.readFile(fileReference.filePath)
     return bufferToDataUrl(buffer, fileReference.mimeType)
   }
 
   if (Array.isArray(value)) {
-    return Promise.all(value.map((entryValue) => materializeApiFileReferenceValue(context, entryValue)))
+    return Promise.all(value.map((entryValue) => materializeApiFileReferenceValue(entryValue)))
   }
 
   if (value && typeof value === 'object') {
     const entries = await Promise.all(Object.entries(value as Record<string, unknown>).map(async ([key, entryValue]) => [
       key,
-      await materializeApiFileReferenceValue(context, entryValue),
+      await materializeApiFileReferenceValue(entryValue),
     ] as const))
     return Object.fromEntries(entries)
   }
@@ -524,7 +522,7 @@ export async function executeApiRequestNode(
   })
   const inputBody = buildApiBodyValue(entries, resolvedInputs.payload)
   assertNoApiFilePaths(inputBody)
-  const bodyValue = await materializeApiFileReferenceValue(context, inputBody)
+  const bodyValue = await materializeApiFileReferenceValue(inputBody)
 
   if (method === 'GET' && bodyValue !== undefined) {
     const queryValue = bodyValue && typeof bodyValue === 'object' && !Array.isArray(bodyValue)
@@ -587,7 +585,7 @@ export async function executeBase64EncodeNode(
 ) {
   const inputMode = typeof resolvedInputs.input_mode === 'string' ? resolvedInputs.input_mode : 'auto'
   assertNoApiFilePaths(resolvedInputs.value)
-  const value = await materializeApiFileReferenceValue(context, resolvedInputs.value)
+  const value = await materializeApiFileReferenceValue(resolvedInputs.value)
   const dataUrl = inputMode === 'data_url' || inputMode === 'auto' ? parseDataUrl(value) : null
   const base64 = dataUrl
     ? dataUrl.base64

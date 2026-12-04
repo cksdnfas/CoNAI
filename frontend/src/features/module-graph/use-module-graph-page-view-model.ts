@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import type { GraphWorkflowExposedInput, GraphWorkflowFolderRecord, GraphWorkflowRecord, ModuleDefinitionRecord } from '@/lib/api-module-graph'
+import { publicPageDraftOf, publicPagePayload, type PublicPageDraft } from '@/features/image-generation/components/comfy-workflow-public-settings'
 import { useI18n } from '@/i18n'
 import type { RuntimeWorkflowSettings } from '@/lib/api-settings'
 import { buildGraphEditorSnapshot, getModuleNodeDisplayLabel, parseHandleId, type ModuleGraphEdge, type ModuleGraphNode } from './module-graph-shared'
@@ -15,6 +16,8 @@ export function useModuleGraphPageViewModel({
   edges,
   workflowView,
   lastSavedSnapshot,
+  draftWorkflowFolderId,
+  publicPageDraft,
   selectedGraphId,
   selectedGraphWorkflow,
   graphWorkflowFolders,
@@ -32,6 +35,8 @@ export function useModuleGraphPageViewModel({
   edges: ModuleGraphEdge[]
   workflowView: 'browse' | 'edit'
   lastSavedSnapshot: string
+  draftWorkflowFolderId: number | null
+  publicPageDraft: PublicPageDraft | null
   selectedGraphId: number | null
   selectedGraphWorkflow: GraphWorkflowRecord | null
   graphWorkflowFolders: GraphWorkflowFolderRecord[]
@@ -64,13 +69,19 @@ export function useModuleGraphPageViewModel({
     [edges, nodeDerivedWorkflowExposedInputs, nodes, workflowDescription, workflowName],
   )
 
-  const isDirty = currentSnapshot !== lastSavedSnapshot
-  const shouldBlockGraphExit = workflowView === 'edit' && isDirty
   // WF-1: 목록에는 그래프 문서가 없다. 선택된 워크플로우의 전체 그래프는 by-id 쿼리 결과에서만 온다.
   const selectedGraphRecord = useMemo(
     () => (selectedGraphId !== null && selectedGraphWorkflow?.id === selectedGraphId ? selectedGraphWorkflow : null),
     [selectedGraphId, selectedGraphWorkflow],
   )
+  const savedPublicPage = useMemo(() => publicPageDraftOf(selectedGraphRecord), [selectedGraphRecord])
+  const publicPage = publicPageDraft ?? savedPublicPage
+  const isSettingsDirty = workflowView === 'edit' && (
+    JSON.stringify(publicPagePayload(publicPage)) !== JSON.stringify(publicPagePayload(savedPublicPage))
+    || (selectedGraphRecord !== null && draftWorkflowFolderId !== (selectedGraphRecord.folder_id ?? null))
+  )
+  const isDirty = currentSnapshot !== lastSavedSnapshot || isSettingsDirty
+  const shouldBlockGraphExit = workflowView === 'edit' && isDirty
   const selectedFolderRecord = useMemo(() => graphWorkflowFolders.find((folder) => folder.id === selectedFolderId) ?? null, [graphWorkflowFolders, selectedFolderId])
   const moduleDefinitionById = useMemo(() => new Map(modules.map((module) => [module.id, module])), [modules])
   const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes])
@@ -129,7 +140,7 @@ export function useModuleGraphPageViewModel({
   )
 
   const selectedWorkflowValidationIssues = useMemo(() => {
-    if (!selectedGraphRecord) {
+    if (!selectedGraphRecord || selectedGraphRecord.run_only) {
       return []
     }
 
@@ -156,6 +167,7 @@ export function useModuleGraphPageViewModel({
   return {
     currentSnapshot,
     isDirty,
+    publicPage,
     shouldBlockGraphExit,
     selectedGraphRecord,
     selectedFolderRecord,

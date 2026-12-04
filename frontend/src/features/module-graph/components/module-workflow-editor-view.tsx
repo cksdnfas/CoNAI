@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { ArrowLeft, Box, FolderCog, History, LayoutGrid, Loader2, Maximize, PanelRight, Play, Plus, Redo2, TextCursorInput, Undo2, X } from 'lucide-react'
+import { ArrowLeft, Box, History, LayoutGrid, Loader2, Maximize, PanelRight, Play, Plus, Redo2, SlidersHorizontal, TextCursorInput, Undo2, Workflow, X } from 'lucide-react'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { TextTabs } from '@/components/common/text-tabs'
 import { ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
 import { IconButton } from '@/components/ui/icon-button'
 import { FloatingSaveBar } from '@/components/ui/floating-save-bar'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { usePageSaveShortcut, withShortcut } from '@/lib/keyboard-shortcut'
@@ -13,6 +12,7 @@ import { cn } from '@/lib/utils'
 import type { WorkflowValidationIssue } from '../module-graph-types'
 import { WorkflowValidationIndicator } from './workflow-validation-indicator'
 
+type WorkflowEditorTab = 'graph' | 'settings'
 export type WorkflowEditorDockTab = 'node' | 'inputs' | 'runs'
 
 const DOCK_STORAGE_KEY = 'conai:workflow-editor-dock-open'
@@ -52,7 +52,7 @@ interface ModuleWorkflowEditorViewProps {
   nodePanel: ReactNode
   inputsPanel: ReactNode
   runsPanel: ReactNode
-  /** Description and save folder, opened from the ⋯ menu. */
+  /** The settings tab: description, save folder and the public page. */
   settingsPanel: ReactNode
   workflowSaveModal?: ReactNode
   validationIssues: WorkflowValidationIssue[]
@@ -71,9 +71,9 @@ interface ModuleWorkflowEditorViewProps {
 }
 
 /**
- * The node editor fills the screen under the app header (like the ComfyUI workflow editor): one bar (back, name,
- * add node, undo/redo, checks, test run, ⋯ for layout / settings), the canvas with a floating save bar, and a dock
- * on the right (a bottom sheet on narrow screens) with node / inputs / runs tabs.
+ * The node editor fills the screen under the app header (like the ComfyUI workflow editor): one bar (back, name, the
+ * graph and settings tabs, and the graph's own tools), the canvas or the settings with a floating save bar, and beside
+ * the canvas a dock (a bottom sheet on narrow screens) with node / inputs / runs tabs.
  */
 export function ModuleWorkflowEditorView({
   isWideLayout,
@@ -112,7 +112,8 @@ export function ModuleWorkflowEditorView({
   const { t } = useI18n()
   const [dockTab, setDockTab] = useState<WorkflowEditorDockTab>(selectionKey ? 'node' : 'inputs')
   const [isDockOpen, setIsDockOpen] = useState(() => (isWideLayout ? readDockOpen() : false))
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false)
+  const [tab, setTab] = useState<WorkflowEditorTab>('graph')
+  const isGraph = tab === 'graph'
 
   // Picking a node or edge shows its properties (the node a workflow opens with does not pop the phone sheet open);
   // clearing the selection falls back to the run inputs.
@@ -173,11 +174,22 @@ export function ModuleWorkflowEditorView({
   const moreEntries: ActionMenuEntry[] = [
     { key: 'auto-layout', label: t({ ko: '자동 정렬', en: 'Auto layout' }), icon: LayoutGrid, onSelect: onAutoLayout, disabled: nodesCount === 0 },
     { key: 'fit-view', label: t({ ko: '화면에 맞추기', en: 'Fit to view' }), icon: Maximize, onSelect: onFitView, disabled: nodesCount === 0 },
-    '-',
-    { key: 'settings', label: t({ ko: '설명 · 저장 폴더', en: 'Description · folder' }), icon: FolderCog, onSelect: () => setIsSettingsOpen(true) },
   ]
+  const viewTabs = (
+    <TextTabs<WorkflowEditorTab>
+      value={tab}
+      onChange={setTab}
+      ariaLabel={t({ ko: '편집 화면', en: 'Editor view' })}
+      hairline={!isWideLayout}
+      stripClassName={isWideLayout ? undefined : 'px-4'}
+      items={[
+        { value: 'graph', label: t({ ko: '그래프', en: 'Graph' }), icon: Workflow },
+        { value: 'settings', label: t({ ko: '설정', en: 'Settings' }), icon: SlidersHorizontal },
+      ]}
+    />
+  )
   const bar = (
-    <div className="flex h-11 shrink-0 items-center gap-0.5 border-b border-line px-2">
+    <div className={cn('flex h-11 shrink-0 items-center gap-0.5 px-2', isWideLayout && 'border-b border-line')}>
       <IconButton size="icon-sm" variant="ghost" onClick={onBack} label={t({ ko: '편집 끝내기', en: 'Leave editor' })}>
         <ArrowLeft />
       </IconButton>
@@ -195,38 +207,47 @@ export function ModuleWorkflowEditorView({
           </Tip>
         ) : null}
       </div>
-      {separator}
-      <IconButton size="icon-sm" variant="ghost" onClick={onAddNode} disabled={!canEdit} label={t({ ko: '노드 추가 (더블클릭)', en: 'Add node (double-click)' })}>
-        <Plus />
-      </IconButton>
-      <IconButton size="icon-sm" variant="ghost" onClick={onUndo} disabled={!canUndo} label={withShortcut(t({ ko: '되돌리기', en: 'Undo' }), 'Mod+Z')}>
-        <Undo2 />
-      </IconButton>
-      <IconButton size="icon-sm" variant="ghost" onClick={onRedo} disabled={!canRedo} label={withShortcut(t({ ko: '다시 하기', en: 'Redo' }), 'Mod+Shift+Z')}>
-        <Redo2 />
-      </IconButton>
-      <WorkflowValidationIndicator issues={validationIssues} onIssueSelect={onValidationIssueSelect} />
-      <span className="min-w-2 flex-1" />
-      <IconButton size="icon-sm" variant="ghost" onClick={onTestRun} disabled={isExecuting || nodesCount === 0} label={t({ ko: '시험 실행', en: 'Test run' })}>
-        {isExecuting ? <Loader2 className="motion-safe:animate-spin" /> : <Play />}
-      </IconButton>
-      {!isDockOpen ? (
-        <IconButton size="icon-sm" variant="ghost" onClick={toggleDock} label={t({ ko: '패널 열기', en: 'Open panel' })}>
-          <PanelRight />
-        </IconButton>
+      {isWideLayout ? (
+        <>
+          {separator}
+          <div className="flex h-full shrink-0 items-end">{viewTabs}</div>
+        </>
       ) : null}
-      <Popover open={isSettingsOpen} onOpenChange={setIsSettingsOpen}>
-        <PopoverAnchor asChild>
-          <span className="inline-flex">
-            <ActionMenuButton entries={moreEntries} label={t({ ko: '더 보기', en: 'More' })} />
-          </span>
-        </PopoverAnchor>
-        <PopoverContent align="end" padding="md" className="w-80"
-          // Focus returning to the menu button as the menu closes must not dismiss it; a click outside or Esc does.
-          onFocusOutside={(event) => event.preventDefault()}>
-          {settingsPanel}
-        </PopoverContent>
-      </Popover>
+      {isGraph ? (
+        <>
+          {separator}
+          <IconButton size="icon-sm" variant="ghost" onClick={onAddNode} disabled={!canEdit} label={t({ ko: '노드 추가 (더블클릭)', en: 'Add node (double-click)' })}>
+            <Plus />
+          </IconButton>
+          <IconButton size="icon-sm" variant="ghost" onClick={onUndo} disabled={!canUndo} label={withShortcut(t({ ko: '되돌리기', en: 'Undo' }), 'Mod+Z')}>
+            <Undo2 />
+          </IconButton>
+          <IconButton size="icon-sm" variant="ghost" onClick={onRedo} disabled={!canRedo} label={withShortcut(t({ ko: '다시 하기', en: 'Redo' }), 'Mod+Shift+Z')}>
+            <Redo2 />
+          </IconButton>
+        </>
+      ) : null}
+      <WorkflowValidationIndicator
+        issues={validationIssues}
+        onIssueSelect={(issue) => {
+          setTab('graph')
+          onValidationIssueSelect(issue)
+        }}
+      />
+      <span className="min-w-2 flex-1" />
+      {isGraph ? (
+        <>
+          <IconButton size="icon-sm" variant="ghost" onClick={onTestRun} disabled={isExecuting || nodesCount === 0} label={t({ ko: '시험 실행', en: 'Test run' })}>
+            {isExecuting ? <Loader2 className="motion-safe:animate-spin" /> : <Play />}
+          </IconButton>
+          {!isDockOpen ? (
+            <IconButton size="icon-sm" variant="ghost" onClick={toggleDock} label={t({ ko: '패널 열기', en: 'Open panel' })}>
+              <PanelRight />
+            </IconButton>
+          ) : null}
+          <ActionMenuButton entries={moreEntries} label={t({ ko: '더 보기', en: 'More' })} />
+        </>
+      ) : null}
     </div>
   )
 
@@ -256,9 +277,10 @@ export function ModuleWorkflowEditorView({
     return (
       <div className="fixed inset-x-0 bottom-(--shell-bottom-inset) top-(--theme-shell-header-height) z-30 flex flex-col bg-background">
         {bar}
+        {viewTabs}
         <div className={cn(canvasClassName, 'flex-1')}>
-          {graphCanvas}
-          {isDockOpen ? (
+          {isGraph ? graphCanvas : settingsPanel}
+          {isGraph && isDockOpen ? (
             // eslint-disable-next-line shadcn/no-arbitrary-values -- Device safe-area inset keeps the editor dock clear of the home indicator.
             <div className={cn('absolute inset-x-0 bottom-0 flex max-h-[55%] min-h-[40%] flex-col rounded-t-lg bg-surface-container shadow-elevation-2', saveBar ? 'pb-[calc(env(safe-area-inset-bottom)+5rem)]' : 'pb-[env(safe-area-inset-bottom)]')}>
               <div className="mx-auto mt-1.5 h-1 w-9 shrink-0 rounded-full bg-foreground/20" aria-hidden />
@@ -279,12 +301,12 @@ export function ModuleWorkflowEditorView({
       style={{ '--editor-side-inset': 'var(--chat-dock-width, 0px)' } as CSSProperties}
     >
       {bar}
-      <div className={cn('grid min-h-0 flex-1', isDockOpen ? 'grid-cols-[minmax(0,1fr)_minmax(300px,360px)]' : 'grid-cols-1')}>
+      <div className={cn('grid min-h-0 flex-1', isGraph && isDockOpen ? 'grid-cols-[minmax(0,1fr)_minmax(300px,360px)]' : 'grid-cols-1')}>
         <div className={cn(canvasClassName, 'min-w-0')}>
-          {graphCanvas}
+          {isGraph ? graphCanvas : settingsPanel}
           {saveBar}
         </div>
-        {isDockOpen ? (
+        {isGraph && isDockOpen ? (
           <aside aria-label={t({ ko: '편집기 패널', en: 'Editor panel' })} className="flex min-h-0 flex-col border-l border-line">
             {dockTabs}
             {dockBody}

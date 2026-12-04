@@ -1,4 +1,4 @@
-import { requireRead } from '../../middleware/authMiddleware';
+import { requireRunAccess } from '../../middleware/authMiddleware';
 import { Router, Request, Response } from 'express'
 import AdmZip from 'adm-zip'
 import fs from 'fs'
@@ -11,7 +11,7 @@ import { WorkflowResponse } from '../../types/workflow'
 import { parseDirectoryPageRequest } from '../../services/directoryListingSnapshot'
 
 const router = Router()
-router.use('/:id/artifacts', requireRead)
+router.use('/:id/artifacts', requireRunAccess)
 
 function parseWorkflowId(req: Request) {
   const id = parseInt(routeParam(req.params.id))

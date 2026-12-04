@@ -1,8 +1,8 @@
+import { AuthAccount } from '../models/AuthAccount'
 import { GraphExecutionModel } from '../models/GraphExecution'
 import { GraphWorkflowModel } from '../models/GraphWorkflow'
 import { ModuleDefinitionModel } from '../models/ModuleDefinition'
 import { getIncomingArtifacts, resolveNodeInputs } from './graph-workflow-executor/artifacts'
-import { requireGraphImageAuthority } from './graph-workflow-executor/graphImageAuthority'
 import { setGraphNodeRunState } from './graph-workflow-executor/node-progress'
 import { beginGraphRun, endGraphRun, findReusableGraphNodeOutputs } from './graph-workflow-executor/reuse-cache'
 import { HistoryCommandService } from './historyCommandService'
@@ -179,6 +179,10 @@ function markNodeOutputsSkipped(
   }
 }
 
+function accountTypeOf(accountId: number | null | undefined) {
+  return accountId == null ? null : AuthAccount.findById(accountId)?.account_type ?? null
+}
+
 /** A failed run leaves one failed row in the generation history, so the workflow's log lists it beside its results. */
 export function recordFailedGraphRun(run: {
   executionId: number
@@ -196,6 +200,7 @@ export function recordFailedGraphRun(run: {
       workflow_name: run.workflowName,
       error_message: run.errorMessage,
       requested_by_account_id: run.requestedByAccountId ?? undefined,
+      requested_by_account_type: accountTypeOf(run.requestedByAccountId) ?? undefined,
     })
   } catch (error) {
     console.warn(`⚠️ Failed to record failed graph execution ${run.executionId} in history:`, error instanceof Error ? error.message : error)
@@ -327,6 +332,7 @@ export class GraphWorkflowExecutor {
         outputGroupId: options?.outputGroupId ?? null,
         fileName: options?.fileName,
         requestedByAccountId: options?.requestedByAccountId ?? null,
+        requestedByAccountType: accountTypeOf(options?.requestedByAccountId),
       }
 
       const { nodeById } = getExecutionGraphIndex(context)
@@ -371,7 +377,6 @@ export class GraphWorkflowExecutor {
               moduleDefinition.engine_type,
               moduleDefinition.exposed_inputs,
               resolveNodeInputs(node, moduleDefinition, incomingArtifacts),
-              () => { requireGraphImageAuthority(context) },
             )
 
             validateRequiredInputs(node, moduleDefinition, resolvedInputs)

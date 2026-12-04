@@ -1,5 +1,3 @@
-import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
-import { FeaturePermissionNotice } from '@/features/auth/feature-permission-notice'
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
@@ -28,7 +26,7 @@ import { AUTOMATION_SWITCH_QUERY_KEY, getAutomationSwitch } from '@/lib/api-chat
 import { ErrorState } from '@/components/ui/error-state'
 
 /** Render the dedicated workflow reservation page inside image generation. */
-function WorkflowReservationsPanelContent() {
+export function WorkflowReservationsPanel() {
   const { showSnackbar } = useSnackbar()
   const { t, formatNumber } = useI18n()
   const automationSwitchQuery = useQuery({ queryKey: AUTOMATION_SWITCH_QUERY_KEY, queryFn: getAutomationSwitch, staleTime: 30_000 })
@@ -179,9 +177,4 @@ function WorkflowReservationsPanelContent() {
       ) : null}
     </section>
   )
-}
-
-export function WorkflowReservationsPanel() {
-  const { canRead } = useFeaturePermissions()
-  return canRead ? <WorkflowReservationsPanelContent /> : <FeaturePermissionNotice />
 }

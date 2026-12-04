@@ -2,41 +2,30 @@ import { useCallback } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   getGraphWorkflow,
-  getGraphWorkflowExecutions,
   getGraphWorkflowFolders,
   getGraphWorkflows,
   getModuleDefinitions,
-  type GraphExecutionListMeta,
-  type GraphExecutionRecord,
 } from '@/lib/api-module-graph'
 import { getRuntimeWorkflowSettings } from '@/lib/api-settings'
 import { DEFAULT_APPEARANCE_SETTINGS } from '@/lib/appearance'
-import { resolveStreamFallbackInterval } from '@/features/runtime-events/runtime-event-fallback'
-import { useRuntimeEventStream } from '@/features/runtime-events/use-runtime-event-stream'
 import { useGlobalAppearanceSettingsQuery } from '@/lib/use-global-appearance-settings'
+import { useGraphExecutionList } from './use-graph-execution-list'
 
 /** Own the data queries and lightweight derived query state used by the module-graph page. */
-function hasActiveGraphExecution(meta: GraphExecutionListMeta | undefined) {
-  return (meta?.queued_count ?? 0) + (meta?.running_count ?? 0) > 0
-}
-
-/** The newest runs: more than one click can queue (32), so the run in progress is always among them. */
-const EXECUTION_LIST_PAGE_SIZE = 50
-const NO_EXECUTIONS: GraphExecutionRecord[] = []
-
-export function useModuleGraphPageQueries({ selectedGraphId }: { selectedGraphId: number | null }) {
+export function useModuleGraphPageQueries({ selectedGraphId, canEdit }: { selectedGraphId: number | null; canEdit: boolean }) {
   const queryClient = useQueryClient()
-  // SSE 가 살아 있으면 실행 폴링을 끄고, 끊기면 아래 5초 폴링이 그대로 되살아난다(WF-4).
-  const { status: runtimeStreamStatus } = useRuntimeEventStream()
 
   const modulesQuery = useQuery({
     queryKey: ['module-graph-modules'],
     queryFn: () => getModuleDefinitions(true),
+    // Nodes and their checks are the editor's; a workflow is run from its inputs alone.
+    enabled: canEdit,
   })
 
   const settingsQuery = useQuery({
     queryKey: ['runtime-workflow-settings'],
     queryFn: getRuntimeWorkflowSettings,
+    enabled: canEdit,
   })
   const appearanceQuery = useGlobalAppearanceSettingsQuery()
 
@@ -61,16 +50,7 @@ export function useModuleGraphPageQueries({ selectedGraphId }: { selectedGraphId
     queryFn: () => getGraphWorkflowFolders(),
   })
 
-  const graphExecutionsQuery = useQuery({
-    queryKey: ['module-graph-executions', selectedGraphId],
-    queryFn: ({ signal }) => getGraphWorkflowExecutions(selectedGraphId as number, { limit: EXECUTION_LIST_PAGE_SIZE, signal }),
-    enabled: selectedGraphId !== null,
-    refetchInterval: (query) => resolveStreamFallbackInterval(
-      runtimeStreamStatus,
-      query.state.data && hasActiveGraphExecution(query.state.data.meta) ? 5_000 : false,
-    ),
-  })
-  const executionList = graphExecutionsQuery.data?.executions ?? NO_EXECUTIONS
+  const { executionsQuery: graphExecutionsQuery, executions: executionList, meta: executionListMeta } = useGraphExecutionList(selectedGraphId)
 
   /**
    * Refresh both the workflow list and the by-id graph documents.
@@ -94,7 +74,7 @@ export function useModuleGraphPageQueries({ selectedGraphId }: { selectedGraphId
     refreshGraphWorkflows,
     modules: modulesQuery.data ?? [],
     executionList,
-    executionListMeta: graphExecutionsQuery.data?.meta ?? null,
+    executionListMeta,
     selectedGraphWorkflow: selectedGraphWorkflowQuery.data ?? null,
     reactFlowColorMode: appearanceQuery.data?.themeMode ?? DEFAULT_APPEARANCE_SETTINGS.themeMode,
   }

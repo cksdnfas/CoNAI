@@ -9,7 +9,6 @@ import { useIsCoarsePointer } from '@/lib/use-is-coarse-pointer'
 import type { GenerationWorkflowDetail, WorkflowKind, WorkflowMarkedField } from '@/lib/api-image-generation-types'
 import { checkComfyWorkflow, convertComfyUiWorkflow, createGenerationWorkflow, getGenerationWorkflow, updateGenerationWorkflow } from '@/lib/api-image-generation-workflows'
 import { useComfyAuthorChatPage } from './use-comfy-author-chat-page'
-import { listAuthPermissionGroups } from '@/lib/api-auth'
 import {
   buildWorkflowMarkedFieldFromInput,
   findAuthoringGraphMatches,
@@ -33,8 +32,9 @@ import {
 } from '../workflow-marked-field-groups'
 import {
   buildComfyWorkflowPayload,
-  roleLimitsToDraft,
+  publicPageDraftOf,
   slugifyPublicWorkflow,
+  type PublicPageDraft,
 } from './comfy-workflow-public-settings'
 import { applyMarkedFieldPatch } from './comfy-workflow-marked-field-utils'
 import { extractComfyWorkflowFromMedia, isComfyMediaFile } from './comfy-workflow-media-import'
@@ -47,15 +47,11 @@ export type ComfyWorkflowAuthoringModalInitialData = {
 export type ComfyWorkflowEditorTab = 'graph' | 'json' | 'settings'
 
 /** Everything the editor saves; one object so open/reset, dirty tracking and the chat bridge share it. */
-export type ComfyWorkflowDraft = {
+export type ComfyWorkflowDraft = PublicPageDraft & {
   name: string
   description: string
   workflowJson: string
   kind: WorkflowKind
-  isPublicPage: boolean
-  publicSlug: string
-  publicQueueMaxCount: string
-  publicQueueRoleLimits: Record<string, string>
   resultViewMode: 'history' | 'artifact_explorer'
   artifactDirectoryMode: 'shared' | 'per_run'
   artifactRootPath: string
@@ -91,10 +87,7 @@ function draftFromWorkflow(workflow: GenerationWorkflowDetail | null | undefined
     description: workflow?.description ?? '',
     workflowJson: workflow?.workflow_json ?? '',
     kind: workflow?.kind ?? 'image',
-    isPublicPage: Boolean(workflow?.is_public_page),
-    publicSlug: workflow?.public_slug ?? '',
-    publicQueueMaxCount: String(workflow?.public_queue_max_count ?? 32),
-    publicQueueRoleLimits: roleLimitsToDraft(workflow?.public_queue_role_limits),
+    ...publicPageDraftOf(workflow),
     resultViewMode: workflow?.result_view_mode ?? 'history',
     artifactDirectoryMode: workflow?.artifact_directory_mode ?? 'shared',
     artifactRootPath: workflow?.artifact_root_path ?? '',
@@ -168,34 +161,6 @@ export function useComfyWorkflowAuthoringController({
   // The server check's combo choices, read when an input is marked; a ref keeps the graph from re-parsing when they arrive.
   const inputChoicesRef = useRef<WorkflowInputChoices | null>(null)
 
-  const permissionGroupsQuery = useQuery({
-    queryKey: ['auth-permission-groups', 'all'],
-    queryFn: listAuthPermissionGroups,
-    enabled: open && draft.isPublicPage,
-    staleTime: 60_000,
-    retry: false,
-  })
-  const roleLimitGroups = useMemo(() => {
-    const rows = (permissionGroupsQuery.data ?? [])
-      .filter((group) => group.groupKey !== 'anonymous')
-      .sort((a, b) => a.priority - b.priority || a.id - b.id)
-      .map((group) => ({ groupKey: group.groupKey, name: group.name as string | null }))
-    const seenGroupKeys = new Set(rows.map((row) => row.groupKey))
-    for (const fallbackKey of ['guest', 'admin']) {
-      if (!seenGroupKeys.has(fallbackKey)) {
-        rows.push({ groupKey: fallbackKey, name: null })
-        seenGroupKeys.add(fallbackKey)
-      }
-    }
-    for (const groupKey of Object.keys(draft.publicQueueRoleLimits)) {
-      if (!seenGroupKeys.has(groupKey)) {
-        rows.push({ groupKey, name: null })
-        seenGroupKeys.add(groupKey)
-      }
-    }
-    return rows
-  }, [permissionGroupsQuery.data, draft.publicQueueRoleLimits])
-
   // Reset everything each time the editor opens, from the workflow being edited or an empty draft.
   useEffect(() => {
     if (!open) {
@@ -230,7 +195,7 @@ export function useComfyWorkflowAuthoringController({
   useEffect(() => {
     if (!open) return
     setDraft((current) => {
-      const nextSlug = current.isPublicPage ? slugifyPublicWorkflow(current.publicSlug.length > 0 ? current.publicSlug : current.name) : ''
+      const nextSlug = current.isPublicPage ? current.publicSlug || slugifyPublicWorkflow(current.name) : ''
       return nextSlug === current.publicSlug ? current : { ...current, publicSlug: nextSlug }
     })
   }, [draft.isPublicPage, draft.name, draft.publicSlug, open])
@@ -639,7 +604,7 @@ export function useComfyWorkflowAuthoringController({
     handleReorderMarkedFieldGroup, handleSave, handleWorkflowJsonChange, isCoarsePointer, isConvertingUiWorkflow, isDirty, isSaving,
     jsonError: jsonError ?? uiConversionError, focusNextCheckIssue, graphLayout, handleSuggestFields, missingFieldIds,
     serverCheckSummary, toggleGraphLayout,
-    jsonTextareaRef, markedFieldsWithNodeSources, parsedGraph, patchDraft, reactFlowColorMode, roleLimitGroups,
+    jsonTextareaRef, markedFieldsWithNodeSources, parsedGraph, patchDraft, reactFlowColorMode,
     searchIndex, searchQuery, selectedField, selectedFieldInputChoices, setAuthoringFlowInstance, setEditorTab, setSearchQuery, stepSearch,
   }
 }

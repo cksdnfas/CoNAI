@@ -16,7 +16,6 @@ import { fillCharacterPlaceholders } from '../codex-chat/chatPlaceholders'
 import { profileAssetFields, resolveProfileAsset, type ChatProfileAssetKind } from '../codex-chat/chatProfileAssets'
 import { ChatProfileStore, type ChatProfile } from '../codex-chat/chatProfiles'
 import { getCharacterSetting } from '../characterLibrary'
-import { requireRequesterRight } from '../../middleware/featureAccess'
 import { CodexChatStore } from '../codex-chat/codexChatStore'
 import { ensureAutomationRoom, wakeChatRoom, wakeFailure, wakeReplyText, ChatWakeBusyError } from '../codex-chat/chatRoomWake'
 import { resolveAutomationRunAs } from '../automationRunAs'
@@ -31,16 +30,16 @@ import { ingestWorkflowInputImage, isLibraryImageRef } from '../workflowInputIma
 import { GenerationQueueModel } from '../../models/GenerationQueue'
 import { validateComfyPromptData } from '../prepareComfyPromptData'
 import { attachGraphImageGrant, buildQueuePayload, resolveQueueBackedOutput } from './execute-comfy'
-import { requireGraphImageAuthority } from './graphImageAuthority'
+import { makerAccountId } from './graphRunRules'
 import { executeNaiModule } from './execute-nai'
 import { executeCodexImageGenerationNode } from './system-codex-operations'
 import { executeImageApiGenerationNode } from './system-image-api-operations'
 import { waitForGraphQueueCompletion } from './queue-wait'
-import { isProfileAllowedForRun } from './workflow-llm-runtime'
 import { buildRuntimeArtifact, completeSystemNode } from './system-module-artifacts'
 import { throwIfExecutionAborted } from './execution-abort'
 import {
   bufferToDataUrl,
+  graphRunOwner,
   parsePositiveIntegerish,
   type ExecutionContext,
   type ParsedModuleDefinition,
@@ -50,6 +49,7 @@ import {
 const STILL_IMAGE_HASH = /^[a-f0-9]{48}$/
 const SEED_FIELD = /(?:^|[._])(?:noise_seed|seed)$/
 const LORE_MAX_ENTRIES_LIMIT = 50
+const NO_MAKER_MESSAGE = '워크플로를 저장한 계정이 기록되지 않았어. 한 번 다시 저장해줘.'
 
 function hasConnectedOutput(context: ExecutionContext, node: GraphWorkflowNode, outputPortKey: string) {
   return context.workflow.graph.edges.some((edge) => edge.source_node_id === node.id && edge.source_port_key === outputPortKey)
@@ -63,45 +63,20 @@ function joinPrompt(parts: string[]) {
   return parts.map((part) => part.trim().replace(/^,+|,+$/g, '').trim()).filter(Boolean).join(', ')
 }
 
-/** The account that started the run; null for scheduled runs and while no accounts are configured. */
-function runRequester(context: ExecutionContext) {
-  return context.requestedByAccountId ?? null
+/** The accounts whose rooms and lorebooks this run may touch: its maker's, and the runner's own. */
+function runAccounts(context: ExecutionContext): Array<number | null> {
+  const accounts = [makerAccountId(context), context.requestedByAccountId ?? null]
+  // Once accounts exist, no account owns nothing.
+  return [...new Set(hasConfiguredAuth() ? accounts.filter((account) => account !== null) : accounts)]
 }
 
-/** Whether the run may read library images: its account, or the authority of an account-less run (graphImageAuthority). */
-function runMayViewImages(context: ExecutionContext, nodeId: string) {
-  try {
-    requireGraphImageAuthority(context)
-    return true
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    // A missing permission is the expected fallback; any other failure (a revoked key, an unreadable key file) would
-    // silently drop the image, so it is logged.
-    if (!message.startsWith('Permission required:')) {
-      console.warn(`⚠️ Graph execution ${context.executionId} node ${nodeId}: image authority check failed: ${message}`)
-    }
-    return false
-  }
-}
-
-/** The file store owner whose account books this run may read; null when the run has no account (and accounts exist). */
-function runFileOwner(context: ExecutionContext) {
-  const requester = runRequester(context)
-  if (requester !== null) return fileOwnerKey(requester)
-  return hasConfiguredAuth() ? null : fileOwnerKey(null)
-}
-
-/**
- * A character a workflow may use: it exists and is switched on, and when it is limited to some groups the run's
- * account is in one of them (administrators always are). Runs without an account (schedules) are not group-checked.
- */
-function requireWorkflowProfile(context: ExecutionContext, value: unknown): ChatProfile {
+/** A character a workflow may use: it exists and is switched on. */
+function requireWorkflowProfile(value: unknown): ChatProfile {
   const profileId = parsePositiveIntegerish(value)
   if (profileId === null) throw new Error('캐릭터를 골라줘.')
   const profile = ChatProfileStore.find(profileId)
   if (!profile) throw new Error(`캐릭터를 찾을 수 없어: ${profileId}`)
   if (!profile.isEnabled) throw new Error(`꺼진 캐릭터야: ${profile.name}`)
-  if (!isProfileAllowedForRun(profile, runRequester(context))) throw new Error(`이 캐릭터는 실행한 계정이 쓸 수 없어: ${profile.name}`)
   return profile
 }
 
@@ -125,8 +100,6 @@ async function profileImageArtifact(context: ExecutionContext, node: GraphWorkfl
   if (!hasConnectedOutput(context, node, portKey)) return null
   const asset = resolveProfileAsset(profile, kind)
   if (asset.state === 'missing') return null
-  // Only the avatar thumbnail is open to chat access; the original avatar, background and reference need content.read.
-  requireGraphImageAuthority(context)
   if (asset.state === 'hidden') throw new Error(`안전 등급 때문에 ${PROFILE_IMAGE_LABELS[kind]}를 쓸 수 없어.`)
   const sourcePath = asset.state === 'file' ? asset.file.path : null
   const mimeType = asset.state === 'file' ? asset.file.mimeType : asset.mimeType
@@ -146,15 +119,14 @@ export async function executeLoadChatProfileNode(
   moduleDefinition: ParsedModuleDefinition,
   resolvedInputs: Record<string, any>,
 ) {
-  const profile = requireWorkflowProfile(context, resolvedInputs.profile_id)
+  const profile = requireWorkflowProfile(resolvedInputs.profile_id)
   const meta = { kind: 'system-load-chat-profile', profile_id: profile.id }
   const images = {
     reference_image: await profileImageArtifact(context, node, profile, 'reference', 'reference_image'),
     avatar_image: await profileImageArtifact(context, node, profile, 'avatar', 'avatar_image'),
     background_image: await profileImageArtifact(context, node, profile, 'background', 'background_image'),
   }
-  // A library hash opens the image through chat media links, so the hashes follow the profile API's content.read rule.
-  const assets = profileAssetFields(profile, runMayViewImages(context, node.id))
+  const assets = profileAssetFields(profile, true)
   const profileValue = {
     id: profile.id,
     name: profile.name,
@@ -198,17 +170,16 @@ async function runComfyPresetJob(
 ) {
   const routing = resolveMcpGenerationRoutingInput({ serviceType: 'comfyui', workflowId: workflow.id, serverId: job.server_id ?? null, serverTag: job.server_tag ?? null })
   const promptData = normalizeMcpWorkflowInputs(markedFields, normalizeWorkflowNumericPromptValues(markedFields, job.inputs))
-  // A reference image travels as a library hash, which the queue reads under this authority.
-  const imageAuthority = validateComfyPromptData(markedFields, promptData) ? requireGraphImageAuthority(context) : null
+  const usesLibraryImages = validateComfyPromptData(markedFields, promptData)
   // Checked before the inputs are stored: building the payload and enqueueing below are synchronous.
   throwIfExecutionAborted(context, node.id)
   const queuePayload = buildQueuePayload(promptData, context)
-  attachGraphImageGrant(queuePayload, imageAuthority, workflow.id)
+  if (usesLibraryImages) attachGraphImageGrant(queuePayload, workflow.id)
   const [jobId] = enqueueGenerationJobs({
     service_type: 'comfyui',
     workflow_id: workflow.id,
     workflow_name: workflow.name,
-    requested_by_account_id: runRequester(context),
+    ...graphRunOwner(context),
     requested_server_id: routing.requestedServerId,
     requested_server_tag: routing.requestedServerTag,
     request_payload: queuePayload,
@@ -260,13 +231,9 @@ export async function executeGenerateWithChatPresetNode(
   if (hasSetting && settingId === null) throw new Error('캐릭터 외형 설정 id를 확인해줘.')
   const outfit = optionalText(resolvedInputs.character_outfit)
   if (outfit && !hasSetting) throw new Error('의상 이름은 캐릭터 외형 설정과 함께 써. 프로필은 프로필에 고른 의상을 써.')
-  const requester = runRequester(context)
-  if (hasSetting && requester !== null) requireRequesterRight({ accountId: requester, accountType: null }, 'read')
-  const profile = hasProfile ? requireWorkflowProfile(context, resolvedInputs.profile_id) : null
+  const profile = hasProfile ? requireWorkflowProfile(resolvedInputs.profile_id) : null
   const explicitReference = await libraryHashOfImageInput(resolvedInputs.reference_image)
-  // Connected images have their own input boundary: library refs are read under the run's authority before the node
-  // runs. Only borrow a stored reference when the run may view images; otherwise the setting still lends its tags.
-  const setting = settingId === null ? null : getCharacterSetting(settingId, explicitReference === null && runMayViewImages(context, node.id))
+  const setting = settingId === null ? null : getCharacterSetting(settingId, explicitReference === null)
   // A named outfit must exist: a typo would otherwise draw the default one silently.
   if (setting && outfit && !setting.outfits.some((entry) => entry.name.trim().toLowerCase() === outfit.toLowerCase())) {
     throw new Error(`외형 설정 '${setting.name}'에 '${outfit}' 의상이 없어. 있는 의상: ${setting.outfits.map((entry) => entry.name).join(', ') || '(없음)'}`)
@@ -279,14 +246,10 @@ export async function executeGenerateWithChatPresetNode(
   const options = { forceReference: explicitReference !== null, omitReference: referenceHash === null }
 
   if (preset.kind === 'nai') {
-    // The job carries a stored reference as image bytes, so no queue check reads it later.
-    if (explicitReference === null && referenceHash !== null && preset.nai?.characterReference !== 'none') requireGraphImageAuthority(context)
     const job = await buildChatGenerationPresetJob(preset, { prompt: fullPrompt }, referenceSource, options)
     if (job.service_type !== 'novelai') throw new Error('NAI 프리셋 설정을 찾을 수 없어.')
     await executeNaiModule(context, node, moduleDefinition, job.request_payload)
   } else if (preset.kind === 'codex') {
-    // As NAI: the job carries a stored reference as image bytes, so it is read under the run's authority here.
-    if (explicitReference === null && referenceHash !== null && preset.codex?.characterReference === 'reference') requireGraphImageAuthority(context)
     const job = await buildChatGenerationPresetJob(preset, { prompt: fullPrompt }, referenceSource, options)
     if (job.service_type !== 'codex') throw new Error('Codex 프리셋 설정을 찾을 수 없어.')
     const payload = job.request_payload
@@ -295,8 +258,6 @@ export async function executeGenerateWithChatPresetNode(
       prompt: payload.prompt, model: payload.model, negative_prompt: payload.negative_prompt, operation: 'generate', width, height, references: payload.references,
     })
   } else if (preset.kind === 'image_api') {
-    // As Codex: the job carries a stored reference as image bytes, so it is read under the run's authority here.
-    if (explicitReference === null && referenceHash !== null && preset.imageApi?.characterReference === 'reference') requireGraphImageAuthority(context)
     const job = await buildChatGenerationPresetJob(preset, { prompt: fullPrompt }, referenceSource, options)
     if (job.service_type !== 'image_api') throw new Error('이미지 API 프리셋 설정을 찾을 수 없어.')
     await executeImageApiGenerationNode(context, node, moduleDefinition, job.request_payload)
@@ -321,9 +282,7 @@ export async function executeGenerateWithChatPresetNode(
 
   const metadata = context.artifactsByNode.get(node.id)?.metadata
   if (metadata && metadata.value && typeof metadata.value === 'object' && !Array.isArray(metadata.value)) {
-    // A library hash opens the image through chat media links: a run that may not view images gets none (as the profile API).
-    const visibleReferenceHash = referenceHash !== null && runMayViewImages(context, node.id) ? referenceHash : null
-    metadata.value = { ...metadata.value, chat_preset: { id: preset.id, name: preset.name, kind: preset.kind }, profile_id: profile?.id ?? null, character_setting_id: setting?.id ?? null, character_outfit: setting ? setting.outfits[characterOutfitIndex(setting.outfits, outfit)]?.name ?? null : null, reference_hash: visibleReferenceHash }
+    metadata.value = { ...metadata.value, chat_preset: { id: preset.id, name: preset.name, kind: preset.kind }, profile_id: profile?.id ?? null, character_setting_id: setting?.id ?? null, character_outfit: setting ? setting.outfits[characterOutfitIndex(setting.outfits, outfit)]?.name ?? null : null, reference_hash: referenceHash }
   }
 }
 
@@ -331,18 +290,18 @@ type SearchBook = { id: number; name: string; entries: ChatLoreEntry[] }
 
 /**
  * The books a search reads, in order: the chosen book, then the character's. Global books always; an account book
- * only when the run's account owns it. A chosen book of another account is an error; one that a shared character
- * links is skipped, as the chat does.
+ * only when the workflow's maker or the runner owns it. A chosen book of another account is an error; one that a
+ * shared character links is skipped, as the chat does.
  */
 function searchBooks(context: ExecutionContext, lorebookId: number | null, profile: ChatProfile | null): SearchBook[] {
-  const owner = runFileOwner(context)
+  const owners = runAccounts(context).map((account) => fileOwnerKey(account))
   const books: SearchBook[] = []
   const seen = new Set<number>()
   const readable = (bookId: number) => {
     const book = ChatLorebookStore.find(bookId)
     if (!book) return { book: null, found: false }
     if (book.kind === 'global') return { book, found: true }
-    return { book: owner ? OwnedLorebookStore.find(bookId, owner) : null, found: true }
+    return { book: owners.map((owner) => OwnedLorebookStore.find(bookId, owner)).find((owned) => owned) ?? null, found: true }
   }
   const add = (book: SearchBook) => {
     if (seen.has(book.id)) return
@@ -352,7 +311,7 @@ function searchBooks(context: ExecutionContext, lorebookId: number | null, profi
   if (lorebookId !== null) {
     const { book, found } = readable(lorebookId)
     if (!found) throw new Error(`로어북을 찾을 수 없어: ${lorebookId}`)
-    if (!book) throw new Error('실행한 계정의 로어북이 아니라서 쓸 수 없어.')
+    if (!book) throw new Error('워크플로를 저장한 계정의 로어북이 아니라서 쓸 수 없어.')
     add(book)
   }
   for (const bookId of profile?.lorebookIds ?? []) {
@@ -373,7 +332,7 @@ export async function executeSearchLorebookNode(
   const lorebookId = parsePositiveIntegerish(resolvedInputs.lorebook_id)
   const hasProfile = resolvedInputs.profile_id !== undefined && resolvedInputs.profile_id !== null && resolvedInputs.profile_id !== ''
   if (lorebookId === null && !hasProfile) throw new Error('로어북이나 캐릭터를 골라줘.')
-  const profile = hasProfile ? requireWorkflowProfile(context, resolvedInputs.profile_id) : null
+  const profile = hasProfile ? requireWorkflowProfile(resolvedInputs.profile_id) : null
   const requestedMax = Number(resolvedInputs.max_entries)
   const maxEntries = Number.isFinite(requestedMax) && requestedMax >= 1 ? Math.min(Math.trunc(requestedMax), LORE_MAX_ENTRIES_LIMIT) : 5
 
@@ -404,20 +363,22 @@ export async function executeSearchLorebookNode(
   })
 }
 
-/**
- * A room the run may write into: the run's account owns it. A run without an account (a schedule) may only while no
- * accounts are configured, when every room belongs to the bootstrap owner.
- */
+/** A room the run may write into: one the workflow's maker or the runner owns. */
 function requireRunRoom(context: ExecutionContext, value: unknown) {
   const roomId = parsePositiveIntegerish(value)
   if (roomId === null) throw new Error('채팅방을 골라줘.')
-  const requester = runRequester(context)
-  if (requester === null && hasConfiguredAuth()) {
-    throw new Error('채팅방에 올리려면 로그인한 계정으로 직접 실행해줘. 예약 실행은 채팅방에 올릴 수 없어.')
-  }
-  const thread = CodexChatStore.findThread(roomId, requester)
-  if (!thread) throw new Error(`실행한 계정의 채팅방이 아니거나 없는 채팅방이야: ${roomId}`)
+  const accounts = runAccounts(context)
+  if (accounts.length === 0) throw new Error(NO_MAKER_MESSAGE)
+  const thread = accounts.map((account) => CodexChatStore.findThread(roomId, account)).find((found) => found)
+  if (!thread) throw new Error(`워크플로를 저장한 계정의 채팅방이 아니거나 없는 채팅방이야: ${roomId}`)
   return thread
+}
+
+/** The requester the run's board and wake nodes act as. */
+function requireActor(accountId: number | null, permissionKeys: string[]) {
+  const runAs = resolveAutomationRunAs(accountId, permissionKeys)
+  if (!runAs.ok) throw new Error(runAs.code === 'run_as_missing' ? NO_MAKER_MESSAGE : runAs.message)
+  return runAs.requester
 }
 
 /** Post a text and/or an image into a chat room, as its character or as a note from the room's owner. */
@@ -481,8 +442,8 @@ export async function executePostToChatRoomNode(
 }
 
 /**
- * Post to the board as the run's account, or as a character the account may use. The image goes into the body as a
- * library embed under the text. Schedules post with their run-as account.
+ * Post to the board as the workflow's maker, or as a character. The image goes into the body as a library embed under
+ * the text.
  */
 export async function executePostToBoardNode(
   context: ExecutionContext,
@@ -492,13 +453,12 @@ export async function executePostToBoardNode(
 ) {
   const title = optionalText(resolvedInputs.title)
   if (!title) throw new Error('게시물 제목을 넣어줘.')
-  const runAs = resolveAutomationRunAs(runRequester(context), ['content.read'])
-  if (!runAs.ok) throw new Error(runAs.message)
-  const profile = parsePositiveIntegerish(resolvedInputs.profile_id) === null ? null : requireWorkflowProfile(context, resolvedInputs.profile_id)
+  const requester = requireActor(makerAccountId(context), ['content.read'])
+  const profile = parsePositiveIntegerish(resolvedInputs.profile_id) === null ? null : requireWorkflowProfile(resolvedInputs.profile_id)
   const compositeHash = await libraryHashOfImageInput(resolvedInputs.image)
   const body = [optionalText(resolvedInputs.text), compositeHash ? `![](media:${compositeHash})` : ''].filter(Boolean).join('\n\n')
   const categoryId = parsePositiveIntegerish(resolvedInputs.category_id)
-  const post = PostStore.create(actorFromRequester(runAs.requester, profile?.id ?? null), {
+  const post = PostStore.create(actorFromRequester(requester, profile?.id ?? null), {
     title,
     body,
     categoryId,
@@ -512,8 +472,8 @@ export async function executePostToBoardNode(
 }
 
 /**
- * Wake a chat room: the instruction goes in as the run's account (a thin line in the room, not a user message) and
- * the character answers with the tools its profile grants. "전용 방" keeps one room per node and character.
+ * Wake a chat room: the instruction goes in as the room's owner (a thin line in the room, not a user message) and the
+ * character answers with the tools its profile grants. "전용 방" keeps one room per node and character, the maker's.
  */
 export async function executeWakeChatRoomNode(
   context: ExecutionContext,
@@ -523,21 +483,15 @@ export async function executeWakeChatRoomNode(
 ) {
   const message = optionalText(resolvedInputs.message)
   if (!message) throw new Error('보낼 지시를 넣어줘.')
-  const runAs = resolveAutomationRunAs(runRequester(context), [])
-  if (!runAs.ok) {
-    throw new Error(runAs.code === 'run_as_missing'
-      ? '실행 계정이 없어서 채팅방을 깨울 수 없어. 예약이면 한 번 다시 저장해줘.'
-      : runAs.message)
-  }
-  const requester = runAs.requester
+  const room = resolvedInputs.target === 'room' ? requireRunRoom(context, resolvedInputs.room_id) : null
+  const requester = requireActor(room ? room.account_id : makerAccountId(context), [])
 
   let threadId: number
-  if (resolvedInputs.target === 'room') {
-    threadId = requireRunRoom(context, resolvedInputs.room_id).id
-  } else {
-    const profile = requireWorkflowProfile(context, resolvedInputs.profile_id)
-    const room = await ensureAutomationRoom(requester, profile.id, `workflow:${context.workflow.id}:${node.id}`, `${context.workflow.name} · ${profile.name}`)
+  if (room) {
     threadId = room.id
+  } else {
+    const profile = requireWorkflowProfile(resolvedInputs.profile_id)
+    threadId = (await ensureAutomationRoom(requester, profile.id, `workflow:${context.workflow.id}:${node.id}`, `${context.workflow.name} · ${profile.name}`)).id
   }
 
   const routing = { source: 'workflow' as const, id: context.workflow.id, name: context.workflow.name }

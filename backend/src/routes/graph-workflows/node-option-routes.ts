@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express'
 import { asyncHandler } from '../../middleware/asyncHandler'
+import { requireRead } from '../../middleware/authMiddleware'
 import type { ModuleGraphResponse } from '../../types/moduleGraph'
 import { NODE_OPTION_SOURCES } from '../../services/graph-workflow-executor/node-option-sources'
 import { getRequesterAccountId } from '../requester-session-helpers'
@@ -8,7 +9,7 @@ import { getRequesterAccountId } from '../requester-session-helpers'
 export function createGraphWorkflowNodeOptionRoutes() {
   const router = Router()
 
-  router.get('/node-options/:source', asyncHandler(async (req: Request, res: Response) => {
+  router.get('/node-options/:source', requireRead, asyncHandler(async (req: Request, res: Response) => {
     const source = NODE_OPTION_SOURCES[String(req.params.source)]
     if (!source) {
       return res.status(404).json({ success: false, error: 'Unknown option source' } as ModuleGraphResponse)

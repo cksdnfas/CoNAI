@@ -81,7 +81,7 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
   const edge = (source: string, sourcePort: string, target: string, targetPort: string) => ({ id: `${source}.${sourcePort}-${target}.${targetPort}`, source_node_id: source, source_port_key: sourcePort, target_node_id: target, target_port_key: targetPort })
   const createMany = GenerationQueueModel.createMany
   /** One node run through its handler, inside a real execution row. */
-  async function run(operationKey: string, inputs: Record<string, unknown>, options: { requester?: number | null; edges?: ReturnType<typeof edge>[]; aborted?: boolean } = {}) {
+  async function run(operationKey: string, inputs: Record<string, unknown>, options: { requester?: number | null; maker?: number | null; edges?: ReturnType<typeof edge>[]; aborted?: boolean } = {}) {
     const graph = { nodes: [node('n', operationKey)], edges: options.edges ?? [] }
     const workflowId = GraphWorkflowModel.create({ name: `run ${operationKey}`, graph } as any)
     const executionId = GraphExecutionModel.create({ graph_workflow_id: workflowId, graph_version: 1, requested_by_account_id: options.requester ?? null })
@@ -96,7 +96,7 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
       : null
     const context = {
       executionId,
-      workflow: { id: workflowId, name: 'chat nodes', graph },
+      workflow: { id: workflowId, name: 'chat nodes', graph, savedByAccountId: options.maker ?? null },
       modulesById: new Map(),
       artifactsByNode: new Map(),      signal: controller.signal,
       abort: () => {},
@@ -242,18 +242,12 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
     const findAccount = t.mock.method(AuthAccount, 'findById', (id: number) => ({ id, status: 'active', account_type: 'guest' }) as any)
     const access = t.mock.method(AuthAccessControlService, 'resolveForAccountId', () => ({ permissionKeys: [], groupKeys: [] }) as any)
     try {
-      await assert.rejects(run('system.load_chat_profile', { profile_id: limited.id }, { requester: 5 }), /실행한 계정이 쓸 수 없어/)
-      const referencePort = [edge('n', 'reference_image', 'x', 'image')]
-      await assert.rejects(run('system.load_chat_profile', { profile_id: mina.id }, { requester: 5, edges: referencePort }), /content\.read/)
-      const withoutImages = await run('system.load_chat_profile', { profile_id: mina.id }, { requester: 5 })
-      assert.ok(!('reference_image' in withoutImages), 'an unconnected image needs no image permission')
-      assert.equal(withoutImages.profile.reference_hash, null, 'library hashes are hidden as the profile API hides them')
-      access.mock.mockImplementation(() => ({ permissionKeys: ['content.read'], groupKeys: [] }) as any)
-      const withImages = await run('system.load_chat_profile', { profile_id: mina.id }, { requester: 5, edges: referencePort })
-      assert.ok(String(withImages.reference_image).startsWith('data:image/png;base64,'), 'an account that may view images gets the original')
-      assert.equal(withImages.profile.reference_hash, referenceRef.composite_hash, 'and the library hash')
-      access.mock.mockImplementation(() => ({ permissionKeys: [], groupKeys: ['vip'] }) as any)
+      // The workflow was made to use this character: whoever runs it, with no right and in no group, gets its result.
       assert.equal((await run('system.load_chat_profile', { profile_id: limited.id }, { requester: 5 })).name, 'Limited')
+      const referencePort = [edge('n', 'reference_image', 'x', 'image')]
+      const loadedForGuest = await run('system.load_chat_profile', { profile_id: mina.id }, { requester: 5, edges: referencePort })
+      assert.ok(String(loadedForGuest.reference_image).startsWith('data:image/png;base64,'))
+      assert.equal(loadedForGuest.profile.reference_hash, referenceRef.composite_hash)
     } finally {
       findAccount.mock.restore()
       access.mock.restore()
@@ -282,8 +276,10 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
   const chatBook = OwnedLorebookStore.saveChatBook(directRoom, [{ keys: ['private'], content: 'Only the chat owner knows.' }])!
   const ownChatBook = await run('system.search_lorebook', { text: 'private', lorebook_id: chatBook.id }, { requester: 1 })
   assert.deepEqual(ownChatBook.entries.map((entry: any) => entry.content), ['Only the chat owner knows.'], 'a chat book remains readable by its owner')
-  await assert.rejects(run('system.search_lorebook', { text: 'private', lorebook_id: chatBook.id }, { requester: 2 }), /실행한 계정의 로어북이 아니라서/, 'chat books are not shared with other accounts')
-  await assert.rejects(run('system.search_lorebook', { text: 'private', lorebook_id: chatBook.id }), /실행한 계정의 로어북이 아니라서/, 'the bootstrap owner cannot read another account\'s chat book')
+  await assert.rejects(run('system.search_lorebook', { text: 'private', lorebook_id: chatBook.id }, { requester: 2 }), /저장한 계정의 로어북이 아니라서/, 'chat books are not shared with other accounts')
+  const makersChatBook = await run('system.search_lorebook', { text: 'private', lorebook_id: chatBook.id }, { requester: 2, maker: 1 })
+  assert.deepEqual(makersChatBook.entries.map((entry: any) => entry.content), ['Only the chat owner knows.'], 'a workflow reads its maker\'s book whoever runs it')
+  await assert.rejects(run('system.search_lorebook', { text: 'private', lorebook_id: chatBook.id }), /저장한 계정의 로어북이 아니라서/, 'the bootstrap owner cannot read another account\'s chat book')
   await assert.rejects(run('system.search_lorebook', { text: 'secret' }), /로어북이나 캐릭터를 골라줘/)
   await assert.rejects(run('system.search_lorebook', { text: 'secret', lorebook_id: 99999 }), /로어북을 찾을 수 없어/)
 
@@ -309,12 +305,16 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
   assert.equal(CodexChatStore.listMessages(groupRoom).at(-1)!.speaker_profile_id, mina.id, 'group rooms name the speaking character')
   await run('system.post_to_chat_room', { room_id: bootstrapRoom, text: 'no accounts yet' })
   assert.equal(CodexChatStore.listMessages(bootstrapRoom).at(-1)!.content, 'no accounts yet')
-  await assert.rejects(run('system.post_to_chat_room', { room_id: otherRoom, text: 'x' }, { requester: 1 }), /실행한 계정의 채팅방이 아니거나/)
-  await assert.rejects(run('system.post_to_chat_room', { room_id: directRoom, text: 'x' }), /실행한 계정의 채팅방이 아니거나/, 'the bootstrap owner does not own account rooms')
+  await assert.rejects(run('system.post_to_chat_room', { room_id: otherRoom, text: 'x' }, { requester: 1 }), /저장한 계정의 채팅방이 아니거나/)
+  await run('system.post_to_chat_room', { room_id: directRoom, text: 'from the maker' }, { requester: 2, maker: 1 })
+  assert.equal(CodexChatStore.listMessages(directRoom).at(-1)!.content, 'from the maker', 'a workflow writes into its maker\'s room whoever runs it')
+  await run('system.post_to_chat_room', { room_id: directRoom, text: 'own room' }, { requester: 1, maker: 2 })
+  assert.equal(CodexChatStore.listMessages(directRoom).at(-1)!.content, 'own room', 'and into the runner\'s own room')
+  await assert.rejects(run('system.post_to_chat_room', { room_id: directRoom, text: 'x' }), /저장한 계정의 채팅방이 아니거나/, 'the bootstrap owner does not own account rooms')
   await assert.rejects(run('system.post_to_chat_room', { room_id: directRoom }, { requester: 1 }), /올릴 내용이나 이미지/)
   await assert.rejects(run('system.post_to_chat_room', { room_id: directRoom, text: 'x', image: 'not an image' }, { requester: 1 }), /이미지 입력을 읽지 못했어/)
   await withAuthConfigured(async () => {
-    await assert.rejects(run('system.post_to_chat_room', { room_id: bootstrapRoom, text: 'x' }), /로그인한 계정으로 직접 실행/)
+    await assert.rejects(run('system.post_to_chat_room', { room_id: bootstrapRoom, text: 'x' }), /한 번 다시 저장해줘/)
   })
 
   // ---- B5: post to the board ----------------------------------------------------------------------------------------
@@ -330,7 +330,16 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
   assert.equal((await run('system.post_to_board', { title: '초안', status: 'draft' })).post.status, 'draft')
   await assert.rejects(run('system.post_to_board', { text: '제목 없음' }), /제목/)
   await withAuthConfigured(async () => {
-    await assert.rejects(run('system.post_to_board', { title: 'x' }), /실행 계정이 없어/, 'a run without an account cannot post once accounts exist')
+    await assert.rejects(run('system.post_to_board', { title: 'x' }), /한 번 다시 저장해줘/, 'a run without an account cannot post once accounts exist')
+    const maker = t.mock.method(AuthAccount, 'findById', (id: number) => ({ id, username: 'maker', status: 'active', account_type: id === 1 ? 'admin' : 'guest' }) as any)
+    const rights = t.mock.method(AuthAccessControlService, 'hasPermission', (id: number) => id === 1)
+    try {
+      const byMaker = await run('system.post_to_board', { title: '만든 사람 글' }, { requester: 5, maker: 1 })
+      assert.equal(PostStore.get(boardReader, byMaker.post.id).author.name, 'maker', 'posted as the maker, whoever runs it')
+    } finally {
+      maker.mock.restore()
+      rights.mock.restore()
+    }
   })
 
   // ---- B2: generate with a chat preset (the queue never dispatches; the run is aborted while it waits) -------------
@@ -362,13 +371,9 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
     const findAccount = t.mock.method(AuthAccount, 'findById', (id: number) => ({ id, status: 'active', account_type: 'guest' }) as any)
     const access = t.mock.method(AuthAccessControlService, 'resolveForAccountId', () => ({ permissionKeys: [], groupKeys: [] }) as any)
     try {
-      const before = latestJob().id
-      await assert.rejects(run('system.generate_with_chat_preset', { preset_id: naiPreset.id, prompt: 'no read', character_setting_id: look.id }, { requester: 5, aborted: true }), /content\.read/)
-      assert.equal(latestJob().id, before, 'a setting is library content: without the read right nothing is queued')
-      access.mock.mockImplementation(() => ({ permissionKeys: ['content.read'], groupKeys: [] }) as any)
-      await assert.rejects(run('system.generate_with_chat_preset', { preset_id: naiPreset.id, prompt: 'with read', character_setting_id: look.id }, { requester: 5, aborted: true }), /__GRAPH_EXECUTION_CANCELLED__/)
-      assert.equal(latestJob().payload.prompt, 'masterpiece, gold hair, with read')
-      assert.equal(latestJob().payload.character_refs.length, 1, 'reading covers the setting and its stored reference')
+      await assert.rejects(run('system.generate_with_chat_preset', { preset_id: naiPreset.id, prompt: 'no read', character_setting_id: look.id }, { requester: 5, aborted: true }), /__GRAPH_EXECUTION_CANCELLED__/)
+      assert.equal(latestJob().payload.prompt, 'masterpiece, gold hair, no read', 'a setting in the workflow needs no right of the runner')
+      assert.equal(latestJob().payload.character_refs.length, 1)
       await assert.rejects(run('system.generate_with_chat_preset', { preset_id: naiPreset.id, prompt: 'connected', character_setting_id: look.id, reference_image: postedImage }, { requester: 5, aborted: true }), /__GRAPH_EXECUTION_CANCELLED__/)
       assert.equal(latestJob().payload.prompt, 'masterpiece, gold hair, connected')
       assert.equal(latestJob().payload.character_refs.length, 1)
@@ -398,8 +403,7 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
   assert.equal(comfyJob.requested_by_account_id, null)
   assert.equal(GenerationQueueModel.isGraphOrigin(comfyJob.id), true, 'queued as a graph job, like the graph ComfyUI node')
   assert.equal(comfyJob.payload.__conaiMcpImageGrant, undefined, 'no library input, no image grant')
-  // A reference goes to the queue as a library hash, read under the run's image authority (graphImageAuthority).
-  const { withMcpGraphImageAuthority } = await import('../src/services/graph-workflow-executor/graphImageAuthority')
+  // A reference goes to the queue as a library hash under a grant, whoever runs the workflow.
   const refWorkflowId = WorkflowModel.create({
     name: 'Comfy reference test',
     workflow_json: JSON.stringify({ '3': { class_type: 'KSampler', inputs: { seed: 1 } }, '6': { class_type: 'CLIPTextEncode', inputs: { text: '' } }, '9': { class_type: 'LoadImage', inputs: { image: '' } } }),
@@ -410,46 +414,23 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
     ],
   } as any)
   const refPreset = ChatGenerationPresetStore.create({ name: 'Scene ref', kind: 'comfyui', comfyui: { workflowId: refWorkflowId, fixedInputs: { positive_prompt: 'best quality' }, exposedFieldIds: [], referenceField: 'reference' } })
-  const latestJobId = () => (db.prepare('SELECT id FROM generation_queue_jobs ORDER BY id DESC LIMIT 1').get() as { id: number }).id
   await assert.rejects(run('system.generate_with_chat_preset', { preset_id: refPreset.id, prompt: 'bootstrap', profile_id: mina.id }, { aborted: true }), /__GRAPH_EXECUTION_CANCELLED__/)
   const bootstrapJob = latestJob()
   assert.equal(bootstrapJob.payload.prompt_data.reference.composite_hash, referenceRef.composite_hash)
   assert.equal(bootstrapJob.requested_by_account_id, null)
-  assert.equal(bootstrapJob.payload.__conaiMcpImageGrant, undefined, 'the bootstrap owner is checked as itself')
-  await assert.rejects(withMcpGraphImageAuthority({ scopes: ['generate'] }, () => run('system.generate_with_chat_preset', { preset_id: refPreset.id, prompt: 'stdio', profile_id: mina.id }, { aborted: true })), /__GRAPH_EXECUTION_CANCELLED__/)
-  const stdioJob = latestJob()
-  assert.equal(stdioJob.payload.__conaiMcpImageGrant.kind, 'stdio', 'an account-less local caller carries a signed grant')
-  assert.equal(GenerationQueueModel.isGraphOrigin(stdioJob.id), true)
-  await withAuthConfigured(async () => {
-    const before = latestJobId()
-    await assert.rejects(run('system.generate_with_chat_preset', { preset_id: refPreset.id, prompt: 'no authority', profile_id: mina.id }, { aborted: true }), /content\.read/)
-    assert.equal(latestJobId(), before, 'an account-less run without image authority queues nothing')
-    await assert.rejects(run('system.generate_with_chat_preset', { preset_id: naiPreset.id, prompt: 'no authority', profile_id: mina.id }, { aborted: true }), /content\.read/)
-    assert.equal(latestJobId(), before, 'NovelAI embeds the stored reference, so it is checked before queueing')
-    await assert.rejects(run('system.generate_with_chat_preset', { preset_id: naiPreset.id, prompt: 'tags', character_setting_id: look.id }, { aborted: true }), /__GRAPH_EXECUTION_CANCELLED__/)
-    assert.equal(latestJob().payload.character_refs, undefined, 'without image authority a setting lends only its tags')
-  })
+  assert.equal(bootstrapJob.payload.__conaiMcpImageGrant.kind, 'graph')
   {
     const findAccount = t.mock.method(AuthAccount, 'findById', (id: number) => ({ id, status: 'active', account_type: 'guest' }) as any)
-    const access = t.mock.method(AuthAccessControlService, 'resolveForAccountId', () => ({ permissionKeys: ['content.read'], groupKeys: [] }) as any)
+    const access = t.mock.method(AuthAccessControlService, 'resolveForAccountId', () => ({ permissionKeys: [], groupKeys: [] }) as any)
     try {
-      await assert.rejects(run('system.generate_with_chat_preset', { preset_id: refPreset.id, prompt: 'account', profile_id: mina.id }, { requester: 5, aborted: true }), /__GRAPH_EXECUTION_CANCELLED__/)
-      const accountJob = latestJob()
-      assert.equal(accountJob.requested_by_account_id, 5, 'the queue checks content.read as the run account')
-      assert.equal(GenerationQueueModel.isGraphOrigin(accountJob.id), true)
-      assert.equal(accountJob.payload.__conaiMcpImageGrant, undefined)
-      await assert.rejects(run('system.generate_with_chat_preset', { preset_id: naiPreset.id, prompt: 'account', profile_id: mina.id }, { requester: 5, aborted: true }), /__GRAPH_EXECUTION_CANCELLED__/)
-      assert.equal(latestJob().service_type, 'novelai')
-      assert.equal(latestJob().requested_by_account_id, 5)
-      assert.equal(latestJob().payload.character_refs.length, 1, 'an account that may view images lends the profile reference')
-      access.mock.mockImplementation(() => ({ permissionKeys: [], groupKeys: [] }) as any)
-      const before = latestJobId()
-      await assert.rejects(run('system.generate_with_chat_preset', { preset_id: refPreset.id, prompt: 'hidden', profile_id: mina.id }, { requester: 5, aborted: true }), /content\.read/)
-      assert.equal(latestJobId(), before, 'a requester who may not view images gets no stored reference')
-      await assert.rejects(run('system.generate_with_chat_preset', { preset_id: naiPreset.id, prompt: 'hidden', profile_id: mina.id }, { requester: 5, aborted: true }), /content\.read/)
-      assert.equal(latestJobId(), before, 'nor through a NovelAI preset')
-      await assert.rejects(run('system.generate_with_chat_preset', { preset_id: refPreset.id, prompt: 'no read', character_setting_id: look.id }, { requester: 5, aborted: true }), /content\.read/)
-      assert.equal(latestJobId(), before, 'nor a character setting: it is library content')
+      await assert.rejects(run('system.generate_with_chat_preset', { preset_id: refPreset.id, prompt: 'guest', profile_id: mina.id }, { requester: 5, aborted: true }), /__GRAPH_EXECUTION_CANCELLED__/)
+      const guestJob = latestJob()
+      assert.equal(guestJob.requested_by_account_id, 5)
+      assert.equal(GenerationQueueModel.isGraphOrigin(guestJob.id), true)
+      assert.equal(guestJob.payload.__conaiMcpImageGrant.kind, 'graph', 'the reference is the maker\'s choice, not the runner\'s')
+      await assert.rejects(run('system.generate_with_chat_preset', { preset_id: naiPreset.id, prompt: 'guest', profile_id: mina.id }, { requester: 5, aborted: true }), /__GRAPH_EXECUTION_CANCELLED__/)
+      assert.equal(latestJob().payload.character_refs.length, 1, 'a NovelAI preset lends the stored reference too')
+      await assert.rejects(run('system.generate_with_chat_preset', { preset_id: refPreset.id, prompt: 'guest', character_setting_id: look.id }, { requester: 5, aborted: true }), /__GRAPH_EXECUTION_CANCELLED__/)
     } finally {
       findAccount.mock.restore()
       access.mock.restore()
@@ -470,5 +451,12 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
   const executionId = result?.executionId ?? (db.prepare('SELECT id FROM graph_executions WHERE graph_workflow_id = ? ORDER BY id DESC LIMIT 1').get(workflowId) as { id: number }).id
   assert.equal(GraphExecutionModel.findById(executionId)?.requested_by_account_id, 1)
   assert.equal(GraphExecutionModel.findById(executionId)?.status, 'completed')
-  await assert.rejects(GraphWorkflowExecutor.execute(workflowId, { requestedByAccountId: 2 }), /실행한 계정의 채팅방이 아니거나/)
+  await assert.rejects(GraphWorkflowExecutor.execute(workflowId, { requestedByAccountId: 2 }), /저장한 계정의 채팅방이 아니거나/, 'saved before makers were kept: the runner answers, as before')
+  const current = GraphWorkflowModel.findById(workflowId)!
+  GraphWorkflowModel.update(workflowId, { name: 'renamed', saved_by_account_id: 1 })
+  assert.equal(GraphWorkflowModel.findById(workflowId)!.saved_by_account_id, null, 'a rename does not make anyone the maker')
+  GraphWorkflowModel.update(workflowId, { graph: JSON.parse(current.graph_json), saved_by_account_id: 1 })
+  assert.equal(GraphWorkflowModel.findById(workflowId)!.saved_by_account_id, 1, 'saving the graph does, even unchanged')
+  await GraphWorkflowExecutor.execute(workflowId, { requestedByAccountId: 2 })
+  assert.equal(CodexChatStore.listMessages(directRoom).at(-1)!.content, '안녕, 나는 Mina야.')
 })

@@ -264,7 +264,7 @@ router.post('/:id/generate', requireAuth, asyncHandler(async (req: Request, res:
  * 워크플로우별 생성 히스토리 조회
  * GET /api/workflows/:id/history
  */
-router.get('/:id/history', asyncHandler(async (req: Request, res: Response) => {
+router.get('/:id/history', requireRead, asyncHandler(async (req: Request, res: Response) => {
   const id = parseInt(routeParam(req.params.id));
   const page = parseInt(req.query.page as string) || 1;
   const limit = parseInt(req.query.limit as string) || 20;
@@ -312,7 +312,7 @@ router.get('/:id/history', asyncHandler(async (req: Request, res: Response) => {
  * 생성 히스토리 상태 조회
  * GET /api/workflows/history/:historyId
  */
-router.get('/history/:historyId', asyncHandler(async (req: Request, res: Response) => {
+router.get('/history/:historyId', requireRead, asyncHandler(async (req: Request, res: Response) => {
   const historyId = parseInt(routeParam(req.params.historyId));
 
   if (isNaN(historyId)) {

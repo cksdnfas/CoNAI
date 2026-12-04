@@ -6,6 +6,7 @@ import { HistoryCommandService } from '../historyCommandService'
 import { throwIfExecutionAborted } from './execution-abort'
 import { tryPromoteFinalResultArtifactToGenerationHistory } from './final-result-promotion'
 import {
+  graphRunOwner,
   type ExecutionContext,
   type ParsedModuleDefinition,
 } from './shared'
@@ -64,6 +65,7 @@ export async function executeFinalResultNode(
     sourcePortKey: sourceEdge.source_port_key,
     sourceArtifact,
     fileName: context.fileName,
+    owner: graphRunOwner(context),
   })
 
   // 승격을 기다리는 동안 취소됐다면 결과 기록도 그룹 배정도 남기지 않는다. 이 검사부터 쓰기까지는 await 가 없다.

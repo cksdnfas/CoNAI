@@ -55,7 +55,7 @@ export function WorkflowScheduleRow({ schedule, workflowName, cover, compact = f
 
   return (
     <ScheduleRow
-      leading={<WorkflowCover hash={cover} className={cn(!active && 'opacity-60')} />}
+      leading={<WorkflowCover src={cover} className={cn(!active && 'opacity-60')} />}
       status={active ? 'active' : stopped ? 'stopped' : 'idle'}
       statusLabel={statusLabel}
       name={schedule.name}

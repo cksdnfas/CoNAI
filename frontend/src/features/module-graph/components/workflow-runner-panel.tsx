@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ArrowLeft, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { useConfirm } from '@/components/ui/confirm-dialog'
+import { Heading } from '@/components/ui/heading'
 import { EmptyState } from '@/components/ui/empty-state'
-import { IconButton } from '@/components/ui/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { SelectedImageDraft } from '@/features/image-generation/image-generation-shared'
 import { revealFirstInvalidField } from '@/features/image-generation/components/focus-invalid-field'
@@ -27,8 +27,17 @@ const LISTED_ISSUES = 3
 
 type WorkflowRunnerPanelProps = {
   selectedGraph: GraphWorkflowRecord
-  graphs: GraphWorkflowSummaryRecord[]
-  folders: GraphWorkflowFolderRecord[]
+  /** Switching to another workflow and editing this one; a public page has neither. */
+  picker?: {
+    graphs: GraphWorkflowSummaryRecord[]
+    folders: GraphWorkflowFolderRecord[]
+    onSwitchGraph: (graph: GraphWorkflowSummaryRecord) => void
+    onEdit: () => void
+  }
+  /** How many runs one click can queue (public pages can lower it). */
+  maxRepeat?: number
+  /** Message above the fields, e.g. the viewer's queue limit on a public page. */
+  notice?: ReactNode
   inputDefinitions: GraphWorkflowExposedInput[]
   inputValues: Record<string, unknown>
   isExecuting: boolean
@@ -50,16 +59,15 @@ type WorkflowRunnerPanelProps = {
   onCancelRun: (execution: GraphExecutionRecord) => void
   onRefreshRuns: () => Promise<unknown>
   onBack: () => void
-  onSwitchGraph: (graph: GraphWorkflowSummaryRecord) => void
-  onEdit: () => void
-  onValidationIssueSelect: (issue: WorkflowValidationIssue) => void
+  onValidationIssueSelect?: (issue: WorkflowValidationIssue) => void
 }
 
 /** An open workflow on the workflows tab: the ComfyUI form's frame over the graph's run inputs. */
 export function WorkflowRunnerPanel({
   selectedGraph,
-  graphs,
-  folders,
+  picker,
+  maxRepeat = MAX_REPEAT,
+  notice,
   inputDefinitions,
   inputValues,
   isExecuting,
@@ -77,8 +85,6 @@ export function WorkflowRunnerPanel({
   onCancelRun,
   onRefreshRuns,
   onBack,
-  onSwitchGraph,
-  onEdit,
   onValidationIssueSelect,
 }: WorkflowRunnerPanelProps) {
   const { canEdit } = useFeaturePermissions()
@@ -89,7 +95,7 @@ export function WorkflowRunnerPanel({
   const [revealNonce, setRevealNonce] = useState(0)
 
   const repeatCount = Number(repeat)
-  const isRepeatValid = Number.isInteger(repeatCount) && repeatCount >= 1 && repeatCount <= MAX_REPEAT
+  const isRepeatValid = Number.isInteger(repeatCount) && repeatCount >= 1 && repeatCount <= maxRepeat
   const missingInputs = inputDefinitions.filter((definition) => {
     const value = inputValues[definition.id]
     return definition.required && (value === undefined || value === null || value === '')
@@ -106,7 +112,7 @@ export function WorkflowRunnerPanel({
   const readinessIssues = [
     ...(missingInputs.length > 0 ? [t({ ko: '필수 입력 누락: {labels}', en: 'Missing required inputs: {labels}' }, { labels: listed(missingInputs.map((definition) => formatWorkflowInputLabel(definition.label)), ', ') })] : []),
     ...(errors.length > 0 ? [listed(errors.map((issue) => `${issue.nodeLabel}: ${issue.title}`), ' / ')] : []),
-    ...(isRepeatValid ? [] : [t({ ko: '큐 등록 개수는 1~{max} 정수여야 해.', en: 'Queue count must be an integer from 1 to {max}.' }, { max: MAX_REPEAT })]),
+    ...(isRepeatValid ? [] : [t({ ko: '큐 등록 개수는 1~{max} 정수여야 해.', en: 'Queue count must be an integer from 1 to {max}.' }, { max: maxRepeat })]),
   ]
   useEffect(() => {
     if (revealNonce === 0) return
@@ -115,7 +121,7 @@ export function WorkflowRunnerPanel({
   }, [revealNonce])
   const revealIssues = missingInputs.length > 0
     ? () => setRevealNonce((current) => current + 1)
-    : errors.length > 0 ? () => onValidationIssueSelect(errors[0]) : undefined
+    : errors.length > 0 && onValidationIssueSelect ? () => onValidationIssueSelect(errors[0]) : undefined
   const fieldIssues = revealNonce > 0
     ? Object.fromEntries(missingInputs.map((definition) => [definition.id, t({ ko: '필수 입력이야.', en: 'This field is required.' })]))
     : undefined
@@ -136,7 +142,7 @@ export function WorkflowRunnerPanel({
   const textTargets = inputDefinitions.filter((definition) => definition.data_type === 'text' || definition.data_type === 'prompt').map(target)
   const imageTargets = inputDefinitions.filter((definition) => definition.data_type === 'image').map(target)
 
-  const picker = (
+  const workflowPicker = picker ? (
     <Popover open={isPickerOpen} onOpenChange={setIsPickerOpen}>
       <PopoverTrigger asChild>
         <WorkflowPickerButton name={selectedGraph.name} description={selectedGraph.description} />
@@ -144,32 +150,30 @@ export function WorkflowRunnerPanel({
       <PopoverContent align="start" padding="sm" className="flex max-h-[min(60vh,480px)] w-[min(360px,calc(100vw-2rem))] flex-col">
         <WorkflowListPanel
           variant="picker"
-          graphs={graphs}
-          folders={folders}
+          graphs={picker.graphs}
+          folders={picker.folders}
           selectedFolderId={null}
           selectedGraphId={selectedGraph.id}
           onSelectFolder={() => {}}
           onOpenGraph={(graph) => {
             setIsPickerOpen(false)
-            onSwitchGraph(graph)
+            picker.onSwitchGraph(graph)
           }}
           className="min-h-0 flex-1"
         />
       </PopoverContent>
     </Popover>
+  ) : (
+    <Heading level={3} as="div" className="min-w-0 flex-1 truncate" title={selectedGraph.description || undefined}>{selectedGraph.name}</Heading>
   )
 
   return (
     <WorkflowFormShell
       header={(
         <WorkflowPickerHeader
-          leading={(
-            <IconButton variant="ghost" size="icon-sm" className="shrink-0" onClick={onBack} label={t({ ko: '워크플로우 목록으로 돌아가기', en: 'Back to workflow list' })}>
-              <ArrowLeft />
-            </IconButton>
-          )}
-          picker={picker}
-          onEdit={onEdit}
+          onBack={onBack}
+          picker={workflowPicker}
+          onEdit={picker?.onEdit}
           editDisabled={!canEdit}
         />
       )}
@@ -184,6 +188,7 @@ export function WorkflowRunnerPanel({
       onLoadImages={(inputId, images) => {
         if (images[0]) void onInputImageChange(inputId, images[0])
       }}
+      notice={notice}
       readinessIssues={readinessIssues}
       onRevealFieldIssues={revealIssues}
       fields={inputDefinitions.length > 0 ? (
@@ -205,7 +210,7 @@ export function WorkflowRunnerPanel({
           onGenerate={() => void run()}
           generateDisabled={runDisabled}
           isGenerating={isExecuting}
-          repeat={{ value: repeat, min: 1, max: MAX_REPEAT, onChange: setRepeat }}
+          repeat={{ value: repeat, min: 1, max: maxRepeat, onChange: setRepeat }}
           secondaryActions={activeRun ? (
             <GenerateActionBarIconButton
               type="button"

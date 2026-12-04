@@ -215,17 +215,18 @@ export function publishGraphScheduleEvent(payload: GraphScheduleEventPayload): v
   })
 }
 
-/** Publish one graph execution status change. */
-export function publishGraphExecutionEvent(payload: GraphExecutionEventPayload): void {
+/** Publish one graph execution status change to the account that started it and to administrators. */
+export function publishGraphExecutionEvent(payload: GraphExecutionEventPayload, accountId: number | null): void {
   publishRuntimeEvent({
     name: 'graph.execution.status',
     topic: 'graph-execution',
-    visibility: 'all',
+    visibility: 'account',
+    accountId,
     payload,
   })
 }
 
-/** Publish one node progress hint (start/complete/failure) with the same visibility as the execution status. */
+/** Publish one node progress hint (start/complete/failure); it carries only the run id, and reading the run is checked. */
 export function publishGraphExecutionProgressEvent(payload: GraphExecutionProgressEventPayload): void {
   publishRuntimeEvent({
     name: 'graph.execution.progress',

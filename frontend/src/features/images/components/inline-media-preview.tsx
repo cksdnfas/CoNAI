@@ -121,7 +121,8 @@ export function InlineMediaPreview({
     >
       {previewImage && resolvedPreviewState === 'ready' ? (
         <ImagePreviewMedia
-          image={previewImage}
+          // Not a gallery item: the server decides whether this source loads, so the gallery right does not hide it.
+          image={{ ...previewImage, detail_url: src }}
           alt={alt}
           loading={loading}
           className={cn(fitToMedia ? 'max-h-40 max-w-full w-auto object-contain' : 'max-h-40 w-full object-contain', mediaClassName)}

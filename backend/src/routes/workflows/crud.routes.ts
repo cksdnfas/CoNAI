@@ -5,7 +5,12 @@ import { WorkflowResponse, WorkflowCreateData, WorkflowUpdateData, normalizeWork
 import { asyncHandler } from '../../middleware/asyncHandler';
 import { getWorkflowNumericFieldDefinitionError } from '../../services/workflowNumericFieldPolicy';
 import { requireRead, requireEdit, requireDelete } from '../../middleware/authMiddleware';
+import { requesterHasRight } from '../../middleware/featureAccess';
+import { getRequester } from '../requester-session-helpers';
+import { visibleWorkflowFields } from '../../services/workflowHiddenFieldPolicy';
+import { hasMiniMaxH3RefModExportNode } from '@conai/shared';
 import { nativeEditRevision, requireNativeEditRevision } from '../../services/nativeEditRevision';
+import { isPublicSlugTaken, normalizePublicSlug } from '../../services/publicWorkflows';
 import { getUserSettingsDb } from '../../database/userSettingsDb';
 import {
   ComfyUiWorkflowConversionError,
@@ -18,6 +23,19 @@ import { checkComfyWorkflowOnServers } from '../../services/comfyui/workflowServ
 import { normalizeOptionalString as normalizeArtifactRootPath } from '../../utils/valueNormalization';
 
 const router = Router();
+
+/** What someone who may only run a workflow gets: its name, its inputs and its results view. How it is built stays with editors. */
+function workflowForViewer<T extends { marked_fields: unknown }>(req: Request, workflow: T) {
+  if (requesterHasRight(getRequester(req), 'edit')) return workflow;
+  return {
+    ...workflow,
+    ...('workflow_json' in workflow ? { workflow_json: '' } : {}),
+    marked_fields: visibleWorkflowFields(workflow.marked_fields as any[]),
+    api_endpoint: '',
+    artifact_root_path: null,
+    public_queue_role_limits: {},
+  };
+}
 
 /** UI ("Save") workflows are converted to the API format; API workflows pass through unchanged. Null = response sent. */
 async function readApiWorkflowJson(res: Response, workflowJson: string): Promise<string | null> {
@@ -49,22 +67,6 @@ function normalizeArtifactDirectoryMode(value: unknown) {
   return value === 'per_run' ? 'per_run' : 'shared';
 }
 
-function normalizePublicSlug(value: unknown): string | null {
-  if (typeof value !== 'string') {
-    return null;
-  }
-
-  const normalized = value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '');
-
-  return normalized.length > 0 ? normalized : null;
-}
-
 /**
  * 모든 워크플로우 조회
  * GET /api/workflows
@@ -77,7 +79,7 @@ router.get('/', asyncHandler(async (req: Request, res: Response) => {
     const workflows = WorkflowModel.findAllSummaries(activeOnly, parseWorkflowKindFilter(req.query.kind));
 
     // marked_fields를 JSON 객체로 파싱
-    const parsedWorkflows = workflows.map(workflow => ({
+    const parsedWorkflows = workflows.map(workflow => workflowForViewer(req, {
       ...workflow,
       marked_fields: workflow.marked_fields ? JSON.parse(workflow.marked_fields) : [],
       public_queue_role_limits: parseWorkflowRoleQueueLimits(workflow.public_queue_role_limits)
@@ -110,7 +112,7 @@ router.get('/deleted', requireRead, asyncHandler(async (_req: Request, res: Resp
   res.json({ success: true, data: workflows });
 }));
 
-router.get('/:id/export', requireRead, asyncHandler(async (req: Request, res: Response) => {
+router.get('/:id/export', requireEdit, asyncHandler(async (req: Request, res: Response) => {
   const id = Number(routeParam(req.params.id));
   const workflow = Number.isInteger(id) ? WorkflowModel.findByIdIncludingDeleted(id) : null;
   if (!workflow) {
@@ -151,12 +153,13 @@ router.get('/:id', asyncHandler(async (req: Request, res: Response) => {
     }
 
     // marked_fields를 JSON 객체로 파싱
-    const workflowData = {
+    const workflowData = workflowForViewer(req, {
       ...workflow,
+      refmod_export: hasMiniMaxH3RefModExportNode(workflow.workflow_json),
       assistant_revision: nativeEditRevision(workflow),
       marked_fields: workflow.marked_fields ? JSON.parse(workflow.marked_fields) : [],
       public_queue_role_limits: parseWorkflowRoleQueueLimits(workflow.public_queue_role_limits)
-    };
+    });
 
     const response: WorkflowResponse = {
       success: true,
@@ -322,7 +325,7 @@ router.post('/', requireEdit, asyncHandler(async (req: Request, res: Response) =
       } as WorkflowResponse);
     }
 
-    if (normalizedPublicSlug && WorkflowModel.existsByPublicSlug(normalizedPublicSlug)) {
+    if (normalizedPublicSlug && isPublicSlugTaken(normalizedPublicSlug)) {
       return res.status(409).json({
         success: false,
         error: 'Workflow public slug already exists'
@@ -429,7 +432,7 @@ router.put('/:id', requireEdit, asyncHandler(async (req: Request, res: Response)
       } as WorkflowResponse);
     }
 
-    if (normalizedPublicSlug && WorkflowModel.existsByPublicSlug(normalizedPublicSlug, id)) {
+    if (normalizedPublicSlug && isPublicSlugTaken(normalizedPublicSlug, { workflowId: id })) {
       return res.status(409).json({
         success: false,
         error: 'Workflow public slug already exists'

@@ -1,3 +1,4 @@
+import type { GraphWorkflowRecord } from './api-module-graph-types'
 import type { GenerationQueueJobStatus, GenerationQueueLiveProgress, GenerationQueueProviderSubmitState, NaiCharacterReference, NaiCharacterReferenceType, ServiceType, WorkflowNodeNumericBounds } from '@conai/shared'
 
 export type GenerationServiceType = ServiceType
@@ -237,7 +238,10 @@ export interface GenerationWorkflow {
 
 export interface GenerationWorkflowDetail extends GenerationWorkflow {
   assistant_revision?: string
+  /** Empty for someone who may only run the workflow. */
   workflow_json: string
+  /** The graph saves a RefMod. */
+  refmod_export: boolean
 }
 
 export type ComfyUIBackendType = 'comfyui' | 'modal'
@@ -474,18 +478,13 @@ export interface ComfyUIGenerationResponse {
   }
 }
 
-export interface PublicGenerationWorkflow {
+/** A workflow with a public page, of either kind. */
+interface PublicWorkflowBase {
   id: number
   name: string
   description?: string | null
-  color: string
-  is_active: boolean
-  is_public_page: boolean
   public_slug?: string | null
   public_queue_max_count?: number | null
-  result_view_mode: WorkflowResultViewMode
-  artifact_directory_mode: WorkflowArtifactDirectoryMode
-  marked_fields: WorkflowMarkedField[]
   /** 조회한 회원의 등급에 걸린 동시 대기열 한도(없으면 null). */
   viewer_queue_role_limit?: number | null
   /** 조회 시점에 그 회원이 이 워크플로우에 갖고 있던 활성 대기열 수. */
@@ -493,6 +492,24 @@ export interface PublicGenerationWorkflow {
   /** 한도가 적용된 등급의 표시 이름. */
   viewer_queue_role_label?: string | null
 }
+
+export interface PublicComfyWorkflow extends PublicWorkflowBase {
+  engine: 'comfyui'
+  color: string
+  is_active: boolean
+  is_public_page: boolean
+  result_view_mode: WorkflowResultViewMode
+  artifact_directory_mode: WorkflowArtifactDirectoryMode
+  marked_fields: WorkflowMarkedField[]
+}
+
+export interface PublicGraphWorkflow extends PublicWorkflowBase {
+  engine: 'graph'
+  /** Its run inputs, never its nodes. */
+  workflow: GraphWorkflowRecord
+}
+
+export type PublicWorkflow = PublicComfyWorkflow | PublicGraphWorkflow
 
 export interface CreateGenerationWorkflowPayload {
   name: string

@@ -1,69 +1,22 @@
-import { requireAuth } from '../../middleware/authMiddleware';
+import { requireAuth, requireEdit, requireRunAccess } from '../../middleware/authMiddleware';
 import { Router, type Request, type Response } from 'express'
 import { GraphWorkflowModel } from '../../models/GraphWorkflow'
-import { GraphExecutionModel } from '../../models/GraphExecution'
+import { GraphExecutionModel, parseGraphExecutionOutputs } from '../../models/GraphExecution'
 import { GraphWorkflowExecutionQueue } from '../../services/graphWorkflowExecutionQueue'
 import { decorateGraphExecutionRecord, decorateGraphExecutionRecords } from '../../services/graphWorkflowViewService'
 import { asyncHandler } from '../../middleware/asyncHandler'
+import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel'
+import { getActiveFileOrBlock, serveThumbnailOrOriginal } from '../images/query-file-helpers'
 import { routeParam } from '../routeParam'
 import { sendRouteBadRequest } from '../routeValidation'
 import type { ModuleGraphResponse } from '../../types/moduleGraph'
-import { parseGraphExecutionInputValues, parseGraphRouteInteger } from './route-helpers'
-import { GenerationTargetGroupService } from '../../services/generationTargetGroupService'
-import { getRequesterAccountId } from '../requester-session-helpers'
-import { ComfyInputValidationError, validateComfyPromptData } from '../../services/prepareComfyPromptData'
+import { executionAccountScope, findOwnExecution, parseGraphExecutionInputValues, parseGraphRouteInteger } from './route-helpers'
+import { resolveExecutionOutputGroup, respondWithGraphRun, validateGraphMediaInputs } from './run-handler'
+import { getRequester, getRequesterAccountId } from '../requester-session-helpers'
+import { ComfyInputValidationError } from '../../services/prepareComfyPromptData'
 import type { GraphWorkflowDocument } from '../../types/moduleGraph'
-import { GRAPH_IMAGE_AUTHORITY_INPUT } from '../../services/graph-workflow-executor/graphImageAuthority'
-import { assertNoApiFilePaths } from '../../services/graph-workflow-executor/apiFileInput'
+import { assertRunnerInputsAllowed, GraphRunInputError } from '../../services/graph-workflow-executor/graphRunRules'
 import { getGraphNodeRunStates } from '../../services/graph-workflow-executor/node-progress'
-
-/**
- * 실행 단위 기본 결과 그룹(output_group_id | output_group_path)을 해석한다.
- * 실패하면 응답을 보내고 undefined 를 돌려준다.
- */
-function resolveExecutionOutputGroup(req: Request, res: Response): { groupId: number | null } | undefined {
-  const accountId = getRequesterAccountId(req)
-  const resolved = GenerationTargetGroupService.resolveForAccount(accountId, {
-    groupId: req.body?.output_group_id,
-    groupPath: req.body?.output_group_path,
-  })
-  if (!resolved.ok) {
-    res.status(resolved.status).json({ success: false, error: resolved.error } as ModuleGraphResponse)
-    return undefined
-  }
-  return { groupId: resolved.groupId }
-}
-
-const MAX_EXECUTION_REPEAT_COUNT = 32
-
-/** How many times to queue the run; a body without a usable count runs once. */
-function parseExecutionRepeatCount(value: unknown) {
-  return typeof value === 'number' && Number.isInteger(value) ? Math.min(MAX_EXECUTION_REPEAT_COUNT, Math.max(1, value)) : 1
-}
-
-/** The stored-file name typed on the run screen, cut to the length the generation queue accepts. */
-function parseExecutionFileName(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value.trim().slice(0, 1000) : undefined
-}
-
-/** Apply the same upload-value boundary to supplied graph media and Director inputs before enqueue. */
-function validateGraphMediaInputs(graph: GraphWorkflowDocument, inputValues?: Record<string, unknown>) {
-  if (!inputValues) return
-  if (Object.prototype.hasOwnProperty.call(inputValues, GRAPH_IMAGE_AUTHORITY_INPUT)) {
-    throw new ComfyInputValidationError('그래프 이미지 권한은 서버에서만 설정할 수 있어.')
-  }
-  const exposed = new Map((graph.metadata?.exposed_inputs ?? []).map((input) => [input.id, input]))
-  for (const [id, rawValue] of Object.entries(inputValues)) {
-    const input = exposed.get(id)
-    assertNoApiFilePaths(rawValue, input?.port_key)
-    const mediaInput = !input || ['image', 'mask', 'video', 'audio', 'any'].includes(input.data_type)
-    const values = Array.isArray(rawValue) ? rawValue : [rawValue]
-    for (const value of values) {
-      if (mediaInput) validateComfyPromptData([{ id, type: 'image' }], { [id]: value })
-      validateComfyPromptData([{ id, type: 'node', node_editor: 'minimax_h3_director_dasiwa' }], { [id]: value })
-    }
-  }
-}
 
 const DEFAULT_EXECUTION_LIST_LIMIT = 20
 const MAX_EXECUTION_LIST_LIMIT = 200
@@ -95,8 +48,9 @@ export function createGraphWorkflowExecutionRoutes() {
     const offset = parseBoundedListInteger(req.query.offset, 0, 0, Number.MAX_SAFE_INTEGER)
 
     try {
-      const executions = decorateGraphExecutionRecords(GraphExecutionModel.findByWorkflow(id, limit, offset))
-      const counts = GraphExecutionModel.countByWorkflow(id)
+      const scope = executionAccountScope(req)
+      const executions = decorateGraphExecutionRecords(GraphExecutionModel.findByWorkflow(id, limit, offset, scope))
+      const counts = GraphExecutionModel.countByWorkflow(id, scope)
       // `data` stays the plain array for existing clients; paging/counts ride along in `meta`.
       return res.json({
         success: true,
@@ -121,7 +75,7 @@ export function createGraphWorkflowExecutionRoutes() {
     }
 
     try {
-      const execution = GraphExecutionModel.findById(executionId)
+      const execution = findOwnExecution(req, executionId)
       if (!execution) {
         return res.status(404).json({ success: false, error: 'Execution not found' } as ModuleGraphResponse)
       }
@@ -149,7 +103,7 @@ export function createGraphWorkflowExecutionRoutes() {
   router.get('/executions/:executionId/progress', asyncHandler(async (req: Request, res: Response) => {
     const executionId = parseGraphRouteInteger(req.params.executionId)
     if (isNaN(executionId)) return sendRouteBadRequest(res, 'Invalid execution ID')
-    const execution = GraphExecutionModel.findById(executionId)
+    const execution = findOwnExecution(req, executionId)
     if (!execution) return res.status(404).json({ success: false, error: 'Execution not found' })
     let plan: { orderedNodeIds?: string[]; reusedNodeIds?: string[] } | null = null
     try { plan = execution.execution_plan ? JSON.parse(execution.execution_plan) : null } catch { /* Match the detail view's empty-plan fallback. */ }
@@ -166,7 +120,7 @@ export function createGraphWorkflowExecutionRoutes() {
     }
 
     try {
-      const execution = GraphExecutionModel.findById(executionId)
+      const execution = findOwnExecution(req, executionId)
       if (!execution) {
         return res.status(404).json({ success: false, error: 'Execution not found' } as ModuleGraphResponse)
       }
@@ -178,40 +132,34 @@ export function createGraphWorkflowExecutionRoutes() {
     }
   }))
 
-  router.post('/:id/execute', requireAuth, asyncHandler(async (req: Request, res: Response) => {
+  // A result that is a library image without its own history row: its runner sees it without reading the library.
+  router.get('/executions/:executionId/media/:compositeHash', asyncHandler(async (req: Request, res: Response) => {
+    const execution = findOwnExecution(req, parseGraphRouteInteger(routeParam(req.params.executionId)))
+    const output = parseGraphExecutionOutputs(execution?.outputs).find((entry) => entry.composite_hash === req.params.compositeHash)
+    const metadata = output?.composite_hash ? MediaMetadataModel.findByHash(output.composite_hash) : null
+    if (!output?.composite_hash || !metadata) {
+      return res.status(404).json({ success: false, error: 'Execution result not found' } as ModuleGraphResponse)
+    }
+    const file = await getActiveFileOrBlock(res, output.composite_hash, 'Execution result not found')
+    if (!file) return undefined
+    return serveThumbnailOrOriginal(req, res, output.composite_hash, metadata, file)
+  }))
+
+  router.post('/:id/execute', requireRunAccess, asyncHandler(async (req: Request, res: Response) => {
     const id = parseGraphRouteInteger(req.params.id)
     if (isNaN(id)) {
       return sendRouteBadRequest(res, 'Invalid graph workflow ID')
     }
 
-    try {
-      const inputValues = parseGraphExecutionInputValues(req.body?.input_values)
-      const workflow = GraphWorkflowModel.findById(id)
-      if (!workflow) {
-        return res.status(404).json({ success: false, error: 'Graph workflow not found' } as ModuleGraphResponse)
-      }
-      validateGraphMediaInputs(JSON.parse(workflow.graph_json) as GraphWorkflowDocument, inputValues)
-      const outputGroup = resolveExecutionOutputGroup(req, res)
-      if (!outputGroup) {
-        return
-      }
-      const runs = GraphWorkflowExecutionQueue.enqueueMany(id, parseExecutionRepeatCount(req.body?.count), inputValues, undefined, false, {
-        outputGroupId: outputGroup.groupId,
-        fileName: parseExecutionFileName(req.body?.file_name),
-        requestedByAccountId: getRequesterAccountId(req),
-      })
-      return res.status(201).json({ success: true, data: { ...runs[0], executionIds: runs.map((run) => run.executionId) } } as ModuleGraphResponse)
-    } catch (error) {
-      if (error instanceof ComfyInputValidationError) return sendRouteBadRequest(res, error.message)
-      console.error('Error executing graph workflow:', error)
-      return res.status(500).json({
-        success: false,
-        error: error instanceof Error ? error.message : 'Failed to execute graph workflow',
-      } as ModuleGraphResponse)
+    const workflow = GraphWorkflowModel.findById(id)
+    if (!workflow) {
+      return res.status(404).json({ success: false, error: 'Graph workflow not found' } as ModuleGraphResponse)
     }
+    return respondWithGraphRun(req, res, workflow)
   }))
 
-  router.post('/:id/nodes/:nodeId/execute', requireAuth, asyncHandler(async (req: Request, res: Response) => {
+  // Running one node is an editing tool; a runner runs the whole workflow.
+  router.post('/:id/nodes/:nodeId/execute', requireEdit, asyncHandler(async (req: Request, res: Response) => {
     const id = parseGraphRouteInteger(req.params.id)
     const nodeId = routeParam(req.params.nodeId)
     if (isNaN(id) || !nodeId) {
@@ -232,6 +180,7 @@ export function createGraphWorkflowExecutionRoutes() {
 
       const inputValues = parseGraphExecutionInputValues(req.body?.input_values)
       validateGraphMediaInputs(graph as GraphWorkflowDocument, inputValues)
+      assertRunnerInputsAllowed(graph as GraphWorkflowDocument, inputValues, { requester: getRequester(req) })
       const forceRerun = req.body?.force_rerun === true
       const outputGroup = resolveExecutionOutputGroup(req, res)
       if (!outputGroup) {
@@ -241,6 +190,7 @@ export function createGraphWorkflowExecutionRoutes() {
       return res.status(201).json({ success: true, data: result } as ModuleGraphResponse)
     } catch (error) {
       if (error instanceof ComfyInputValidationError) return sendRouteBadRequest(res, error.message)
+      if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error executing graph node:', error)
       return res.status(500).json({
         success: false,
@@ -256,6 +206,9 @@ export function createGraphWorkflowExecutionRoutes() {
     }
 
     try {
+      if (!findOwnExecution(req, executionId)) {
+        return res.status(404).json({ success: false, error: 'Execution not found' } as ModuleGraphResponse)
+      }
       const result = GraphWorkflowExecutionQueue.cancel(executionId)
       if (!result.success && result.status === 'not_found') {
         return res.status(404).json({ success: false, error: result.message } as ModuleGraphResponse)

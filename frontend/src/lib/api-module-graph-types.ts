@@ -1,4 +1,4 @@
-import type { GraphExecutionOutput, GraphExecutionStatus, GraphExecutionTriggerType, GraphWorkflowDocument, GraphWorkflowNameRecord, GraphWorkflowScheduleRecord, GraphWorkflowSummaryRecord, ModuleAuthoringSource, ModuleEngineType, ModulePortDefinition, ModuleUiFieldDefinition } from '@conai/shared'
+import type { GraphExecutionOutput, GraphExecutionStatus, GraphExecutionTriggerType, GraphWorkflowDocument, GraphWorkflowNameRecord, GraphWorkflowPublicPage, GraphWorkflowScheduleRecord, GraphWorkflowSummaryRecord, ModuleAuthoringSource, ModuleEngineType, ModulePortDefinition, ModuleUiFieldDefinition } from '@conai/shared'
 
 export type {
   GraphExecutionOutput,
@@ -12,6 +12,7 @@ export type {
   GraphWorkflowMetadata,
   GraphWorkflowNameRecord,
   GraphWorkflowNode,
+  GraphWorkflowPublicPage,
   GraphWorkflowScheduleFailurePolicy,
   GraphWorkflowScheduleRecord,
   GraphWorkflowScheduleStatus,
@@ -50,9 +51,11 @@ export interface ModuleDefinitionRecord {
   updated_date: string
 }
 
-export interface GraphWorkflowRecord extends GraphWorkflowSummaryRecord {
+export interface GraphWorkflowRecord extends GraphWorkflowSummaryRecord, Partial<GraphWorkflowPublicPage> {
   revision: number
   graph: GraphWorkflowDocument
+  /** The viewer may only run it: `graph` holds its run inputs, never its nodes. */
+  run_only?: boolean
 }
 
 export interface GraphWorkflowExportPayload {

@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useConfirm } from '@/components/ui/confirm-dialog'
+import type { PublicPageDraft } from '@/features/image-generation/components/comfy-workflow-public-settings'
 import { useI18n } from '@/i18n'
 import { triggerBlobDownload } from '@/lib/api-client'
 import { ApiRequestError } from '@/lib/api-request'
@@ -32,6 +33,7 @@ import { clearPersistedWorkflowRunnerDraft, loadPersistedWorkflowRunnerDraft } f
 /** The existing editor snapshot and session, plus draft values a graph load replaces. */
 export type GraphNavigationRevision = {
   snapshot: string
+  publicPage: PublicPageDraft | null
   sessionId: string
   graphId: number | null
   view: 'browse' | 'edit'
@@ -125,7 +127,7 @@ export function useModuleGraphBrowseActions({
     if (graphLoadRequestRef.current !== requestId) return false
     const current = editorRevisionRef.current
     if (
-      current.snapshot !== started.snapshot || current.sessionId !== started.sessionId ||
+      current.snapshot !== started.snapshot || current.publicPage !== started.publicPage || current.sessionId !== started.sessionId ||
       current.graphId !== started.graphId || current.view !== started.view ||
       (started.view === 'edit' && current.draftFolderId !== started.draftFolderId) ||
       current.name !== started.name || current.description !== started.description ||

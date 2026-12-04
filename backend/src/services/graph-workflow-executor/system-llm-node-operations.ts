@@ -48,13 +48,12 @@ export async function executeTranslateTextNode(
   const language = TRANSLATION_LANGUAGES[choice] ?? choice
   const profileId = normalizeOptionalId(resolvedInputs.profile_id)
   const modelSlotId = workflowModelSlotId(node, resolvedInputs)
-  const requesterAccountId = context.requestedByAccountId ?? null
-  const profile = profileId !== null ? requireWorkflowProfile(profileId, requesterAccountId) : null
+  const profile = profileId !== null ? requireWorkflowProfile(profileId) : null
   logRequestStarted(context, node, moduleDefinition, operationKey, { profileId, modelSlotId, language })
 
   // Translation runs cool and without thinking, like the chat's.
   const result = await runNodeLlmRequest(context, node, () => runWorkflowLlmText({
-    target: { profileId, modelSlotId, role: 'translation', requesterAccountId },
+    target: { profileId, modelSlotId, role: 'translation' },
     systemPrompt: textTranslationPrompt(language, { profile, instructions: normalizeOptionalString(resolvedInputs.instructions) }),
     prompt: text,
     generation: () => ({ temperature: 0.2, reasoningEffort: 'none' }),
@@ -141,8 +140,7 @@ export async function executeChatProfileReplyNode(
   if (profileId === null) throw new Error('캐릭터 프로필을 골라줘')
   const message = normalizeOptionalString(resolvedInputs.message)
   if (!message) throw new Error('메시지가 비어 있어')
-  const requesterAccountId = context.requestedByAccountId ?? null
-  const profile = requireWorkflowProfile(profileId, requesterAccountId)
+  const profile = requireWorkflowProfile(profileId)
   const modelSlotId = workflowModelSlotId(node, resolvedInputs)
   const messages = buildChatProfileReplyMessages({
     profile,
@@ -154,7 +152,7 @@ export async function executeChatProfileReplyNode(
   logRequestStarted(context, node, moduleDefinition, operationKey, { profileId, modelSlotId, messageCount: messages.length })
 
   const result = await runNodeLlmRequest(context, node, () => runWorkflowLlmText({
-    target: { profileId, modelSlotId, requesterAccountId },
+    target: { profileId, modelSlotId },
     messages,
     task: `Reply as ${profile.name}.`,
     signal: context.signal,
@@ -176,8 +174,7 @@ export async function executeDraftAppearanceTagsNode(
   const operationKey = 'system.draft_appearance_tags'
   const profileId = normalizeOptionalId(resolvedInputs.profile_id)
   const modelSlotId = workflowModelSlotId(node, resolvedInputs)
-  const requesterAccountId = context.requestedByAccountId ?? null
-  const profile = profileId !== null ? requireWorkflowProfile(profileId, requesterAccountId) : null
+  const profile = profileId !== null ? requireWorkflowProfile(profileId) : null
 
   // The node's own description and image first; the profile fills what is empty (its text sections, its reference).
   const imageValue = normalizeOptionalString(resolvedInputs.image)
@@ -193,7 +190,7 @@ export async function executeDraftAppearanceTagsNode(
   const content: ChatContentPart[] = [{ type: 'text', text: appearanceSourceText(profile?.name ?? null, description) }]
   if (image) content.push({ type: 'image_url', image_url: { url: image } })
   const result = await runNodeLlmRequest(context, node, () => runWorkflowLlmText({
-    target: { profileId, modelSlotId, role: 'summary', requesterAccountId },
+    target: { profileId, modelSlotId, role: 'summary' },
     messages: [
       { role: 'system', content: APPEARANCE_DRAFT_PROMPT },
       { role: 'user', content },

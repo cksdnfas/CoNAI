@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useEdgesState, useNodesState } from '@xyflow/react'
 import type { GraphWorkflowExposedInput, GraphWorkflowFolderRecord } from '@/lib/api-module-graph'
 import { createRandomUuid } from '@/lib/random-uuid'
+import type { PublicPageDraft } from '@/features/image-generation/components/comfy-workflow-public-settings'
 import { buildGraphEditorSnapshot, type ModuleGraphEdge, type ModuleGraphNode } from './module-graph-shared'
 import { persistWorkflowRunnerDraft } from './workflow-runner-draft-storage'
 import { resolveAccountDraftOwner } from '@/features/auth/auth-permissions'
@@ -39,7 +40,12 @@ export function useModuleGraphPageState() {
   }, [])
   // Bumped when another workflow or a fresh draft replaces the editor graph: undo history starts over.
   const [historyEpoch, setHistoryEpoch] = useState(0)
-  const bumpHistoryEpoch = useCallback(() => setHistoryEpoch((value) => value + 1), [])
+  // The public page as edited; null while it is as saved.
+  const [publicPageDraft, setPublicPageDraft] = useState<PublicPageDraft | null>(null)
+  const bumpHistoryEpoch = useCallback(() => {
+    setHistoryEpoch((value) => value + 1)
+    setPublicPageDraft(null)
+  }, [])
   const [workflowView, setWorkflowView] = useState<'browse' | 'edit'>('browse')
   const [isCustomNodeManagerOpen, setIsCustomNodeManagerOpen] = useState(false)
   const [isBrowseManageModalOpen, setIsBrowseManageModalOpen] = useState(false)
@@ -100,6 +106,8 @@ export function useModuleGraphPageState() {
     setLastSavedSnapshot,
     historyEpoch,
     bumpHistoryEpoch,
+    publicPageDraft,
+    setPublicPageDraft,
     workflowView,
     setWorkflowView,
     isCustomNodeManagerOpen,

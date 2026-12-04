@@ -12,7 +12,11 @@ import { ImageSafetyService } from '../../services/imageSafetyService'
 import { mediaWithinContextRating } from '../../services/codex-chat/chatContentRating'
 import { mcpGroupPathSchema, resolveMcpTargetGroup } from './mcpTargetGroup'
 import { errorResult, textResult } from '../toolResults'
-import { GRAPH_IMAGE_AUTHORITY_INPUT, withMcpGraphImageAuthority } from '../../services/graph-workflow-executor/graphImageAuthority'
+import { assertRunnerInputsAllowed, validateGraphRunInputs } from '../../services/graph-workflow-executor/graphRunRules'
+import { isRequesterAdmin } from '../../middleware/featureAccess'
+import { QueueRoleLimitError } from '../../services/generation-queue/queueEnqueue'
+import { checkWorkflowRoleQueueLimit } from '../../services/generation-queue/queueRoleLimitPolicy'
+import { graphRoleLimitInput } from '../../services/publicWorkflows'
 
 function parseGraphDocument(graphJson: string): GraphWorkflowDocument {
   const parsed = JSON.parse(graphJson)
@@ -20,13 +24,6 @@ function parseGraphDocument(graphJson: string): GraphWorkflowDocument {
     throw new Error('Graph workflow has invalid graph_json')
   }
   return parsed as GraphWorkflowDocument
-}
-
-function hasMeaningfulValue(value: unknown) {
-  if (value === undefined || value === null) return false
-  if (typeof value === 'string') return value.trim().length > 0
-  if (Array.isArray(value)) return value.length > 0
-  return true
 }
 
 function describeGraphInput(input: GraphWorkflowExposedInput) {
@@ -56,37 +53,15 @@ function createGraphInputTemplate(inputs: GraphWorkflowExposedInput[]) {
   return Object.fromEntries(inputs.map(input => [input.id, input.default_value ?? null]))
 }
 
-function validateGraphInputs(exposedInputs: GraphWorkflowExposedInput[], supplied: Record<string, unknown>) {
-  if (Object.prototype.hasOwnProperty.call(supplied, GRAPH_IMAGE_AUTHORITY_INPUT)) throw new Error('Graph image authority is server-issued')
-  const inputById = new Map(exposedInputs.map(input => [input.id, input]))
-  const unknownIds = Object.keys(supplied).filter(id => !inputById.has(id))
-  if (unknownIds.length > 0) throw new Error(`Unknown graph workflow input(s): ${unknownIds.join(', ')}`)
-
-  const runtimeInputs: Record<string, unknown> = {}
-  for (const input of exposedInputs) {
-    const suppliedValue = Object.prototype.hasOwnProperty.call(supplied, input.id) ? supplied[input.id] : undefined
-    const value = suppliedValue !== undefined ? suppliedValue : input.default_value
-    if (input.required && !hasMeaningfulValue(value)) {
-      throw new Error(`Required graph workflow input is missing: ${input.label || input.id} (${input.id})`)
-    }
-    if (value === undefined) continue
-    if (input.options?.length && typeof value === 'string' && !input.options.includes(value)) {
-      throw new Error(`${input.label || input.id} must be one of: ${input.options.join(', ')}`)
-    }
-    if (input.data_type === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) {
-      throw new Error(`${input.label || input.id} must be a finite number`)
-    }
-    if (input.data_type === 'boolean' && typeof value !== 'boolean') {
-      throw new Error(`${input.label || input.id} must be a boolean`)
-    }
-    runtimeInputs[input.id] = value
-  }
-  return runtimeInputs
+/** A run is its runner's: an account sees its own (an administrator all), an HTTP key only the runs keys started. */
+function mayReadExecution(context: McpRequestContext, ownerAccountId: number | null) {
+  if (context.requester) return isRequesterAdmin(context.requester) || (ownerAccountId !== null && ownerAccountId === context.requester.accountId)
+  return context.keyGroup === undefined || ownerAccountId === null
 }
 
 async function compactGraphExecution(executionId: number, context: McpRequestContext) {
   const execution = GraphExecutionModel.findById(executionId)
-  if (!execution) return null
+  if (!execution || !mayReadExecution(context, execution.requested_by_account_id ?? null)) return null
   const decorated = decorateGraphExecutionRecord(execution)
   return {
     execution: {
@@ -175,9 +150,12 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
         if (!workflow) throw new Error(`Graph workflow ${workflow_id} not found`)
         if (!workflow.is_active) throw new Error(`Graph workflow ${workflow_id} is inactive`)
         const graph = parseGraphDocument(workflow.graph_json)
-        const runtimeInputs = validateGraphInputs(graph.metadata?.exposed_inputs ?? [], input_values as Record<string, unknown>)
+        const runtimeInputs = validateGraphRunInputs(graph.metadata?.exposed_inputs ?? [], input_values as Record<string, unknown>)
+        assertRunnerInputsAllowed(graph, input_values as Record<string, unknown>, context)
+        const overLimit = checkWorkflowRoleQueueLimit({ ...graphRoleLimitInput(workflow, context.requester?.accountId ?? null, context.requester?.accountType ?? null), requestedCount: 1 })
+        if (overLimit) throw new QueueRoleLimitError(overLimit)
         const outputGroupId = resolveMcpTargetGroup(group_id, group_path)
-        const result = await withMcpGraphImageAuthority(context, () => GraphWorkflowExecutor.execute(workflow_id, { runtimeInputValues: runtimeInputs, outputGroupId: outputGroupId ?? null, requestedByAccountId: context.requester?.accountId ?? null }))
+        const result = await GraphWorkflowExecutor.execute(workflow_id, { runtimeInputValues: runtimeInputs, outputGroupId: outputGroupId ?? null, requestedByAccountId: context.requester?.accountId ?? null })
         const compactResult = await compactGraphExecution(result.executionId, context)
         return textResult(compactResult)
       } catch (error) {

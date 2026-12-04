@@ -42,10 +42,11 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
   result(textOnly, { type: 'video', composite_hash: 'not-an-image' })
   result(textOnly, { type: 'text', value: 'words' })
 
-  assert.deepEqual(GraphExecutionModel.findLatestImageCovers(), { [sheet]: 'new-sheet', [upscale]: 'upscaled' })
+  const covers = () => Object.fromEntries(GraphExecutionModel.findLatestImageCovers().map((cover) => [cover.workflow_id, cover.composite_hash]))
+  assert.deepEqual(covers(), { [sheet]: 'new-sheet', [upscale]: 'upscaled' })
 
   result(textOnly, { type: 'image', composite_hash: 'first-image' })
-  assert.deepEqual(GraphExecutionModel.findLatestImageCovers(), { [sheet]: 'new-sheet', [upscale]: 'upscaled', [textOnly]: 'first-image' })
+  assert.deepEqual(covers(), { [sheet]: 'new-sheet', [upscale]: 'upscaled', [textOnly]: 'first-image' })
 
   await t.test('a run cancelled while its final result uploads records no output and fills no group', async (sub) => {
     const main = await import('../src/database/init')
@@ -156,7 +157,7 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
     assert.equal(outputsOf(newRun)[0].value, 'new', 'a run that already has outputs keeps them')
     assert.equal(runCount(), before, 'dropping the per-run tables removes no run')
     assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('graph_execution_artifacts', 'graph_execution_final_results', 'graph_execution_logs', 'graph_execution_node_io')").pluck().all(), [])
-    assert.equal(GraphExecutionModel.findLatestImageCovers()[workflowId], 'legacy-hash')
+    assert.equal(covers()[workflowId], 'legacy-hash')
   })
 
   await t.test('MCP preserves zero and false defaults and rejects invalid inputs before execution', async (sub) => {

@@ -67,6 +67,7 @@ import {
   requireAdmin,
   requireAuth,
   requireRead,
+  requireRunAccess,
 } from '../middleware/authMiddleware';
 import { buildAuthStatusPayload } from '../services/auth/sessionAccess';
 import { settingsService } from '../services/settingsService';
@@ -161,6 +162,14 @@ function allowReadAccess(readPostPaths: readonly string[] = []): RequestHandler 
 function requireReadAccess(readPostPaths: readonly string[] = []): RequestHandler {
   return (req, res, next) => {
     if (isReadMethod(req) || (req.method === 'POST' && readPostPaths.includes(req.path))) requireRead(req, res, next);
+    else optionalAuth(req, res, next);
+  };
+}
+
+/** What running a saved workflow needs to read; paths in `signedIn` answer only with the requester's own (the routes check). */
+function requireWorkflowRunAccess(signedIn?: RegExp): RequestHandler {
+  return (req, res, next) => {
+    if (isReadMethod(req) && !signedIn?.test(req.path)) requireRunAccess(req, res, next);
     else optionalAuth(req, res, next);
   };
 }
@@ -273,7 +282,7 @@ export function registerAppRoutes(app: Express, options: RegisterAppRoutesOption
   app.use('/api/page-settings', pageSettingsRoutes);
   app.use('/api/generation-layouts', generationLayoutRoutes);
   app.use('/api/workflow-input-assets', options.uploadLimiter, requireAuth, workflowInputAssetRoutes);
-  app.use('/api/workflows', options.readOnlyLimiter, requireReadAccess(), workflowRoutes);
+  app.use('/api/workflows', options.readOnlyLimiter, requireWorkflowRunAccess(), workflowRoutes);
   app.use('/api/public-workflows', requireAuth, publicWorkflowRoutes);
   app.use('/api/refmods', requireAuth, refmodRoutes);
   // Reads are guarded in the router (sign-in, as the Director picker needs).
@@ -281,16 +290,17 @@ export function registerAppRoutes(app: Express, options: RegisterAppRoutesOption
   app.use('/api/comfyui-servers', (req, res, next) => {
     // The RefMod library backs the Director form, which every signed-in account can use (generation is open).
     if (isReadMethod(req) && req.path === '/refmods') requireAuth(req, res, next);
+    else if (isReadMethod(req) && ['/', '/status'].includes(req.path)) requireRunAccess(req, res, next);
     else requireReadAccess()(req, res, next);
   }, comfyuiServerRoutes);
   app.use('/api/custom-dropdown-lists', (req, res, next) => {
     // Bitmap URLs are also consumed by published workflows without global workflow-data access.
     if (isReadMethod(req) && req.path === '/comfy-model-thumbnail') optionalAuth(req, res, next);
-    else requireReadAccess()(req, res, next);
+    else requireWorkflowRunAccess()(req, res, next);
   }, customDropdownListRoutes);
   app.use('/api/custom-nodes', requireReadAccess(), customNodeRoutes);
   app.use('/api/module-definitions', requireReadAccess(), moduleDefinitionRoutes);
-  app.use('/api/graph-workflows', requireReadAccess(), graphWorkflowRoutes);
+  app.use('/api/graph-workflows', requireWorkflowRunAccess(/^\/(?:(?:executions|input-images)\/[^/]|\d+\/executions$)/), graphWorkflowRoutes);
   app.use('/api/nai', options.uploadLimiter, optionalAuth, naiRoutes);
   app.use('/api/generation-history', options.readOnlyLimiter, optionalAuth, generationHistoryRoutes);
   app.use('/api/generation-queue', requireAuth, generationQueueRoutes);

@@ -1,4 +1,4 @@
-import { requireAuth, requireEdit, requireDelete } from '../../middleware/authMiddleware';
+import { requireAuth, requireEdit, requireDelete, requireRunAccess } from '../../middleware/authMiddleware';
 import { Router, type Request, type Response } from 'express'
 import { GraphWorkflowModel } from '../../models/GraphWorkflow'
 import { GraphWorkflowFolderModel } from '../../models/GraphWorkflowFolder'
@@ -6,12 +6,13 @@ import { GraphExecutionModel } from '../../models/GraphExecution'
 import { GraphWorkflowScheduleModel } from '../../models/GraphWorkflowSchedule'
 import { enqueueScheduleRuns, parseStoredScheduleInputValues } from '../../services/graphWorkflowScheduleRuns'
 import { GraphWorkflowScheduleService } from '../../services/graphWorkflowScheduleService'
-import { decorateGraphWorkflowScheduleRecords } from '../../services/graphWorkflowViewService'
+import { decorateGraphWorkflowScheduleRecords, visibleSchedules } from '../../services/graphWorkflowViewService'
+import { assertRunnerInputsAllowed, GraphRunInputError } from '../../services/graph-workflow-executor/graphRunRules'
 import { asyncHandler } from '../../middleware/asyncHandler'
 import { parsePositiveInteger, sendRouteBadRequest } from '../routeValidation'
-import type { ModuleGraphResponse } from '../../types/moduleGraph'
+import type { GraphWorkflowDocument, ModuleGraphResponse } from '../../types/moduleGraph'
 import { DEFAULT_SCHEDULE_TIMEZONE, resolveScheduleTimezone } from '../../services/scheduleTiming'
-import { getRequesterAccountId } from '../requester-session-helpers'
+import { getRequester, getRequesterAccountId } from '../requester-session-helpers'
 import {
   ensureScheduleAccountOrRespond,
   findGraphWorkflowFolderOrRespond,
@@ -19,6 +20,7 @@ import {
   findGraphWorkflowScheduleOrRespond,
   scheduleOwnerOr,
   findScheduleWorkflowContextOrRespond,
+  graphViewScope,
   MAX_BULK_SCHEDULE_ENQUEUE_COUNT,
   parseOptionalGraphFolderId,
   parseOptionalTrimmedString,
@@ -57,7 +59,7 @@ export function createGraphWorkflowScheduleRoutes() {
 
     try {
       if (workflowIdParam !== null && Number.isFinite(workflowIdParam)) {
-        return res.json({ success: true, data: decorateGraphWorkflowScheduleRecords(GraphWorkflowScheduleModel.findByWorkflowId(workflowIdParam)) } as ModuleGraphResponse)
+        return res.json({ success: true, data: decorateGraphWorkflowScheduleRecords(visibleSchedules(GraphWorkflowScheduleModel.findByWorkflowId(workflowIdParam), graphViewScope(req))) } as ModuleGraphResponse)
       }
 
       if (folderId !== null) {
@@ -67,17 +69,17 @@ export function createGraphWorkflowScheduleRoutes() {
         }
 
         const workflowIds = GraphWorkflowModel.findByFolderIds(GraphWorkflowFolderModel.getSubtreeFolderIds(folder.id), true).map((workflow) => workflow.id)
-        return res.json({ success: true, data: decorateGraphWorkflowScheduleRecords(GraphWorkflowScheduleModel.findByWorkflowIds(workflowIds)) } as ModuleGraphResponse)
+        return res.json({ success: true, data: decorateGraphWorkflowScheduleRecords(visibleSchedules(GraphWorkflowScheduleModel.findByWorkflowIds(workflowIds), graphViewScope(req))) } as ModuleGraphResponse)
       }
 
-      return res.json({ success: true, data: decorateGraphWorkflowScheduleRecords(GraphWorkflowScheduleModel.findAll()) } as ModuleGraphResponse)
+      return res.json({ success: true, data: decorateGraphWorkflowScheduleRecords(visibleSchedules(GraphWorkflowScheduleModel.findAll(), graphViewScope(req))) } as ModuleGraphResponse)
     } catch (error) {
       console.error('Error getting graph workflow schedules:', error)
       return res.status(500).json({ success: false, error: 'Failed to get graph workflow schedules' } as ModuleGraphResponse)
     }
   }))
 
-  router.post('/schedules', requireAuth, asyncHandler(async (req: Request, res: Response) => {
+  router.post('/schedules', requireRunAccess, asyncHandler(async (req: Request, res: Response) => {
     const workflowId = Number(req.body?.graph_workflow_id)
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : ''
     const scheduleType = parseScheduleType(req.body?.schedule_type)
@@ -142,6 +144,7 @@ export function createGraphWorkflowScheduleRoutes() {
     }
 
     try {
+      assertRunnerInputsAllowed(JSON.parse(workflow.graph_json) as GraphWorkflowDocument, inputValues, { requester: getRequester(req) })
       const nextRunAt = status === 'active'
         ? GraphWorkflowScheduleService.buildInitialNextRunAt({
           scheduleType,
@@ -181,6 +184,7 @@ export function createGraphWorkflowScheduleRoutes() {
 
       return res.status(201).json({ success: true, data: { id: scheduleId, message: '예약작업을 생성했어.' } } as ModuleGraphResponse)
     } catch (error) {
+      if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error creating graph workflow schedule:', error)
       return res.status(500).json({ success: false, error: '예약작업 생성에 실패했어.' } as ModuleGraphResponse)
     }
@@ -259,6 +263,7 @@ export function createGraphWorkflowScheduleRoutes() {
       const inputSignature = GraphWorkflowScheduleService.buildInputSignature(finalInputValues)
       const inputChanged = inputValues !== undefined
         && inputSignature !== GraphWorkflowScheduleService.buildInputSignature(currentInputValues)
+      if (inputChanged) assertRunnerInputsAllowed(JSON.parse(workflow.graph_json) as GraphWorkflowDocument, inputValues, { requester: getRequester(req) })
       const sameRunAt = finalRunAt === (schedule.run_at ?? null)
         || (finalRunAt !== null && schedule.run_at != null && Date.parse(finalRunAt) === Date.parse(schedule.run_at))
       const timingChanged = finalScheduleType !== schedule.schedule_type || !sameRunAt
@@ -303,6 +308,7 @@ export function createGraphWorkflowScheduleRoutes() {
 
       return res.json({ success: updated, data: { id: scheduleId, message: updated ? '예약작업을 업데이트했어.' : '예약작업 변경사항이 없어.' } } as ModuleGraphResponse)
     } catch (error) {
+      if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error updating graph workflow schedule:', error)
       return res.status(500).json({ success: false, error: '예약작업 수정에 실패했어.' } as ModuleGraphResponse)
     }

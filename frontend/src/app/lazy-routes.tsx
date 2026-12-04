@@ -38,9 +38,9 @@ const routeModuleLoaders = {
     () => import('@/features/image-generation/image-generation-page'),
     [() => import('@/i18n/resources/image-generation').then((module) => module.imageGenerationCatalog), () => import('@/i18n/resources/module-graph').then((module) => module.moduleGraphCatalog), () => import('@/i18n/resources/images').then((module) => module.imagesCatalog)],
   ),
-  'public-comfy-workflow-page': () => loadRouteModuleWithCatalog(
-    () => import('@/features/image-generation/public-comfy-workflow-page'),
-    [() => import('@/i18n/resources/image-generation').then((module) => module.imageGenerationCatalog), () => import('@/i18n/resources/images').then((module) => module.imagesCatalog)],
+  'public-workflow-page': () => loadRouteModuleWithCatalog(
+    () => import('@/features/image-generation/public-workflow-page'),
+    [() => import('@/i18n/resources/image-generation').then((module) => module.imageGenerationCatalog), () => import('@/i18n/resources/module-graph').then((module) => module.moduleGraphCatalog), () => import('@/i18n/resources/images').then((module) => module.imagesCatalog)],
   ),
   'wildcard-page': () => loadRouteModuleWithCatalog(
     () => import('@/features/image-generation/wildcard-page'),
@@ -171,7 +171,7 @@ function getRouteModuleLoader(to: string): RouteModuleLoader | null {
   }
 
   if (pathname.startsWith('/public/workflows/')) {
-    return routeModuleLoaders['public-comfy-workflow-page']
+    return routeModuleLoaders['public-workflow-page']
   }
 
   if (pathname.startsWith('/images/') && pathname.endsWith('/metadata')) {
@@ -253,9 +253,9 @@ const ImageGenerationPageLazy = lazy(async () => {
   return { default: module.ImageGenerationPage }
 })
 
-const PublicComfyWorkflowPageLazy = lazy(async () => {
-  const module = await loadLazyRoute('public-comfy-workflow-page', routeModuleLoaders['public-comfy-workflow-page'])
-  return { default: module.PublicComfyWorkflowPage }
+const PublicWorkflowPageLazy = lazy(async () => {
+  const module = await loadLazyRoute('public-workflow-page', routeModuleLoaders['public-workflow-page'])
+  return { default: module.PublicWorkflowPage }
 })
 
 const WildcardPageLazy = lazy(async () => {
@@ -377,8 +377,8 @@ export function ImageGenerationRoute() {
   return withSuspense(<ImageGenerationPageLazy />)
 }
 
-export function PublicComfyWorkflowRoute() {
-  return withSuspense(<PublicComfyWorkflowPageLazy />)
+export function PublicWorkflowRoute() {
+  return withSuspense(<PublicWorkflowPageLazy />)
 }
 
 export function WildcardRoute() {

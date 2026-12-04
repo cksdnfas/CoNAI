@@ -4,6 +4,7 @@ import {
   GraphWorkflowRecord,
   GraphWorkflowCreateData,
   GraphWorkflowNameRecord,
+  GraphWorkflowPublicPage,
   GraphWorkflowSummaryRecord,
   GraphWorkflowUpdateData,
   GraphWorkflowVersionSummaryRecord,
@@ -78,6 +79,16 @@ export function getGraphWorkflowRevision() {
   return graphWorkflowRevision
 }
 
+/** The stored columns of a public page; an unpublished workflow keeps none of them. */
+function publicPageColumns(page: GraphWorkflowPublicPage) {
+  return {
+    is_public_page: page.is_public_page ? 1 : 0,
+    public_slug: page.is_public_page ? page.public_slug : null,
+    public_queue_max_count: page.is_public_page ? page.public_queue_max_count : null,
+    public_queue_role_limits: page.is_public_page && page.public_queue_role_limits ? JSON.stringify(page.public_queue_role_limits) : null,
+  }
+}
+
 function stringifyGraph(value: unknown) {
   return JSON.stringify(value ?? { nodes: [], edges: [] })
 }
@@ -138,9 +149,12 @@ export class GraphWorkflowModel {
     const graphJson = stringifyGraph(workflowData.graph)
     const version = workflowData.version ?? 1
     const workflowId = db.transaction(() => {
-      const info = db.prepare(`INSERT INTO graph_workflows (name, description, graph_json, folder_id, version, is_active)
-        VALUES (?, ?, ?, ?, ?, ?)`).run(workflowData.name, workflowData.description || null, graphJson,
-        workflowData.folder_id ?? null, version, workflowData.is_active === undefined || workflowData.is_active ? 1 : 0)
+      const page = publicPageColumns(workflowData.public_page ?? { is_public_page: false, public_slug: null, public_queue_max_count: null, public_queue_role_limits: null })
+      const info = db.prepare(`INSERT INTO graph_workflows (name, description, graph_json, folder_id, version, is_active, saved_by_account_id,
+          is_public_page, public_slug, public_queue_max_count, public_queue_role_limits)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(workflowData.name, workflowData.description || null, graphJson,
+        workflowData.folder_id ?? null, version, workflowData.is_active === undefined || workflowData.is_active ? 1 : 0, workflowData.saved_by_account_id ?? null,
+        page.is_public_page, page.public_slug, page.public_queue_max_count, page.public_queue_role_limits)
       const id = Number(info.lastInsertRowid)
       this.storeVersionSnapshot(id, version, graphJson, 'Initial version')
       return id
@@ -153,6 +167,18 @@ export class GraphWorkflowModel {
     const db = getUserSettingsDb()
     const row = db.prepare('SELECT * FROM graph_workflows WHERE id = ?').get(id) as GraphWorkflowRecord | undefined
     return row || null
+  }
+
+  static findPublicBySlug(publicSlug: string): GraphWorkflowRecord | null {
+    return getUserSettingsDb().prepare('SELECT * FROM graph_workflows WHERE public_slug = ? AND is_public_page = 1 AND is_active = 1').get(publicSlug) as GraphWorkflowRecord | undefined ?? null
+  }
+
+  static findAllPublic(): GraphWorkflowRecord[] {
+    return getUserSettingsDb().prepare('SELECT * FROM graph_workflows WHERE is_public_page = 1 AND is_active = 1 ORDER BY name COLLATE NOCASE ASC').all() as GraphWorkflowRecord[]
+  }
+
+  static existsByPublicSlug(publicSlug: string, excludeId?: number): boolean {
+    return getUserSettingsDb().prepare('SELECT 1 FROM graph_workflows WHERE public_slug = ? AND id != ?').get(publicSlug, excludeId ?? -1) !== undefined
   }
 
   static findAll(activeOnly = false): GraphWorkflowRecord[] {
@@ -266,8 +292,8 @@ export class GraphWorkflowModel {
     const db = getUserSettingsDb()
     const incomingGraphJson = workflowData.graph !== undefined ? stringifyGraph(workflowData.graph) : undefined
     return db.transaction(() => {
-      const current = db.prepare(`SELECT revision, version, name, description, folder_id, is_active${incomingGraphJson === undefined ? '' : ', graph_json'} FROM graph_workflows WHERE id = ?`)
-        .get(id) as Pick<GraphWorkflowRecord, 'revision' | 'version' | 'name' | 'description' | 'folder_id' | 'is_active'> & { graph_json?: string } | undefined
+      const current = db.prepare(`SELECT revision, version, name, description, folder_id, is_active, saved_by_account_id, is_public_page, public_slug, public_queue_max_count, public_queue_role_limits${incomingGraphJson === undefined ? '' : ', graph_json'} FROM graph_workflows WHERE id = ?`)
+        .get(id) as Pick<GraphWorkflowRecord, 'revision' | 'version' | 'name' | 'description' | 'folder_id' | 'is_active' | 'saved_by_account_id' | keyof GraphWorkflowPublicPage> & { graph_json?: string } | undefined
       if (!current) {
         return { updated: false, versionChanged: false, conflict: false, missing: true }
       }
@@ -280,13 +306,18 @@ export class GraphWorkflowModel {
         && !isDeepStrictEqual(JSON.parse(incomingGraphJson), parseJsonOr<unknown>(current.graph_json, null))
       const minimum = current.version + (graphChanged ? 1 : 0)
       const nextVersion = Math.max(workflowData.version ?? minimum, minimum)
+      const page = workflowData.public_page && publicPageColumns(workflowData.public_page)
+      const pageChanges = page && Object.fromEntries(Object.entries(page).filter(([key, value]) => value !== current[key as keyof typeof page]))
       const updates = filterDefined({
+        ...pageChanges,
         name: current.name !== workflowData.name ? workflowData.name : undefined,
         description: current.description !== workflowData.description ? workflowData.description : undefined,
         folder_id: current.folder_id !== workflowData.folder_id ? workflowData.folder_id : undefined,
         is_active: workflowData.is_active !== undefined && Boolean(current.is_active) !== Boolean(workflowData.is_active) ? Number(Boolean(workflowData.is_active)) : undefined,
         version: nextVersion !== current.version ? nextVersion : undefined,
         graph_json: graphChanged ? incomingGraphJson : undefined,
+        saved_by_account_id: incomingGraphJson !== undefined && workflowData.saved_by_account_id !== undefined
+          && workflowData.saved_by_account_id !== (current.saved_by_account_id ?? null) ? workflowData.saved_by_account_id : undefined,
       })
       if (Object.keys(updates).length === 0) {
         return { updated: false, versionChanged: false, conflict: false, revision: current.revision }

@@ -45,7 +45,7 @@ export type WorkflowLlmRole = 'chat' | 'translation' | 'summary'
 
 export type WorkflowLlmTarget = {
   profileId?: number | null
-  /** The account that started the run: a profile limited to some groups has to be usable by it. */
+  /** Plugin calls: a profile limited to some groups has to be usable by this account. Workflow runs do not name one. */
   requesterAccountId?: number | null
   modelSlotId?: number | null
   /** The profile's model role to use (its translation / summary row; the chat model when it has none). */
@@ -143,7 +143,7 @@ export function isProfileAllowedForRun(profile: ChatProfile, requesterAccountId:
   return access.isAdmin || profile.allowedGroupKeys.some((key) => access.groupKeys.includes(key))
 }
 
-/** A chat profile a node names: it has to exist, be on, and be usable by the run's account. */
+/** A chat profile a node names: it has to exist, be on, and be usable by the account when one is given. */
 export function requireWorkflowProfile(profileId: number, requesterAccountId: number | null = null): ChatProfile {
   const profile = ChatProfileStore.find(profileId)
   if (!profile) throw new Error(`채팅 프로필을 찾을 수 없어: ${profileId}`)

@@ -339,7 +339,7 @@ export function chatPageActionAllowed(path: string, id: string): boolean {
   // The RefMod view's open entry is a ComfyUI form too: its Director and node fields fill like the generation page's.
   if ((id === 'media.attach' || id === 'media.clear' || id === 'comfy.node') && path === '/characters') return true
   if (id === 'media.attach' || id === 'media.clear' || id === 'preset.insert' || id === 'character_setting.insert') return path === '/generation' || /^\/public\/workflows\/[\w-]+$/.test(path)
-  if (['comfy.node', 'comfy.refresh', 'comfy.open_create', 'comfy.open_edit', 'comfy.author', 'comfy.register', 'comfy.save', 'comfy.check', 'comfy.suggest_fields', 'comfy.generate'].includes(id)) return path === '/generation' || /^\/public\/workflows\/[\w-]+$/.test(path)
+  if (['comfy.node', 'comfy.refresh', 'comfy.open_create', 'comfy.open_edit', 'comfy.author', 'comfy.register', 'comfy.save', 'comfy.check', 'comfy.suggest_fields', 'comfy.generate', 'workflow.run', 'workflow.run_cancel'].includes(id)) return path === '/generation' || /^\/public\/workflows\/[\w-]+$/.test(path)
   return path === '/generation'
 }
 export function normalizeChatPageActions(path: string, input: unknown): ChatPageAction[] {

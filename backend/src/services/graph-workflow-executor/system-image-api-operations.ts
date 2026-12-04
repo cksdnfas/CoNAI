@@ -5,7 +5,7 @@ import { enqueueGenerationJobs } from '../generation-queue/queueEnqueue'
 import { externalizeQueueInputDataUrls } from '../generation-queue/queueInputStore'
 import { hasImageApiKey } from '../imageApi/imageApiKeys'
 import { parseImageApiGenerationRequest } from '../imageApi/imageApiRequest'
-import { normalizeOptionalString, type ExecutionContext, type ParsedModuleDefinition } from './shared'
+import { graphRunOwner, normalizeOptionalString, type ExecutionContext, type ParsedModuleDefinition } from './shared'
 import { buildQueueImageSaveOptions } from './queue-image-save-options'
 import { resolveQueueBackedGenerationOutput } from './system-codex-operations'
 import { GRAPH_EXECUTION_CANCELLED_MESSAGE, waitForGraphQueueCompletion } from './queue-wait'
@@ -52,7 +52,7 @@ export async function executeImageApiGenerationNode(
     const [jobId] = enqueueGenerationJobs({
       service_type: 'image_api',
       workflow_name: moduleDefinition.name,
-      requested_by_account_id: context.requestedByAccountId ?? null,
+      ...graphRunOwner(context),
       request_payload: externalizeQueueInputDataUrls({
         ...requestPayload,
         _debug: { graph_execution_id: context.executionId },

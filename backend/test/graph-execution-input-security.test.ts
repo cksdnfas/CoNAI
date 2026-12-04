@@ -64,8 +64,6 @@ test('graph execution rejects supplied media paths before creating a run', async
     }
     assert.equal((await post(route, { config: [{ key: 'imagePath', value: '/private/server-file' }] })).status, 400)
     assert.equal((await post(route, { apiFile: '/private/server-file' })).status, 400)
-    assert.equal((await post(route, { __conaiGraphImageAuthority: 'legacy-schedule' })).status, 400)
-    assert.equal((await post(route, { __conaiGraphImageAuthority: 'stdio' })).status, 400)
   }
   assert.equal((getUserSettingsDb().prepare('SELECT COUNT(*) AS count FROM graph_executions').get() as { count: number }).count, 0)
 

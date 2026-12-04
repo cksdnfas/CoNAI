@@ -9,6 +9,7 @@ import { GraphWorkflowScheduleService } from '../../services/graphWorkflowSchedu
 import {
   buildGraphWorkflowBrowseContent,
   buildGraphWorkflowReservationContent,
+  parseGraphWorkflowForRun,
   parseStoredGraphWorkflow,
 } from '../../services/graphWorkflowViewService'
 import { GraphWorkflowExecutionQueue } from '../../services/graphWorkflowExecutionQueue'
@@ -26,10 +27,16 @@ import type {
 } from '../../types/moduleGraph'
 import {
   findGraphWorkflowFolderOrRespond,
+  graphViewScope,
   parseGraphRouteInteger,
   parseOptionalGraphFolderId,
 } from './route-helpers'
 import { parseJsonOr } from '../../utils/json'
+import { assertSaverMayUseProfiles, GraphRunInputError } from '../../services/graph-workflow-executor/graphRunRules'
+import { requesterHasRight } from '../../middleware/featureAccess'
+import { withInputImageGrant } from '../../services/workflowInputImages'
+import { assertGraphPublishable, PublicWorkflowSettingsError, readGraphPublicPage } from '../../services/publicWorkflows'
+import { getRequester, getRequesterAccountId } from '../requester-session-helpers'
 
 type ExportedModuleDefinition = Omit<ModuleDefinitionRecord, 'id' | 'created_date' | 'updated_date'> & {
   original_id: number
@@ -144,7 +151,7 @@ function createPlaceholderModule(exportedModule?: ExportedModuleDefinition, orig
   })
 }
 
-type ImportTarget = { name?: string; folderId?: number | null }
+type ImportTarget = { name?: string; folderId?: number | null; savedByAccountId: number | null }
 
 function importWorkflowPayload(payload: unknown, options: ImportTarget) {
   const exportPayload = payload as Partial<GraphWorkflowExportPayload>
@@ -200,6 +207,7 @@ function writeWorkflowImport(workflow: GraphWorkflowExportPayload['workflow'], m
       : undefined,
   }
 
+  assertSaverMayUseProfiles(graph, null, options.savedByAccountId)
   const workflowId = GraphWorkflowModel.create({
     name: options.name?.trim() || workflow.name || 'Imported workflow',
     description: workflow.description || undefined,
@@ -207,6 +215,7 @@ function writeWorkflowImport(workflow: GraphWorkflowExportPayload['workflow'], m
     folder_id: options.folderId ?? null,
     version: 1,
     is_active: workflow.is_active === undefined || Boolean(workflow.is_active),
+    saved_by_account_id: options.savedByAccountId,
   })
 
   return {
@@ -246,19 +255,25 @@ export function createGraphWorkflowCrudRoutes() {
   }))
 
   // WF-2: 예약 탭 전용 경량 스냅샷. 워크플로우는 이름 라벨만, 실행은 명시 컬럼만 담는다.
-  router.get('/reservations', asyncHandler(async (_req: Request, res: Response) => {
+  router.get('/reservations', asyncHandler(async (req: Request, res: Response) => {
     try {
-      return res.json({ success: true, data: buildGraphWorkflowReservationContent() } as ModuleGraphResponse)
+      return res.json({ success: true, data: buildGraphWorkflowReservationContent(graphViewScope(req)) } as ModuleGraphResponse)
     } catch (error) {
       console.error('Error getting graph workflow reservations:', error)
       return res.status(500).json({ success: false, error: 'Failed to get graph workflow reservations' } as ModuleGraphResponse)
     }
   }))
 
-  // Each workflow's newest library image result (workflow id → composite hash), for the faces in pickers and autorun lists.
-  router.get('/covers', asyncHandler(async (_req: Request, res: Response) => {
+  // Each workflow's newest library image result (workflow id → thumbnail address), for the faces in pickers and autorun lists.
+  router.get('/covers', asyncHandler(async (req: Request, res: Response) => {
     try {
-      return res.json({ success: true, data: GraphExecutionModel.findLatestImageCovers() } as ModuleGraphResponse)
+      // A cover is a run's result: someone who may read the library sees everyone's newest, others only their own.
+      const scope = graphViewScope(req).covers
+      const covers = GraphExecutionModel.findLatestImageCovers(scope).map((cover) => [
+        cover.workflow_id,
+        scope === undefined ? `/api/images/${cover.composite_hash}/thumbnail` : `/api/graph-workflows/executions/${cover.execution_id}/media/${cover.composite_hash}`,
+      ])
+      return res.json({ success: true, data: Object.fromEntries(covers) } as ModuleGraphResponse)
     } catch (error) {
       console.error('Error getting graph workflow covers:', error)
       return res.status(500).json({ success: false, error: 'Failed to get graph workflow covers' } as ModuleGraphResponse)
@@ -278,14 +293,14 @@ export function createGraphWorkflowCrudRoutes() {
     }
 
     try {
-      return res.json({ success: true, data: buildGraphWorkflowBrowseContent(folderId) } as ModuleGraphResponse)
+      return res.json({ success: true, data: buildGraphWorkflowBrowseContent(folderId, graphViewScope(req)) } as ModuleGraphResponse)
     } catch (error) {
       console.error('Error getting graph workflow browse content:', error)
       return res.status(500).json({ success: false, error: 'Failed to get graph workflow browse content' } as ModuleGraphResponse)
     }
   }))
 
-  router.get('/:id/runtime-health', asyncHandler(async (req: Request, res: Response) => {
+  router.get('/:id/runtime-health', requireEdit, asyncHandler(async (req: Request, res: Response) => {
     const id = parseGraphRouteInteger(req.params.id)
     if (isNaN(id)) {
       return sendRouteBadRequest(res, 'Invalid graph workflow ID')
@@ -340,7 +355,7 @@ export function createGraphWorkflowCrudRoutes() {
     }
   }))
 
-  router.get('/:id/versions', asyncHandler(async (req: Request, res: Response) => {
+  router.get('/:id/versions', requireEdit, asyncHandler(async (req: Request, res: Response) => {
     const id = parseGraphRouteInteger(req.params.id)
     if (isNaN(id)) {
       return sendRouteBadRequest(res, 'Invalid graph workflow ID')
@@ -361,7 +376,7 @@ export function createGraphWorkflowCrudRoutes() {
     }
   }))
 
-  router.get('/:id/export', asyncHandler(async (req: Request, res: Response) => {
+  router.get('/:id/export', requireEdit, asyncHandler(async (req: Request, res: Response) => {
     const id = parseGraphRouteInteger(req.params.id)
     if (isNaN(id)) {
       return sendRouteBadRequest(res, 'Invalid graph workflow ID')
@@ -390,6 +405,7 @@ export function createGraphWorkflowCrudRoutes() {
       const result = importWorkflowPayload(req.body?.payload, {
         name: typeof req.body?.name === 'string' ? req.body.name : undefined,
         folderId: folderIdResult.value,
+        savedByAccountId: getRequesterAccountId(req),
       })
       return res.status(201).json({ success: true, data: result } as ModuleGraphResponse)
     } catch (error) {
@@ -413,7 +429,11 @@ export function createGraphWorkflowCrudRoutes() {
         return res.status(404).json({ success: false, error: 'Graph workflow not found' } as ModuleGraphResponse)
       }
 
-      return res.json({ success: true, data: parseStoredGraphWorkflow(workflow) } as ModuleGraphResponse)
+      const requester = getRequester(req)
+      const data = requesterHasRight(requester, 'edit')
+        ? parseStoredGraphWorkflow(workflow)
+        : parseGraphWorkflowForRun(workflow, (ref) => withInputImageGrant(ref, requester.accountId))
+      return res.json({ success: true, data } as ModuleGraphResponse)
     } catch (error) {
       console.error('Error getting graph workflow:', error)
       return res.status(500).json({ success: false, error: 'Failed to get graph workflow' } as ModuleGraphResponse)
@@ -434,11 +454,17 @@ export function createGraphWorkflowCrudRoutes() {
         folder_id: typeof folder_id === 'number' ? folder_id : null,
         version,
         is_active,
+        saved_by_account_id: getRequesterAccountId(req),
+        public_page: readGraphPublicPage(req.body),
       }
 
+      if (createData.public_page?.is_public_page) assertGraphPublishable(graph)
+      assertSaverMayUseProfiles(graph, null, getRequesterAccountId(req))
       const id = GraphWorkflowModel.create(createData)
       return res.status(201).json({ success: true, data: { id, message: 'Graph workflow created successfully' } } as ModuleGraphResponse)
     } catch (error) {
+      if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
+      if (error instanceof PublicWorkflowSettingsError) return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error creating graph workflow:', error)
       return res.status(500).json({ success: false, error: 'Failed to create graph workflow' } as ModuleGraphResponse)
     }
@@ -462,6 +488,15 @@ export function createGraphWorkflowCrudRoutes() {
         folder_id: typeof req.body.folder_id === 'number' ? req.body.folder_id : req.body.folder_id === null ? null : undefined,
         version: req.body.version,
         is_active: req.body.is_active,
+        saved_by_account_id: getRequesterAccountId(req),
+        public_page: readGraphPublicPage(req.body, id),
+      }
+      const current = updateData.graph || updateData.public_page ? GraphWorkflowModel.findById(id) : null
+      if (current && (updateData.public_page?.is_public_page ?? current.is_public_page)) {
+        assertGraphPublishable(updateData.graph ?? parseWorkflowGraph(current.graph_json))
+      }
+      if (updateData.graph) {
+        assertSaverMayUseProfiles(updateData.graph, current ? parseWorkflowGraph(current.graph_json) : null, getRequesterAccountId(req))
       }
 
       const { updated, scheduleMaintenance, conflict, revision, missing } = GraphWorkflowScheduleService.updateWorkflow(id, updateData, expectedRevision)
@@ -479,6 +514,8 @@ export function createGraphWorkflowCrudRoutes() {
         },
       } as ModuleGraphResponse)
     } catch (error) {
+      if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
+      if (error instanceof PublicWorkflowSettingsError) return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error updating graph workflow:', error)
       return res.status(500).json({ success: false, error: 'Failed to update graph workflow' } as ModuleGraphResponse)
     }

@@ -1,4 +1,5 @@
-import { requireAdmin, requireRead, requireEdit, requireDelete } from '../middleware/authMiddleware';
+import { requireAdmin, requireRunAccess, requireEdit, requireDelete } from '../middleware/authMiddleware';
+import { orPublicWorkflow } from '../middleware/publicWorkflowScope';
 import { Router, Request, Response } from 'express';
 import { routeParam } from './routeParam';
 import { CustomDropdownListModel } from '../models/CustomDropdownList';
@@ -92,7 +93,7 @@ router.get('/by-name/:name', asyncHandler(async (req: Request, res: Response) =>
  * ComfyUI 자동수집 모델 썸네일 조회
  * GET /api/custom-dropdown-lists/comfy-model-thumbnail?folder=loras&value=...
  */
-router.get('/comfy-model-thumbnail', requireRead, asyncHandler(async (req: Request, res: Response) => {
+router.get('/comfy-model-thumbnail', orPublicWorkflow(requireRunAccess), asyncHandler(async (req: Request, res: Response) => {
   const result = await resolveComfyModelThumbnail({
     folder: req.query.folder,
     value: req.query.value,

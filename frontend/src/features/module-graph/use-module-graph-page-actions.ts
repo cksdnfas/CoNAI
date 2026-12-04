@@ -1,4 +1,5 @@
 import type { Dispatch, RefObject, SetStateAction } from 'react'
+import type { PublicPageDraft } from '@/features/image-generation/components/comfy-workflow-public-settings'
 import { useCallback, useRef } from 'react'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import { useI18n } from '@/i18n'
@@ -35,6 +36,7 @@ export function useModuleGraphPageActions({
   workflowName,
   workflowDescription,
   draftWorkflowFolderId,
+  publicPageDraft,
   selectedGraphId,
   selectedWorkflowValidationIssues,
   workflowRunInputValues,
@@ -85,6 +87,7 @@ export function useModuleGraphPageActions({
   workflowName: string
   workflowDescription: string
   draftWorkflowFolderId: number | null
+  publicPageDraft: PublicPageDraft | null
   selectedGraphId: number | null
   selectedWorkflowValidationIssues: WorkflowValidationIssue[]
   workflowRunInputValues: Record<string, unknown>
@@ -257,6 +260,7 @@ export function useModuleGraphPageActions({
     workflowName,
     workflowDescription,
     draftWorkflowFolderId,
+    publicPageDraft,
     selectedGraphId,
     selectedGraphRecord,
     editorBaseRevisionRef,

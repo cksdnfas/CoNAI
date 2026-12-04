@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { userSettingsDb } from '../database/userSettingsDb';
+import { GraphWorkflowModel } from '../models/GraphWorkflow';
 import { WorkflowModel } from '../models/Workflow';
 import { WorkflowServerModel } from '../models/ComfyUIServer';
 import { CustomDropdownListModel, type CustomDropdownListWithParsedItems } from '../models/CustomDropdownList';
@@ -18,7 +19,6 @@ import { ComfyInputValidationError, validateComfyPromptData } from '../services/
 import { WorkflowInputAssetError } from '../services/workflowInputAssetStore';
 import { MCP_QUEUE_IMAGE_GRANT_KEY } from '../services/generation-queue/queueMcpImageGrant';
 import { resolveWorkflowRoleQueueLimitState } from '../services/generation-queue/queueRoleLimitPolicy';
-import { settingsService } from '../services/settingsService';
 import { listWorkflowArtifacts, resolveWorkflowArtifactPath } from '../services/workflowArtifactService';
 import { parseDirectoryPageRequest } from '../services/directoryListingSnapshot';
 import { AUTO_COLLECT_SOURCE_PATH } from '../services/comfyDropdownAutoCollectionService';
@@ -27,10 +27,18 @@ import {
   WorkflowNumericFieldValidationError,
 } from '../services/workflowNumericFieldPolicy';
 import { visibleWorkflowFields } from '../services/workflowHiddenFieldPolicy';
+import { parseGraphWorkflowForRun } from '../services/graphWorkflowViewService';
+import { assertGraphPublishable, graphRoleLimitInput, PublicWorkflowSettingsError } from '../services/publicWorkflows';
+import { withInputImageGrant } from '../services/workflowInputImages';
+import type { GraphWorkflowDocument, GraphWorkflowRecord } from '../types/moduleGraph';
 import type { MarkedField, WorkflowRecord } from '../types/workflow';
+import { respondWithGraphRun } from './graph-workflows/run-handler';
 import { applyHistoryAccessScope } from './generation-history/historyRouteHelpers';
 import { removeDisplayFailedHistory } from './generation-history/cleanupRouteHandlers';
-import { getRequesterAccountId, getRequesterAccountType } from './requester-session-helpers';
+import { getRequester, getRequesterAccountId, getRequesterAccountType } from './requester-session-helpers';
+import { cleanRequestedFileName } from '@conai/shared';
+import { GenerationTargetGroupService } from '../services/generationTargetGroupService';
+import { buildQueueImageSaveOptions } from '../services/graph-workflow-executor/queue-image-save-options';
 import { sendQueueRoleLimitError } from './generation-queue/queue-route-helpers';
 
 const router = Router();
@@ -42,6 +50,10 @@ const CLEARABLE_HISTORY_STATUSES = ['completed', 'failed'] as const;
 
 function getPublicWorkflowOrNull(slug: string) {
   return WorkflowModel.findPublicBySlug(slug.trim().toLowerCase());
+}
+
+function getPublicGraphWorkflowOrNull(slug: string) {
+  return GraphWorkflowModel.findPublicBySlug(slug.trim().toLowerCase());
 }
 
 /** Resolve the exact owner scope used by public-workflow history mutations. */
@@ -156,7 +168,7 @@ function resolveCustomDropdownMarkedFields(
   });
 }
 
-function resolvePublicQueueMaxCount(workflow: WorkflowRecord) {
+function resolvePublicQueueMaxCount(workflow: Pick<WorkflowRecord, 'public_queue_max_count'> | GraphWorkflowRecord) {
   return typeof workflow.public_queue_max_count === 'number' && Number.isFinite(workflow.public_queue_max_count)
     ? Math.min(PUBLIC_QUEUE_MAX_COUNT_DEFAULT, Math.max(1, Math.trunc(workflow.public_queue_max_count)))
     : PUBLIC_QUEUE_MAX_COUNT_DEFAULT;
@@ -164,6 +176,7 @@ function resolvePublicQueueMaxCount(workflow: WorkflowRecord) {
 
 function serializePublicWorkflow(workflow: WorkflowRecord, dropdownListMap: Map<string, CustomDropdownListWithParsedItems>) {
   return {
+    engine: 'comfyui' as const,
     id: workflow.id,
     name: workflow.name,
     description: workflow.description ?? null,
@@ -176,6 +189,27 @@ function serializePublicWorkflow(workflow: WorkflowRecord, dropdownListMap: Map<
     artifact_directory_mode: workflow.artifact_directory_mode,
     // Hidden fields are fixed values: guests never receive them (the queue route still runs them with their defaults).
     marked_fields: resolveCustomDropdownMarkedFields(visibleWorkflowFields(parseMarkedFields(workflow.marked_fields)), dropdownListMap),
+  };
+}
+
+/** A node workflow's card: what the list shows. */
+function serializePublicGraphWorkflow(workflow: GraphWorkflowRecord) {
+  return {
+    engine: 'graph' as const,
+    id: workflow.id,
+    name: workflow.name,
+    description: workflow.description ?? null,
+    public_slug: workflow.public_slug,
+    public_queue_max_count: resolvePublicQueueMaxCount(workflow),
+  };
+}
+
+/** The viewer's own limit and use, so the page can tell them before they run. */
+function viewerQueueRole(state: ReturnType<typeof resolveWorkflowRoleQueueLimitState>) {
+  return {
+    viewer_queue_role_limit: state?.limit ?? null,
+    viewer_queue_role_active: state?.active ?? null,
+    viewer_queue_role_label: state?.groupLabel ?? null,
   };
 }
 
@@ -220,7 +254,10 @@ function parsePublicQueueEnqueueCount(value: unknown, workflow: WorkflowRecord) 
 /** GET /api/public-workflows */
 router.get('/', asyncHandler(async (_req: Request, res: Response) => {
   const dropdownListMap = buildCustomDropdownListMap();
-  const workflows = WorkflowModel.findAllPublic().map((workflow) => serializePublicWorkflow(workflow, dropdownListMap));
+  const workflows = [
+    ...WorkflowModel.findAllPublic().map((workflow) => serializePublicWorkflow(workflow, dropdownListMap)),
+    ...GraphWorkflowModel.findAllPublic().map(serializePublicGraphWorkflow),
+  ];
 
   res.json({
     success: true,
@@ -231,6 +268,19 @@ router.get('/', asyncHandler(async (_req: Request, res: Response) => {
 /** GET /api/public-workflows/:slug */
 router.get('/:slug', asyncHandler(async (req: Request, res: Response) => {
   const workflow = getPublicWorkflowOrNull(String(req.params.slug || ''));
+  const graphWorkflow = workflow ? null : getPublicGraphWorkflowOrNull(String(req.params.slug || ''));
+  if (graphWorkflow) {
+    const requester = getRequester(req);
+    res.json({
+      success: true,
+      data: {
+        ...serializePublicGraphWorkflow(graphWorkflow),
+        workflow: parseGraphWorkflowForRun(graphWorkflow, (ref) => withInputImageGrant(ref, requester.accountId)),
+        ...viewerQueueRole(resolveWorkflowRoleQueueLimitState(graphRoleLimitInput(graphWorkflow, requester.accountId, requester.accountType))),
+      },
+    });
+    return;
+  }
   if (!workflow) {
     res.status(404).json({ success: false, error: 'Public workflow not found' });
     return;
@@ -248,9 +298,7 @@ router.get('/:slug', asyncHandler(async (req: Request, res: Response) => {
     success: true,
     data: {
       ...serializePublicWorkflow(workflow, dropdownListMap),
-      viewer_queue_role_limit: viewerRoleQueueState?.limit ?? null,
-      viewer_queue_role_active: viewerRoleQueueState?.active ?? null,
-      viewer_queue_role_label: viewerRoleQueueState?.groupLabel ?? null,
+      ...viewerQueueRole(viewerRoleQueueState),
     },
   });
 }));
@@ -467,7 +515,7 @@ router.post('/:slug/queue', asyncHandler(async (req: Request, res: Response) => 
     return;
   }
 
-  const { request_payload, request_summary, enqueue_count } = req.body ?? {};
+  const { request_payload, request_summary, requested_group_path, enqueue_count } = req.body ?? {};
   if (!request_payload || typeof request_payload !== 'object' || Array.isArray(request_payload)) {
     res.status(400).json({ success: false, error: 'request_payload must be an object' });
     return;
@@ -504,7 +552,6 @@ router.post('/:slug/queue', asyncHandler(async (req: Request, res: Response) => 
 
   const requesterAccountId = getRequesterAccountId(req);
 
-  const imageSaveSettings = settingsService.loadSettings().imageSave;
   let normalizedRequestPayload: Record<string, unknown>;
   try {
     const markedFields = parseMarkedFields(workflow.marked_fields);
@@ -529,15 +576,18 @@ router.post('/:slug/queue', asyncHandler(async (req: Request, res: Response) => 
     throw error;
   }
 
-  // Save options always come from the publisher's settings: callers here hold no generation grant of their own.
+  // Save options come from the publisher's settings: callers here hold no generation grant of their own. They only name
+  // the result; the cleaned name never replaces a stored file.
+  const callerSaveOptions = (request_payload as { imageSaveOptions?: { fileName?: unknown } | null }).imageSaveOptions;
   delete normalizedRequestPayload.imageSaveOptions;
-  if (imageSaveSettings.applyToWorkflowOutputs) {
-    normalizedRequestPayload.imageSaveOptions = {
-      format: imageSaveSettings.defaultFormat,
-      quality: imageSaveSettings.quality,
-      resizeEnabled: imageSaveSettings.resizeEnabled,
-      maxPixels: imageSaveSettings.maxPixels,
-    };
+  const imageSaveOptions = buildQueueImageSaveOptions({ fileName: cleanRequestedFileName(callerSaveOptions?.fileName) || undefined });
+  if (imageSaveOptions) normalizedRequestPayload.imageSaveOptions = imageSaveOptions;
+
+  // Last, because a path creates the groups it names.
+  const targetGroup = GenerationTargetGroupService.resolveForAccount(requesterAccountId, { groupPath: requested_group_path });
+  if (!targetGroup.ok) {
+    res.status(targetGroup.status).json({ success: false, error: targetGroup.error });
+    return;
   }
 
   // 등급별 회원 1인당 동시 대기열 제한은 잡을 만드는 같은 트랜잭션 안에서 확인한다.
@@ -547,6 +597,7 @@ router.post('/:slug/queue', asyncHandler(async (req: Request, res: Response) => 
       service_type: 'comfyui',
       workflow_id: workflow.id,
       workflow_name: workflow.name,
+      requested_group_id: targetGroup.groupId,
       request_payload: normalizedRequestPayload,
       request_summary: typeof request_summary === 'string' && request_summary.trim().length > 0
         ? request_summary.trim()
@@ -571,6 +622,23 @@ router.post('/:slug/queue', asyncHandler(async (req: Request, res: Response) => 
     enqueued_count: records.length,
     message: 'Public workflow queue job created',
   });
+}));
+
+/** POST /api/public-workflows/:slug/run - queue runs of a published node workflow, on the same terms as a queue request. */
+router.post('/:slug/run', asyncHandler(async (req: Request, res: Response) => {
+  const workflow = getPublicGraphWorkflowOrNull(String(req.params.slug || ''));
+  if (!workflow) {
+    res.status(404).json({ success: false, error: 'Public workflow not found' });
+    return;
+  }
+  try {
+    assertGraphPublishable(JSON.parse(workflow.graph_json) as GraphWorkflowDocument);
+  } catch (error) {
+    if (!(error instanceof PublicWorkflowSettingsError)) throw error;
+    res.status(error.status).json({ success: false, error: error.message });
+    return;
+  }
+  respondWithGraphRun(req, res, workflow, resolvePublicQueueMaxCount(workflow));
 }));
 
 /** POST /api/public-workflows/:slug/cleanup-failed - remove the requester's failed rows (UI "failed" rule). */

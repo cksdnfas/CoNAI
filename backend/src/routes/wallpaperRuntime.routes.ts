@@ -174,7 +174,10 @@ router.get('/browse-content', requireWallpaperRuntimeRight('read'), asyncHandler
     return res.status(404).json(errorResponse('Graph workflow folder not found'));
   }
 
-  return res.json(successResponse(buildGraphWorkflowBrowseContent(folderId)));
+  const access = getWallpaperRuntimeAccess(res);
+  return res.json(successResponse(buildGraphWorkflowBrowseContent(folderId, {
+    executions: access.isAdmin ? undefined : access.accountId ?? -1, schedules: undefined, covers: undefined,
+  })));
 }));
 
 /** Return one read-only group preview image list for wallpaper live widgets. */

@@ -42,8 +42,8 @@ export type GenerationHistoryFeedOptions = {
  */
 export function useGenerationHistoryFeed({ refreshNonce, serviceType, workflowId, graphWorkflowId, publicWorkflowSlug, enabled = true }: GenerationHistoryFeedOptions) {
   const queryClient = useQueryClient()
-  // A published workflow page grants viewing its own results without the gallery permission.
-  const canViewResults = useImagePermissions().canViewImages || Boolean(publicWorkflowSlug)
+  // A workflow's runner gets its results without the gallery permission; the server answers with their own only.
+  const canViewResults = useImagePermissions().canViewImages || Boolean(publicWorkflowSlug || workflowId || graphWorkflowId)
   const authStatusQuery = useAuthStatusQuery()
   // SSE 가 살아 있으면 폴링을 끄고, 끊기면 아래 기존 refresh cadence 가 그대로 되살아난다.
   const { status: runtimeStreamStatus } = useRuntimeEventStream()

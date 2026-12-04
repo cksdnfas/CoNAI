@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import type { AuthAccountType } from '../../types/authAccount'
 import { hydrateMiniMaxDirectorModulePorts } from '../moduleDefinitions/minimaxDirectorPorts'
 import { type GraphAbortReason } from './execution-abort'
 export { normalizeOptionalString, parsePositiveIntegerish } from '../../utils/valueNormalization'
@@ -28,6 +29,8 @@ export type ParsedGraphWorkflow = {
   name: string
   version: number
   graph: GraphWorkflowDocument
+  /** See GraphWorkflowRecord.saved_by_account_id. */
+  savedByAccountId?: number | null
 }
 
 export type RuntimeArtifact = {
@@ -63,8 +66,17 @@ export type ExecutionContext = {
   outputGroupId?: number | null
   /** The stored-file name typed on the run screen; images the run's nodes generate are saved under it. */
   fileName?: string
-  /** The account that started the run; null for scheduled runs and while no accounts are configured. */
+  /** The account that started the run (a schedule: the one it runs as); null for MCP keys and while no accounts are configured. */
   requestedByAccountId?: number | null
+  requestedByAccountType?: AuthAccountType | null
+}
+
+/** Queue jobs and history rows of a run belong to the account that started it. */
+export function graphRunOwner(context: ExecutionContext) {
+  return {
+    requested_by_account_id: context.requestedByAccountId ?? null,
+    requested_by_account_type: context.requestedByAccountType ?? null,
+  }
 }
 
 /** Build once per execution and reuse node/edge lookup maps for hot-loop graph traversal. */
@@ -135,6 +147,7 @@ export function parseGraphWorkflowRecord(record: any): ParsedGraphWorkflow {
     name: record.name,
     version: record.version,
     graph: parseJson(record.graph_json, { nodes: [], edges: [] }),
+    savedByAccountId: record.saved_by_account_id ?? null,
   }
 }
 

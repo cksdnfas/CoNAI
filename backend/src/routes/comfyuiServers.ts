@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { pipeline } from 'stream/promises';
 import { requireAdmin } from '../middleware/authMiddleware';
+import { serverForViewer } from './comfyuiServerView';
 import { Router, Request, Response } from 'express';
 import { routeParam } from './routeParam';
 import { ComfyUIServerModel, WorkflowServerModel } from '../models/ComfyUIServer';
@@ -109,7 +110,7 @@ router.get('/', asyncHandler(async (req: Request, res: Response) => {
 
     const response: ComfyUIServerResponse = {
       success: true,
-      data: servers
+      data: servers.map((server) => serverForViewer(req, server))
     };
 
     return res.json(response);
@@ -176,7 +177,7 @@ router.get('/status', asyncHandler(async (req: Request, res: Response) => {
     const statuses = await getComfyUIServerRuntimeStatuses(servers);
     return res.json({
       success: true,
-      data: statuses,
+      data: statuses.map((status) => serverForViewer(req, status)),
     } as ComfyUIServerResponse);
   } catch (error) {
     console.error('Error getting runtime statuses:', error);

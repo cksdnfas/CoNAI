@@ -85,7 +85,7 @@ export function WorkflowActiveRunCard({
       {isRunning && progress.length > 0 ? (
         <>
           <Progress value={(doneCount / progress.length) * 100} className="h-1" aria-label={t({ ko: '노드 {done}/{total}', en: 'Nodes {done}/{total}' }, { done: formatNumber(doneCount), total: formatNumber(progress.length) })} />
-          <div className="flex flex-wrap gap-1">
+          {selectedGraph?.run_only ? null : <div className="flex flex-wrap gap-1">
             {progress.map((node) => (
               <span
                 key={node.nodeId}
@@ -102,7 +102,7 @@ export function WorkflowActiveRunCard({
                 {node.label}
               </span>
             ))}
-          </div>
+          </div>}
         </>
       ) : null}
     </div>

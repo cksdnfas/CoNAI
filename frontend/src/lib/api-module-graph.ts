@@ -1,5 +1,7 @@
 import { requestApiData, requestJson } from '@/lib/api-request'
+import { buildApiUrl } from '@/lib/api-url'
 import type { LibraryImageRef } from '@/lib/library-image-ref'
+import { withPublicWorkflowScope } from '@/lib/public-workflow-scope'
 
 import type {
   CreateComfyModuleFromWorkflowPayload,
@@ -13,6 +15,7 @@ import type {
   GraphWorkflowFolderRecord,
   GraphWorkflowImportResult,
   GraphWorkflowNameRecord,
+  GraphWorkflowPublicPage,
   GraphWorkflowRecord,
   GraphWorkflowReservationContentRecord,
   GraphWorkflowScheduleEnqueueResult,
@@ -159,7 +162,7 @@ export async function deleteGraphWorkflowFolder(folderId: number, mode: GraphWor
 }
 
 /** Save a graph workflow document. */
-export async function createGraphWorkflow(payload: {
+export async function createGraphWorkflow(payload: Partial<GraphWorkflowPublicPage> & {
   name: string
   description?: string
   graph: GraphWorkflowDocument
@@ -191,7 +194,7 @@ export async function getGraphNodeOptions(source: string) {
 
 /** Put an image for a node value or run input into the library ("워크플로 입력") and get its ref back. */
 export async function uploadWorkflowInputImage(dataUrl: string) {
-  return requestApiData<LibraryImageRef>('/api/graph-workflows/input-images', {
+  return requestApiData<LibraryImageRef>(withPublicWorkflowScope('/api/graph-workflows/input-images'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -201,7 +204,7 @@ export async function uploadWorkflowInputImage(dataUrl: string) {
 }
 
 /** Update a saved graph workflow document in place. */
-export async function updateGraphWorkflow(workflowId: number, payload: {
+export async function updateGraphWorkflow(workflowId: number, payload: Partial<GraphWorkflowPublicPage> & {
   name?: string
   description?: string | null
   graph?: GraphWorkflowDocument
@@ -396,9 +399,14 @@ export async function getGraphWorkflowReservations() {
   return requestApiData<GraphWorkflowReservationContentRecord>('/api/graph-workflows/reservations')
 }
 
+/** A run's result that is a library image: its runner sees it without reading the library. */
+export function graphRunMediaUrl(executionId: number, compositeHash: string) {
+  return buildApiUrl(`/api/graph-workflows/executions/${executionId}/media/${encodeURIComponent(compositeHash)}`)
+}
+
 export const GRAPH_WORKFLOW_COVERS_QUERY_KEY = ['graph-workflow-covers'] as const
 
-/** Each workflow's newest library image result: workflow id → composite hash (workflows without one are left out). */
+/** Each workflow's newest library image result: workflow id → thumbnail address (workflows without one are left out). */
 export async function getGraphWorkflowCovers() {
   return requestApiData<Record<string, string>>('/api/graph-workflows/covers')
 }

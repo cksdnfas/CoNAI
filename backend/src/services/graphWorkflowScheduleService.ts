@@ -13,7 +13,6 @@ import { buildRuntimeInputSignature } from './graph-workflow-executor/shared'
 import { resolveAutomationRunAs } from './automationRunAs'
 import { AutomationSwitch } from './automationSwitch'
 import { followingRunAt, initialRunAt } from './scheduleTiming'
-import { GRAPH_IMAGE_AUTHORITY_INPUT } from './graph-workflow-executor/graphImageAuthority'
 
 const DEFAULT_POLL_INTERVAL_MS = 15_000
 
@@ -287,11 +286,8 @@ export class GraphWorkflowScheduleService {
     }
 
     const nextRunAt = followingRunAt(timingOf(schedule), schedule.next_run_at, now)
-    const inputValues = { ...parseStoredScheduleInputValues(schedule.input_values) }
-    delete inputValues[GRAPH_IMAGE_AUTHORITY_INPUT]
-    if (!runAs) inputValues[GRAPH_IMAGE_AUTHORITY_INPUT] = 'legacy-schedule'
     const { execution_ids: executionIds } = enqueueScheduleRuns({
-      scheduleId: schedule.id, workflowId: schedule.graph_workflow_id, inputValues,
+      scheduleId: schedule.id, workflowId: schedule.graph_workflow_id, inputValues: parseStoredScheduleInputValues(schedule.input_values),
       requestedCount: normalizeRunEnqueueCount(schedule.run_enqueue_count), maxRunCount: schedule.max_run_count,
       reservedRunCount, requestedByAccountId: runAs?.ok ? runAs.requester.accountId : null,
     })

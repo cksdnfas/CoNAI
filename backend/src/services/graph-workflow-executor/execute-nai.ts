@@ -14,6 +14,7 @@ import { buildQueueImageSaveOptions } from './queue-image-save-options'
 import { GRAPH_EXECUTION_CANCELLED_MESSAGE, waitForGraphQueueCompletion } from './queue-wait'
 import {
   bufferToDataUrl,
+  graphRunOwner,
   normalizeOptionalString,
   type ExecutionContext,
   type ParsedModuleDefinition,
@@ -154,7 +155,7 @@ export async function executeNaiModule(context: ExecutionContext, node: GraphWor
     const [jobId] = enqueueGenerationJobs({
       service_type: 'novelai',
       workflow_name: moduleDefinition.name,
-      requested_by_account_id: context.requestedByAccountId ?? null,
+      ...graphRunOwner(context),
       // Upstream images arrive as base64 data URLs; the NovelAI executor hydrates the stored references back.
       request_payload: externalizeQueueInputDataUrls({
         ...requestInput,

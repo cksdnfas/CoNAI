@@ -3,7 +3,6 @@ import fs from 'fs'
 import path from 'path'
 import sharp from 'sharp'
 import { resolveUploadsPath, runtimePaths } from '../config/runtimePaths'
-import { requireRequesterRight } from '../middleware/featureAccess'
 import type { ModulePortDefinition } from '../types/moduleGraph'
 import { BackgroundProcessorService } from './backgroundProcessorService'
 import { MEDIA_HASH_PATTERN, MEDIA_MAX_PIXELS, MEDIA_MIME_TYPES, sniffMediaExtension } from './codex-chat/chatMediaLinks'
@@ -14,6 +13,7 @@ import { ImageSimilarityService } from './imageSimilarity'
 import { ImageUploadService } from './imageUploadService'
 import { CODEX_MAX_ATTACHMENT_BYTES } from './codexImageInputs'
 import { parseJsonishInput } from '../utils/jsonishInput'
+import { mcpHttpSettingsService } from './mcpHttpSettingsService'
 
 /**
  * Images put into workflow nodes and run inputs live in the image library like any other upload: the file lands in
@@ -37,6 +37,23 @@ export function isLibraryImageRef(value: unknown): value is LibraryImageRef {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const hash = (value as { composite_hash?: unknown }).composite_hash
   return typeof hash === 'string' && MEDIA_HASH_PATTERN.test(hash)
+}
+
+function signInputImage(accountId: number | null, compositeHash: string) {
+  return crypto.createHmac('sha256', mcpHttpSettingsService.getSigningSecret())
+    .update('conai:workflow-input-image:v1\0')
+    .update(JSON.stringify({ accountId, compositeHash }))
+    .digest('hex')
+}
+
+/** Proof that this account brought the image itself, so it may use and see it without reading the library. */
+export function withInputImageGrant(ref: LibraryImageRef, accountId: number | null): LibraryImageRef & { grant: string } {
+  return { ...ref, grant: signInputImage(accountId, ref.composite_hash) }
+}
+
+export function isOwnInputImage(value: LibraryImageRef & { grant?: unknown }, accountId: number | null): boolean {
+  if (typeof value.grant !== 'string' || !/^[a-f0-9]{64}$/.test(value.grant)) return false
+  return crypto.timingSafeEqual(Buffer.from(value.grant, 'hex'), Buffer.from(signInputImage(accountId, value.composite_hash), 'hex'))
 }
 
 const IMAGE_DATA_URL = /^data:image\/[a-z0-9.+-]+;base64,([\s\S]+)$/i
@@ -116,14 +133,10 @@ export async function materializeLibraryImageInputs(
   engineType: string,
   exposedInputs: ModulePortDefinition[],
   inputs: Record<string, any>,
-  authorizeLibraryRead: () => void = () => requireRequesterRight({ accountId: null, accountType: null }, 'read'),
 ): Promise<Record<string, any>> {
   if (engineType === 'comfyui') return inputs
   const isCodex = engineType === 'codex' || (engineType === 'system' && exposedInputs.some((port) => port.key === 'references'))
-  const readImage = (ref: LibraryImageRef) => {
-    authorizeLibraryRead()
-    return readLibraryImageAsDataUrl(ref, isCodex ? CODEX_MAX_ATTACHMENT_BYTES : Infinity, isCodex ? 4096 : undefined)
-  }
+  const readImage = (ref: LibraryImageRef) => readLibraryImageAsDataUrl(ref, isCodex ? CODEX_MAX_ATTACHMENT_BYTES : Infinity, isCodex ? 4096 : undefined)
   let next = inputs
   for (const port of exposedInputs) {
     // Codex/system Codex nodes use an ordered JSON references port with the same data_url field as the API.

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { GraphExecutionOutput } from '@/lib/api-module-graph'
+import { graphRunMediaUrl, type GraphExecutionOutput } from '@/lib/api-module-graph'
 import { libraryThumbnailUrl } from '@/lib/api-sprite'
 import { Button } from '@/components/ui/button'
 import { CodeBlock } from '@/components/ui/code-block'
@@ -41,7 +41,7 @@ export function NodeResultPreview({ outputs, title }: { outputs: GraphExecutionO
 }
 
 /** A run's kept results inside its opened log row: values in full, library images as thumbnails. */
-export function RunOutputList({ outputs, labels }: { outputs: GraphExecutionOutput[]; labels?: Record<string, string> }) {
+export function RunOutputList({ executionId, outputs, labels }: { executionId: number; outputs: GraphExecutionOutput[]; labels?: Record<string, string> }) {
   return (
     <>
       {outputs.map((output, index) => {
@@ -52,7 +52,7 @@ export function RunOutputList({ outputs, labels }: { outputs: GraphExecutionOutp
             {output.error ? (
               <p className="border-l-2 border-destructive py-0.5 pl-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground">{output.error}</p>
             ) : output.composite_hash ? (
-              <img src={libraryThumbnailUrl(output.composite_hash)} alt={label ?? ''} loading="lazy" className="max-h-40 rounded-sm" />
+              <img src={graphRunMediaUrl(executionId, output.composite_hash)} alt={label ?? ''} loading="lazy" className="max-h-40 rounded-sm" />
             ) : (
               <p className="max-h-60 overflow-y-auto border-l-2 border-line py-0.5 pl-3 text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground">{outputText(output.value)}</p>
             )}

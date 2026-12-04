@@ -13,6 +13,7 @@ import { buildGraphEditorSnapshot, buildGraphPayload, getModuleNodeDisplayLabel,
 import { deriveWorkflowExposedInputsFromNodes } from './module-graph-workflow-inputs'
 import { applyNodeImageReplacements, moveNodeImageDataUrlsToLibrary, type NodeImageReplacement } from './module-graph-image-values'
 import { buildGraphWorkflowTargetGroupKey, readGenerationTargetGroupPath } from '@/features/groups/generation-target-group-store'
+import { publicPagePayload, type PublicPageDraft } from '@/features/image-generation/components/comfy-workflow-public-settings'
 import { useGenerationFileName } from '@/features/image-generation/generation-file-name-store'
 
 /** Own graph save and execution actions for the module-graph page. */
@@ -22,6 +23,7 @@ export function useModuleGraphExecutionActions({
   workflowName,
   workflowDescription,
   draftWorkflowFolderId,
+  publicPageDraft,
   selectedGraphId,
   selectedGraphRecord,
   editorBaseRevisionRef,
@@ -45,6 +47,7 @@ export function useModuleGraphExecutionActions({
   workflowName: string
   workflowDescription: string
   draftWorkflowFolderId: number | null
+  publicPageDraft: PublicPageDraft | null
   selectedGraphId: number | null
   selectedGraphRecord: GraphWorkflowRecord | null
   editorBaseRevisionRef: RefObject<{ id: number; revision: number } | null>
@@ -99,6 +102,7 @@ export function useModuleGraphExecutionActions({
       description,
       graph,
       folder_id: draftWorkflowFolderId,
+      ...(publicPageDraft ? publicPagePayload(publicPageDraft) : {}),
     }
 
     let graphId: number
@@ -159,13 +163,14 @@ export function useModuleGraphExecutionActions({
       created,
       name: resolvedName,
     }
-  }, [draftWorkflowFolderId, edges, editorBaseRevisionRef, formatNumber, nodes, onGraphSelected, onNodeImagesMoved, onSnapshotSaved, onWorkflowNameResolved, refetchGraphWorkflows, selectedGraphId, selectedGraphRecord?.name, showSnackbar, t, workflowDescription, workflowName])
+  }, [draftWorkflowFolderId, publicPageDraft, edges, editorBaseRevisionRef, formatNumber, nodes, onGraphSelected, onNodeImagesMoved, onSnapshotSaved, onWorkflowNameResolved, refetchGraphWorkflows, selectedGraphId, selectedGraphRecord?.name, showSnackbar, t, workflowDescription, workflowName])
 
   /** Share identical in-flight saves; serialize a newer draft behind the earlier save. */
   const persistCurrentGraph = useCallback(async (options?: { silent?: boolean }) => {
     const snapshot = JSON.stringify({
       graphId: selectedGraphId,
       folderId: draftWorkflowFolderId,
+      publicPage: publicPageDraft,
       draft: buildGraphEditorSnapshot({
         name: workflowName,
         description: workflowDescription,
@@ -190,7 +195,7 @@ export function useModuleGraphExecutionActions({
     } finally {
       if (pendingSaveRef.current?.promise === promise) pendingSaveRef.current = null
     }
-  }, [draftWorkflowFolderId, edges, nodes, saveCurrentGraph, selectedGraphId, workflowDescription, workflowName])
+  }, [draftWorkflowFolderId, publicPageDraft, edges, nodes, saveCurrentGraph, selectedGraphId, workflowDescription, workflowName])
 
   /** Save the current graph workflow draft and show one user-facing result message. */
   const handleSaveGraph = useCallback(async () => {

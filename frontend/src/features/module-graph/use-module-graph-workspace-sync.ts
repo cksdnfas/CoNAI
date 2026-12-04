@@ -27,6 +27,7 @@ const sameKeys = (current: string[] | undefined, next: string[]) => (current ?? 
 export function useModuleGraphWorkspaceSync({
   workflowView,
   nodes,
+  runOnlyInputs,
   executionList,
   edges,
   setWorkflowRunInputValues,
@@ -36,6 +37,8 @@ export function useModuleGraphWorkspaceSync({
 }: {
   workflowView: 'browse' | 'edit'
   nodes: ModuleGraphNode[]
+  /** The run inputs of a workflow the viewer may only run (its nodes are not handed out). */
+  runOnlyInputs: GraphWorkflowExposedInput[] | null
   executionList: GraphExecutionRecord[]
   edges: ModuleGraphEdge[]
   setWorkflowRunInputValues: Dispatch<SetStateAction<Record<string, unknown>>>
@@ -61,7 +64,7 @@ export function useModuleGraphWorkspaceSync({
   }, [previewRun])
 
   useEffect(() => {
-    const exposedInputs = deriveWorkflowExposedInputsFromNodes(nodes)
+    const exposedInputs = runOnlyInputs ?? deriveWorkflowExposedInputsFromNodes(nodes)
     const inputDefaults = buildWorkflowRunInputDefaults(exposedInputs)
 
     setWorkflowExposedInputs(exposedInputs)
@@ -80,7 +83,7 @@ export function useModuleGraphWorkspaceSync({
 
       return nextValues
     })
-  }, [nodes, setWorkflowExposedInputs, setWorkflowRunInputValues])
+  }, [nodes, runOnlyInputs, setWorkflowExposedInputs, setWorkflowRunInputValues])
 
   useEffect(() => {
     const previousStatuses = previousExecutionStatusesRef.current

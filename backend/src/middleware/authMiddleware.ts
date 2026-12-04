@@ -266,6 +266,8 @@ export const allowAnonymousPermission = (permissionKey: string) => (req: Request
 
 /** The three basic rights. Signed-out visitors can only be given reading (it opens the image routes using allowRead). */
 export const requireRead = requirePermission(CONTENT_PERMISSIONS.read);
+/** Saved workflows are there to be run: the generation page opens their list, inputs and runs, as reading does. */
+export const requireRunAccess = requirePermission(CONTENT_PERMISSIONS.read, 'page.generation.view');
 export const requireEdit = requirePermission(CONTENT_PERMISSIONS.edit);
 export const requireDelete = requirePermission(CONTENT_PERMISSIONS.delete);
 export const allowRead = allowAnonymousPermission(CONTENT_PERMISSIONS.read);

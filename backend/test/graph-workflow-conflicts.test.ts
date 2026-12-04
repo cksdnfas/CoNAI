@@ -39,8 +39,11 @@ test('workflow and schedule revisions protect reviewed saves and preserve legacy
   }
   const user = await import('../src/database/userSettingsDb')
   user.initializeUserSettingsDb()
+  const auth = await import('../src/database/authDb')
+  auth.initializeAuthDb()
   t.after(async () => {
     user.closeUserSettingsDb()
+    auth.getAuthDb().close()
     ;(await import('../src/database/init')).closeDatabase()
     await new Promise<void>(async (resolve) => (await import('../src/utils/logger')).logger.close(resolve))
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -186,13 +189,13 @@ test('workflow and schedule revisions protect reviewed saves and preserve legacy
   })
   const scheduleParams = { scheduleId: String(scheduleId) }
   const beforeBookkeeping = GraphWorkflowScheduleModel.findById(scheduleId)!
-  const firstSnapshot = buildGraphWorkflowReservationContent()
+  const firstSnapshot = buildGraphWorkflowReservationContent({ executions: undefined, schedules: undefined, covers: undefined })
   assert.equal(firstSnapshot.schedules.find((schedule) => schedule.id === scheduleId)?.workflow_version, 1)
   GraphWorkflowScheduleModel.update(scheduleId, {
     next_run_at: '2099-01-02T00:00:00.000Z', last_enqueued_at: '2099-01-01T00:00:00.000Z',
   })
   assert.equal(GraphWorkflowScheduleModel.findById(scheduleId)!.revision, beforeBookkeeping.revision, 'routine run bookkeeping is not an edit conflict')
-  assert.equal(buildGraphWorkflowReservationContent().schedules.find((schedule) => schedule.id === scheduleId)?.next_run_at, '2099-01-02T00:00:00.000Z')
+  assert.equal(buildGraphWorkflowReservationContent({ executions: undefined, schedules: undefined, covers: undefined }).schedules.find((schedule) => schedule.id === scheduleId)?.next_run_at, '2099-01-02T00:00:00.000Z')
   assert.equal((await invoke(scheduleRoutes, 'put', '/schedules/:scheduleId', scheduleParams, {
     name: 'hourly', schedule_type: 'interval', interval_minutes: 60, input_values: {}, timezone: 'Asia/Seoul',
     expected_revision: beforeBookkeeping.revision, expected_graph_version: 1,
@@ -206,14 +209,14 @@ test('workflow and schedule revisions protect reviewed saves and preserve legacy
   let opened = GraphWorkflowScheduleModel.findById(scheduleId)!
   assert.equal(opened.next_run_at, '2099-01-02T00:00:00.000Z', 'saving unchanged timing keeps the scheduler’s next run')
   assert.ok(opened.revision > beforeBookkeeping.revision)
-  assert.equal(buildGraphWorkflowReservationContent().schedules.find((schedule) => schedule.id === scheduleId)?.revision, opened.revision)
+  assert.equal(buildGraphWorkflowReservationContent({ executions: undefined, schedules: undefined, covers: undefined }).schedules.find((schedule) => schedule.id === scheduleId)?.revision, opened.revision)
   const otherWriter = new Database(user.getUserSettingsDb().name)
   otherWriter.prepare('UPDATE graph_workflow_schedules SET name = ? WHERE id = ?').run('another process', scheduleId)
   otherWriter.close()
-  assert.equal(buildGraphWorkflowReservationContent().schedules.find((schedule) => schedule.id === scheduleId)?.name, 'another process')
+  assert.equal(buildGraphWorkflowReservationContent({ executions: undefined, schedules: undefined, covers: undefined }).schedules.find((schedule) => schedule.id === scheduleId)?.name, 'another process')
   opened = GraphWorkflowScheduleModel.findById(scheduleId)!
   user.getUserSettingsDb().prepare('UPDATE graph_workflows SET name = ? WHERE id = ?').run('direct workflow change', workflowId)
-  assert.equal(buildGraphWorkflowReservationContent().workflows.find((workflow) => workflow.id === workflowId)?.name, 'direct workflow change')
+  assert.equal(buildGraphWorkflowReservationContent({ executions: undefined, schedules: undefined, covers: undefined }).workflows.find((workflow) => workflow.id === workflowId)?.name, 'direct workflow change')
   const currentWorkflow = GraphWorkflowModel.findById(workflowId)!
   const changed = await invoke(workflowRoutes, 'put', '/:id', workflowParams, {
     graph: { nodes: [{ id: 'new', module_id: 1, position: { x: 0, y: 0 } }], edges: [] },
@@ -225,7 +228,7 @@ test('workflow and schedule revisions protect reviewed saves and preserve legacy
   const paused = GraphWorkflowScheduleModel.findById(scheduleId)!
   assert.equal(paused.status, 'paused')
   assert.equal(paused.stop_reason_code, 'workflow_changed')
-  const reviewedRow = buildGraphWorkflowReservationContent().schedules.find((schedule) => schedule.id === scheduleId)
+  const reviewedRow = buildGraphWorkflowReservationContent({ executions: undefined, schedules: undefined, covers: undefined }).schedules.find((schedule) => schedule.id === scheduleId)
   assert.equal(reviewedRow?.revision, paused.revision)
   assert.equal(reviewedRow?.workflow_version, currentWorkflow.version + 1)
   const staleSchedule = await invoke(scheduleRoutes, 'put', '/schedules/:scheduleId', scheduleParams, {

@@ -5,11 +5,15 @@ import { GraphWorkflowModel, getGraphWorkflowRevision } from '../models/GraphWor
 import { GraphWorkflowScheduleModel, getGraphWorkflowScheduleWriteRevision } from '../models/GraphWorkflowSchedule'
 import type {
   GraphExecutionRecord,
+  GraphWorkflowMetadata,
   GraphWorkflowNameRecord,
+  GraphWorkflowNode,
   GraphWorkflowScheduleRecord,
 } from '../types/moduleGraph'
 import { GraphWorkflowExecutionQueue } from './graphWorkflowExecutionQueue'
 import { AuthAccount } from '../models/AuthAccount'
+import { parseWorkflowRoleQueueLimits } from '../models/Workflow'
+import { isLibraryImageRef, type LibraryImageRef } from './workflowInputImages'
 
 /**
  * Execution columns used by browse/reservation surfaces.
@@ -30,6 +34,7 @@ const GRAPH_EXECUTION_LIST_COLUMNS = `
       failed_node_id,
       error_message,
       outputs,
+      requested_by_account_id,
       created_date,
       updated_date`
 
@@ -86,11 +91,30 @@ export function parseStoredGraphWorkflow(record: any) {
 
   return {
     ...rest,
+    is_public_page: Boolean(rest.is_public_page),
+    public_queue_role_limits: parseWorkflowRoleQueueLimits(rest.public_queue_role_limits),
     node_count: graph.nodes.length,
     edge_count: graph.edges.length,
     final_result_node_count: finalResultNodeCount,
     graph,
   }
+}
+
+/**
+ * What someone who may only run a workflow gets: its name and its run inputs with the values the maker left in them.
+ * How it is built stays with editors. `imageGrant`: lets the form show and reuse the maker's own input images.
+ */
+export function parseGraphWorkflowForRun(record: any, imageGrant: (ref: LibraryImageRef) => LibraryImageRef) {
+  const { graph, public_queue_role_limits: _limits, saved_by_account_id: _maker, ...rest } = parseStoredGraphWorkflow(record)
+  const nodes = new Map((graph.nodes as GraphWorkflowNode[]).map((node) => [node.id, node]))
+  const withGrant = (value: unknown) => isLibraryImageRef(value) ? imageGrant({ composite_hash: value.composite_hash }) : value
+  const exposed_inputs = ((graph.metadata as GraphWorkflowMetadata | undefined)?.exposed_inputs ?? [])
+    .filter((input) => nodes.has(input.node_id))
+    .map((input) => {
+      const value = nodes.get(input.node_id)?.input_values?.[input.port_key] ?? input.default_value
+      return { ...input, default_value: Array.isArray(value) ? value.map(withGrant) : withGrant(value) }
+    })
+  return { ...rest, run_only: true, graph: { nodes: [], edges: [], metadata: { exposed_inputs } } }
 }
 
 /** Decorate execution rows with runtime queue state in one queue pass, and hand out `outputs` parsed. */
@@ -151,8 +175,11 @@ export function decorateGraphWorkflowScheduleRecords(schedules: GraphWorkflowSch
   })
 }
 
+/** What a viewer may see: undefined is everything; an account id is only its own runs (schedules it saved). */
+export type GraphWorkflowViewScope = { executions: number | undefined; schedules: number | undefined; covers: number | undefined }
+
 /** Read browse/reservation execution rows with an explicit column list (no `execution_plan`). */
-function findGraphExecutionListRows(workflowIds: number[], limit: number): GraphExecutionRecord[] {
+function findGraphExecutionListRows(workflowIds: number[], limit: number, accountId?: number): GraphExecutionRecord[] {
   if (workflowIds.length === 0) {
     return []
   }
@@ -162,22 +189,26 @@ function findGraphExecutionListRows(workflowIds: number[], limit: number): Graph
   return db.prepare(`
     SELECT ${GRAPH_EXECUTION_LIST_COLUMNS}
     FROM graph_executions
-    WHERE graph_workflow_id IN (${placeholders})
+    WHERE graph_workflow_id IN (${placeholders})${accountId === undefined ? '' : ' AND requested_by_account_id = ?'}
     ORDER BY created_date DESC, id DESC
     LIMIT ?
-  `).all(...workflowIds, limit) as GraphExecutionRecord[]
+  `).all(...workflowIds, ...(accountId === undefined ? [] : [accountId]), limit) as GraphExecutionRecord[]
+}
+
+export function visibleSchedules<T extends { run_as_account_id?: number | null }>(schedules: T[], scope: GraphWorkflowViewScope): T[] {
+  return scope.schedules === undefined ? schedules : schedules.filter((schedule) => schedule.run_as_account_id === scope.schedules)
 }
 
 /** Build folder- or root-scoped browse content: the workflows, their schedules and their recent runs. */
-export function buildGraphWorkflowBrowseContent(folderId: number | null) {
+export function buildGraphWorkflowBrowseContent(folderId: number | null, scope: GraphWorkflowViewScope) {
   const folderScopeIds = folderId !== null ? GraphWorkflowFolderModel.getSubtreeFolderIds(folderId) : []
   // WF-1: 브라우즈 응답도 그래프 문서를 싣지 않는다. 전체 그래프가 필요한 화면은 by-id 로 받는다.
   const workflows = folderId !== null
     ? GraphWorkflowModel.findSummariesByFolderIds(folderScopeIds, true)
     : GraphWorkflowModel.findAllSummaries(true)
   const workflowIds = workflows.map((workflow) => workflow.id)
-  const schedules = decorateGraphWorkflowScheduleRecords(GraphWorkflowScheduleModel.findByWorkflowIds(workflowIds))
-  const executions = decorateGraphExecutionRecords(findGraphExecutionListRows(workflowIds, 300))
+  const schedules = decorateGraphWorkflowScheduleRecords(visibleSchedules(GraphWorkflowScheduleModel.findByWorkflowIds(workflowIds), scope))
+  const executions = decorateGraphExecutionRecords(findGraphExecutionListRows(workflowIds, 300, scope.executions))
 
   return {
     scope: {
@@ -257,7 +288,7 @@ export function resetGraphWorkflowReservationSnapshot() {
  * 명시 컬럼으로 담는다. DB 파생 부분은 리비전이 같으면 재계산하지 않고 공유 스냅샷을 돌려주며,
  * 큐 순번·취소요청 같은 인메모리 런타임 상태는 스냅샷 밖에서 매 요청 새로 얹는다.
  */
-export function buildGraphWorkflowReservationContent() {
+export function buildGraphWorkflowReservationContent(scope: GraphWorkflowViewScope) {
   const revision = readReservationDataRevision()
   const now = Date.now()
   const isReusable = reservationSnapshot !== null
@@ -269,17 +300,20 @@ export function buildGraphWorkflowReservationContent() {
   }
 
   const snapshot = reservationSnapshot as GraphWorkflowReservationSnapshot
-  const executions = decorateGraphExecutionRecords(snapshot.executionRows)
+  const executions = decorateGraphExecutionRecords(scope.executions === undefined
+    ? snapshot.executionRows
+    : snapshot.executionRows.filter((row) => row.requested_by_account_id === scope.executions))
+  const schedules = visibleSchedules(snapshot.schedules, scope)
 
   return {
     scope: {
       revision: snapshot.revision,
       workflow_count: snapshot.workflows.length,
-      schedule_count: snapshot.schedules.length,
+      schedule_count: schedules.length,
       execution_count: executions.length,
     },
     workflows: snapshot.workflows,
-    schedules: snapshot.schedules,
+    schedules,
     executions,
   }
 }

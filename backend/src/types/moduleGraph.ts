@@ -2,7 +2,7 @@
  * Generic module-graph types for modular image generation workflows.
  */
 
-import type { GraphExecutionStatus, GraphExecutionTriggerType, GraphWorkflowDocument, GraphWorkflowScheduleFailurePolicy, GraphWorkflowScheduleStatus, GraphWorkflowScheduleType, ModuleAuthoringSource, ModuleEngineType, ModulePortDefinition, ModuleUiFieldDefinition } from '@conai/shared'
+import type { GraphExecutionStatus, GraphExecutionTriggerType, GraphWorkflowDocument, GraphWorkflowPublicPage, GraphWorkflowScheduleFailurePolicy, GraphWorkflowScheduleStatus, GraphWorkflowScheduleType, ModuleAuthoringSource, ModuleEngineType, ModulePortDefinition, ModuleUiFieldDefinition } from '@conai/shared'
 
 export type {
   GraphExecutionOutput,
@@ -16,6 +16,7 @@ export type {
   GraphWorkflowMetadata,
   GraphWorkflowNameRecord,
   GraphWorkflowNode,
+  GraphWorkflowPublicPage,
   GraphWorkflowScheduleFailurePolicy,
   GraphWorkflowScheduleRecord,
   GraphWorkflowScheduleStatus,
@@ -100,6 +101,14 @@ export interface GraphWorkflowRecord {
   folder_id?: number | null
   version: number
   is_active: boolean
+  /** Who last saved the graph: the account its chat, board and lorebook nodes act as (null: saved before this was kept). */
+  saved_by_account_id?: number | null
+  /** 0/1 as stored. */
+  is_public_page: number
+  public_slug: string | null
+  public_queue_max_count: number | null
+  /** JSON as stored. */
+  public_queue_role_limits: string | null
   created_date: string
   updated_date: string
 }
@@ -111,6 +120,8 @@ export interface GraphWorkflowCreateData {
   folder_id?: number | null
   version?: number
   is_active?: boolean
+  saved_by_account_id?: number | null
+  public_page?: GraphWorkflowPublicPage
 }
 
 export interface GraphWorkflowUpdateData {
@@ -120,6 +131,9 @@ export interface GraphWorkflowUpdateData {
   folder_id?: number | null
   version?: number
   is_active?: boolean
+  /** Kept only together with a saved graph; renaming or moving a workflow does not change its maker. */
+  saved_by_account_id?: number | null
+  public_page?: GraphWorkflowPublicPage
 }
 
 export interface GraphWorkflowVersionRecord {

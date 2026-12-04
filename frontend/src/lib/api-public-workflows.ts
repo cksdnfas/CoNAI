@@ -1,15 +1,17 @@
 import { requestJson } from './api-image-generation-request'
 import { appendDirectoryListingParams, type DirectoryListingParams, type DirectoryPage } from './api-directory-listing'
-import type { GenerationHistoryRecord, PublicGenerationWorkflow, WorkflowArtifactListing } from './api-image-generation-types'
+import { requestApiData } from './api-request'
+import type { GenerationHistoryRecord, PublicComfyWorkflow, PublicGraphWorkflow, PublicWorkflow, WorkflowArtifactListing } from './api-image-generation-types'
+import type { GraphExecutionStatus } from './api-module-graph-types'
 
 interface PublicWorkflowListResponse {
   success: boolean
-  data: PublicGenerationWorkflow[]
+  data: Array<PublicComfyWorkflow | Omit<PublicGraphWorkflow, 'workflow'>>
 }
 
 interface PublicWorkflowDetailResponse {
   success: boolean
-  data: PublicGenerationWorkflow
+  data: PublicWorkflow
 }
 
 interface PublicWorkflowHistoryResponse {
@@ -46,7 +48,7 @@ export async function getPublicGenerationWorkflows() {
   return response.data
 }
 
-export async function getPublicGenerationWorkflow(publicSlug: string) {
+export async function getPublicWorkflow(publicSlug: string) {
   const response = await requestJson<PublicWorkflowDetailResponse>(`/api/public-workflows/${encodeURIComponent(publicSlug)}`)
   return response.data
 }
@@ -81,9 +83,22 @@ export async function getPublicGenerationWorkflowHistory(publicSlug: string, par
 export async function queuePublicGenerationWorkflowJob(publicSlug: string, payload: {
   request_payload: Record<string, unknown>
   request_summary?: string | null
+  /** Group path for the results; needs the edit right. */
+  requested_group_path?: string
   enqueue_count?: number
 }) {
   return requestJson<PublicWorkflowQueueResponse>(`/api/public-workflows/${encodeURIComponent(publicSlug)}/queue`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  })
+}
+
+/** Queue runs of a published node workflow. */
+export async function runPublicGraphWorkflow(publicSlug: string, payload: { input_values: Record<string, unknown>; output_group_path?: string; file_name?: string; count?: number }) {
+  return requestApiData<{ executionId: number; status: GraphExecutionStatus; executionIds: number[] }>(`/api/public-workflows/${encodeURIComponent(publicSlug)}/run`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

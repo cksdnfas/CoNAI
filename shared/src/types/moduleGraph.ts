@@ -163,6 +163,15 @@ export interface GraphWorkflowDocument {
   metadata?: GraphWorkflowMetadata
 }
 
+/** A workflow's public page, with the same meaning as a ComfyUI workflow's. */
+export interface GraphWorkflowPublicPage {
+  is_public_page: boolean
+  public_slug: string | null
+  public_queue_max_count: number | null
+  /** Role key → runs one member may have active at once (missing: unlimited, 0: not allowed). */
+  public_queue_role_limits: Record<string, number> | null
+}
+
 /**
  * List projection for saved graph workflows.
  *

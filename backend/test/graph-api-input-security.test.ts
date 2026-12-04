@@ -8,32 +8,23 @@ import { initializeAuthDb, getAuthDb } from '../src/database/authDb'
 import { initializeDatabase, closeDatabase, db } from '../src/database/init'
 import { initializeUserSettingsDb, closeUserSettingsDb } from '../src/database/userSettingsDb'
 import { runtimePaths } from '../src/config/runtimePaths'
-import { AuthPermissionGroup } from '../src/models/AuthPermissionGroup'
 import { invalidateConfiguredAuthCache } from '../src/services/auth/sessionAccess'
 import { prepareComfyPromptData } from '../src/services/prepareComfyPromptData'
 import { storeQueueInputBuffer } from '../src/services/generation-queue/queueInputStore'
 import { storeWorkflowInputAssetFile } from '../src/services/workflowInputAssetStore'
-import { mcpHttpSettingsService } from '../src/services/mcpHttpSettingsService'
 import { createTrustedGraphMedia } from '../src/services/graph-workflow-executor/trustedGraphMedia'
-import { withMcpGraphImageAuthority } from '../src/services/graph-workflow-executor/graphImageAuthority'
 import { executeApiRequestNode, executeBase64EncodeNode } from '../src/services/graph-workflow-executor/system-api-operations'
 import { resolveFinalResultPromotionCandidate } from '../src/services/graph-workflow-executor/final-result-promotion'
 
-test('graph API inputs never read request paths and resolve only authorized references', { timeout: 60000 }, async (t) => {
+test('graph API inputs never read request paths and resolve only stored references', { timeout: 60000 }, async (t) => {
   initializeAuthDb()
   await initializeDatabase()
   initializeUserSettingsDb()
   const auth = getAuthDb()
   auth.prepare("INSERT INTO auth_accounts (username, password_hash, account_type) VALUES ('admin', 'unused', 'admin')").run()
   invalidateConfiguredAuthCache()
-  const allowed = AuthPermissionGroup.createCustomGroup({ name: 'api images', permissionKeys: ['content.read'] })
-  const denied = AuthPermissionGroup.createCustomGroup({ name: 'api no images', permissionKeys: [] })
-  const insert = auth.prepare("INSERT INTO auth_accounts (username, password_hash, account_type) VALUES (?, 'unused', 'guest')")
-  const allowedId = Number(insert.run('api-allowed').lastInsertRowid)
-  const deniedId = Number(insert.run('api-denied').lastInsertRowid)
-  const membership = auth.prepare('INSERT INTO auth_account_group_memberships (account_id, group_id) VALUES (?, ?)')
-  membership.run(allowedId, allowed.id)
-  membership.run(deniedId, denied.id)
+  // Nodes do not check the runner, so an account without any right is enough throughout.
+  const runnerId = Number(auth.prepare("INSERT INTO auth_accounts (username, password_hash, account_type) VALUES ('api-runner', 'unused', 'guest')").run().lastInsertRowid)
   t.after(async () => {
     auth.close()
     closeUserSettingsDb()
@@ -45,8 +36,7 @@ test('graph API inputs never read request paths and resolve only authorized refe
   const secretBytes = Buffer.from('server private bytes')
   await fs.promises.writeFile(secret, secretBytes)
   const controller = new AbortController()
-  const context = { executionId: 1, workflow: { id: 1 }, requestedByAccountId: allowedId, signal: controller.signal, getAbortReason: () => null } as any
-  const deniedContext = { ...context, requestedByAccountId: deniedId }
+  const context = { executionId: 1, workflow: { id: 1 }, requestedByAccountId: runnerId, signal: controller.signal, getAbortReason: () => null } as any
   const node = { id: 'api' } as any
   const module = { name: 'api' } as any
   let body: unknown
@@ -64,7 +54,7 @@ test('graph API inputs never read request paths and resolve only authorized refe
     }
     throw new Error('fetch reached')
   })
-  const runApi = (payload: unknown, caller = context) => executeApiRequestNode(caller, node, module, {
+  const runApi = (payload: unknown) => executeApiRequestNode(context, node, module, {
     url: 'http://127.0.0.1:1', method: 'POST', body_mode: 'json', payload,
   })
   for (const key of ['storagePath', 'storage_path', 'outputPath', 'output_path', 'originalFilePath', 'original_file_path', 'imagePath', 'image_path', 'filePath', 'file_path']) {
@@ -111,15 +101,4 @@ test('graph API inputs never read request paths and resolve only authorized refe
   }
   await assert.rejects(runApi({ imagePath: expected }), /fetch reached/)
   assert.deepEqual(body, { imagePath: expected })
-  const before = fetches
-  await assert.rejects(runApi({ image: { composite_hash: hash } }, deniedContext), /content.read/)
-  assert.equal(fetches, before)
-  const key = mcpHttpSettingsService.createApiKey('api key', allowed.group_key).keys.find((item) => item.name === 'api key')!
-  const keyContext = { ...mcpHttpSettingsService.authenticate(key.apiKey)!, source: 'http' as const }
-  const accountless = { ...context, requestedByAccountId: null }
-  await assert.rejects(withMcpGraphImageAuthority(keyContext, () => runApi({ image: { composite_hash: hash } }, accountless)), /fetch reached/)
-  mcpHttpSettingsService.updateApiKey(key.id, key.name, denied.group_key)
-  await assert.rejects(withMcpGraphImageAuthority(keyContext, () => runApi({ image: { composite_hash: hash } }, accountless)), /content.read/)
-  mcpHttpSettingsService.revokeApiKey(key.id)
-  await assert.rejects(withMcpGraphImageAuthority(keyContext, () => runApi({ image: { composite_hash: hash } }, accountless)), /authorization/)
 })

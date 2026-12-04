@@ -16,6 +16,14 @@ const BUILT_IN_GROUP_LABELS_KO: Record<string, string> = {
 
 type WorkflowRoleQueueLimitWorkflow = Pick<WorkflowRecord, 'id' | 'public_queue_role_limits'>
 
+interface WorkflowRoleQueueLimitInput {
+  workflow: WorkflowRoleQueueLimitWorkflow
+  accountId: number | null
+  accountType: string | null
+  /** The account's active runs, where they are not queue jobs of a ComfyUI workflow. */
+  countActive?: (accountId: number) => number
+}
+
 interface RequesterPrimaryGroupRow {
   group_key: string
   name: string
@@ -70,11 +78,7 @@ function resolveGroupLabel(group: RequesterPrimaryGroupRow) {
  * 제한이 없거나(미설정 등급 포함) 요청자를 특정할 수 없으면 null.
  * 제한은 회원 개인 단위다: 같은 등급이라도 각자 자기 활성 잡 수만 계산된다.
  */
-export function resolveWorkflowRoleQueueLimitState(input: {
-  workflow: WorkflowRoleQueueLimitWorkflow
-  accountId: number | null
-  accountType: string | null
-}): WorkflowRoleQueueLimitState | null {
+export function resolveWorkflowRoleQueueLimitState(input: WorkflowRoleQueueLimitInput): WorkflowRoleQueueLimitState | null {
   const limits = parseWorkflowRoleQueueLimits(input.workflow.public_queue_role_limits)
   if (!limits) {
     return null
@@ -95,7 +99,7 @@ export function resolveWorkflowRoleQueueLimitState(input: {
     return null
   }
 
-  const active = GenerationQueueModel.countListRecords({
+  const active = input.countActive ? input.countActive(input.accountId) : GenerationQueueModel.countListRecords({
     statuses: ACTIVE_QUEUE_STATUSES,
     workflowId: input.workflow.id,
     requesterAccountId: input.accountId,
@@ -114,12 +118,7 @@ export function resolveWorkflowRoleQueueLimitState(input: {
  * enqueue 직전 검사. 요청을 받아들이면 등급 제한을 넘는 경우에만 위반 상태를 돌려준다.
  * 호출 지점과 잡 생성 사이에 await 가 없어야 카운트-생성 레이스가 없다(better-sqlite3 동기 API 전제).
  */
-export function checkWorkflowRoleQueueLimit(input: {
-  workflow: WorkflowRoleQueueLimitWorkflow
-  accountId: number | null
-  accountType: string | null
-  requestedCount: number
-}): WorkflowRoleQueueLimitState | null {
+export function checkWorkflowRoleQueueLimit(input: WorkflowRoleQueueLimitInput & { requestedCount: number }): WorkflowRoleQueueLimitState | null {
   const state = resolveWorkflowRoleQueueLimitState(input)
   if (!state) {
     return null

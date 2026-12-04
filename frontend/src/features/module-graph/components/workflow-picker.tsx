@@ -2,27 +2,25 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Workflow } from 'lucide-react'
 import { RowPicker, type RowPickerItem } from '@/components/ui/row-picker'
-import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useI18n } from '@/i18n'
 import { GRAPH_WORKFLOW_COVERS_QUERY_KEY, getGraphWorkflowCovers, type GraphWorkflowNameRecord } from '@/lib/api-module-graph'
-import { libraryThumbnailUrl } from '@/lib/api-sprite'
+import { buildApiUrl } from '@/lib/api-url'
 import { cn } from '@/lib/utils'
 
-/** Workflow id → its newest library image (the face of the workflow). New results show within a minute. */
+/** Workflow id → the address of its newest library image the viewer may see (the face of the workflow). New results show within a minute. */
 export function useWorkflowCovers(enabled = true) {
   const query = useQuery({ queryKey: GRAPH_WORKFLOW_COVERS_QUERY_KEY, queryFn: getGraphWorkflowCovers, enabled, staleTime: 60_000 })
   return query.data ?? {}
 }
 
 /** A workflow's face: its newest result image, or the workflow mark when it has none (or the image is gone). */
-export function WorkflowCover({ hash, size = 'md', className }: { hash?: string | null; size?: 'md' | 'lg'; className?: string }) {
-  const { canViewImages } = useImagePermissions()
+export function WorkflowCover({ src, size = 'md', className }: { src?: string | null; size?: 'md' | 'lg'; className?: string }) {
   const [failed, setFailed] = useState<string | null>(null)
   const box = cn('shrink-0 overflow-hidden rounded-sm bg-surface-high', size === 'lg' ? 'size-11' : 'size-9', className)
-  if (!hash || !canViewImages || failed === hash) {
+  if (!src || failed === src) {
     return <span className={cn(box, 'grid place-items-center text-muted-foreground')} aria-hidden="true"><Workflow className="size-4" /></span>
   }
-  return <img src={libraryThumbnailUrl(hash)} alt="" loading="lazy" decoding="async" onError={() => setFailed(hash)} className={cn(box, 'object-cover')} />
+  return <img src={buildApiUrl(src)} alt="" loading="lazy" decoding="async" onError={() => setFailed(src)} className={cn(box, 'object-cover')} />
 }
 
 /** Pick one workflow by its face. `detailOf` adds a line under a workflow's name. */
@@ -37,7 +35,7 @@ export function WorkflowPicker({ workflows, covers, value, onChange, disabled, d
   const { t } = useI18n()
   const items = useMemo<RowPickerItem[]>(() => workflows.map((workflow) => ({
     id: String(workflow.id),
-    media: <WorkflowCover hash={covers[workflow.id]} />,
+    media: <WorkflowCover src={covers[workflow.id]} />,
     title: <span className="truncate">{workflow.name}</span>,
     subtitle: detailOf?.(workflow.id),
     searchText: workflow.name,

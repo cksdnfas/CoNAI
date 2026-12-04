@@ -4,6 +4,7 @@ import { WorkflowServerModel } from '../../models/ComfyUIServer';
 import { WorkflowResponse } from '../../types/workflow';
 import { asyncHandler } from '../../middleware/asyncHandler';
 import { requireEdit, requireDelete } from '../../middleware/authMiddleware';
+import { serverForViewer } from '../comfyuiServerView';
 
 const router = Router();
 
@@ -22,7 +23,7 @@ router.get('/:id/servers', asyncHandler(async (req: Request, res: Response) => {
   }
 
   try {
-    const servers = await WorkflowServerModel.findServersByWorkflow(id);
+    const servers = WorkflowServerModel.findServersByWorkflow(id).map((server) => serverForViewer(req, server));
 
     const response: WorkflowResponse = {
       success: true,

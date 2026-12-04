@@ -259,6 +259,11 @@ export function createUserSettingsSchema(db: Database.Database): void {
       folder_id INTEGER,
       version INTEGER NOT NULL DEFAULT 1,
       is_active INTEGER DEFAULT 1,
+      saved_by_account_id INTEGER,
+      is_public_page INTEGER NOT NULL DEFAULT 0,
+      public_slug VARCHAR(255),
+      public_queue_max_count INTEGER,
+      public_queue_role_limits TEXT,
       created_date DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_date DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (folder_id) REFERENCES graph_workflow_folders(id) ON DELETE SET NULL
@@ -1345,6 +1350,19 @@ export function createUserSettingsSchema(db: Database.Database): void {
     console.log('  Migrating graph_workflows: adding folder_id column');
     db.exec('ALTER TABLE graph_workflows ADD COLUMN folder_id INTEGER');
   }
+  if (!hasColumn('graph_workflows', 'saved_by_account_id')) {
+    console.log('  Migrating graph_workflows: adding saved_by_account_id column');
+    db.exec('ALTER TABLE graph_workflows ADD COLUMN saved_by_account_id INTEGER');
+  }
+  if (!hasColumn('graph_workflows', 'is_public_page')) {
+    console.log('  Migrating graph_workflows: adding public page columns');
+    db.exec(`
+      ALTER TABLE graph_workflows ADD COLUMN is_public_page INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE graph_workflows ADD COLUMN public_slug VARCHAR(255);
+      ALTER TABLE graph_workflows ADD COLUMN public_queue_max_count INTEGER;
+      ALTER TABLE graph_workflows ADD COLUMN public_queue_role_limits TEXT;
+    `);
+  }
 
   // Migrate graph_executions table
   if (!hasColumn('graph_executions', 'failed_node_id')) {
@@ -1524,6 +1542,7 @@ export function createUserSettingsSchema(db: Database.Database): void {
     'CREATE INDEX IF NOT EXISTS idx_workflows_is_active ON workflows(is_active)',
     'CREATE INDEX IF NOT EXISTS idx_workflows_is_public_page ON workflows(is_public_page)',
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_workflows_public_slug ON workflows(public_slug)',
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_graph_workflows_public_slug ON graph_workflows(public_slug)',
     'CREATE INDEX IF NOT EXISTS idx_workflows_created_date ON workflows(created_date)',
     'CREATE INDEX IF NOT EXISTS idx_comfyui_servers_name ON comfyui_servers(name)',
     'CREATE INDEX IF NOT EXISTS idx_comfyui_servers_active ON comfyui_servers(is_active)',

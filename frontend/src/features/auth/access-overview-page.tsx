@@ -191,7 +191,7 @@ export function AccessOverviewPage() {
               <div className="grid md:grid-cols-2 md:gap-x-8 xl:grid-cols-3">
                 {publicWorkflows.map((workflow) => (
                   <AccessEntryCard
-                    key={workflow.id}
+                    key={workflow.public_slug}
                     href={`/public/workflows/${workflow.public_slug}`}
                     label={workflow.name}
                     description={workflow.description?.trim()}

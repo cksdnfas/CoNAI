@@ -8,7 +8,7 @@ import { HistoryCommandService } from '../historyCommandService'
 import { GenerationHistoryService } from '../generationHistoryService'
 import { FileDiscoveryService } from '../folderScan/fileDiscoveryService'
 import { GraphAbortError, throwIfGraphExecutionAborted } from './execution-abort'
-import type { RuntimeArtifact } from './shared'
+import type { graphRunOwner, RuntimeArtifact } from './shared'
 
 type ArtifactMetadata = Record<string, unknown>
 
@@ -39,6 +39,8 @@ type FinalResultPromotionParams = {
   sourceArtifact: RuntimeArtifact
   /** The stored-file name typed on the run screen. */
   fileName?: string
+  /** The account that started the run: the result is in its history. */
+  owner: ReturnType<typeof graphRunOwner>
 }
 
 function parseMetadata(value: unknown): ArtifactMetadata {
@@ -402,6 +404,8 @@ export async function promoteFinalResultArtifactToGenerationHistory(params: Fina
     graph_workflow_id: params.workflowId,
     graph_execution_id: params.executionId,
     workflow_name: params.workflowName,
+    requested_by_account_id: params.owner.requested_by_account_id ?? undefined,
+    requested_by_account_type: params.owner.requested_by_account_type ?? undefined,
     // No assigned_group_id: the upload files a row's group into the library, which a run cancelled meanwhile must
     // not do. The final-result node records the group once its abort check passes.
     nai_model: resolveModelName(metadata) ?? (serviceType === 'codex' ? 'codex' : undefined),

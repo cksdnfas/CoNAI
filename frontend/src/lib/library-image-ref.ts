@@ -1,7 +1,7 @@
 import { buildApiUrl } from './api-url'
 
-/** A library image used as a value (workflow node inputs, run inputs): only its id is stored. */
-export type LibraryImageRef = { composite_hash: string }
+/** A library image used as a value (workflow node inputs, run inputs): only its id is stored. `grant`: the viewer's own upload, shown without reading the library. */
+export type LibraryImageRef = { composite_hash: string; grant?: string }
 
 const MEDIA_HASH = /^(?:[a-f0-9]{48}|[a-f0-9]{32})$/
 
@@ -13,6 +13,7 @@ export function isLibraryImageRef(value: unknown): value is LibraryImageRef {
 
 /** What an image element can show for an image value: a data or web URL as is, a library ref as its file URL. */
 export function getImageValueSrc(value: unknown): string | null {
+  if (isLibraryImageRef(value) && value.grant) return buildApiUrl(`/api/graph-workflows/input-images/${encodeURIComponent(value.composite_hash)}?grant=${value.grant}`)
   if (isLibraryImageRef(value)) return buildApiUrl(`/api/images/${encodeURIComponent(value.composite_hash)}/file`)
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
