@@ -120,6 +120,13 @@ export type ChatToolCall = {
   pageOperation?: ChatPageOperation
   jobIds?: number[]
   pendingJobIds?: number[]
+  /** Module-graph runs this call queued (a module-graph generation preset); their final results attach when read. */
+  graphExecutionIds?: number[]
+  /**
+   * Those runs that have no attached media yet, derived when reading the reply: still going, or how they ended
+   * (`message`: fixed wording, or the start of a finished run's text result).
+   */
+  graphRuns?: Array<{ executionId: number; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; message: string | null }>
   /** Terminal linked jobs without a completed image, derived when reading the reply. */
   failedJobs?: Array<{ jobId: number; status: 'failed' | 'cancelled' | 'completed'; failureCode: string | null; failureMessage: string }>
   /** Results this call created; lookups retain references without claiming authorship. */

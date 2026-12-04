@@ -1,5 +1,5 @@
-import { useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMemo, useRef } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, Download, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -34,6 +34,7 @@ import {
   type ChatCodexPresetConfig,
   type ChatComfyPresetConfig,
   type ChatGenerationPreset,
+  type ChatGraphPresetConfig,
   type ChatGenerationPresetKind,
   type ChatGenerationPresetInput,
   type ChatImageApiPresetConfig,
@@ -44,6 +45,8 @@ import { SegmentedTabBar } from '@/components/common/segmented-tab-bar'
 import { ImageApiOutputFields } from '@/features/image-generation/components/image-api-output-fields'
 import { DEFAULT_IMAGE_API_FORM, imageApiFormFromPreset, imageApiPresetOptions, type ImageApiFormDraft } from '@/features/image-generation/image-api-draft'
 import { getGenerationCustomDropdownLists, getGenerationWorkflows } from '@/lib/api-image-generation-workflows'
+import { getGraphWorkflow, getGraphWorkflows } from '@/lib/api-module-graph'
+import type { GraphWorkflowExposedInput } from '@/lib/api-module-graph-types'
 import { getCodexGenerationModels } from '@/lib/api-image-generation-queue'
 import { CodexModelSelect } from '@/features/image-generation/components/codex-model-select'
 import { CODEX_ASPECT_RATIO_OPTIONS, CODEX_RESOLUTION_OPTIONS, isSizedCodexAspectRatioOption, resolveCodexSize } from '@/features/image-generation/codex-size'
@@ -102,12 +105,16 @@ const PRESET_KIND_OPTIONS: Array<{ value: ChatGenerationPresetKind; label: strin
   { value: 'comfyui', label: 'ComfyUI' },
   { value: 'codex', label: 'Codex' },
   { value: 'image_api', label: '이미지 API' },
+  { value: 'graph', label: '모듈 그래프' },
 ]
+
+const EMPTY_GRAPH_PRESET: ChatGraphPresetConfig = { workflowId: 0, fixedInputs: {}, exposedInputIds: [] }
 
 function emptyDraft(kind: ChatGenerationPresetKind): ChatGenerationPresetInput {
   if (kind === 'nai') return { name: '', instruction: '', kind, nai: EMPTY_NAI_PRESET, comfyui: null, codex: null, prompting: EMPTY_PROMPTING }
   if (kind === 'codex') return { name: '', instruction: '', kind, nai: null, comfyui: null, codex: EMPTY_CODEX_PRESET, prompting: EMPTY_PROMPTING }
   if (kind === 'image_api') return { name: '', instruction: '', kind, nai: null, comfyui: null, codex: null, imageApi: EMPTY_IMAGE_API_PRESET, prompting: EMPTY_PROMPTING }
+  if (kind === 'graph') return { name: '', instruction: '', kind, nai: null, comfyui: null, codex: null, graph: EMPTY_GRAPH_PRESET, prompting: EMPTY_PROMPTING }
   return { name: '', instruction: '', kind, nai: null, comfyui: { workflowId: 0, serverId: null, serverTag: null, fixedInputs: {}, exposedFieldIds: [] }, codex: null, prompting: EMPTY_PROMPTING }
 }
 
@@ -435,6 +442,89 @@ function ComfyPresetFields({ config, onChange }: { config: ChatComfyPresetConfig
   )
 }
 
+/** Video and audio run inputs stay with the workflow: the chat model has no way to hand them over. */
+const isModelFillable = (input: GraphWorkflowExposedInput) => input.data_type !== 'video' && input.data_type !== 'audio'
+
+/** The module-graph setup: one workflow, and per run input whether the model fills it or a fixed value applies. */
+function GraphPresetFields({ config, onChange }: { config: ChatGraphPresetConfig; onChange: (config: ChatGraphPresetConfig) => void }) {
+  const { t } = useI18n()
+  const workflowsQuery = useQuery({ queryKey: ['module-graph-workflows', 'chat-generation-preset'], queryFn: () => getGraphWorkflows(true), staleTime: 60_000 })
+  const workflows = workflowsQuery.data ?? []
+  const listed = workflows.some((entry) => entry.id === config.workflowId)
+  const workflowQuery = useQuery({ queryKey: ['module-graph-workflow', config.workflowId, 'chat-generation-preset'], queryFn: () => getGraphWorkflow(config.workflowId), enabled: listed, staleTime: 60_000 })
+  const inputs = listed ? workflowQuery.data?.graph.metadata?.exposed_inputs ?? [] : []
+  const patch = (next: Partial<ChatGraphPresetConfig>) => onChange({ ...config, ...next })
+  const queryClient = useQueryClient()
+  const picked = useRef(config.workflowId)
+  const pickWorkflow = async (workflowId: number) => {
+    picked.current = workflowId
+    onChange({ workflowId, fixedInputs: {}, exposedInputIds: [] })
+    if (!workflowId) return
+    const workflow = await queryClient.fetchQuery({ queryKey: ['module-graph-workflow', workflowId, 'chat-generation-preset'], queryFn: () => getGraphWorkflow(workflowId), staleTime: 60_000 }).catch(() => null)
+    if (!workflow || picked.current !== workflowId) return
+    // The model writes the text a workflow runs on unless the admin fixes it.
+    const texts = (workflow.graph.metadata?.exposed_inputs ?? []).filter((input) => input.data_type === 'text' || input.data_type === 'prompt')
+    onChange({ workflowId, fixedInputs: {}, exposedInputIds: texts.map((input) => input.id) })
+  }
+  const setExposed = (inputId: string, exposed: boolean) => {
+    patch({ exposedInputIds: exposed ? [...new Set([...config.exposedInputIds, inputId])] : config.exposedInputIds.filter((id) => id !== inputId) })
+  }
+  const setFixed = (input: GraphWorkflowExposedInput, raw: string) => {
+    const fixedInputs = { ...config.fixedInputs }
+    if (raw === '') delete fixedInputs[input.id]
+    else fixedInputs[input.id] = input.data_type === 'number' ? Number(raw) : input.data_type === 'boolean' ? raw === 'true' : raw
+    patch({ fixedInputs })
+  }
+
+  return (
+    <div className="space-y-4">
+      <EditorGroup label={t({ ko: '워크플로', en: 'Workflow' })}>
+        <Select variant="settings" value={String(config.workflowId || '')} onChange={(event) => void pickWorkflow(Number(event.target.value) || 0)}>
+          <option value="">{t({ ko: '워크플로 선택', en: 'Pick a workflow' })}</option>
+          {workflows.map((entry) => <option key={entry.id} value={String(entry.id)}>{entry.name}</option>)}
+        </Select>
+        {workflowsQuery.isSuccess && config.workflowId && !listed ? <p className="text-xs text-destructive">{t({ ko: '이 워크플로는 지금 목록에 없어 (삭제됐거나 비활성).', en: 'This workflow is not listed now (deleted or inactive).' })}</p> : null}
+      </EditorGroup>
+      {listed && workflowQuery.isSuccess ? (
+        <EditorGroup label={t({ ko: '실행 입력', en: 'Run inputs' })}>
+          <div className="grid grid-cols-[auto_1fr_minmax(0,1.2fr)] items-center gap-x-3 gap-y-2 text-sm">
+            <Text as="span" variant="overline">{t({ ko: '모델이 작성', en: 'Model fills' })}</Text>
+            <Text as="span" variant="overline">{t({ ko: '입력', en: 'Input' })}</Text>
+            <div className="flex items-center gap-1"><Text as="span" variant="overline">{t({ ko: '고정 값', en: 'Fixed value' })}</Text><FieldInfo>{t({ ko: '비우면 워크플로 기본값', en: 'Empty: the workflow default' })}</FieldInfo></div>
+            {inputs.map((input) => {
+              const exposed = config.exposedInputIds.includes(input.id) && isModelFillable(input)
+              const fixed = config.fixedInputs[input.id]
+              const fallback = input.default_value === undefined || input.default_value === null || typeof input.default_value === 'object' ? '' : String(input.default_value)
+              return [
+                <div key={`${input.id}-x`} className="flex justify-center"><Checkbox checked={exposed} disabled={!isModelFillable(input)} onCheckedChange={(checked) => setExposed(input.id, checked === true)} /></div>,
+                <div key={`${input.id}-l`} className="min-w-0">
+                  <div className="truncate">{input.label || input.id}{input.required ? <span className="text-destructive"> *</span> : null}</div>
+                  <div className="truncate font-mono text-2xs text-muted-foreground">{input.id} · {input.data_type}</div>
+                </div>,
+                <div key={`${input.id}-v`} className="min-w-0">
+                  {exposed ? (
+                    <span className="text-xs text-muted-foreground">{t({ ko: '모델이 채움', en: 'Filled by the model' })}</span>
+                  ) : input.options?.length || input.data_type === 'boolean' ? (
+                    <Select variant="settings" value={fixed === undefined ? '' : String(fixed)} onChange={(event) => setFixed(input, event.target.value)}>
+                      <option value="">{fallback ? t({ ko: '기본값 · {value}', en: 'Default · {value}' }, { value: fallback }) : t({ ko: '기본값', en: 'Default' })}</option>
+                      {(input.options?.length ? input.options : ['true', 'false']).map((option) => <option key={option} value={option}>{option}</option>)}
+                    </Select>
+                  ) : ['image', 'mask', 'video', 'audio'].includes(input.data_type) ? (
+                    <span className="text-xs text-muted-foreground">{t({ ko: '기본값', en: 'Default' })}</span>
+                  ) : (
+                    <Input variant="settings" className="h-9" type={input.data_type === 'number' ? 'number' : 'text'} value={fixed === undefined ? '' : String(fixed)} placeholder={fallback} onChange={(event) => setFixed(input, event.target.value)} />
+                  )}
+                </div>,
+              ]
+            })}
+          </div>
+          {inputs.length === 0 ? <EmptyState size="compact" title={t({ ko: '이 워크플로에는 실행 입력이 없어', en: 'This workflow has no run inputs' })} /> : null}
+        </EditorGroup>
+      ) : null}
+    </div>
+  )
+}
+
 const isTextField = (field: WorkflowMarkedField) => field.type === 'text' || field.type === 'textarea'
 const namedLikePrompt = (field: WorkflowMarkedField) => /positive|prompt|프롬프트|긍정/i.test(`${field.id} ${field.label}`) && !/negative|neg_|부정|undesired/i.test(`${field.id} ${field.label}`)
 
@@ -493,7 +583,7 @@ function GenerationEditor({ open, preset: initial, onClose, onDuplicate, duplica
   const { t } = useI18n()
   const vibesProblem = (value: ChatGenerationPresetInput) => value.kind === 'nai' && value.nai && !supportsNaiVibes(value.nai.model) && value.nai.vibes.length > 0 ? getNaiVibesUnsupportedMessage(t) : null
   const { base: preset, draft, setDraft, dirty, saveMutation } = useChatResourceEditor({
-    initial, draftOf: (row): ChatGenerationPresetInput => row ? { name: row.name, instruction: row.instruction, kind: row.kind, nai: row.nai, comfyui: row.comfyui, codex: row.codex, imageApi: row.imageApi ?? null, prompting: promptingInputOf(row.prompting) } : emptyDraft('nai'),
+    initial, draftOf: (row): ChatGenerationPresetInput => row ? { name: row.name, instruction: row.instruction, kind: row.kind, nai: row.nai, comfyui: row.comfyui, codex: row.codex, imageApi: row.imageApi ?? null, graph: row.graph ?? null, prompting: promptingInputOf(row.prompting) } : emptyDraft('nai'),
     write: (base, value) => {
       const problem = vibesProblem(value)
       if (problem) throw new Error(problem)
@@ -505,7 +595,7 @@ function GenerationEditor({ open, preset: initial, onClose, onDuplicate, duplica
 
   const nameMissing = draft.name.trim().length === 0
   useGenerationPresetChatPage({ open, preset, draft, setDraft, dirty, save: () => saveMutation.mutateAsync() })
-  const comfyIncomplete = draft.kind === 'comfyui' && !(draft.comfyui?.workflowId)
+  const comfyIncomplete = (draft.kind === 'comfyui' && !(draft.comfyui?.workflowId)) || (draft.kind === 'graph' && !(draft.graph?.workflowId))
   const kindLabel = useMemo(() => Object.fromEntries(PRESET_KIND_OPTIONS.map((option) => [option.value, option.label])) as Record<ChatGenerationPresetKind, string>, [])
   const canSave = !nameMissing && !comfyIncomplete && !saveMutation.isPending && (dirty || !preset)
 
@@ -538,11 +628,12 @@ function GenerationEditor({ open, preset: initial, onClose, onDuplicate, duplica
             )}
           </Field>
         </div>
-        <PresetPromptingFields value={draft.prompting ?? EMPTY_PROMPTING} onChange={(prompting) => setDraft(current => ({ ...current, prompting }))} />
+        <PresetPromptingFields value={draft.prompting ?? EMPTY_PROMPTING} workflowRun={draft.kind === 'graph'} onChange={(prompting) => setDraft(current => ({ ...current, prompting }))} />
         {draft.kind === 'nai' ? <NaiPresetFields config={draft.nai ?? EMPTY_NAI_PRESET} onChange={(nai) => setDraft(current => ({ ...current, nai }))} /> : null}
         {draft.kind === 'comfyui' && draft.comfyui ? <ComfyPresetFields config={draft.comfyui} onChange={(comfyui) => setDraft(current => ({ ...current, comfyui }))} /> : null}
         {draft.kind === 'codex' ? <CodexPresetFields config={draft.codex ?? EMPTY_CODEX_PRESET} onChange={(codex) => setDraft(current => ({ ...current, codex }))} /> : null}
         {draft.kind === 'image_api' ? <ImageApiPresetFields config={draft.imageApi ?? EMPTY_IMAGE_API_PRESET} onChange={(imageApi) => setDraft(current => ({ ...current, imageApi }))} /> : null}
+        {draft.kind === 'graph' ? <GraphPresetFields config={draft.graph ?? EMPTY_GRAPH_PRESET} onChange={(graph) => setDraft(current => ({ ...current, graph }))} /> : null}
       </ModalBody>
       <EditorFooter
         onDelete={preset ? () => deleteMutation.mutate({ kind: 'generation', resource: preset }) : undefined}
@@ -580,6 +671,7 @@ function useGenerationPresetChatPage({ open, preset, draft, setDraft, dirty, sav
 }) {
   const { t } = useI18n()
   const workflowsQuery = useQuery({ queryKey: ['generation-workflows', 'chat-generation-preset'], queryFn: () => getGenerationWorkflows(true), staleTime: 60_000, enabled: open && draft.kind === 'comfyui' })
+  const graphWorkflowsQuery = useQuery({ queryKey: ['module-graph-workflows', 'chat-generation-preset'], queryFn: () => getGraphWorkflows(true), staleTime: 60_000, enabled: open && draft.kind === 'graph' })
   const nai = draft.nai
   const codex = draft.kind === 'codex' ? draft.codex ?? EMPTY_CODEX_PRESET : null
   const imageApi = draft.kind === 'image_api' ? draft.imageApi ?? EMPTY_IMAGE_API_PRESET : null
@@ -591,7 +683,7 @@ function useGenerationPresetChatPage({ open, preset, draft, setDraft, dirty, sav
     { id: 'name', label: t({ ko: '이름', en: 'Name' }), type: 'text', value: draft.name },
     { id: 'instruction', label: t({ ko: '용도 (모델에게 보여줌)', en: 'Purpose (shown to the model)' }), type: 'text', value: draft.instruction },
     ...(preset ? [] : [{ id: 'kind', label: t({ ko: '종류', en: 'Kind' }), type: 'select' as const, value: draft.kind, options: PRESET_KIND_OPTIONS.map((option) => option.value) }]),
-    { id: 'timing', label: t({ ko: '생성 시점 (inline: 대화 모델이 답변 중에 직접 작성, early: 장면만 받아 따로 작성해 바로 생성, after: 답변 끝난 뒤 따로 작성. 가이드 문서를 연결한 프리셋은 inline 불가)', en: 'When it is generated (inline: the chat model writes it while replying, early: written separately from a described scene and queued at once, after: written separately from the finished reply; inline is not available while a guide document is linked)' }), type: 'select', value: prompting.timing, options: ['inline', 'early', 'after'] },
+    ...(draft.kind === 'graph' ? [] : [{ id: 'timing', label: t({ ko: '생성 시점 (inline: 대화 모델이 답변 중에 직접 작성, early: 장면만 받아 따로 작성해 바로 생성, after: 답변 끝난 뒤 따로 작성. 가이드 문서를 연결한 프리셋은 inline 불가)', en: 'When it is generated (inline: the chat model writes it while replying, early: written separately from a described scene and queued at once, after: written separately from the finished reply; inline is not available while a guide document is linked)' }), type: 'select' as const, value: prompting.timing, options: ['inline', 'early', 'after'] }]),
     { id: 'guide', label: t({ ko: '추가 지시 (몇 줄, 가이드 문서와 함께 전달)', en: 'Extra instructions (a few lines, sent with the guide document)' }), type: 'text', value: prompting.guide },
     { id: 'previousImages', label: t({ ko: '이전 이미지 참고 장수', en: 'Earlier pictures shown' }), type: 'number', value: prompting.previousImages, min: 0, max: 4, integer: true },
     ...(draft.kind === 'nai' && nai ? [
@@ -620,6 +712,9 @@ function useGenerationPresetChatPage({ open, preset, draft, setDraft, dirty, sav
       { id: 'promptSuffix', label: t({ ko: '고정 프롬프트 뒷부분', en: 'Fixed prompt after the scene' }), type: 'text' as const, value: imageApi.promptSuffix },
       { id: 'characterReference', label: t({ ko: '기준 이미지 참고', en: 'Use the reference image' }), type: 'boolean' as const, value: imageApi.characterReference === 'reference' },
     ] : []),
+    ...(draft.kind === 'graph' && graphWorkflowsQuery.data?.length ? [
+      { id: 'graphWorkflowId', label: t({ ko: '모듈 그래프 워크플로', en: 'Module graph workflow' }), type: 'select' as const, value: draft.graph?.workflowId ? String(draft.graph.workflowId) : '', options: ['', ...graphWorkflowsQuery.data.map((entry) => String(entry.id))] },
+    ] : []),
     ...(draft.kind === 'comfyui' && draft.comfyui && workflowsQuery.data?.length ? [
       { id: 'workflowId', label: t({ ko: 'ComfyUI 워크플로', en: 'ComfyUI workflow' }), type: 'select' as const, value: draft.comfyui.workflowId ? String(draft.comfyui.workflowId) : '', options: ['', ...workflowsQuery.data.map((entry) => String(entry.id))] },
     ] : []),
@@ -631,7 +726,7 @@ function useGenerationPresetChatPage({ open, preset, draft, setDraft, dirty, sav
     data: {
       sizes: (nai ?? codex)?.sizes.map((size) => size.label) ?? [],
       ...(imageApi ? { imageApiOptions: imageApi.options } : {}),
-      workflows: (workflowsQuery.data ?? []).map((entry) => ({ id: String(entry.id), name: entry.name })),
+      workflows: (draft.kind === 'graph' ? graphWorkflowsQuery.data ?? [] : workflowsQuery.data ?? []).map((entry) => ({ id: String(entry.id), name: entry.name })),
       // The guide section (`path` ending in '/': a whole group) is picked in the editor; the chat only reads it.
       guideSkill: prompting.guideSkill,
       selected: { name: draft.name, kind: draft.kind, instruction: draft.instruction },
@@ -678,6 +773,7 @@ function useGenerationPresetChatPage({ open, preset, draft, setDraft, dirty, sav
           if (patch.characterReference !== undefined) config = { ...config, characterReference: patch.characterReference ? 'reference' : 'none' }
           next = { ...next, imageApi: config }
         }
+        if (next.kind === 'graph' && patch.graphWorkflowId !== undefined) next = { ...next, graph: { workflowId: Number(patch.graphWorkflowId) || 0, fixedInputs: {}, exposedInputIds: [] } }
         if (next.comfyui && patch.workflowId !== undefined) next = { ...next, comfyui: { ...next.comfyui, workflowId: Number(patch.workflowId) || 0, fixedInputs: {}, exposedFieldIds: [], referenceField: null, promptField: null } }
         return next
       })

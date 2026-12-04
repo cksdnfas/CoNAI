@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { ChatGenerationPresetStore, presetUsesReference, type ChatGenerationPreset } from '../../services/codex-chat/chatGenerationPresets';
 import { presetInputShape } from '../../services/codex-chat/chatGenerationInputs';
 import { presetGuideText, writeEarlyPresetJob } from '../../services/codex-chat/chatGenerationPrompting';
+import { queueChatGraphPresetRun } from '../../services/codex-chat/chatGraphPresetRuns';
 import { ChatDeferredGenerationStore } from '../../services/codex-chat/chatDeferredGenerations';
 import { requireActiveChatReply } from '../../services/codex-chat/chatReplyRegistry';
 import { chatGenerationToolName, type McpRequestContext } from '../context';
@@ -37,6 +38,11 @@ function speakerAppearance(context: McpRequestContext) {
 }
 
 function describe(preset: ChatGenerationPreset, body: string) {
+  if (preset.kind === 'graph') return [
+    `Run the workflow preset "${preset.name}"${preset.instruction ? `: ${preset.instruction}` : ''}.`,
+    body,
+    'Returns a queued run; fixed preset values apply. The app attaches its results when it finishes: continue your reply, do not wait or poll.',
+  ].join(' ');
   return [
     `Generate an image with the preset "${preset.name}"${preset.instruction ? `: ${preset.instruction}` : ''}.`,
     body,
@@ -77,9 +83,10 @@ function registerInlinePreset(server: McpServer, context: McpRequestContext, pre
     async (args: Record<string, unknown>) => {
       try {
         const profile = generationProfile(context, toolName, args, reference);
+        if (preset.kind === 'graph') return textResult(queueChatGraphPresetRun(context, preset, withSpeakerAppearance(context, args, selfField)));
         return textResult(await enqueueMcpGenerationJob(context, await buildChatGenerationPresetJob(preset, withSpeakerAppearance(context, args, selfField), profile), toolName, preset.kind === 'nai' && reference ? { maxPayloadBytes: CHAT_NAI_PAYLOAD_MAX_BYTES } : {}));
       } catch (error) {
-        return errorResult(`Generation job error: ${(error as Error).message}`);
+        return errorResult(`${preset.kind === 'graph' ? 'Workflow run' : 'Generation job'} error: ${(error as Error).message}`);
       }
     },
   );
@@ -137,7 +144,9 @@ export function registerChatGenerationTools(server: McpServer, context: McpReque
   const hasAppearance = presets.some((preset) => preset.prompting.timing === 'inline') && Boolean(speakerAppearance(context));
   presets.forEach((preset, index) => {
     const toolName = chatGenerationToolName(index);
-    if (preset.prompting.timing === 'after') registerAfterPreset(server, context, preset, toolName);
+    // A workflow preset has no prompt writer of its own: the chat model fills its run inputs.
+    if (preset.kind === 'graph') registerInlinePreset(server, context, preset, toolName, hasAppearance);
+    else if (preset.prompting.timing === 'after') registerAfterPreset(server, context, preset, toolName);
     else if (preset.prompting.timing === 'early') registerEarlyPreset(server, context, preset, toolName);
     else registerInlinePreset(server, context, preset, toolName, hasAppearance);
   });

@@ -2,8 +2,10 @@ import { z } from 'zod'
 import { supportsNaiCharacterPrompts } from '@conai/shared'
 import type { MarkedField, WorkflowRecord } from '../../types/workflow'
 import { mcpDropdownChoices, parseMcpMarkedFields, requireDropdownChoice } from '../comfyui/comfyWorkflowInputs'
-import { comfyAssetFields, resolvePresetWorkflow, type ChatComfyPresetConfig, type ChatGenerationPreset } from './chatGenerationPresets'
+import { comfyAssetFields, resolvePresetGraphWorkflow, resolvePresetWorkflow, type ChatComfyPresetConfig, type ChatGenerationPreset } from './chatGenerationPresets'
+import type { GraphWorkflowExposedInput } from '../../types/moduleGraph'
 import { isHiddenWorkflowField } from '../workflowHiddenFieldPolicy'
+import { hasMeaningfulValue } from '../graph-workflow-executor/graphRunRules'
 
 /**
  * What a generation preset asks to be filled: the `generate_image` tool's input in `inline` presets, and the JSON the
@@ -116,8 +118,60 @@ function comfyPresetFields(preset: ChatGenerationPreset): { problem: string } | 
   return { config, workflow, marked }
 }
 
+/** Run inputs a model can fill: words, numbers, switches and library images (video, audio stay with the workflow). */
+export function isModelFillableGraphInput(input: GraphWorkflowExposedInput) {
+  return input.data_type !== 'video' && input.data_type !== 'audio'
+}
+
+const isBlankValue = (value: unknown) => value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+
+/** One run input of a module-graph preset; `preset` is what it gets when left out (the fixed value, else the workflow's). */
+function graphInputSchema(input: GraphWorkflowExposedInput, preset: unknown, guided: boolean): z.ZodTypeAny {
+  const name = input.label || input.id
+  const label = input.description ? `${name}: ${input.description}` : name
+  const notes: string[] = []
+  let required = input.required === true && isBlankValue(preset)
+  let schema: z.ZodTypeAny
+  if (input.options?.length) schema = z.enum(input.options as [string, ...string[]])
+  else if (input.data_type === 'number') schema = z.number()
+  else if (input.data_type === 'boolean') schema = z.boolean()
+  else if (input.data_type === 'image' || input.data_type === 'mask') {
+    schema = z.object({ composite_hash: z.string().min(1) })
+    notes.push('A library image as { composite_hash } (from search_images).')
+  } else {
+    schema = z.string().min(1).max(8000)
+    // As with ComfyUI text: the saved text is another run's, and the model cannot see it to choose it.
+    required = true
+    if (guided) notes.push(GUIDE_FIRST_NOTE)
+  }
+  if (!required && !isBlankValue(preset) && (typeof preset === 'string' || typeof preset === 'number' || typeof preset === 'boolean')) {
+    notes.push(`Leave out to keep ${JSON.stringify(preset)}.`)
+  }
+  schema = schema.describe(notes.length > 0 ? [/[.!?]$/.test(label) ? label : `${label}.`, ...notes].join(' ') : label)
+  return required ? schema : schema.optional()
+}
+
+/** A module-graph preset's run inputs for the model, or why it cannot run (workflow gone, inactive, unreadable). */
+function graphPresetShape(preset: ChatGenerationPreset): PresetInputShape {
+  const config = preset.graph
+  const resolved = config ? resolvePresetGraphWorkflow(config) : null
+  if (!config || !resolved?.workflow) return { shape: {}, fill: '', workflowName: null, problem: resolved?.problem ?? '워크플로가 없어.', sceneField: null }
+  const exposed = resolved.inputs.filter((input) => config.exposedInputIds.includes(input.id) && isModelFillableGraphInput(input))
+  const unfilled = resolved.inputs.filter((input) => input.required && !exposed.includes(input) && !hasMeaningfulValue(config.fixedInputs[input.id] ?? input.default_value))
+  if (unfilled.length > 0) return { shape: {}, fill: '', workflowName: resolved.workflow.name, problem: `필수 입력에 값이 없어: ${unfilled.map((input) => input.label || input.id).join(', ')}`, sceneField: null }
+  const guided = isGuided(preset)
+  const shape: Record<string, z.ZodTypeAny> = {}
+  for (const input of exposed) shape[input.id] = graphInputSchema(input, config.fixedInputs[input.id] ?? input.default_value, guided)
+  const texts = exposed.filter((input) => input.data_type === 'text' || input.data_type === 'prompt')
+  const named = texts.filter((input) => /positive|prompt|scene|프롬프트|긍정|장면/i.test(`${input.id} ${input.label}`) && !/negative|부정/i.test(`${input.id} ${input.label}`))
+  const sceneField = (texts.length === 1 ? texts : named.length === 1 ? named : [])[0]?.id ?? null
+  const fill = exposed.length > 0 ? `Fill ${exposed.map((input) => `${input.id} (${input.label || input.id})`).join(', ')}.` : 'It takes no input.'
+  return { shape, fill, workflowName: resolved.workflow.name, problem: null, sceneField }
+}
+
 /** Why a preset's tool cannot run now (null: it can); what `presetInputShape` reports, without building the schema. */
 export function presetProblem(preset: ChatGenerationPreset): string | null {
+  if (preset.kind === 'graph') return graphPresetShape(preset).problem
   if (preset.kind !== 'comfyui') return null
   const fields = comfyPresetFields(preset)
   return 'problem' in fields ? fields.problem : null
@@ -125,6 +179,7 @@ export function presetProblem(preset: ChatGenerationPreset): string | null {
 
 /** The fields a preset's caller fills, and the sentence that says which; a ComfyUI preset that cannot run (workflow gone or unreadable, a fixed value outside its dropdown) has a `problem`. */
 export function presetInputShape(preset: ChatGenerationPreset, options: { self?: boolean; canSearch?: boolean } = {}): PresetInputShape {
+  if (preset.kind === 'graph') return graphPresetShape(preset)
   if (preset.kind === 'image_api') {
     return { shape: { prompt: z.string().min(1).max(4000).describe(isGuided(preset) ? `${CODEX_SCENE_DESCRIPTION} ${GUIDE_FIRST_NOTE}` : CODEX_SCENE_DESCRIPTION) }, fill: 'Fill only prompt.', workflowName: null, problem: null, sceneField: 'prompt' }
   }

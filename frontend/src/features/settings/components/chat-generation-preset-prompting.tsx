@@ -113,9 +113,19 @@ function GuideSkillSelect({ value, onChange }: { value: GuideSkill; onChange: (v
  * 프롬프트 작성: when the scene prompt is written (with the reply, or from the finished reply), the guide the writer
  * follows (a few lines here, and/or a linked skill section), and how many of the chat's latest pictures it sees.
  */
-export function PresetPromptingFields({ value, onChange }: { value: ChatPresetPromptingInput; onChange: (value: ChatPresetPromptingInput) => void }) {
+export function PresetPromptingFields({ value, onChange, workflowRun = false }: { value: ChatPresetPromptingInput; onChange: (value: ChatPresetPromptingInput) => void; workflowRun?: boolean }) {
   const { t } = useI18n()
   const patch = (next: Partial<ChatPresetPromptingInput>) => onChange({ ...value, ...next })
+  // A workflow run has no separate prompt writer: the chat model fills its inputs, so only the extra lines apply.
+  if (workflowRun) {
+    return (
+      <EditorGroup label={t({ ko: '프롬프트 작성', en: 'Prompt writing' })}>
+        <Field label={<ChatFilledLabel fieldId="guide">{t({ ko: '추가 지시', en: 'Extra instructions' })}</ChatFilledLabel>}>
+          <Textarea variant="settings" rows={3} maxLength={4000} value={value.guide} onChange={(event) => patch({ guide: event.target.value })} />
+        </Field>
+      </EditorGroup>
+    )
+  }
   // A linked guide document is read only by a call that writes the prompt, so the chat model never writes it itself.
   const linked = value.guideSkill !== null
   const timing = linked && value.timing === 'inline' ? 'after' : value.timing

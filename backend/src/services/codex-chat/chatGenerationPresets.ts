@@ -3,6 +3,8 @@ import { chatProfileOrderSql } from './chatProfileOrder'
 import { createHash } from 'crypto'
 import path from 'path'
 import { WorkflowModel } from '../../models/Workflow'
+import { GraphWorkflowModel } from '../../models/GraphWorkflow'
+import type { GraphWorkflowDocument, GraphWorkflowExposedInput, GraphWorkflowRecord } from '../../types/moduleGraph'
 import { CHAT_SKILL_LIMITS, isNaiV5Model, NAI_CHARACTER_REFERENCE_TYPES, normalizeSkillSectionPath, type ImageApiProvider, type NaiCharacterReference, type NaiCharacterReferenceType } from '@conai/shared'
 import { parseImageApiGenerationRequest } from '../imageApi/imageApiRequest'
 import { FileStoreService } from '../fileStoreService'
@@ -19,7 +21,7 @@ import { isHiddenWorkflowField } from '../workflowHiddenFieldPolicy'
  * only the exposed fields, and while a profile has any preset the free-form generation and workflow discovery tools
  * are withheld. Editing a preset reaches every linked profile.
  */
-export type ChatGenerationPresetKind = 'nai' | 'comfyui' | 'codex' | 'image_api'
+export type ChatGenerationPresetKind = 'nai' | 'comfyui' | 'codex' | 'image_api' | 'graph'
 
 export type ChatNaiPresetSize = { label: string; width: number; height: number }
 
@@ -89,6 +91,18 @@ export type ChatComfyPresetConfig = {
 }
 
 /**
+ * A module-graph (node) workflow run as the tool: the model fills the chosen run inputs, the rest keep the fixed value or
+ * the workflow's own. Runs go through the graph run queue and their final results attach to the reply.
+ */
+export type ChatGraphPresetConfig = {
+  workflowId: number
+  /** Values for run inputs the model does not fill (the workflow's defaults cover the rest). */
+  fixedInputs: Record<string, string | number | boolean>
+  /** Run inputs the model fills. */
+  exposedInputIds: string[]
+}
+
+/**
  * How the scene prompt gets written. `inline`: the chat model fills the tool while it replies. `after`: the chat
  * model only asks for a picture (with an optional note of the moment), and once the reply is finished a separate call
  * writes the prompt from the finished text (chatGenerationPrompting.ts). Either way the writer gets the guide (the
@@ -125,6 +139,7 @@ export type ChatGenerationPreset = {
   comfyui: ChatComfyPresetConfig | null
   codex: ChatCodexPresetConfig | null
   imageApi?: ChatImageApiPresetConfig | null
+  graph?: ChatGraphPresetConfig | null
   prompting: ChatPresetPrompting
   /** Profiles that link this preset. */
   profiles: Array<{ id: number; name: string }>
@@ -133,7 +148,7 @@ export type ChatGenerationPreset = {
 }
 
 /** `prompting.guideSkill`: `{ skillId, path }` of an existing section or group (null unlinks it); the rest as ChatPresetPrompting. */
-export type ChatGenerationPresetInput = { name?: unknown; instruction?: unknown; kind?: unknown; nai?: unknown; comfyui?: unknown; codex?: unknown; imageApi?: unknown; prompting?: unknown }
+export type ChatGenerationPresetInput = { name?: unknown; instruction?: unknown; kind?: unknown; nai?: unknown; comfyui?: unknown; codex?: unknown; imageApi?: unknown; graph?: unknown; prompting?: unknown }
 
 export const PROFILE_MAX_GENERATION_PRESETS = 8
 const NAME_MAX_LENGTH = 80
@@ -295,8 +310,9 @@ export function normalizeImageApiPresetConfig(value: unknown): ChatImageApiPrese
   }
 }
 
-/** The generation queue service a preset's jobs run on. */
+/** The generation queue service a preset's jobs run on; a module-graph preset runs on the graph run queue instead. */
 export function presetGenerationService(preset: Pick<ChatGenerationPreset, 'kind'>): 'novelai' | 'comfyui' | 'codex' | 'image_api' {
+  if (preset.kind === 'graph') throw new ChatProfileError('모듈 그래프 프리셋으로는 캐릭터 자산을 만들 수 없어.')
   return preset.kind === 'nai' ? 'novelai' : preset.kind
 }
 
@@ -305,6 +321,7 @@ export function presetUsesReference(preset: Pick<ChatGenerationPreset, 'kind' | 
   if (preset.kind === 'nai') return preset.nai?.characterReference !== 'none'
   if (preset.kind === 'codex') return preset.codex?.characterReference === 'reference'
   if (preset.kind === 'image_api') return preset.imageApi?.characterReference === 'reference'
+  if (preset.kind === 'graph') return false
   return Boolean(preset.comfyui?.referenceField)
 }
 
@@ -355,6 +372,7 @@ export function comfyAssetFields(config: ChatComfyPresetConfig, fields: MarkedFi
 export type ChatPresetAssetSupport = { mode: 'reference' | 'appearance' | null; problem: string | null; promptChoices: Array<{ id: string; label: string }>; imageChoices: Array<{ id: string; label: string }> }
 
 export function chatPresetAssetSupport(preset: Pick<ChatGenerationPreset, 'kind' | 'comfyui'>): ChatPresetAssetSupport {
+  if (preset.kind === 'graph') return { mode: null, problem: '모듈 그래프 프리셋으로는 캐릭터 자산을 만들 수 없어.', promptChoices: [], imageChoices: [] }
   // NAI and Codex draw from the reference when there is one, and from the appearance text alone otherwise.
   if (preset.kind !== 'comfyui') return { mode: 'reference', problem: null, promptChoices: [], imageChoices: [] }
   if (!preset.comfyui) return { mode: null, problem: 'ComfyUI 프리셋 설정을 찾을 수 없어.', promptChoices: [], imageChoices: [] }
@@ -396,6 +414,20 @@ export function normalizeComfyPresetConfig(value: unknown): ChatComfyPresetConfi
   }
 }
 
+export function normalizeGraphPresetConfig(value: unknown): ChatGraphPresetConfig {
+  const raw = isRecord(value) ? value : {}
+  const workflowId = number(raw.workflowId, { min: 1, max: Number.MAX_SAFE_INTEGER }, 0, true)
+  if (!workflowId) throw new ChatProfileError('모듈 그래프 프리셋에는 워크플로가 필요해.')
+  const fixedInputs: ChatGraphPresetConfig['fixedInputs'] = {}
+  for (const [id, entry] of Object.entries(isRecord(raw.fixedInputs) ? raw.fixedInputs : {}).slice(0, 50)) {
+    if (id.length > 200) continue
+    if (typeof entry === 'string') fixedInputs[id] = entry.slice(0, TEXT_MAX_LENGTH)
+    else if (typeof entry === 'boolean' || (typeof entry === 'number' && Number.isFinite(entry))) fixedInputs[id] = entry
+  }
+  const exposedInputIds = [...new Set((Array.isArray(raw.exposedInputIds) ? raw.exposedInputIds : []).filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200))].slice(0, 50)
+  return { workflowId, fixedInputs, exposedInputIds }
+}
+
 function presetName(value: unknown) {
   const name = text(value, NAME_MAX_LENGTH)
   if (!name) throw new ChatProfileError('프리셋 이름을 적어줘.')
@@ -403,8 +435,8 @@ function presetName(value: unknown) {
 }
 
 function kindOf(value: unknown): ChatGenerationPresetKind {
-  if (value === 'nai' || value === 'comfyui' || value === 'codex' || value === 'image_api') return value
-  throw new ChatProfileError('프리셋 종류는 nai, comfyui, codex 또는 image_api여야 해.')
+  if (value === 'nai' || value === 'comfyui' || value === 'codex' || value === 'image_api' || value === 'graph') return value
+  throw new ChatProfileError('프리셋 종류는 nai, comfyui, codex, image_api 또는 graph여야 해.')
 }
 
 export function normalizeGenerationPresetIds(value: unknown): number[] {
@@ -578,10 +610,17 @@ function guideSkillFromFile(file: { owner: string; fileId: string }, presets: st
   return { skillId: skill.id, path: kept.length > 1 ? 'guide/' : 'guide' }
 }
 
-function parseConfig(row: PresetRow): Pick<ChatGenerationPreset, 'kind' | 'nai' | 'comfyui' | 'codex' | 'imageApi'> {
+function parseConfig(row: PresetRow): Pick<ChatGenerationPreset, 'kind' | 'nai' | 'comfyui' | 'codex' | 'imageApi' | 'graph'> {
   let raw: unknown = null
   try { raw = JSON.parse(row.config) } catch { raw = null }
-  const kind: ChatGenerationPresetKind = row.kind === 'comfyui' || row.kind === 'codex' || row.kind === 'image_api' ? row.kind : 'nai'
+  const kind: ChatGenerationPresetKind = row.kind === 'comfyui' || row.kind === 'codex' || row.kind === 'image_api' || row.kind === 'graph' ? row.kind : 'nai'
+  if (kind === 'graph') {
+    try {
+      return { kind, nai: null, comfyui: null, codex: null, graph: normalizeGraphPresetConfig(raw) }
+    } catch {
+      return { kind, nai: null, comfyui: null, codex: null, graph: { workflowId: 0, fixedInputs: {}, exposedInputIds: [] } }
+    }
+  }
   if (kind === 'image_api') {
     try {
       return { kind, nai: null, comfyui: null, codex: null, imageApi: normalizeImageApiPresetConfig(raw) }
@@ -628,13 +667,17 @@ function columnsOf(input: ChatGenerationPresetInput, current: ChatGenerationPres
       ? normalizeCodexPresetConfig(input.codex === undefined && current ? current.codex : input.codex)
       : kind === 'image_api'
         ? normalizeImageApiPresetConfig(input.imageApi === undefined && current ? current.imageApi : input.imageApi)
-        : normalizeComfyPresetConfig(input.comfyui === undefined && current ? current.comfyui : input.comfyui)
+        : kind === 'graph'
+          ? normalizeGraphPresetConfig(input.graph === undefined && current ? current.graph : input.graph)
+          : normalizeComfyPresetConfig(input.comfyui === undefined && current ? current.comfyui : input.comfyui)
+  const prompting = promptingOf(input.prompting, current?.prompting ?? null)
   return {
     name: input.name === undefined && current ? current.name : presetName(input.name),
     instruction: input.instruction === undefined && current ? current.instruction : text(input.instruction, INSTRUCTION_MAX_LENGTH),
     kind,
     config: JSON.stringify(config),
-    prompting: promptingColumn(promptingOf(input.prompting, current?.prompting ?? null)),
+    // A workflow takes its run inputs from the tool call: no separate prompt writer, so no guide document either.
+    prompting: promptingColumn(kind === 'graph' ? { ...prompting, timing: 'inline', guideSkill: null } : prompting),
   }
 }
 
@@ -710,16 +753,31 @@ export function resolvePresetWorkflow(config: ChatComfyPresetConfig) {
   return { workflow, problem: null }
 }
 
+/** A module-graph preset's workflow and its run inputs, or the reason it cannot run now. */
+export function resolvePresetGraphWorkflow(config: ChatGraphPresetConfig): { workflow: GraphWorkflowRecord; graph: GraphWorkflowDocument; inputs: GraphWorkflowExposedInput[]; problem: null } | { workflow: null; graph: null; inputs: []; problem: string } {
+  const record = config.workflowId ? GraphWorkflowModel.findById(config.workflowId) : null
+  if (!record) return { workflow: null, graph: null, inputs: [], problem: `워크플로 ${config.workflowId}가 삭제됐어.` }
+  if (!record.is_active) return { workflow: null, graph: null, inputs: [], problem: `워크플로 "${record.name}"가 비활성 상태야.` }
+  let graph: GraphWorkflowDocument
+  try {
+    graph = JSON.parse(record.graph_json) as GraphWorkflowDocument
+    if (!graph || !Array.isArray(graph.nodes)) throw new Error('invalid graph')
+  } catch {
+    return { workflow: null, graph: null, inputs: [], problem: `워크플로 "${record.name}"를 읽을 수 없어. 편집기에서 다시 저장해줘.` }
+  }
+  return { workflow: record, graph, inputs: graph.metadata?.exposed_inputs ?? [], problem: null }
+}
+
 /** What a preset file holds: the export shape, a bare preset, or an array of either. */
 export function readGenerationPresetFile(value: unknown): ChatGenerationPresetInput[] {
   const items = Array.isArray(value) ? value : [value]
   const read = items.flatMap((item) => {
     if (!isRecord(item)) return []
     const inner = isRecord(item.preset) ? item.preset : item
-    if (inner.kind !== 'nai' && inner.kind !== 'comfyui' && inner.kind !== 'codex' && inner.kind !== 'image_api') return []
+    if (inner.kind !== 'nai' && inner.kind !== 'comfyui' && inner.kind !== 'codex' && inner.kind !== 'image_api' && inner.kind !== 'graph') return []
     // A guide skill is one of this server's skills: an imported preset keeps the writing settings but not the link.
     const prompting = isRecord(inner.prompting) ? { timing: inner.prompting.timing, guide: inner.prompting.guide, previousImages: inner.prompting.previousImages } : undefined
-    return [{ name: item.name ?? inner.name ?? '생성 프리셋', instruction: item.instruction ?? inner.instruction ?? '', kind: inner.kind, nai: inner.nai, comfyui: inner.comfyui, codex: inner.codex, imageApi: inner.imageApi, prompting }]
+    return [{ name: item.name ?? inner.name ?? '생성 프리셋', instruction: item.instruction ?? inner.instruction ?? '', kind: inner.kind, nai: inner.nai, comfyui: inner.comfyui, codex: inner.codex, imageApi: inner.imageApi, graph: inner.graph, prompting }]
   })
   if (read.length === 0) throw new ChatProfileError('가져올 생성 프리셋이 없어. 내보낸 프리셋 JSON을 골라줘.')
   return read.slice(0, 20)

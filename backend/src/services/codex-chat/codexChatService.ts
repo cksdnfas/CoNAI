@@ -405,7 +405,7 @@ function toToolCall(item: Record<string, unknown>): CodexChatToolCall {
   // A catalog run_tool call is recorded as the tool it ran.
   const { tool: called, arguments: calledArguments } = unwrapCatalogCall(String(item.tool ?? ''), item.arguments ?? null)
   const tool = called
-  const { texts, historyIds, compositeHashes, jobIds, pendingJobIds, audioCandidateIds, audioFileIds, pageOperation } = readMcpToolResult(result, tool)
+  const { texts, historyIds, compositeHashes, jobIds, pendingJobIds, graphExecutionIds, audioCandidateIds, audioFileIds, pageOperation } = readMcpToolResult(result, tool)
 
   return {
     id: String(item.id ?? ''),
@@ -417,6 +417,7 @@ function toToolCall(item: Record<string, unknown>): CodexChatToolCall {
     historyIds,
     compositeHashes,
     ...(jobIds.length > 0 ? { jobIds, pendingJobIds } : {}),
+    ...(graphExecutionIds.length > 0 ? { graphExecutionIds } : {}),
     ...(audioCandidateIds.length > 0 ? { audioCandidateIds } : {}),
     ...(audioFileIds.length > 0 ? { audioFileIds } : {}),
     generated: isCodexChatCreationTool(tool),

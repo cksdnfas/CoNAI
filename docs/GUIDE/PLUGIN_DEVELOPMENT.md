@@ -127,7 +127,7 @@ node scripts/build-plugin.mjs --local my-plugin
 | 플러그인 고유 서버 기능을 AI/MCP에 노출 | `conai.tools.register`; 등록 이름은 `p_<pluginId>_<name>` 형식이며 pluginId의 `-`를 `_`로 변환 |
 | 오래 걸리는 처리 | `conai.onJob` + `conai.jobs.start/get/cancel` |
 | 처리에 내부 원본 사용·결과 등록 | 서버 `conai.media.resolve/save`; 화면 재생은 `api.media.open`, `files.media`, `workspace.media` |
-| 채팅 생성 프리셋·가이드 스킬 섹션 조회 | 서버 `conai.generationPresets.list()/get(id)`(관리자만), `conai.skills.section({skillId,path})`(모든 계정, 현재 본문), `conai.skills.list()`(관리자만, 연결 가능한 섹션·그룹); 화면은 자기 `api.server`로 사용 |
+| 채팅 생성 프리셋·가이드 스킬 섹션 조회 | 서버 `conai.generationPresets.list()/get(id)`(관리자만, 모듈 그래프 프리셋은 빠짐), `conai.skills.section({skillId,path})`(모든 계정, 현재 본문), `conai.skills.list()`(관리자만, 연결 가능한 섹션·그룹); 화면은 자기 `api.server`로 사용 |
 | 페이지가 만든 HTML을 렌더 없이 바로 재생 | `api.preview.open/update`; 소재 참조와 패키지 파일을 경로에 연결해 화면 안 iframe으로 표시 |
 
 `serverActions`는 manifest에서 기존 앱 도구에 입력을 연결하는 계약입니다. `conai.tools.register`는 실행 중인 서버 모듈의 함수를 도구로 등록합니다. 등록 시점과 입력 계약이 다르므로 서로 대체 가능한 선언으로 가정하지 마세요.

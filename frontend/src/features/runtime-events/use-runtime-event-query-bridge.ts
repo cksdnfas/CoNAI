@@ -377,6 +377,12 @@ export function useRuntimeEventQueryBridge() {
           [GRAPH_EXECUTION_PROGRESS_QUERY_KEY_PREFIX, execution.execution_id],
         ]) void queryClient.invalidateQueries({ queryKey, refetchType: 'active' })
         scheduleInvalidate([GRAPH_RESERVATION_QUERY_KEY_PREFIX], GRAPH_INVALIDATE_DEBOUNCE_MS)
+        // A chat's workflow preset run attaches its results when it ends: open chats still waiting read again now.
+        if (['completed', 'failed', 'cancelled'].includes(execution.status)) {
+          for (const query of queryClient.getQueryCache().findAll({ queryKey: ['codex-chat-thread'], type: 'active' })) {
+            if ((query.state.data as CodexChatThreadDetail | undefined)?.pendingJobs) void refetchActiveChatQuery(queryClient, query.queryKey)
+          }
+        }
         return
       }
       case 'graph.execution.progress': {

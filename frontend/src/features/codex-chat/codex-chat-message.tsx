@@ -409,6 +409,30 @@ function FailedJobThumb({ job, size }: { job: NonNullable<CodexChatToolCall['fai
   )
 }
 
+/** A workflow run a preset tool queued with no image attached: still going, or how it ended (a finished run's text on hover). */
+function GraphRunThumb({ run, size }: { run: NonNullable<CodexChatToolCall['graphRuns']>[number]; size: ThumbSize }) {
+  const { t } = useI18n()
+  if (run.status === 'queued' || run.status === 'running') {
+    return (
+      <div className={cn('flex shrink-0 flex-col items-center justify-center gap-2 rounded-sm bg-surface-high text-xs text-muted-foreground', THUMB_PLACEHOLDER_CLASS[size])}>
+        <Spinner size="md" />
+        {run.status === 'running' ? t({ ko: '워크플로 실행 중', en: 'Running workflow' }) : t({ ko: '실행 대기 중', en: 'Queued' })}
+      </div>
+    )
+  }
+  const done = run.status === 'completed'
+  const cancelled = run.status === 'cancelled'
+  const Icon = done ? Check : cancelled ? Ban : AlertTriangle
+  return (
+    <Tip content={`${t({ ko: '실행', en: 'Run' })} #${run.executionId}${run.message ? ` · ${run.message}` : ''}`}>
+      <div className={cn('flex shrink-0 flex-col items-center justify-center gap-1.5 rounded-sm border bg-surface-low text-xs font-semibold', THUMB_PLACEHOLDER_CLASS[size], done || cancelled ? 'border-line text-muted-foreground' : 'border-destructive/22 text-destructive')}>
+        <Icon className="size-[18px]" />
+        {done ? t({ ko: '완료', en: 'Done' }) : cancelled ? t({ ko: '취소됨', en: 'Cancelled' }) : t({ ko: '실패', en: 'Failed' })}
+      </div>
+    </Tip>
+  )
+}
+
 /**
  * A picture an `after` generation preset asked for: its prompt is written from the finished reply first (a spinner in
  * the image's place), or writing it failed (why, on hover). Once queued it shows as an ordinary job.
@@ -569,6 +593,7 @@ function CodexChatToolMedia({ calls, size = 'md', layout = 'grid', media: provid
   const failedJobs = [...new Map(generatedCalls.flatMap((call) => call.failedJobs ?? []).map((job) => [job.jobId, job])).values()]
   const failedJobIds = new Set(failedJobs.map((job) => job.jobId))
   const deferredCalls = generatedCalls.filter((call) => call.deferred)
+  const graphRuns = generatedCalls.flatMap((call) => call.graphRuns ?? [])
   const pendingJobIds = [...new Set(generatedCalls.flatMap((call) => call.pendingJobIds ?? []))].filter((jobId) => !failedJobIds.has(jobId) && resolvedJobs[jobId] === undefined)
   // Results the thread's media map already resolved need no history request; only the rest are asked (and polled).
   const knownHashes = finishedHistoryHashes(media)
@@ -609,7 +634,7 @@ function CodexChatToolMedia({ calls, size = 'md', layout = 'grid', media: provid
     if (index >= 0) showInLightbox(index)
   }
 
-  const count = historyIds.length + compositeHashes.length + pendingJobIds.length + failedJobs.length + deferredCalls.length
+  const count = historyIds.length + compositeHashes.length + pendingJobIds.length + failedJobs.length + deferredCalls.length + graphRuns.length
   if (count === 0 && foundItems.length === 0) {
     return null
   }
@@ -620,6 +645,7 @@ function CodexChatToolMedia({ calls, size = 'md', layout = 'grid', media: provid
     ...deferredCalls.map((call) => <DeferredThumb key={call.id} call={call} size={tileSize} />),
     ...pendingJobIds.map((jobId) => <PendingJobThumb key={`j${jobId}`} jobId={jobId} size={tileSize} onResolved={resolveJob} />),
     ...failedJobs.map((job) => <FailedJobThumb key={`f${job.jobId}`} job={job} size={tileSize} />),
+    ...graphRuns.map((run) => <GraphRunThumb key={`g${run.executionId}`} run={run} size={tileSize} />),
     ...historyIds.map((historyId) => {
       const known = knownHashes?.get(historyId)
       return known

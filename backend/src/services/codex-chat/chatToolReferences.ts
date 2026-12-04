@@ -123,9 +123,15 @@ export function readMcpToolResult(result: McpToolResult, toolName?: string) {
   const compositeHashes = new Set<string>()
   const jobIds = new Set<number>()
   const pendingJobIds = new Set<number>()
+  const graphExecutionIds = new Set<number>()
   const audioCandidateIds = new Set<string>()
   const audioFileIds = new Set<string>()
   const texts: string[] = []
+  // A module-graph preset's generate_image queues a workflow run instead of a generation job.
+  const readGraphRun = (value: unknown) => {
+    const id = value && typeof value === 'object' ? (value as { graph_execution_id?: unknown }).graph_execution_id : undefined
+    if (readsJob && typeof id === 'number' && Number.isSafeInteger(id) && id > 0) graphExecutionIds.add(id)
+  }
   const readsCandidates = toolName !== undefined && /audio/.test(toolName)
   const readsFiles = toolName !== undefined && FILE_STORE_RESULT_TOOLS.has(toolName)
   const readsJob = toolName !== undefined && (JOB_RESULT_TOOLS.has(toolName) || /^generate_image(_\d+)?$/.test(toolName))
@@ -142,6 +148,7 @@ export function readMcpToolResult(result: McpToolResult, toolName?: string) {
       collectReferences(parsed, historyIds, compositeHashes, 0, audioCandidateIds, readsCandidates)
       if (readsFiles) collectAudioFiles(parsed, audioFileIds)
       if (readsAudioOrder) readAudioOrderJobs(parsed, jobIds, pendingJobIds)
+      readGraphRun(parsed)
       const jobId = readsJob ? readJobId(parsed) : null
       if (jobId !== null) {
         jobIds.add(jobId)
@@ -155,6 +162,7 @@ export function readMcpToolResult(result: McpToolResult, toolName?: string) {
     collectReferences(result.structuredContent, historyIds, compositeHashes, 0, audioCandidateIds, readsCandidates)
     if (readsFiles) collectAudioFiles(result.structuredContent, audioFileIds)
     if (readsAudioOrder) readAudioOrderJobs(result.structuredContent, jobIds, pendingJobIds)
+    readGraphRun(result.structuredContent)
     const jobId = readsJob ? readJobId(result.structuredContent) : null
     if (jobId !== null) {
       jobIds.add(jobId)
@@ -179,7 +187,7 @@ export function readMcpToolResult(result: McpToolResult, toolName?: string) {
     if (hash) compositeHashes.add(hash)
   }
 
-  return { texts, historyIds: [...historyIds], compositeHashes: [...compositeHashes], jobIds: [...jobIds], pendingJobIds: [...pendingJobIds], audioCandidateIds: [...audioCandidateIds], audioFileIds: [...audioFileIds], pageOperation: readPageOperation(result?.structuredContent) }
+  return { texts, historyIds: [...historyIds], compositeHashes: [...compositeHashes], jobIds: [...jobIds], pendingJobIds: [...pendingJobIds], graphExecutionIds: [...graphExecutionIds], audioCandidateIds: [...audioCandidateIds], audioFileIds: [...audioFileIds], pageOperation: readPageOperation(result?.structuredContent) }
 }
 
 /** The page operation a page_act/page_fill result names; its screen snapshot is never kept on the stored call. */

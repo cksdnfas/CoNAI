@@ -9,6 +9,7 @@ import { ChatGroupStore } from './chatGroupStore'
 import { collectCodexChatMedia, type CodexChatMediaItem } from './codexChatMedia'
 import { CodexChatStore, type CodexChatMessageRecord, type CodexChatThreadRecord } from './codexChatStore'
 import { readChatResultMediaEvidence } from './chatResultMediaGrants'
+import { graphRunHistoryIdsByMessage } from './chatGraphPresetRuns'
 
 /**
  * Readers see every library media a chat shows. Others see only what their own chat delivered to them: the results of
@@ -37,13 +38,15 @@ function collectScopedChatResultMedia(requester: McpRequester, thread: CodexChat
     // The speaker must still be in the room it delivered to.
     if (!profile?.isEnabled || (thread.kind === 'group' && !ChatGroupStore.member(thread.id, profileId))) continue
     const evidence = readChatResultMediaEvidence(requester, thread.id, profileId, group.map((message) => message.routing!.replyId!))
+    // Workflow preset runs this account started from these replies (readOwnedRuns checks the run's account).
+    const graphResults = graphRunHistoryIdsByMessage(group)
     const media = collectCodexChatMedia(group.map((message) => ({
       ...message,
       tool_calls: [
         { id: 'proved-lookup', tool: 'chat_result', status: 'completed' as const, arguments: null, summary: null,
           historyIds: [], compositeHashes: evidence.get(message.routing!.replyId!)?.found ?? [], generated: false },
         { id: 'linked-generation', tool: 'generation_result', status: 'completed' as const, arguments: null, summary: null,
-          historyIds: evidence.get(message.routing!.replyId!)?.historyIds ?? [], compositeHashes: [], generated: true },
+          historyIds: [...(evidence.get(message.routing!.replyId!)?.historyIds ?? []), ...(graphResults.get(message.id) ?? [])], compositeHashes: [], generated: true },
       ],
     })))
     const restricted = ratingRestrictedHashesUnder(profileContentLimit(profile), media.map((item) => item.compositeHash))

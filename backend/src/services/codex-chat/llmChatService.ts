@@ -251,7 +251,7 @@ export async function runToolCall(turn: LlmTurn, bridge: ChatMcpBridge, call: { 
     if (typeof pageView === 'string' && pageView.startsWith(PAGE_VIEW_KEY)) shownPageView = { key: pageView, ...(typeof pageViewBase === 'string' ? { base: pageViewBase } : {}) }
     const result = shownPageView === undefined ? called : { ...called, structuredContent: Object.keys(structured).length ? structured : undefined }
     nativeResult = result
-    const { texts, historyIds, compositeHashes, jobIds, pendingJobIds, audioCandidateIds, audioFileIds, pageOperation } = readMcpToolResult(result, record.tool)
+    const { texts, historyIds, compositeHashes, jobIds, pendingJobIds, graphExecutionIds, audioCandidateIds, audioFileIds, pageOperation } = readMcpToolResult(result, record.tool)
     if (pageOperation && !result.isError) record.pageOperation = pageOperation
     if (result.isError && (record.tool === 'page_act' || record.tool === 'page_fill') && texts.length > 1) refusedPageText = texts[0]
     output = texts.join('\n') || (result.structuredContent ? JSON.stringify(result.structuredContent) : '')
@@ -265,6 +265,7 @@ export async function runToolCall(turn: LlmTurn, bridge: ChatMcpBridge, call: { 
     record.compositeHashes = compositeHashes
     if (jobIds.length > 0) record.jobIds = jobIds
     if (jobIds.length > 0) record.pendingJobIds = pendingJobIds
+    if (graphExecutionIds.length > 0) record.graphExecutionIds = graphExecutionIds
     if (audioCandidateIds.length > 0) record.audioCandidateIds = audioCandidateIds
     if (audioFileIds.length > 0) record.audioFileIds = audioFileIds
   } catch (error) {

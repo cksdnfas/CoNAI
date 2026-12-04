@@ -155,10 +155,17 @@ export interface ChatImageApiPresetConfig {
   characterReference: 'none' | 'reference'
 }
 
-export type ChatGenerationPresetKind = 'nai' | 'comfyui' | 'codex' | 'image_api'
+export type ChatGenerationPresetKind = 'nai' | 'comfyui' | 'codex' | 'image_api' | 'graph'
 
 /** Short kind labels for chips and option rows. */
-export const CHAT_GENERATION_PRESET_KIND_SHORT: Record<ChatGenerationPresetKind, string> = { nai: 'NAI', comfyui: 'Comfy', codex: 'Codex', image_api: 'API' }
+export const CHAT_GENERATION_PRESET_KIND_SHORT: Record<ChatGenerationPresetKind, string> = { nai: 'NAI', comfyui: 'Comfy', codex: 'Codex', image_api: 'API', graph: 'Graph' }
+
+/** A module-graph workflow as the tool: the model fills `exposedInputIds`, the other run inputs keep the fixed value or the workflow's own. */
+export interface ChatGraphPresetConfig {
+  workflowId: number
+  fixedInputs: Record<string, string | number | boolean>
+  exposedInputIds: string[]
+}
 
 /** A generation preset; each one a profile links becomes a generate_image tool, and free-form generation is withheld. */
 export interface ChatGenerationPreset {
@@ -172,6 +179,7 @@ export interface ChatGenerationPreset {
   comfyui: ChatComfyPresetConfig | null
   codex: ChatCodexPresetConfig | null
   imageApi?: ChatImageApiPresetConfig | null
+  graph?: ChatGraphPresetConfig | null
   prompting: ChatPresetPrompting
   profiles: Array<{ id: number; name: string }>
   createdDate: string
@@ -206,7 +214,7 @@ export type ChatPresetPromptingInput = Pick<ChatPresetPrompting, 'timing' | 'gui
 
 export const CHAT_PRESET_PREVIOUS_IMAGES_MAX = 4
 
-export type ChatGenerationPresetInput = { name: string; instruction: string; kind: ChatGenerationPresetKind; nai: ChatNaiPresetConfig | null; comfyui: ChatComfyPresetConfig | null; codex?: ChatCodexPresetConfig | null; imageApi?: ChatImageApiPresetConfig | null; prompting?: ChatPresetPromptingInput }
+export type ChatGenerationPresetInput = { name: string; instruction: string; kind: ChatGenerationPresetKind; nai: ChatNaiPresetConfig | null; comfyui: ChatComfyPresetConfig | null; codex?: ChatCodexPresetConfig | null; imageApi?: ChatImageApiPresetConfig | null; graph?: ChatGraphPresetConfig | null; prompting?: ChatPresetPromptingInput }
 
 /** The file a generation preset exports as; import also takes a bare preset or an array of either. */
 export const CHAT_GENERATION_PRESET_FILE_MARK = 'conai_generation_preset'

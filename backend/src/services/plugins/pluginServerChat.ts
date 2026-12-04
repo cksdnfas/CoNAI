@@ -11,7 +11,11 @@ import { PluginError } from './pluginStore'
  * administrators (the /admin rule), and the current text of a guide skill section for any account, since every
  * user's assistant reads the guide a plugin page links when it generates.
  */
-function pluginPreset({ id, name, instruction, kind, nai, comfyui, codex, imageApi, prompting }: ChatGenerationPreset): PluginGenerationPreset {
+/** A module-graph preset holds a workflow run, not image settings a plugin could reuse: plugins see the four image kinds. */
+type PluginKindPreset = ChatGenerationPreset & { kind: PluginGenerationPreset['kind'] }
+const isPluginKind = (preset: ChatGenerationPreset): preset is PluginKindPreset => preset.kind !== 'graph'
+
+function pluginPreset({ id, name, instruction, kind, nai, comfyui, codex, imageApi, prompting }: PluginKindPreset): PluginGenerationPreset {
   return { id, name, instruction, kind, nai, comfyui: comfyui && { ...comfyui, promptField: comfyui.promptField ?? null }, codex, imageApi: imageApi ?? null, prompting }
 }
 
@@ -47,9 +51,9 @@ export function callPluginServerChat(requester: McpRequester | undefined, method
   if (method !== 'generationPresets.list' && method !== 'generationPresets.get' && method !== 'skills.list') throw new PluginError('알 수 없는 요청이야.')
   if (!isRequesterAdmin(requester)) throw new PluginError(method === 'skills.list' ? '관리자만 스킬 목록을 볼 수 있어.' : '관리자만 생성 프리셋을 볼 수 있어.', 403)
   if (method === 'skills.list') return ChatSkillStore.list().map(pluginGuideSkill)
-  if (method === 'generationPresets.list') return ChatGenerationPresetStore.list().map(pluginPreset)
+  if (method === 'generationPresets.list') return ChatGenerationPresetStore.list().filter(isPluginKind).map(pluginPreset)
   const { id } = z.object({ id: z.number().int().positive() }).strict().parse(raw)
   const preset = ChatGenerationPresetStore.find(id)
-  if (!preset) throw new PluginError('생성 프리셋을 찾을 수 없어.', 404)
+  if (!preset || !isPluginKind(preset)) throw new PluginError('생성 프리셋을 찾을 수 없어.', 404)
   return pluginPreset(preset)
 }

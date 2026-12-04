@@ -6,6 +6,7 @@ import { MediaPostprocessVisibilityService } from '../mediaPostprocessVisibility
 import { audioCandidatesByQueueJob, audioOrderGroupsByQueueJob } from '../audio/audioJobCandidates'
 import { CodexChatStore, type ChatHistorySource, type CodexChatMessageRecord } from './codexChatStore'
 import { ChatDeferredGenerationStore } from './chatDeferredGenerations'
+import { attachGraphRunResults, countPendingGraphRuns, pendingGraphRunOutcomes, withGraphRunOutcomes } from './chatGraphPresetRuns'
 
 export type CodexChatMediaSource = 'generated' | 'found'
 
@@ -71,12 +72,16 @@ function jobIdsOf(call: CodexChatMessageRecord['tool_calls'][number]) {
 export function countPendingChatJobs(threadId: number) {
   const db = getUserSettingsDb()
   const ids = new Set<number>()
+  const graphRunIds: number[] = []
   const rows = db.prepare("SELECT tool_calls FROM codex_chat_messages WHERE thread_id = ? AND tool_calls IS NOT NULL AND tool_calls != '[]'")
     .all(threadId) as Array<{ tool_calls: string }>
   for (const row of rows) {
     try {
       const calls = JSON.parse(row.tool_calls)
-      if (Array.isArray(calls)) for (const call of calls) for (const id of jobIdsOf(call)) ids.add(id)
+      if (Array.isArray(calls)) for (const call of calls) {
+        for (const id of jobIdsOf(call)) ids.add(id)
+        if (Array.isArray(call.graphExecutionIds)) graphRunIds.push(...call.graphExecutionIds.filter(Number.isSafeInteger))
+      }
     } catch { /* A malformed old tool record contributes no jobs, just as in listMessages. */ }
   }
   const links = db.prepare(`SELECT l.job_id FROM chat_generation_links l
@@ -86,7 +91,7 @@ export function countPendingChatJobs(threadId: number) {
       AND json_type(CASE WHEN json_valid(m.routing) THEN m.routing ELSE '{}' END, '$.recipients') = 'array'
     WHERE l.thread_id = ?`).all(threadId) as Array<{ job_id: number }>
   for (const link of links) ids.add(link.job_id)
-  let pending = 0
+  let pending = countPendingGraphRuns(threadId, graphRunIds)
   for (const chunk of chunked([...ids])) {
     pending += (db.prepare(`SELECT COUNT(*) AS count FROM generation_queue_jobs WHERE id IN (${chunk.map(() => '?').join(',')}) AND status NOT IN ('completed', 'failed', 'cancelled')`)
       .get(...chunk) as { count: number }).count
@@ -131,7 +136,13 @@ export function attachProposals(messages: CodexChatMessageRecord[]): CodexChatMe
  * shows results as they land without waiting for another message.
  */
 export function attachJobResults(messages: CodexChatMessageRecord[]) {
-  messages = attachFileChanges(attachProposals(messages))
+  // Module-graph preset runs attach their results the same way, keyed by run instead of queue job.
+  const graph = attachGraphRunResults(attachFileChanges(attachProposals(messages)))
+  const jobs = attachQueueJobResults(graph.messages)
+  return { messages: jobs.messages, pendingJobs: jobs.pendingJobs + graph.pending }
+}
+
+function attachQueueJobResults(messages: CodexChatMessageRecord[]) {
   const db = getUserSettingsDb()
   const owners = new Map<number, string>()
   const links: Array<{ job_id: number; reply_id: string }> = []
@@ -241,6 +252,7 @@ export function applyGenerationOutcomes(messages: CodexChatMessageRecord[], outc
  * (see generationOutcomeNote). Read-only; the stored records keep the submission result.
  */
 export function withGenerationOutcomes(messages: CodexChatMessageRecord[]) {
+  messages = withGraphRunOutcomes(messages)
   const jobIds = [...new Set(messages.flatMap((message) => message.tool_calls.filter((call) => isCodexChatCreationTool(call.tool)).flatMap(jobIdsOf)))]
   if (jobIds.length === 0) return messages
   return applyGenerationOutcomes(messages, readGenerationOutcomes(jobIds))
@@ -287,13 +299,13 @@ export function pendingGenerationOutcomes(threadId: number, messages: CodexChatM
     : []
   const recorded = recent.flatMap((message) => message.tool_calls.filter((call) => isCodexChatCreationTool(call.tool)).flatMap(jobIdsOf))
   const jobIds = [...new Set([...recorded, ...linked])].filter((jobId) => !sent.has(`${OUTCOME_SENT_PREFIX}${jobId}`))
-  if (jobIds.length === 0) return { text: '', keys: [] as string[] }
-  const outcomes = readGenerationOutcomes(jobIds)
+  const outcomes = jobIds.length ? readGenerationOutcomes(jobIds) : new Map<number, GenerationOutcome>()
   const finished = jobIds.filter((jobId) => FINISHED_JOB_STATUSES.has(outcomes.get(jobId)?.status ?? '')).sort((left, right) => left - right)
-  if (finished.length === 0) return { text: '', keys: [] as string[] }
+  const graphRuns = pendingGraphRunOutcomes(threadId, recent, sent)
+  if (finished.length === 0 && graphRuns.lines.length === 0) return { text: '', keys: [] as string[] }
   return {
-    text: ['## Generation results (earlier replies)', ...finished.map((jobId) => `- ${generationOutcomeNote(jobId, outcomes.get(jobId))}`)].join('\n'),
-    keys: finished.map((jobId) => `${OUTCOME_SENT_PREFIX}${jobId}`),
+    text: ['## Generation results (earlier replies)', ...finished.map((jobId) => `- ${generationOutcomeNote(jobId, outcomes.get(jobId))}`), ...graphRuns.lines].join('\n'),
+    keys: [...finished.map((jobId) => `${OUTCOME_SENT_PREFIX}${jobId}`), ...graphRuns.keys],
   }
 }
 
