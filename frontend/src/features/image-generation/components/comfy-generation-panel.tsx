@@ -1,9 +1,6 @@
-import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
-import { FeaturePermissionNotice } from '@/features/auth/feature-permission-notice'
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { hasMiniMaxH3RefModExportNode } from '@conai/shared'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import type { GenerationHistoryRecord, GenerationWorkflow, GenerationWorkflowDetail } from '@/lib/api-image-generation-types'
@@ -44,7 +41,6 @@ import { ComfyModuleSaveModal } from './comfy-module-save-modal'
 import { ComfyServerRegistrationModal } from './comfy-server-registration-modal'
 import { ComfyWorkflowControllerPanel } from './comfy-workflow-controller-panel'
 import { ComfyWorkflowPicker } from './comfy-workflow-picker'
-import { GenerationFileNameField } from './generation-file-name-field'
 
 const ComfyWorkflowAuthoringModalLazy = lazy(() => import('./comfy-workflow-authoring-modal').then((module) => ({ default: module.ComfyWorkflowAuthoringModal })))
 import { GenerationBlockLayout } from '../layout/generation-block-layout'
@@ -63,8 +59,6 @@ import { useComfyModuleSave } from './use-comfy-module-save'
 import { useComfyServerController } from './use-comfy-server-controller'
 
 const workflowDetailQueryKey = (workflowId: number | null) => ['image-generation-workflow-detail', workflowId] as const
-// Module-level so the query keeps its derived flag instead of re-parsing the graph on every render.
-const selectRefModExportOnly = (workflow: GenerationWorkflowDetail) => hasMiniMaxH3RefModExportNode(workflow.workflow_json)
 
 type ComfyGenerationPanelProps = {
   onHistoryRefresh: () => void
@@ -99,7 +93,7 @@ type ComfyWorkflowEditorState = {
 }
 
 /** Render the ComfyUI home/workflow views and coordinate server-targeted generation. */
-function ComfyGenerationPanelContent({
+export function ComfyGenerationPanel({
   onHistoryRefresh,
   historyRecords,
   selectedWorkflowId,
@@ -174,7 +168,7 @@ function ComfyGenerationPanelContent({
     queryKey: workflowDetailQueryKey(selectedWorkflowId),
     queryFn: () => getGenerationWorkflow(selectedWorkflowId!),
     enabled: selectedWorkflowId !== null && hasDirectorField,
-    select: selectRefModExportOnly,
+    select: (workflow) => workflow.refmod_export,
   })
   const refModExportOnly = hasDirectorField && refModExportQuery.data === true
   // Unknown until the detail arrives: the readiness alert holds back the model-connection issue meanwhile, and a failed load is shown there.
@@ -534,12 +528,13 @@ function ComfyGenerationPanelContent({
             splitPaneScroll={splitPaneScroll}
             compactActionBarContentTargetId={compactActionBarContentTargetId}
             blockLayout={blockLayout}
-            fileNameField={<GenerationFileNameField />}
+            savesToLibrary={selectedWorkflow.result_view_mode !== 'artifact_explorer'}
             workflowPicker={(
               <ComfyWorkflowPicker
                 workflows={workflowsQuery.data ?? []}
                 selectedId={selectedWorkflow.id}
                 description={selectedWorkflow.description}
+                onBack={() => onSelectedWorkflowChange(null)}
                 onSelect={onSelectedWorkflowChange}
                 onEdit={() => void handleEditWorkflow(selectedWorkflow.id)}
               />
@@ -588,10 +583,4 @@ function ComfyGenerationPanelContent({
       <ComfyModuleSaveModal {...moduleSaveModalProps} />
     </>
   )
-}
-
-/** Workflow data is a feature, independent of the generation page's navigation grant. */
-export function ComfyGenerationPanel(props: ComfyGenerationPanelProps) {
-  const { canRead } = useFeaturePermissions()
-  return canRead ? <ComfyGenerationPanelContent {...props} /> : <FeaturePermissionNotice />
 }

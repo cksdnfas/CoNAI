@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { IMAGE_API_PROVIDER_LABELS } from '@conai/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpen, BookUser, Copy, Download, FileUp, ImagePlus, LayoutTemplate, Link2, List, Pencil, Plus, Rows3, Trash2, Wrench } from 'lucide-react'
+import { ProviderIcon } from '@/components/common/provider-icons'
 import { Button } from '@/components/ui/button'
 import type { ActionMenuEntry } from '@/components/ui/action-menu'
 import { Chip } from '@/components/ui/chip'
@@ -226,7 +227,7 @@ export function ChatSettingsResources({ tab = 'presets', active = true }: { tab?
     onError: (error) => showSnackbar({ message: getErrorMessage(error, t({ ko: '생성 프리셋을 가져오지 못했어.', en: 'Could not import the generation presets.' })), tone: 'error' }),
   })
   const generationDuplicateMutation = useMutation({
-    mutationFn: (preset: ChatGenerationPreset) => createChatGenerationPreset({ name: t({ ko: '{name} 복사', en: '{name} copy' }, { name: preset.name }), instruction: preset.instruction, kind: preset.kind, nai: preset.nai, comfyui: preset.comfyui, codex: preset.codex, imageApi: preset.imageApi }),
+    mutationFn: (preset: ChatGenerationPreset) => createChatGenerationPreset({ name: t({ ko: '{name} 복사', en: '{name} copy' }, { name: preset.name }), instruction: preset.instruction, kind: preset.kind, nai: preset.nai, comfyui: preset.comfyui, codex: preset.codex, imageApi: preset.imageApi, graph: preset.graph }),
     onSuccess: async (created) => {
       await refreshGenerationPresets()
       setGenerationEditor({ preset: created })
@@ -321,7 +322,7 @@ export function ChatSettingsResources({ tab = 'presets', active = true }: { tab?
             name={preset.name}
             extra={(
               <>
-                <Tip content={preset.kind === 'nai' ? preset.nai?.model : preset.kind === 'codex' ? preset.codex?.model || null : preset.kind === 'image_api' && preset.imageApi ? `${IMAGE_API_PROVIDER_LABELS[preset.imageApi.provider]} · ${preset.imageApi.model || 'default'}` : null}><span className="inline-flex"><Chip size="sm" tone="muted">{CHAT_GENERATION_PRESET_KIND_SHORT[preset.kind]}</Chip></span></Tip>
+                <Tip content={[CHAT_GENERATION_PRESET_KIND_SHORT[preset.kind], preset.kind === 'nai' ? preset.nai?.model : preset.kind === 'codex' ? preset.codex?.model : preset.kind === 'image_api' && preset.imageApi ? `${IMAGE_API_PROVIDER_LABELS[preset.imageApi.provider]} · ${preset.imageApi.model || 'default'}` : null].filter(Boolean).join(' · ')}><span className="inline-flex"><Chip size="sm" tone="muted"><ProviderIcon provider={preset.kind} label={CHAT_GENERATION_PRESET_KIND_SHORT[preset.kind]} className="size-3.5" /></Chip></span></Tip>
                 {preset.problem ? <Tip content={preset.problem}><span className="inline-flex"><Chip size="sm" tone="warning">{t({ ko: '확인 필요', en: 'Needs attention' })}</Chip></span></Tip> : null}
                 <NotLinked profiles={preset.profiles} />
               </>

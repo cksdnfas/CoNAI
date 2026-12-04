@@ -1,4 +1,5 @@
 import type { SVGProps } from 'react'
+import { Cloud, Workflow } from 'lucide-react'
 
 /*
  * Monochrome provider marks from lobe-icons (@lobehub/icons-static-svg 1.95.1, MIT).
@@ -6,7 +7,7 @@ import type { SVGProps } from 'react'
  * The marks themselves are trademarks of NovelAI (Anlatan), OpenAI and Comfy Org.
  */
 
-type ProviderIconProps = Omit<SVGProps<SVGSVGElement>, 'children'>
+type ProviderIconProps = Omit<SVGProps<SVGSVGElement>, 'children' | 'ref'>
 
 function ProviderSvg({ children, className, ...props }: ProviderIconProps & { children: React.ReactNode }) {
   return (
@@ -40,12 +41,16 @@ export function ComfyUIIcon(props: ProviderIconProps) {
   )
 }
 
-export type GenerationProviderKey = 'novelai' | 'nai' | 'codex' | 'comfyui'
+export type GenerationProviderKey = 'novelai' | 'nai' | 'codex' | 'comfyui' | 'image_api' | 'api' | 'workflows' | 'graph'
 
-/** Pick the mark for a provider / service key (history rows, queue rows, tabs). */
-export function ProviderIcon({ provider, ...props }: ProviderIconProps & { provider: GenerationProviderKey | string }) {
+/** Pick the mark for a provider / service key (history rows, queue rows, tabs). `label` names it where no text does. */
+export function ProviderIcon({ provider, label, ...rest }: ProviderIconProps & { provider: GenerationProviderKey | string; label?: string }) {
+  const props: ProviderIconProps = label ? { role: 'img', 'aria-label': label, 'aria-hidden': undefined, ...rest } : rest
   if (provider === 'novelai' || provider === 'nai') return <NovelAIIcon {...props} />
   if (provider === 'codex') return <CodexIcon {...props} />
   if (provider === 'comfyui') return <ComfyUIIcon {...props} />
+  // The image API has several providers and module graphs none, so these two are plain icons.
+  if (provider === 'image_api' || provider === 'api') return <Cloud aria-hidden="true" {...props} className={props.className ?? 'size-4'} />
+  if (provider === 'workflows' || provider === 'graph') return <Workflow aria-hidden="true" {...props} className={props.className ?? 'size-4'} />
   return null
 }

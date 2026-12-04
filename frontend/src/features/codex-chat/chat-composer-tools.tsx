@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type RefObject } from 'react'
 import { skipToken, useQuery } from '@tanstack/react-query'
 import { Check, Wrench } from 'lucide-react'
+import { ProviderIcon } from '@/components/common/provider-icons'
 import { SearchField } from '@/components/common/search-field'
 import { Checkbox } from '@/components/ui/checkbox'
 import { ToggleChip } from '@/components/ui/chip'
@@ -17,7 +18,7 @@ import { getChatScopeCopy } from './chat-scope-copy'
 import { useTrayDismiss } from './chat-tray'
 import { codexChatComposerToolsQueryKey } from './codex-chat-context'
 
-const PRESET_KIND_LABEL: Record<ChatComposerPreset['kind'], string> = { nai: 'NAI', comfyui: 'ComfyUI', codex: 'Codex', image_api: 'API' }
+const PRESET_KIND_LABEL: Record<ChatComposerPreset['kind'], string> = { nai: 'NAI', comfyui: 'ComfyUI', codex: 'Codex', image_api: 'API', graph: '모듈 그래프' }
 const NO_PRESETS: ChatComposerPreset[] = []
 const NO_TOOLS: ChatToolInfo[] = []
 const NO_GROUPS: ChatToolGroup[] = []
@@ -125,11 +126,11 @@ function ChatToolsTrayBody({ presets, groups, pick, keep, buttonRef, onPick, onK
   const shownGroups = groups.map((group) => ({ ...group, tools: group.tools.filter((tool) => matchesChatTool(tool, query)) })).filter((group) => group.tools.length > 0)
   const toolCount = groups.reduce((sum, group) => sum + group.tools.length, 0)
   const choose = (next: ChatToolDirectiveSnapshot) => onPick(sameDirective(pick, next) ? null : next)
-  const row = (key: string, next: ChatToolDirectiveSnapshot, name: string, description: string, kind?: string) => {
+  const row = (key: string, next: ChatToolDirectiveSnapshot, name: string, description: string, kind?: ChatComposerPreset['kind']) => {
     const on = sameDirective(pick, next)
     return (
       <Tip key={key} content={description} side="right" align="start">
-        <ListRow asChild interactive size="sm" selected={on} leading={<span className="flex size-3.5 text-primary-text">{on ? <Check className="size-3.5" /> : null}</span>} trailing={kind ? <span className="text-2xs">{kind}</span> : undefined}>
+        <ListRow asChild interactive size="sm" selected={on} leading={<span className="flex size-3.5 text-primary-text">{on ? <Check className="size-3.5" /> : null}</span>} trailing={kind ? <ProviderIcon provider={kind} label={PRESET_KIND_LABEL[kind]} className="size-3.5" /> : undefined}>
           <button type="button" aria-pressed={on} onClick={() => choose(next)}>
             <span className="truncate">{name}</span>
           </button>
@@ -147,7 +148,7 @@ function ChatToolsTrayBody({ presets, groups, pick, keep, buttonRef, onPick, onK
         {shownPresets.length > 0 ? (
           <div role="group" aria-label={t({ ko: '생성 프리셋', en: 'Generation presets' })}>
             <div className="px-2 pt-2 pb-0.5 text-2xs font-semibold text-muted-foreground">{t({ ko: '생성 프리셋', en: 'Generation presets' })}</div>
-            {shownPresets.map((preset) => row(`preset:${preset.id}`, { presetId: preset.id, name: preset.name }, preset.name, preset.instruction, PRESET_KIND_LABEL[preset.kind]))}
+            {shownPresets.map((preset) => row(`preset:${preset.id}`, { presetId: preset.id, name: preset.name }, preset.name, preset.instruction, preset.kind))}
           </div>
         ) : null}
         {shownGroups.map((group) => (

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link2, Lock, Plus, Save } from 'lucide-react'
+import { ProviderIcon } from '@/components/common/provider-icons'
 import { Button } from '@/components/ui/button'
 import { ToggleChip } from '@/components/ui/chip'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -122,7 +123,7 @@ export function ChatProfileToolsPanel({ open, draft, patch, defaults, skills }: 
                         onClick={() => patch({ generationPresetIds: linked ? draft.generationPresetIds.filter((id) => id !== item.id) : [...draft.generationPresetIds, item.id] })}
                       >
                         {item.name}
-                        <span className="font-mono opacity-60">{CHAT_GENERATION_PRESET_KIND_SHORT[item.kind]}</span>
+                        <ProviderIcon provider={item.kind} label={CHAT_GENERATION_PRESET_KIND_SHORT[item.kind]} className="size-3.5 opacity-60" />
                       </ToggleChip>
                     </Tip>
                   )

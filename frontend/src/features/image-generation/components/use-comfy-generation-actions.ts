@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useI18n } from '@/i18n'
 import { createGenerationQueueJob } from '@/lib/api-image-generation-queue'
-import type { GenerationImageSaveOptions, WorkflowMarkedField } from '@/lib/api-image-generation'
+import type { GenerationImageSaveOptions, WorkflowMarkedField, WorkflowResultViewMode } from '@/lib/api-image-generation'
 import { refreshGenerationQueueViews } from './generation-queue-actions'
 import { useComfyFieldValidation } from './use-comfy-field-validation'
 import { IMAGE_GENERATION_TARGET_GROUP_KEY, useGenerationTargetGroupPath } from '@/features/groups/generation-target-group-store'
@@ -61,7 +61,7 @@ export function useComfyGenerationActions({
   onHistoryRefresh,
   showSnackbar,
 }: {
-  selectedWorkflow: { id: number; name?: string | null } | null
+  selectedWorkflow: { id: number; name?: string | null; result_view_mode?: WorkflowResultViewMode } | null
   selectedWorkflowFields: WorkflowMarkedField[]
   workflowDraft: Record<string, WorkflowFieldDraftValue>
   selectedTarget: string
@@ -111,7 +111,8 @@ export function useComfyGenerationActions({
       service_type: 'comfyui' as const,
       workflow_id: selectedWorkflow.id,
       workflow_name: selectedWorkflow.name ?? null,
-      requested_group_path: targetGroupPath,
+      // Artifact explorer results stay out of the library, so a group would only be created empty.
+      requested_group_path: selectedWorkflow.result_view_mode === 'artifact_explorer' ? undefined : targetGroupPath,
       request_summary: `${selectedWorkflow.name ?? `ComfyUI workflow ${selectedWorkflow.id}`} queue job`,
       request_payload: {
         prompt_data: promptData,

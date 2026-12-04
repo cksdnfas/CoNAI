@@ -31,8 +31,8 @@ export const GENERATION_LAYOUT_SURFACE_DEFINITIONS = {
     ],
   },
   /**
-   * A selected ComfyUI or module-graph workflow: the file name line sits under the workflow header (back + name). Public workflow
-   * pages render no `filename` (visitors never name server files).
+   * A selected ComfyUI or module-graph workflow: the file name line sits under the workflow header (back + name). Artifact explorer
+   * workflows render no `filename` (their results keep ComfyUI's names).
    */
   comfy: {
     blocks: ['workflow', 'filename', 'fields', 'action', 'result', 'recent'],

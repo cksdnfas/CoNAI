@@ -30,6 +30,7 @@ export function useComfyModuleSave({
   const moduleDefinitionsQuery = useQuery({
     queryKey: ['module-definitions', 'comfy-overwrite-candidates'],
     queryFn: () => getModuleDefinitions(false),
+    enabled: isModuleSaveModalOpen,
   })
 
   const moduleSaveWorkflow = useMemo(

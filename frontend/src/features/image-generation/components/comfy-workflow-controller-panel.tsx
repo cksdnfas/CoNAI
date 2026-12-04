@@ -15,6 +15,7 @@ import type { ComfyUIServerTestState, SelectedImageDraft, WorkflowFieldDraftValu
 import { GenerationControllerFieldStack } from './shared-generation-controller'
 import { GenerateActionBar, GenerateActionBarIconButton } from './generate-action-bar'
 import { IMAGE_GENERATION_TARGET_GROUP_KEY } from '@/features/groups/generation-target-group-store'
+import { GenerationFileNameField } from './generation-file-name-field'
 import { WorkflowFieldGroupList } from './workflow-field-group-list'
 import { WorkflowFormShell } from './workflow-form-shell'
 import { selectedImageToFile } from './image-attachment-picker'
@@ -200,9 +201,9 @@ type ComfyWorkflowControllerPanelProps = {
   compactActionBarContentTargetId?: string
   /** Wide page: render the form and `result` as the shared block layout instead of a single scroll column. */
   blockLayout?: { result: ReactNode }
-  /** The `filename` layout block (the stored name of results); omitted on public pages, whose visitors never name server files. */
-  fileNameField?: ReactNode
-  /** Where the form's own header goes back to; the owner may instead pass `workflowPicker`, which takes the header. */
+  /** False for artifact explorer workflows: their results keep ComfyUI's names outside the library, so there is no file name or result group to set. */
+  savesToLibrary: boolean
+  /** Where the form's own header goes back to; the owner may instead pass `workflowPicker`, which takes the header and its own back arrow. */
   onBack?: () => void
   /** Replaces the back arrow and the plain title (the generation page's workflow picker). */
   workflowPicker?: ReactNode
@@ -249,7 +250,7 @@ export function ComfyWorkflowControllerPanel({
   splitPaneScroll = false,
   compactActionBarContentTargetId,
   blockLayout,
-  fileNameField,
+  savesToLibrary,
   onBack,
   workflowPicker,
   onSelectTarget,
@@ -448,7 +449,7 @@ export function ComfyWorkflowControllerPanel({
           onChange={onSelectTarget}
         />
       ) : null}
-      targetGroupStorageKey={IMAGE_GENERATION_TARGET_GROUP_KEY}
+      targetGroupStorageKey={savesToLibrary ? IMAGE_GENERATION_TARGET_GROUP_KEY : null}
     />
   )
 
@@ -476,7 +477,7 @@ export function ComfyWorkflowControllerPanel({
   return (
     <WorkflowFormShell
       header={header}
-      fileNameField={fileNameField}
+      fileNameField={savesToLibrary ? <GenerationFileNameField /> : undefined}
       textTargets={characterTextTargets}
       imageTargets={characterImageTargets}
       readText={(fieldId) => {

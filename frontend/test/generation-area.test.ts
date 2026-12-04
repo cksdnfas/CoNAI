@@ -8,14 +8,11 @@ const screenOf = (address: string) => {
   return resolveGenerationScreen(pathname, new URLSearchParams(search))
 }
 
-test('/generation screens are told apart by tab and workflow id', () => {
+test('every engine and the module graph are 생성; only reservations are a screen of their own', () => {
   assert.equal(screenOf('/generation'), 'generate')
-  for (const tab of ['nai', 'codex', 'api', 'bogus', 'chat']) assert.equal(screenOf(`/generation?tab=${tab}`), 'generate')
+  for (const tab of ['nai', 'codex', 'api', 'comfyui', 'workflows', 'workflow', 'bogus', 'chat']) assert.equal(screenOf(`/generation?tab=${tab}`), 'generate')
   assert.equal(screenOf('/generation?tab=comfyui&workflow=7'), 'generate')
-  assert.equal(screenOf('/generation?tab=comfyui'), 'workflows')
-  assert.equal(screenOf('/generation?tab=comfyui&workflow=abc'), 'workflows')
-  assert.equal(screenOf('/generation?tab=workflows&graph=3&edit=1'), 'workflows')
-  assert.equal(screenOf('/generation?tab=workflow'), 'workflows')
+  assert.equal(screenOf('/generation?tab=workflows&graph=3&edit=1'), 'generate')
   assert.equal(screenOf('/generation?tab=reservations'), 'reservations')
 })
 
@@ -30,12 +27,12 @@ test('the other area pages are their own screens; anything else is outside the a
 
 test('the row lists only what the account may open, in order', () => {
   const screens = (keys: string[]) => listGenerationAreaLinks(keys).map((link) => link.screen)
-  assert.deepEqual(screens(['page.generation.view', 'page.characters.view', 'page.prompts.view', 'page.wildcards.view']), ['generate', 'workflows', 'reservations', 'characters', 'prompts', 'wildcards'])
-  assert.deepEqual(screens(['page.generation.view']), ['generate', 'workflows', 'reservations'])
+  assert.deepEqual(screens(['page.generation.view', 'page.characters.view', 'page.prompts.view', 'page.wildcards.view']), ['generate', 'reservations', 'characters', 'prompts', 'wildcards'])
+  assert.deepEqual(screens(['page.generation.view']), ['generate', 'reservations'])
   assert.deepEqual(screens(['page.prompts.view', 'page.wildcards.view']), ['prompts', 'wildcards'])
   assert.deepEqual(screens(['page.characters.view']), ['characters'])
   assert.deepEqual(screens([]), [])
-  assert.deepEqual(GENERATION_AREA_LINKS.map((link) => link.to), ['/generation', '/generation?tab=comfyui', '/generation?tab=reservations', '/characters', '/prompts', '/wildcards'])
+  assert.deepEqual(GENERATION_AREA_LINKS.map((link) => link.to), ['/generation', '/generation?tab=reservations', '/characters', '/prompts', '/wildcards'])
 })
 
 test('characters, prompts and wildcards left the library menu but stay pinnable; generation stays in 만들기', () => {

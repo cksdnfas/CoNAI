@@ -19,7 +19,7 @@ type WorkflowFormText = string | string[]
 type WorkflowFormShellProps = {
   /** The `workflow` block: the picker (or back arrow) and its edit key. */
   header: ReactNode
-  /** The `filename` block (the stored name of results); omitted where visitors never name server files. */
+  /** The `filename` block (the stored name of results); omitted where results keep their own names. */
   fileNameField?: ReactNode
   /** Fields that take a loaded character's or style's text. */
   textTargets: CharacterSettingLoadTarget[]

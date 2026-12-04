@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { GenerationLayoutSurface } from '@conai/shared'
 import { Navigate, useSearchParams } from 'react-router-dom'
+import { ProviderIcon } from '@/components/common/provider-icons'
 import { SegmentedControl } from '@/components/common/segmented-control'
 import { useI18n } from '@/i18n'
 import { useDesktopPageLayout } from '@/lib/use-desktop-page-layout'
@@ -17,8 +18,6 @@ import { usePendingHistorySettingsLoad } from './history-settings-load-store'
 import { GenerationLayoutControls } from './layout/generation-layout-controls'
 import { GenerationLayoutProvider, useGenerationLayout } from './layout/generation-layout-context'
 import { GenerationLayoutListEditor } from './layout/generation-layout-list-editor'
-import { resolveGenerationScreen } from './generation-area'
-import { readLastComfyWorkflowId, writeLastComfyWorkflowId } from './last-comfy-workflow-store'
 import { resolveRecentStripPlacement } from './layout/generation-layout-ops'
 import {
   IMAGE_GENERATION_GRAPH_EDIT_PARAM,
@@ -70,8 +69,8 @@ const WorkflowReservationsPanelLazy = lazy(async () => {
 })
 
 const PROVIDER_TABS: ImageGenerationTab[] = ['nai', 'codex', 'api', 'comfyui']
-/** The toolbar's tabs per screen of the generation area (the row above picks the screen); reservations have none. */
-const WORKFLOW_SCREEN_TABS: ImageGenerationTab[] = ['comfyui', 'workflows']
+/** The toolbar's tabs; reservations are a screen of the row above and show none. */
+const TOOLBAR_TABS: ImageGenerationTab[] = [...PROVIDER_TABS, 'workflows']
 /** Fixed bottom slot the provider panels portal their sticky Generate bar into on narrow screens. */
 const STICKY_ACTION_BAR_SLOT_ID = 'generation-sticky-action-bar'
 
@@ -99,14 +98,11 @@ function ImageGenerationPageContent() {
   const isWideLayout = useDesktopPageLayout()
   const rawTab = searchParams.get('tab')
   const activeTab = parseImageGenerationTab(rawTab)
-  const screen = resolveGenerationScreen('/generation', searchParams)
   const isProviderTab = PROVIDER_TABS.includes(activeTab)
   // 선택한 ComfyUI 워크플로우는 URL 에 둔다. 새로고침/뒤로가기에도 같은 워크플로우로 돌아온다.
   const requestedComfyWorkflowId = parseImageGenerationWorkflowId(searchParams.get(IMAGE_GENERATION_WORKFLOW_PARAM))
   const selectedComfyWorkflowId = activeTab === 'comfyui' ? requestedComfyWorkflowId : null
   const setSelectedComfyWorkflowId = useCallback((workflowId: number | null, options?: { replace?: boolean }) => {
-    // A replace-to-nothing is the ComfyUI panel dropping a workflow its list no longer has: forget it as the last used one.
-    if (workflowId === null && options?.replace && selectedComfyWorkflowId !== null) writeLastComfyWorkflowId(null)
     setSearchParams((current) => {
       const next = new URLSearchParams(current)
       if (workflowId === null) {
@@ -116,10 +112,7 @@ function ImageGenerationPageContent() {
       }
       return next
     }, { replace: options?.replace })
-  }, [selectedComfyWorkflowId, setSearchParams])
-  useEffect(() => {
-    if (selectedComfyWorkflowId !== null) writeLastComfyWorkflowId(selectedComfyWorkflowId)
-  }, [selectedComfyWorkflowId])
+  }, [setSearchParams])
   // The result view comes from the same workflow list the ComfyUI panel reads (and refetches after an editor save);
   // null while that list loads, so neither the history nor the explorer is fetched for the wrong mode. A failed list or
   // a workflow missing from it falls back to the history view, so the result area never waits forever.
@@ -196,28 +189,27 @@ function ImageGenerationPageContent() {
     }
   }
 
-  const lastTabParamsRef = useRef<{ graphId: string | null; graphEdit: string | null }>({
+  // What the ComfyUI and module graph tabs showed when they were left (null: the list); coming back shows it again.
+  const lastTabParamsRef = useRef<{ comfyWorkflowId: string | null; graphId: string | null; graphEdit: string | null }>({
+    comfyWorkflowId: null,
     graphId: null,
     graphEdit: null,
   })
 
   const handleChangeTab = (nextTab: ImageGenerationTab) => {
+    if (activeTab === 'comfyui') {
+      lastTabParamsRef.current.comfyWorkflowId = searchParams.get(IMAGE_GENERATION_WORKFLOW_PARAM)
+    }
     if (activeTab === 'workflows') {
-      const currentGraph = searchParams.get(IMAGE_GENERATION_GRAPH_PARAM)
-      if (currentGraph) {
-        lastTabParamsRef.current.graphId = currentGraph
-        lastTabParamsRef.current.graphEdit = searchParams.get(IMAGE_GENERATION_GRAPH_EDIT_PARAM)
-      }
+      lastTabParamsRef.current.graphId = searchParams.get(IMAGE_GENERATION_GRAPH_PARAM)
+      lastTabParamsRef.current.graphEdit = searchParams.get(IMAGE_GENERATION_GRAPH_EDIT_PARAM)
     }
 
     const nextSearchParams = new URLSearchParams(searchParams)
     nextSearchParams.set('tab', nextTab)
     if (nextTab === 'comfyui') {
-      // The engine row's ComfyUI opens the last used workflow form (the page drops the id again if that workflow is gone,
-      // which lands on the list); from the workflows screen it is the list itself.
-      const lastWorkflowId = screen === 'generate' ? readLastComfyWorkflowId() : null
-      if (!nextSearchParams.get(IMAGE_GENERATION_WORKFLOW_PARAM) && lastWorkflowId) {
-        nextSearchParams.set(IMAGE_GENERATION_WORKFLOW_PARAM, lastWorkflowId)
+      if (!nextSearchParams.get(IMAGE_GENERATION_WORKFLOW_PARAM) && lastTabParamsRef.current.comfyWorkflowId) {
+        nextSearchParams.set(IMAGE_GENERATION_WORKFLOW_PARAM, lastTabParamsRef.current.comfyWorkflowId)
       }
     } else {
       nextSearchParams.delete(IMAGE_GENERATION_WORKFLOW_PARAM)
@@ -343,15 +335,16 @@ function ImageGenerationPageContent() {
         )
         : null
 
-  // 생성 화면은 엔진 4개, 워크플로 화면은 ComfyUI | 모듈 그래프, 예약 작업 화면은 탭 없음.
-  const toolbarTabs = screen === 'workflows' ? WORKFLOW_SCREEN_TABS : screen === 'reservations' ? [] : PROVIDER_TABS
-  const tabItems = getImageGenerationTabs(t).filter((item) => toolbarTabs.includes(item.value))
+  // 엔진 4개와 모듈 그래프를 아이콘 한 줄로, 이름은 툴팁으로.
+  const tabItems = getImageGenerationTabs(t)
+    .filter((item) => TOOLBAR_TABS.includes(item.value))
+    .map((item) => ({ value: item.value, label: <ProviderIcon provider={item.value} />, ariaLabel: item.label }))
   const historyTotal = historyFeed.historyQuery.data?.pages[0]?.total
   const resultCountLabel = shouldShowHistory && historyTotal !== undefined
     ? formatCountDisplay(countStateFromQuery({ total: historyTotal, isError: historyFeed.historyQuery.isError }), { t, formatNumber }).text
     : null
 
-  const toolbar = toolbarTabs.length === 0 ? <h1 className="sr-only">{t('pageAccessCatalog.generation')}</h1> : (
+  const toolbar = activeTab === 'reservations' ? <h1 className="sr-only">{t('pageAccessCatalog.generation')}</h1> : (
     <div data-slot="page-toolbar" className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 py-2 sm:gap-3">
       <SegmentedControl
         value={activeTab}

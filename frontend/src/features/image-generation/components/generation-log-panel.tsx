@@ -1,5 +1,6 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import { Ban, Check, ChevronDown, CircleX, ClipboardCopy, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react'
+import { ProviderIcon } from '@/components/common/provider-icons'
 import { SegmentedControl } from '@/components/common/segmented-control'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -8,6 +9,7 @@ import { IconButton } from '@/components/ui/icon-button'
 import { ListRow } from '@/components/ui/list-row'
 import { LoadingState } from '@/components/ui/loading-state'
 import { useSnackbar } from '@/components/ui/snackbar-context'
+import { Tip } from '@/components/ui/tooltip'
 import { useImageViewModal } from '@/features/images/components/detail/image-view-modal-context'
 import { ImagePermissionNotice } from '@/features/images/components/image-permission-notice'
 import { useI18n } from '@/i18n'
@@ -321,8 +323,13 @@ export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkfl
           const lead = rowLead(status, image.thumbnail_url, Boolean(image.thumbnail_url && shouldBlur?.(image)))
           const main = (
             <span className="min-w-0 flex-1">
-              <span className="flex min-w-0 items-baseline gap-2">
-                <span className="truncate font-semibold">{[record.graph_workflow_id != null ? null : providerLabel(record), title].filter(Boolean).join(' · ')}</span>
+              <span className="flex min-w-0 items-center gap-2">
+                {record.graph_workflow_id != null ? null : (
+                  <Tip content={providerLabel(record)}>
+                    <span className="inline-flex shrink-0 text-muted-foreground"><ProviderIcon provider={record.service_type} label={providerLabel(record)} className="size-3.5" /></span>
+                  </Tip>
+                )}
+                <span className="truncate font-semibold">{title ?? (record.graph_workflow_id != null ? null : providerLabel(record))}</span>
                 {width && height ? <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatNumber(width)}×{formatNumber(height)}</span> : null}
               </span>
               {subLine ? (

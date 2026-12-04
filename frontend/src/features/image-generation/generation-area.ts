@@ -1,14 +1,14 @@
-import { CalendarClock, Workflow, type LucideIcon } from 'lucide-react'
+import { CalendarClock, type LucideIcon } from 'lucide-react'
 import type { TranslationInput } from '@/i18n'
 import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import { PAGE_ACCESS_CATALOG } from '@/features/auth/page-access-catalog'
-import { parseImageGenerationTab, parseImageGenerationWorkflowId, IMAGE_GENERATION_WORKFLOW_PARAM } from './image-generation-tabs'
+import { parseImageGenerationTab } from './image-generation-tabs'
 
 /**
  * The generation area: every generation-related screen as one row (AreaTabLayout) around /generation, /characters,
- * /prompts and /wildcards. Three of the six live on /generation itself and are told apart by its query.
+ * /prompts and /wildcards. 생성 and 예약 작업 both live on /generation and are told apart by its query.
  */
-export type GenerationScreen = 'generate' | 'workflows' | 'reservations' | 'characters' | 'prompts' | 'wildcards'
+export type GenerationScreen = 'generate' | 'reservations' | 'characters' | 'prompts' | 'wildcards'
 
 export interface GenerationAreaLink {
   screen: GenerationScreen
@@ -30,7 +30,6 @@ const catalog = (path: string) => {
 /** In row order. */
 export const GENERATION_AREA_LINKS: GenerationAreaLink[] = [
   { screen: 'generate', to: '/generation', pagePath: '/generation', ...catalog('/generation') },
-  { screen: 'workflows', to: '/generation?tab=comfyui', pagePath: null, label: { ko: '워크플로', en: 'Workflows' }, icon: Workflow, permissionKey: catalog('/generation').permissionKey },
   { screen: 'reservations', to: '/generation?tab=reservations', pagePath: null, label: { ko: '예약 작업', en: 'Reservations' }, icon: CalendarClock, permissionKey: catalog('/generation').permissionKey },
   { screen: 'characters', to: '/characters', pagePath: '/characters', ...catalog('/characters') },
   { screen: 'prompts', to: '/prompts', pagePath: '/prompts', ...catalog('/prompts') },
@@ -45,10 +44,7 @@ export function resolveGenerationScreen(pathname: string, params: URLSearchParam
   const page = GENERATION_AREA_LINKS.find((link) => link.pagePath !== null && (pathname === link.pagePath || pathname.startsWith(`${link.pagePath}/`)))
   if (!page) return null
   if (page.pagePath !== '/generation') return page.screen
-  const tab = parseImageGenerationTab(params.get('tab'))
-  if (tab === 'workflows' || tab === 'reservations') return tab
-  // ComfyUI: a workflow id is its form (generate), none is the list and servers (workflows).
-  return tab === 'comfyui' && parseImageGenerationWorkflowId(params.get(IMAGE_GENERATION_WORKFLOW_PARAM)) === null ? 'workflows' : 'generate'
+  return parseImageGenerationTab(params.get('tab')) === 'reservations' ? 'reservations' : 'generate'
 }
 
 /** The screens this account may open, in row order. */
