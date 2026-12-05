@@ -107,7 +107,7 @@ export function WorkflowFormShell({
           <Alert variant="destructive">
             <AlertTitle>{t({ ko: '실행 준비 필요', en: 'Run readiness needs attention' })}</AlertTitle>
             <AlertDescription>
-              <ul className="list-disc space-y-1 pl-4">
+              <ul className="list-disc space-y-1 break-words break-keep pl-4">
                 {readinessIssues.map((issue) => (
                   <li key={issue}>{issue}</li>
                 ))}

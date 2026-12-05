@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { getBuiltinNodeFamily, getBuiltinNodeVariant, listBuiltinNodeVariants } from '@conai/shared'
 import { NodeToolbar, Position, useUpdateNodeInternals, type NodeProps } from '@xyflow/react'
-import { Copy, Ellipsis, Play, Power, RotateCcw, Trash2 } from 'lucide-react'
+import { Copy, Ellipsis, Play, Power, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
 import { floatingSurfaceClassName } from '@/components/ui/floating-surface'
 import { IconButton } from '@/components/ui/icon-button'
 import { Select } from '@/components/ui/select'
@@ -10,7 +10,9 @@ import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { getModuleNodeKindVisual } from '../module-graph-node-kind'
+import { getModuleNodeCardTitle } from '../module-graph-module-helpers'
 import { isWorkflowInputSourceModule } from '../module-graph-workflow-inputs'
+import { getConnectableInputPorts } from '../module-graph-ports'
 import {
   getModuleBaseDisplayName,
   getModuleNodeDisplayLabelFromData,
@@ -25,6 +27,7 @@ import { useModuleGraphCanvasContext, useModuleGraphExecutionLock, useModuleGrap
 import { NODE_CONTROL_CLASS, stopNodeEvent } from './module-graph-node-controls'
 import { NodeResultPreview } from './module-graph-node-card-layouts/node-result-preview'
 import { ModuleGraphNodeBody } from './module-graph-node-layout-renderer'
+import { MissingModuleRows } from './module-graph-node-card-layouts/missing-module-rows'
 
 type NodeStatus = { tone: 'success' | 'destructive' | 'warning' | 'muted' | 'info'; label: string; detail: string } | null
 
@@ -81,7 +84,7 @@ function ModuleGraphNodeCardComponent({ id, data, selected, dragging }: NodeProp
   const { drag, liftedLink } = useModuleGraphCanvasContext()
   const updateNodeInternals = useUpdateNodeInternals()
   const { module } = data
-  const visual = getModuleNodeKindVisual(module)
+  const visual = data.missingModule ? { icon: TriangleAlert, color: 'var(--destructive)' } : getModuleNodeKindVisual(module)
   const KindIcon = visual.icon
   // A lifted link still counts as plugged in at both ends until it is dropped, so ports and rows stay put.
   const liftedInputKey = liftedLink?.targetNodeId === id ? liftedLink.targetPortKey : null
@@ -115,7 +118,7 @@ function ModuleGraphNodeCardComponent({ id, data, selected, dragging }: NodeProp
   const family = getBuiltinNodeFamily(module)
   const variant = getBuiltinNodeVariant(module, data.inputValues)
   const variants = useMemo(() => family ? listBuiltinNodeVariants(variantModules, family.id) : [], [family, variantModules])
-  const headerLabel = family && (nodeLabel === baseLabel || nodeLabel === module.name) ? t(family.label) : nodeLabel
+  const headerLabel = getModuleNodeCardTitle(data, t)
   const [isRenaming, setIsRenaming] = useState(false)
   const [labelDraft, setLabelDraft] = useState(data.label ?? '')
 
@@ -132,10 +135,10 @@ function ModuleGraphNodeCardComponent({ id, data, selected, dragging }: NodeProp
   const dimmedForDrag = useMemo(() => {
     if (!drag || drag.nodeId === id) return false
     if (drag.handleType === 'source') {
-      return !(module.exposed_inputs ?? []).some((port) => getModulePortCompatibility(drag.dataType, port.data_type) !== 'incompatible')
+      return !getConnectableInputPorts(data).some((port) => getModulePortCompatibility(drag.dataType, port.data_type) !== 'incompatible')
     }
     return !visibleOutputPorts.some((port) => getModulePortCompatibility(port.data_type, drag.dataType) !== 'incompatible')
-  }, [drag, id, module.exposed_inputs, visibleOutputPorts])
+  }, [data, drag, id, visibleOutputPorts])
 
   const commitLabel = () => {
     actions.changeLabel(id, labelDraft)
@@ -144,7 +147,7 @@ function ModuleGraphNodeCardComponent({ id, data, selected, dragging }: NodeProp
 
   const borderColor = selected
     ? 'var(--primary)'
-    : status?.tone === 'destructive'
+    : status?.tone === 'destructive' || data.missingModule
       ? 'color-mix(in srgb, var(--destructive) 70%, transparent)'
       : status?.tone === 'warning' && missingRequiredCount > 0
         ? 'color-mix(in srgb, var(--warning) 45%, transparent)'
@@ -155,6 +158,7 @@ function ModuleGraphNodeCardComponent({ id, data, selected, dragging }: NodeProp
       className={cn(
         'rounded-md border bg-surface-container text-foreground shadow-elevation-1 transition-opacity',
         data.disabled === true && 'opacity-55 grayscale',
+        data.missingModule && 'border-dashed',
         dimmedForDrag && 'opacity-30',
       )}
       style={{
@@ -224,12 +228,13 @@ function ModuleGraphNodeCardComponent({ id, data, selected, dragging }: NodeProp
             title={nodeLabel === baseLabel ? nodeLabel : `${nodeLabel}\n${baseLabel}`}
             onDoubleClick={(event) => {
               event.stopPropagation()
-              if (canEdit) setIsRenaming(true)
+              if (canEdit && !data.missingModule) setIsRenaming(true)
             }}
           >
             {headerLabel}
           </span>
         )}
+        {data.missingModule ? <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">#{module.id}</span> : null}
         {family && variant && variants.length > 1 && !isRenaming ? (
           <Select
             variant="nodeVariant"
@@ -254,13 +259,17 @@ function ModuleGraphNodeCardComponent({ id, data, selected, dragging }: NodeProp
       </div>
 
       <div className="py-1">
-        <ModuleGraphNodeBody
-          id={id}
-          data={data}
-          connectedInputKeys={connectedInputKeys}
-          connectedOutputKeys={connectedOutputKeys}
-          visibleOutputPorts={visibleOutputPorts}
-        />
+        {data.missingModule ? (
+          <MissingModuleRows id={id} data={data} connectedInputKeys={connectedInputKeys} outputPorts={visibleOutputPorts} />
+        ) : (
+          <ModuleGraphNodeBody
+            id={id}
+            data={data}
+            connectedInputKeys={connectedInputKeys}
+            connectedOutputKeys={connectedOutputKeys}
+            visibleOutputPorts={visibleOutputPorts}
+          />
+        )}
       </div>
 
       {isFinalResultModule(module) && data.resultOutputs?.length ? <NodeResultPreview outputs={data.resultOutputs} title={nodeLabel} /> : null}

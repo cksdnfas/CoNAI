@@ -2,7 +2,9 @@ import type { GraphWorkflowExposedInput, ModuleDefinitionRecord } from '@/lib/ap
 import { normalizeOptionalString } from '@/lib/primitive-normalizers'
 import { buildWorkflowExposedInputId } from './module-graph-workflow-input-ids'
 import { getModuleBaseDisplayName, getModuleNodeDisplayLabel, getModuleOperationKey, normalizeModulePortDescription } from './module-graph-module-helpers'
-import type { ModuleGraphNode } from './module-graph-types'
+import { parseHandleId } from './module-graph-ports'
+import type { ModuleGraphEdge, ModuleGraphNode } from './module-graph-types'
+import { hasMeaningfulValue } from './module-graph-value-utils'
 
 export const WORKFLOW_INPUT_ENABLED_KEY = '__workflow_input_enabled'
 export const WORKFLOW_INPUT_LABEL_KEY = '__workflow_input_label'
@@ -14,6 +16,8 @@ const CONSTANT_INPUT_OPERATION_KEYS = new Set([
   'system.constant_prompt',
   'system.constant_json',
   'system.constant_image',
+  'system.constant_video',
+  'system.constant_audio',
   'system.constant_number',
   'system.constant_boolean',
 ])
@@ -51,6 +55,12 @@ export function isWorkflowInputEnabledForNode(node: ModuleGraphNode) {
   return normalizeBooleanFlag(node.data.inputValues?.[WORKFLOW_INPUT_ENABLED_KEY])
 }
 
+/** A run input is required unless its node turns that off. */
+export function isWorkflowInputRequiredForNode(node: ModuleGraphNode) {
+  const flag = node.data.inputValues?.[WORKFLOW_INPUT_REQUIRED_KEY]
+  return flag === undefined || normalizeBooleanFlag(flag)
+}
+
 function normalizeWorkflowSelectOptions(options: unknown) {
   return Array.isArray(options)
     ? options
@@ -59,14 +69,26 @@ function normalizeWorkflowSelectOptions(options: unknown) {
     : undefined
 }
 
-/** Build one runtime-exposed input definition from one configured node. */
-export function buildWorkflowInputDefinitionFromNode(node: ModuleGraphNode): GraphWorkflowExposedInput | null {
+/** The ui field of a port this node feeds, preferring one with a live list (a character list for `profile_id`). */
+function findFedUiField(node: ModuleGraphNode, nodes: ModuleGraphNode[], edges: ModuleGraphEdge[]) {
+  const fedFields = edges.flatMap((edge) => {
+    if (edge.source !== node.id) return []
+    const portKey = parseHandleId(edge.targetHandle)?.portKey
+    const field = nodes.find((candidate) => candidate.id === edge.target)?.data.module.ui_schema?.find((entry) => entry.key === portKey)
+    return field ? [field] : []
+  })
+  return fedFields.find((field) => field.options_source) ?? fedFields[0]
+}
+
+/** Build one runtime-exposed input definition from one configured node; the run form picks it as the port it feeds does. */
+export function buildWorkflowInputDefinitionFromNode(node: ModuleGraphNode, nodes: ModuleGraphNode[], edges: ModuleGraphEdge[]): GraphWorkflowExposedInput | null {
   const sourcePort = getWorkflowInputSourcePort(node)
   if (!sourcePort || !isWorkflowInputEnabledForNode(node)) {
     return null
   }
 
   const uiField = node.data.module.ui_schema?.find((field) => field.key === sourcePort.key)
+  const fedField = findFedUiField(node, nodes, edges)
   const nodeDisplayLabel = getModuleNodeDisplayLabel(node)
   // A value node has one port, so its name says it all; older saves stored "<node> · <port>" as the label.
   const savedLabel = normalizeOptionalString(node.data.inputValues?.[WORKFLOW_INPUT_LABEL_KEY])
@@ -83,10 +105,15 @@ export function buildWorkflowInputDefinitionFromNode(node: ModuleGraphNode): Gra
     data_type: sourcePort.data_type,
     ui_data_type: uiField?.data_type,
     description,
-    required: true,
+    required: isWorkflowInputRequiredForNode(node),
     placeholder: uiField?.placeholder || sourcePort.label,
-    default_value: node.data.inputValues?.[sourcePort.key],
+    // An untouched node runs with its module default, as the server resolves it.
+    default_value: node.data.inputValues?.[sourcePort.key] ?? sourcePort.default_value ?? uiField?.default_value,
     options: normalizeWorkflowSelectOptions(uiField?.options),
+    options_source: fedField?.options_source,
+    min: fedField?.min,
+    max: fedField?.max,
+    step: fedField?.step,
     module_id: node.data.module.id,
     module_name: getModuleBaseDisplayName(node.data.module),
   }
@@ -99,11 +126,16 @@ export function formatWorkflowInputLabel(label: string) {
 }
 
 /** Derive the complete workflow-run input definition list directly from configured graph nodes. */
-export function deriveWorkflowExposedInputsFromNodes(nodes: ModuleGraphNode[]) {
+export function deriveWorkflowExposedInputsFromNodes(nodes: ModuleGraphNode[], edges: ModuleGraphEdge[]) {
   return nodes.flatMap((node) => {
-    const definition = buildWorkflowInputDefinitionFromNode(node)
+    const definition = buildWorkflowInputDefinitionFromNode(node, nodes, edges)
     return definition ? [definition] : []
   })
+}
+
+/** Required run inputs still empty, as the run form, the editor and autoruns check them; `false` and `0` are values. */
+export function findMissingWorkflowRunInputs(inputDefinitions: GraphWorkflowExposedInput[], values: Record<string, unknown>) {
+  return inputDefinitions.filter((definition) => definition.required && !hasMeaningfulValue(values[definition.id]))
 }
 
 /** Build default runtime-input values from one exposed-input definition list. */
@@ -138,12 +170,15 @@ export function applySavedWorkflowInputMetadataToNodes(
       return node
     }
 
+    // A saved label that only repeats the node name stays empty, so renaming the node renames the input.
+    const nodeDisplayLabel = getModuleNodeDisplayLabel(node)
+    const followsNodeName = inputDefinition.label === nodeDisplayLabel || inputDefinition.label === `${nodeDisplayLabel} · ${sourcePort.label}`
     const nextInputValues: Record<string, unknown> = {
       ...node.data.inputValues,
       [WORKFLOW_INPUT_ENABLED_KEY]: true,
-      [WORKFLOW_INPUT_LABEL_KEY]: inputDefinition.label,
+      [WORKFLOW_INPUT_LABEL_KEY]: followsNodeName ? '' : inputDefinition.label,
       [WORKFLOW_INPUT_DESCRIPTION_KEY]: normalizeModulePortDescription(inputDefinition.description) ?? '',
-      [WORKFLOW_INPUT_REQUIRED_KEY]: true,
+      [WORKFLOW_INPUT_REQUIRED_KEY]: inputDefinition.required !== false,
     }
 
     if (nextInputValues[sourcePort.key] === undefined && inputDefinition.default_value !== undefined) {

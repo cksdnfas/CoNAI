@@ -46,7 +46,7 @@ interface ModuleWorkflowEditorViewProps {
   runsCount: number
   /** A node or edge is selected: the dock jumps to the node tab. */
   selectionKey: string | null
-  /** Changes when a node asks to be edited in the panel: the dock opens on the node tab. */
+  /** Changes when a node asks to be edited in the panel: the canvas shows and the dock opens on the node tab. */
   panelFocusNonce: number | null
   graphCanvas: ReactNode
   nodePanel: ReactNode
@@ -136,6 +136,8 @@ export function ModuleWorkflowEditorView({
     if (panelFocusNonce === null) return
     setDockTab('node')
     setIsDockOpen(true)
+    // Asked from the settings (a publish blocker's "go to node"): the node shows on the canvas.
+    setTab('graph')
   }, [panelFocusNonce])
 
   const toggleDock = () => {

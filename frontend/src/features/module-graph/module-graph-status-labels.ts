@@ -21,10 +21,13 @@ export function formatDateTime(value?: string | null) {
 
 type GraphWorkflowTranslate = (input: TranslationInput, params?: TranslationParams) => string
 
+/** The name a new workflow starts with (and is saved under when left blank). */
+export const NEW_WORKFLOW_NAME: TranslationDictionary = { ko: '새 워크플로', en: 'New workflow' }
+
 const GRAPH_WORKFLOW_STOP_REASON_LABELS: Partial<Record<string, TranslationDictionary>> = {
   manual_pause: { ko: '사용자가 예약 작업을 일시정지했어.', en: 'The reservation was paused by a user.' },
-  workflow_changed: { ko: '워크플로우가 바뀌어서 다시 시작 전에 검토가 필요해.', en: 'The workflow changed, so review it before restarting.' },
-  workflow_missing: { ko: '연결된 워크플로우가 더 이상 없어.', en: 'The linked workflow no longer exists.' },
+  workflow_changed: { ko: '워크플로가 바뀌어서 다시 시작 전에 검토가 필요해.', en: 'The workflow changed, so review it before restarting.' },
+  workflow_missing: { ko: '연결된 워크플로가 더 이상 없어.', en: 'The linked workflow no longer exists.' },
   execution_failed: { ko: '예약 실행에 실패했어.', en: 'The scheduled run failed.' },
   overlap_detected: { ko: '이전 실행이 아직 대기 중이거나 실행 중일 때 다음 예약 시점이 도착했어.', en: 'The next scheduled run arrived while a previous run was still queued or running.' },
   max_run_count_reached: { ko: '최대 예약 횟수에 도달했어.', en: 'The maximum number of scheduled runs was reached.' },

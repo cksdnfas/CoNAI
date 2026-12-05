@@ -20,21 +20,23 @@ import {
   parseHandleId,
   parseModuleGraphClipboardPayload,
   serializeModuleGraphClipboardPayload,
+  type ModuleGraphClipboardPayload,
   type ModuleGraphEdge,
   type ModuleGraphNode,
 } from './module-graph-shared'
-import { getActiveModuleInputPorts } from './module-graph-minimax-director-ports'
+import { getConnectableInputPorts, pickAutoConnectPort } from './module-graph-ports'
 import { toWorkflowImageValue } from './module-graph-image-values'
 import { resolveInitialOptionValues } from './module-graph-node-option-values'
 import { changeModuleGraphNodeVariant } from './module-graph-node-variants'
 import { setExclusiveNodeInputValue } from './module-graph-exclusive-inputs'
+import { findFreeNodePosition, type FlowBounds } from './module-graph-flow'
+import { NEW_WORKFLOW_NAME } from './module-graph-status-labels'
 
 /** Own local canvas/editor interactions for the module-graph page. */
 export function useModuleGraphEditorInteractions({
   nodes,
   edges,
   modules,
-  selectedNode,
   selectedNodeId,
   selectedEdgeId,
   selectedFolderId,
@@ -57,7 +59,6 @@ export function useModuleGraphEditorInteractions({
   nodes: ModuleGraphNode[]
   edges: ModuleGraphEdge[]
   modules: ModuleDefinitionRecord[]
-  selectedNode: ModuleGraphNode | null
   selectedNodeId: string | null
   selectedEdgeId: string | null
   selectedFolderId: number | null
@@ -153,23 +154,20 @@ export function useModuleGraphEditorInteractions({
     module: ModuleDefinitionRecord,
     options?: {
       position?: { x: number; y: number }
+      /** The canvas area on screen: the new node stays inside it. */
+      bounds?: FlowBounds
       connectionStart?: { nodeId: string; handleId: string; handleType: 'source' | 'target' }
       inputValues?: Record<string, unknown>
     },
   ) => {
     const nodeId = createModuleGraphNodeId()
-    const offset = nodes.length % 5
-    const nextPosition = options?.position ?? {
-      x: 80 + offset * 40,
-      y: 80 + nodes.length * 48,
-    }
 
     setNodes((current) => [
       ...current,
       {
         id: nodeId,
         type: 'module',
-        position: nextPosition,
+        position: findFreeNodePosition(current, options?.position ?? { x: 80, y: 80 }, options?.bounds),
         data: {
           module,
           label: undefined,
@@ -194,10 +192,8 @@ export function useModuleGraphEditorInteractions({
       if (existingNode && parsedHandle) {
         if (connectionStart.handleType === 'source') {
           const sourcePort = findNodePort(existingNode, 'out', parsedHandle.portKey)
-          const targetPorts = getActiveModuleInputPorts(module, options?.inputValues)
           const compatibleTargetPort = sourcePort
-            ? targetPorts.find((port) => getModulePortCompatibility(sourcePort.data_type, port.data_type) === 'exact')
-              ?? targetPorts.find((port) => getModulePortCompatibility(sourcePort.data_type, port.data_type) === 'string-bridge')
+            ? pickAutoConnectPort(getConnectableInputPorts({ module, inputValues: options?.inputValues }), sourcePort.data_type, module)
             : null
 
           if (sourcePort && compatibleTargetPort) {
@@ -251,48 +247,7 @@ export function useModuleGraphEditorInteractions({
 
     setSelectedEdgeId(null)
     setSelectedNodeId(nodeId)
-  }, [nodeById, nodes.length, queryClient, setEdges, setNodes, setSelectedEdgeId, setSelectedNodeId])
-
-  /** Duplicate one node by id with copied input values. */
-  const handleDuplicateNodeById = useCallback((nodeId: string) => {
-    const nodeToDuplicate = nodeById.get(nodeId)
-    if (!nodeToDuplicate) {
-      return
-    }
-
-    const duplicatedNodeId = createModuleGraphNodeId()
-    const duplicatedInputValues = cloneModuleGraphValue(nodeToDuplicate.data.inputValues || {}) as Record<string, unknown>
-
-    setNodes((currentNodes) => [
-      ...currentNodes,
-      {
-        id: duplicatedNodeId,
-        type: 'module',
-        position: {
-          x: nodeToDuplicate.position.x + 48,
-          y: nodeToDuplicate.position.y + 48,
-        },
-        data: {
-          module: nodeToDuplicate.data.module,
-          label: nodeToDuplicate.data.label,
-          disabled: nodeToDuplicate.data.disabled === true ? true : undefined,
-          inputValues: duplicatedInputValues,
-        },
-      },
-    ])
-    setSelectedEdgeId(null)
-    setSelectedNodeId(duplicatedNodeId)
-    showSnackbar({ message: t({ ko: '노드를 복제했어.', en: 'Node duplicated.' }), tone: 'info' })
-  }, [nodeById, setNodes, setSelectedEdgeId, setSelectedNodeId, showSnackbar, t])
-
-  /** Duplicate the currently selected node with copied input values. */
-  const handleDuplicateSelectedNode = useCallback(() => {
-    if (!selectedNode) {
-      return
-    }
-
-    handleDuplicateNodeById(selectedNode.id)
-  }, [handleDuplicateNodeById, selectedNode])
+  }, [nodeById, queryClient, setEdges, setNodes, setSelectedEdgeId, setSelectedNodeId])
 
   /** Copy the current node selection into a graph-aware clipboard payload. */
   const handleCopySelectedNodesToClipboard = useCallback(async () => {
@@ -319,30 +274,8 @@ export function useModuleGraphEditorInteractions({
     }
   }, [edges, nodes, showSnackbar, t])
 
-  /** Paste one copied node selection while preserving relative layout and internal edges. */
-  const handlePasteNodesFromClipboard = useCallback(async (options?: { position?: { x: number; y: number } }) => {
-    let clipboardReadFailed = false
-    let clipboardText: string | null = null
-
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
-      try {
-        clipboardText = await navigator.clipboard.readText()
-      } catch {
-        clipboardReadFailed = true
-      }
-    } else {
-      clipboardReadFailed = true
-    }
-
-    let payload = clipboardText ? parseModuleGraphClipboardPayload(clipboardText) : null
-    if (!payload && clipboardReadFailed) {
-      payload = parseModuleGraphClipboardPayload(lastCopiedSelectionRef.current ?? '')
-    }
-
-    if (!payload || payload.nodes.length === 0) {
-      return false
-    }
-
+  /** Add a copied selection as new, selected nodes with the links among them that still fit; returns how many nodes it added. */
+  const pasteSelectionPayload = useCallback((payload: ModuleGraphClipboardPayload, position?: { x: number; y: number }) => {
     const moduleById = new Map(modules.map((module) => [module.id, module]))
     const sourceAnchor = payload.nodes.reduce(
       (current, node) => ({
@@ -351,7 +284,7 @@ export function useModuleGraphEditorInteractions({
       }),
       { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY },
     )
-    const pasteAnchor = options?.position ?? {
+    const pasteAnchor = position ?? {
       x: sourceAnchor.x + 48,
       y: sourceAnchor.y + 48,
     }
@@ -385,8 +318,7 @@ export function useModuleGraphEditorInteractions({
     }
 
     if (nextNodes.length === 0) {
-      showSnackbar({ message: t({ ko: '붙여넣을 수 있는 노드를 찾지 못했어.', en: 'No compatible nodes found to paste.' }), tone: 'error' })
-      return false
+      return 0
     }
 
     const nextNodeMap = new Map(nextNodes.map((node) => [node.id, node]))
@@ -397,12 +329,12 @@ export function useModuleGraphEditorInteractions({
         return []
       }
 
-      const sourceNode = nextNodeMap.get(sourceNodeId)
-      const targetNode = nextNodeMap.get(targetNodeId)
-      const sourceHandle = parseHandleId(copiedEdge.sourceHandle)
-      const targetHandle = parseHandleId(copiedEdge.targetHandle)
-      const sourcePort = findNodePort(sourceNode, 'out', sourceHandle?.portKey)
-      const targetPort = findNodePort(targetNode, 'in', targetHandle?.portKey)
+      const sourcePort = findNodePort(nextNodeMap.get(sourceNodeId), 'out', parseHandleId(copiedEdge.sourceHandle)?.portKey)
+      const targetPort = findNodePort(nextNodeMap.get(targetNodeId), 'in', parseHandleId(copiedEdge.targetHandle)?.portKey)
+      // Copied text can come from another version of the nodes: a link whose ports no longer fit stays behind.
+      if (!sourcePort || !targetPort || getModulePortCompatibility(sourcePort.data_type, targetPort.data_type) === 'incompatible') {
+        return []
+      }
 
       return [{
         id: createModuleGraphEdgeId(),
@@ -424,14 +356,63 @@ export function useModuleGraphEditorInteractions({
     ])
     setSelectedEdgeId(null)
     setSelectedNodeId(nextNodes.length === 1 ? nextNodes[0].id : null)
+    return nextNodes.length
+  }, [modules, setEdges, setNodes, setSelectedEdgeId, setSelectedNodeId])
+
+  /** Paste one copied node selection while preserving relative layout and internal edges. */
+  const handlePasteNodesFromClipboard = useCallback(async (options?: { position?: { x: number; y: number } }) => {
+    let clipboardReadFailed = false
+    let clipboardText: string | null = null
+
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+      try {
+        clipboardText = await navigator.clipboard.readText()
+      } catch {
+        clipboardReadFailed = true
+      }
+    } else {
+      clipboardReadFailed = true
+    }
+
+    let payload = clipboardText ? parseModuleGraphClipboardPayload(clipboardText) : null
+    if (!payload && clipboardReadFailed) {
+      payload = parseModuleGraphClipboardPayload(lastCopiedSelectionRef.current ?? '')
+    }
+
+    if (!payload || payload.nodes.length === 0) {
+      return false
+    }
+
+    const pastedCount = pasteSelectionPayload(payload, options?.position)
+    if (pastedCount === 0) {
+      showSnackbar({ message: t({ ko: '붙여넣을 수 있는 노드를 찾지 못했어.', en: 'No compatible nodes found to paste.' }), tone: 'error' })
+      return false
+    }
+
     showSnackbar({
-      message: nextNodes.length === 1
+      message: pastedCount === 1
         ? t({ ko: '노드를 붙여넣었어.', en: 'Node pasted.' })
-        : t({ ko: '{count}개 노드를 붙여넣었어.', en: 'Pasted {count} nodes.' }, { count: nextNodes.length }),
+        : t({ ko: '{count}개 노드를 붙여넣었어.', en: 'Pasted {count} nodes.' }, { count: pastedCount }),
       tone: 'info',
     })
     return true
-  }, [modules, setEdges, setNodes, setSelectedEdgeId, setSelectedNodeId, showSnackbar, t])
+  }, [pasteSelectionPayload, showSnackbar, t])
+
+  /** Duplicate nodes the way a copy and paste would, so the links among them come along. */
+  const handleDuplicateNodes = useCallback((nodeIds: string[]) => {
+    const ids = new Set(nodeIds)
+    const duplicatedCount = pasteSelectionPayload(buildModuleGraphClipboardPayload(nodes.filter((node) => ids.has(node.id)), edges))
+    if (duplicatedCount === 0) {
+      return
+    }
+
+    showSnackbar({
+      message: duplicatedCount === 1
+        ? t({ ko: '노드를 복제했어.', en: 'Node duplicated.' })
+        : t({ ko: '{count}개 노드를 복제했어.', en: 'Duplicated {count} nodes.' }, { count: duplicatedCount }),
+      tone: 'info',
+    })
+  }, [edges, nodes, pasteSelectionPayload, showSnackbar, t])
 
   /** A variant switch is explicit and lossless; incompatible inputs and links stay untouched. */
   const handleNodeVariantChange = useCallback((nodeId: string, variantId: string) => {
@@ -463,29 +444,22 @@ export function useModuleGraphEditorInteractions({
     )
   }, [setNodes])
 
-  /** Update one node input value in local editor state. */
+  /** Update one node input value; links into a port the new value takes away (a renamed or removed row, a MiniMax mode's input) go with it. */
   const handleNodeValueChange = useCallback((nodeId: string, portKey: string, value: unknown) => {
     const currentNode = nodeById.get(nodeId)
-    const isMiniMaxDirectorCompositeField = currentNode?.data.module.ui_schema?.some((field) => (
-      field.key === portKey && field.node_editor === 'minimax_h3_director_dasiwa'
-    )) === true
-
-    if (currentNode && isMiniMaxDirectorCompositeField) {
+    if (currentNode) {
       const nextNode: ModuleGraphNode = {
         ...currentNode,
-        data: {
-          ...currentNode.data,
-          inputValues: {
-            ...currentNode.data.inputValues,
-            [portKey]: value,
-          },
-        },
+        data: { ...currentNode.data, inputValues: setExclusiveNodeInputValue(currentNode, portKey, value) },
       }
-      setEdges((currentEdges) => currentEdges.filter((edge) => {
-        if (edge.target !== nodeId) return true
-        const targetHandle = parseHandleId(edge.targetHandle)
-        return Boolean(findNodePort(nextNode, 'in', targetHandle?.portKey))
-      }))
+      setEdges((currentEdges) => {
+        const nextEdges = currentEdges.filter((edge) => {
+          if (edge.target !== nodeId) return true
+          const targetPortKey = parseHandleId(edge.targetHandle)?.portKey
+          return !findNodePort(currentNode, 'in', targetPortKey) || Boolean(findNodePort(nextNode, 'in', targetPortKey))
+        })
+        return nextEdges.length === currentEdges.length ? currentEdges : nextEdges
+      })
     }
 
     setNodes((currentNodes) =>
@@ -505,25 +479,8 @@ export function useModuleGraphEditorInteractions({
 
   /** Remove one node input value from local editor state. */
   const handleNodeValueClear = useCallback((nodeId: string, portKey: string) => {
-    setNodes((currentNodes) =>
-      currentNodes.map((node) => {
-        if (node.id !== nodeId) {
-          return node
-        }
-
-        const nextValues = { ...node.data.inputValues }
-        delete nextValues[portKey]
-
-        return {
-          ...node,
-          data: {
-            ...node.data,
-            inputValues: nextValues,
-          },
-        }
-      }),
-    )
-  }, [setNodes])
+    handleNodeValueChange(nodeId, portKey, undefined)
+  }, [handleNodeValueChange])
 
   /** Store one selected image as a node input: a library image ref (uploads go into the library first). */
   const handleNodeImageChange = useCallback(async (nodeId: string, portKey: string, image?: SelectedImageDraft) => {
@@ -684,13 +641,13 @@ export function useModuleGraphEditorInteractions({
     setDraftWorkflowFolderId(selectedFolderId)
     setSelectedNodeId(null)
     setSelectedEdgeId(null)
-    setWorkflowName('Workflow Draft')
+    setWorkflowName(t(NEW_WORKFLOW_NAME))
     setWorkflowDescription('')
     setWorkflowExposedInputs([])
     setWorkflowRunInputValues({})
     setLastSavedSnapshot(
       buildGraphEditorSnapshot({
-        name: 'Workflow Draft',
+        name: t(NEW_WORKFLOW_NAME),
         description: '',
         nodes: [],
         edges: [],
@@ -699,7 +656,7 @@ export function useModuleGraphEditorInteractions({
         },
       }),
     )
-  }, [onEditorGraphReplaced, selectedFolderId, setDraftWorkflowFolderId, setEdges, setLastSavedSnapshot, setNodes, setSelectedEdgeId, setSelectedGraphId, setSelectedNodeId, setWorkflowDescription, setWorkflowExposedInputs, setWorkflowName, setWorkflowRunInputValues])
+  }, [onEditorGraphReplaced, selectedFolderId, setDraftWorkflowFolderId, setEdges, setLastSavedSnapshot, setNodes, setSelectedEdgeId, setSelectedGraphId, setSelectedNodeId, setWorkflowDescription, setWorkflowExposedInputs, setWorkflowName, setWorkflowRunInputValues, t])
 
   /** Reset the full editor canvas after confirmation when needed. */
   const handleResetCanvas = useCallback(async () => {
@@ -714,8 +671,7 @@ export function useModuleGraphEditorInteractions({
     isValidConnection,
     handleConnect,
     handleAddModuleNode,
-    handleDuplicateNodeById,
-    handleDuplicateSelectedNode,
+    handleDuplicateNodes,
     handleCopySelectedNodesToClipboard,
     handlePasteNodesFromClipboard,
     handleNodeLabelChange,

@@ -60,7 +60,7 @@ export function HistoryAudioResult({ sounds, size = 'tile', className, style }: 
   )
 }
 
-function HistoryAudioRow({ sound, stage }: { sound: ImageRecordAudio; stage: boolean }) {
+export function HistoryAudioRow({ sound, stage }: { sound: ImageRecordAudio; stage: boolean }) {
   const { t } = useI18n()
   const player = useAudioPlayerFor(sound.id)
   const playing = player.key === sound.id && player.playing
@@ -100,17 +100,20 @@ export function DownloadSoundButton({ sound }: { sound: ImageRecordAudio }) {
 
 /**
  * The sounds of a run that also made a picture: a compact player row per sound. `floating` sits over the picture in a
- * history tile; otherwise it runs under the picture on the result stage, with a waveform.
+ * history tile; otherwise it runs under the picture on the result stage, with a waveform. `nameless` fits a narrow card.
  */
-export function HistorySoundBar({ sounds, floating = false }: { sounds: ImageRecordAudio[]; floating?: boolean }) {
+export function HistorySoundBar({ sounds, floating = false, nameless = false }: { sounds: ImageRecordAudio[]; floating?: boolean; nameless?: boolean }) {
   return (
-    <div className={cn('flex flex-col gap-1', floating ? 'rounded-sm bg-backdrop/70 p-1 text-white backdrop-blur-sm' : 'w-full')} {...stopTile}>
-      {sounds.map((sound) => <HistorySoundRow key={sound.id} sound={sound} floating={floating} />)}
+    <div className={cn('flex flex-col gap-1', floating ? HISTORY_FLOATING_BAR_CLASS : 'w-full')} {...stopTile}>
+      {sounds.map((sound) => <HistorySoundRow key={sound.id} sound={sound} floating={floating} nameless={nameless} />)}
     </div>
   )
 }
 
-function HistorySoundRow({ sound, floating }: { sound: ImageRecordAudio; floating: boolean }) {
+/** The look of a bar over a picture (a history tile's sounds, a video's play bar). */
+export const HISTORY_FLOATING_BAR_CLASS = 'rounded-sm bg-backdrop/70 p-1 text-white backdrop-blur-sm'
+
+function HistorySoundRow({ sound, floating, nameless }: { sound: ImageRecordAudio; floating: boolean; nameless: boolean }) {
   const { t } = useI18n()
   const player = useAudioPlayerFor(sound.id)
   const playing = player.key === sound.id && player.playing
@@ -128,7 +131,7 @@ function HistorySoundRow({ sound, floating }: { sound: ImageRecordAudio; floatin
         {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
       </IconButton>
       {floating ? <AudioLines className="size-3.5 shrink-0 opacity-80" /> : null}
-      <span className={cn('min-w-0 truncate font-mono text-2xs', floating ? 'flex-1' : 'w-40 shrink-0 text-muted-foreground')}>{sound.name}</span>
+      {nameless ? null : <span className={cn('min-w-0 truncate font-mono text-2xs', floating ? 'flex-1' : 'w-40 shrink-0 text-muted-foreground')}>{sound.name}</span>}
       {floating ? null : <WaveformThumb candidateId={sound.id} fileHash={sound.fileHash} src={sound.src} progress={progress} duration={player.key === sound.id && player.duration > 0 ? player.duration : sound.duration ?? 0} onToggle={() => audioPlayer.toggle(sound.id, { src: sound.src })} onSeek={(seconds) => audioPlayer.seekOrPlay(sound.id, seconds, { src: sound.src })} className="h-6 min-w-0 flex-1" />}
       <span className={cn('shrink-0 font-mono text-2xs', floating ? 'opacity-80' : 'text-muted-foreground')}>{formatSeconds(sound.duration)}</span>
     </div>

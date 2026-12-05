@@ -27,3 +27,11 @@ test('the log gets a row for each finished run the history feed has no row for',
   assert.deepEqual(rows[2], { execution: rows[2].execution, outputs: [], summary: null })
   assert.equal(rows[3].summary, null)
 })
+
+test('a sound result gets its place in the log; a sound deleted from the library has nothing to show', () => {
+  const rows = listRunsOutsideHistory([
+    run(2, 'completed', [output({ type: 'audio', audio_candidate_id: 'kept', audio: { name: 'tone', file_hash: 'f'.repeat(64), duration: 1.5, group_id: 'g' } })]),
+    run(1, 'completed', [output({ type: 'audio', audio_candidate_id: 'deleted', audio: null })]),
+  ])
+  assert.deepEqual(rows.map((row) => row.outputs.map((item) => item.audio_candidate_id)), [['kept'], []])
+})

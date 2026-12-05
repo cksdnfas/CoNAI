@@ -89,7 +89,7 @@ export function useWorkflowChatPage(params: Params) {
       if (!source || !target || getModulePortCompatibility(source.data_type, target.data_type) === 'incompatible') throw new Error('현재 노드 설정에서 사용할 수 없는 포트 연결이 있어.')
       return { id: edge.id, source: edge.source_node_id, target: edge.target_node_id, sourceHandle: buildHandleId('out', edge.source_port_key), targetHandle: buildHandleId('in', edge.target_port_key), ...buildModuleEdgePresentation(source, target) }
     })
-    const exposed = deriveWorkflowExposedInputsFromNodes(nodes)
+    const exposed = deriveWorkflowExposedInputsFromNodes(nodes, edges)
     const defaults = buildWorkflowRunInputDefaults(exposed)
     const runInputs = exposed.reduce<Record<string, unknown>>((result, field) => {
       const value = original.runInputs[field.id] !== undefined ? original.runInputs[field.id] : defaults[field.id]
@@ -99,14 +99,14 @@ export function useWorkflowChatPage(params: Params) {
     const next: Draft = { name: transaction.graph.name, description: transaction.graph.description, nodes, edges, runInputs }
     const expectedSnapshot = buildGraphEditorSnapshot({
       name: next.name, description: next.description, nodes: next.nodes, edges: next.edges,
-      workflowMetadata: { exposed_inputs: deriveWorkflowExposedInputsFromNodes(next.nodes) },
+      workflowMetadata: { exposed_inputs: deriveWorkflowExposedInputsFromNodes(next.nodes, next.edges) },
     })
     const expectedSignature = signature(expectedSnapshot, next)
     const before: Draft = { name: original.name, description: original.description, nodes: original.nodes, edges: original.edges, runInputs: original.runInputs }
     const write = (draft: Draft) => {
       original.setNodes(draft.nodes); original.setEdges(draft.edges)
       original.setName(draft.name); original.setDescription(draft.description)
-      original.setExposedInputs(deriveWorkflowExposedInputsFromNodes(draft.nodes)); original.setRunInputs(draft.runInputs)
+      original.setExposedInputs(deriveWorkflowExposedInputsFromNodes(draft.nodes, draft.edges)); original.setRunInputs(draft.runInputs)
       original.setSelectedNodeId(null); original.setSelectedEdgeId(null)
       requestAnimationFrame(() => { void flow.fitView({ padding: 0.2, duration: 180 }) })
     }

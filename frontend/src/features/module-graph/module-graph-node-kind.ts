@@ -36,7 +36,7 @@ export type ModuleNodeKind = 'input' | 'generation' | 'logic' | 'utility' | 'get
 export function getModuleNodeKind(module: ModuleDefinitionRecord): ModuleNodeKind {
   if (isCustomNodeModule(module)) return 'custom'
   if (module.engine_type !== 'system') return isGenerationModule(module) ? 'generation' : 'other'
-  const group = getSystemModuleGroup(module).key
+  const group = getSystemModuleGroup(module)
   return group === 'input' || group === 'generation' || group === 'logic' || group === 'utility' || group === 'get' || group === 'llm' || group === 'output'
     ? group
     : 'other'
@@ -75,6 +75,7 @@ const OPERATION_ICONS: Readonly<Record<string, LucideIcon>> = {
   'system.wake_chat_room': AlarmClock,
   'system.post_to_board': Newspaper,
   'system.read_runtime_status': Activity,
+  'system.workflow_stop': Flag,
 }
 
 /** Header icon and color: input nodes take the type of the value they hold, the rest their kind. */

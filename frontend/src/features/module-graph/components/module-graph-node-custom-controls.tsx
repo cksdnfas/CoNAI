@@ -11,7 +11,8 @@ import {
 } from './module-graph-node-card-options'
 import { useModuleGraphNodeActions } from './module-graph-canvas-context'
 import { NodeSelectControl } from './module-graph-node-controls'
-import { NodeRow } from './module-graph-node-rows'
+import { NodeRow, buildPortTooltip } from './module-graph-node-rows'
+import { ModuleGraphPortHandle } from './module-graph-port-handle'
 import { resolveModuleGraphNodeCustomControls } from './module-graph-node-card-operation-registry'
 import { useModuleGraphNodeCardQueries } from './use-module-graph-node-card-queries'
 
@@ -133,8 +134,9 @@ export function useModuleGraphNodeCustomControls({
 
   const hiddenInputPortKeys = new Set<string>()
   if (canConfigureLlmPreset) {
-    hiddenInputPortKeys.add('preset_type')
-    hiddenInputPortKeys.add('preset_name')
+    // A linked preset input keeps its plain row, which names the source.
+    if (!connectedInputKeys.has('preset_type')) hiddenInputPortKeys.add('preset_type')
+    if (!connectedInputKeys.has('preset_name')) hiddenInputPortKeys.add('preset_name')
   }
   if (canConfigureNaiModel) {
     hiddenInputPortKeys.add('model')
@@ -150,6 +152,7 @@ export function useModuleGraphNodeCustomControls({
     hasKnownComfyTargetValue: knownComfyTargetValues.has(comfyTargetValue),
     hiddenInputPortKeys,
     id,
+    inputPorts,
     llmPresetEntries,
     llmPresetName,
     llmPresetType,
@@ -194,6 +197,11 @@ export function ModuleGraphNodeCustomControls({ data, state }: { data: ModuleGra
     ...state.candidateComfyServers.map((server) => ({ value: `server:${server.id}`, label: server.name })),
   ]
   const toModelOptions = (options: ReturnType<typeof normalizeSelectOptions>) => options.map((option) => ({ value: getSelectOptionValue(option), label: typeof option === 'string' ? option : option.label }))
+  // These controls stand in for declared input rows, so they keep the rows' connection points.
+  const portHandle = (key: string) => {
+    const port = state.inputPorts.find((candidate) => candidate.key === key)
+    return port ? <ModuleGraphPortHandle nodeId={state.id} port={port} side="input" reveal tooltip={buildPortTooltip(t, port)} /> : undefined
+  }
 
   return (
     <>
@@ -204,39 +212,45 @@ export function ModuleGraphNodeCustomControls({ data, state }: { data: ModuleGra
       ) : null}
 
       {state.canConfigureNaiModel ? (
-        <NodeRow label={t({ ko: '모델', en: 'Model' })}>
+        <NodeRow label={t({ ko: '모델', en: 'Model' })} handle={portHandle('model')}>
           <NodeSelectControl ariaLabel={t({ ko: '모델', en: 'Model' })} value={state.naiModelValue} options={toModelOptions(state.naiModelOptions)} onChange={(value) => change('model', value)} className="w-full" />
         </NodeRow>
       ) : null}
 
       {state.canConfigureLlmPreset ? (
         <>
-          <NodeRow label={t({ ko: '종류', en: 'Kind' })}>
-            <NodeSelectControl
-              ariaLabel={t({ ko: '프리셋 종류', en: 'Preset kind' })}
-              value={state.llmPresetType}
-              options={getLlmPresetTypeOptions(t)}
-              onChange={(value) => {
-                change('preset_type', value)
-                change('preset_name', '')
-              }}
-              className="w-full"
-            />
-          </NodeRow>
-          <NodeRow label={t({ ko: '프리셋', en: 'Preset' })} missing={!state.llmPresetName}>
-            <NodeSelectControl
-              ariaLabel={t({ ko: '프리셋', en: 'Preset' })}
-              value={state.llmPresetName}
-              options={state.llmPresetEntries.map((preset) => preset.name)}
-              onChange={(value) => change('preset_name', value)}
-              emptyLabel={state.llmPresetsLoading ? t({ ko: '불러오는 중', en: 'Loading' }) : t({ ko: '선택', en: 'Select' })}
-              className="w-full"
-            />
-          </NodeRow>
-          {state.selectedLlmPreset ? (
-            <div className="px-2.5 py-0.5">
-              <div className="line-clamp-3 rounded-xl bg-surface-high px-3 py-1.5 text-xs leading-normal break-words whitespace-pre-wrap text-muted-foreground">{summarizeLlmPresetContent(state.selectedLlmPreset.content)}</div>
-            </div>
+          {state.hiddenInputPortKeys.has('preset_type') ? (
+            <NodeRow label={t({ ko: '종류', en: 'Kind' })} handle={portHandle('preset_type')}>
+              <NodeSelectControl
+                ariaLabel={t({ ko: '프리셋 종류', en: 'Preset kind' })}
+                value={state.llmPresetType}
+                options={getLlmPresetTypeOptions(t)}
+                onChange={(value) => {
+                  change('preset_type', value)
+                  change('preset_name', '')
+                }}
+                className="w-full"
+              />
+            </NodeRow>
+          ) : null}
+          {state.hiddenInputPortKeys.has('preset_name') ? (
+            <>
+              <NodeRow label={t({ ko: '프리셋', en: 'Preset' })} missing={!state.llmPresetName} handle={portHandle('preset_name')}>
+                <NodeSelectControl
+                  ariaLabel={t({ ko: '프리셋', en: 'Preset' })}
+                  value={state.llmPresetName}
+                  options={state.llmPresetEntries.map((preset) => preset.name)}
+                  onChange={(value) => change('preset_name', value)}
+                  emptyLabel={state.llmPresetsLoading ? t({ ko: '불러오는 중', en: 'Loading' }) : t({ ko: '선택', en: 'Select' })}
+                  className="w-full"
+                />
+              </NodeRow>
+              {state.selectedLlmPreset ? (
+                <div className="px-2.5 py-0.5">
+                  <div className="line-clamp-3 rounded-xl bg-surface-high px-3 py-1.5 text-xs leading-normal break-words whitespace-pre-wrap text-muted-foreground">{summarizeLlmPresetContent(state.selectedLlmPreset.content)}</div>
+                </div>
+              ) : null}
+            </>
           ) : null}
         </>
       ) : null}

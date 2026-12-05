@@ -3,22 +3,45 @@ import { resolveMiniMaxDirectorLegacyOutputPortKey } from './module-graph-minima
 import { getModuleNodeDisplayLabel } from './module-graph-module-helpers'
 import { buildHandleId, buildModuleEdgePresentation, findNodePort, getModulePortCompatibility, parseHandleId } from './module-graph-ports'
 import type { ModuleGraphEdge, ModuleGraphNode, ModuleGraphNodeData } from './module-graph-types'
-import type { GraphWorkflowMetadata, GraphWorkflowRecord, ModuleDefinitionRecord } from '@/lib/api-module-graph'
+import type { GraphWorkflowEdge, GraphWorkflowMetadata, GraphWorkflowNode, GraphWorkflowRecord, ModuleDefinitionRecord, ModulePortDefinition } from '@/lib/api-module-graph'
+
+/** A stand-in for a module that is gone: one "any" port per key the node's links and values use ("__" keys are editor flags). */
+function buildMissingModule(node: GraphWorkflowNode, edges: GraphWorkflowEdge[]): ModuleDefinitionRecord {
+  const port = (key: string, direction: ModulePortDefinition['direction']): ModulePortDefinition => ({ key, label: key, direction, data_type: 'any', required: false, multiple: false })
+  const inputKeys = new Set([
+    ...edges.filter((edge) => edge.target_node_id === node.id).map((edge) => edge.target_port_key),
+    ...Object.keys(node.input_values ?? {}).filter((key) => !key.startsWith('__')),
+  ])
+  const outputKeys = new Set(edges.filter((edge) => edge.source_node_id === node.id).map((edge) => edge.source_port_key))
+  return {
+    id: node.module_id,
+    name: '',
+    engine_type: 'system',
+    authoring_source: 'manual',
+    template_defaults: {},
+    exposed_inputs: [...inputKeys].map((key) => port(key, 'input')),
+    output_ports: [...outputKeys].map((key) => port(key, 'output')),
+    version: 0,
+    is_active: false,
+    created_date: '',
+    updated_date: '',
+  }
+}
 
 /** Convert a saved graph workflow into React Flow nodes and edges. */
 export function buildFlowFromGraphRecord(graph: GraphWorkflowRecord, modules: ModuleDefinitionRecord[]) {
   const moduleMap = new Map(modules.map((module) => [module.id, module]))
 
   const baseNodes: ModuleGraphNode[] = graph.graph.nodes
-    .map<ModuleGraphNode | null>((node) => {
+    .map<ModuleGraphNode>((node) => {
       const module = moduleMap.get(node.module_id)
-      if (!module) {
-        return null
+      const data: ModuleGraphNodeData = {
+        module: module ?? buildMissingModule(node, graph.graph.edges),
+        inputValues: node.input_values || {},
       }
 
-      const data: ModuleGraphNodeData = {
-        module,
-        inputValues: node.input_values || {},
+      if (!module) {
+        data.missingModule = true
       }
 
       if (node.disabled === true) {
@@ -36,7 +59,6 @@ export function buildFlowFromGraphRecord(graph: GraphWorkflowRecord, modules: Mo
         data,
       }
     })
-    .filter((node): node is ModuleGraphNode => node !== null)
 
   const nodes = applySavedWorkflowInputMetadataToNodes(baseNodes, graph.graph.metadata?.exposed_inputs)
 
@@ -308,4 +330,47 @@ function layoutLinkedNodes(
   })
 
   return { width: columnX - AUTO_LAYOUT_COLUMN_GAP - AUTO_LAYOUT_ORIGIN, height: tallestColumn }
+}
+
+/** Paste's step: a new node over one already at its spot moves this far down and right, until no node sits there. */
+const NODE_STACK_STEP = 48
+/** Room a new node needs inside the view for its header and first rows to show. */
+const NODE_VISIBLE_SIZE = { width: 288, height: 144 }
+/** A full cascade goes on one node width over, on the same 48px grid. */
+const NODE_CASCADE_COLUMN_STEP = NODE_STACK_STEP * 6
+
+/** The canvas area on screen, in flow coordinates. */
+export type FlowBounds = { left: number; top: number; right: number; bottom: number }
+
+/**
+ * Where a new node lands: the asked spot, stepped down and right clear of nodes already sitting there. Within `bounds`
+ * the spot is pulled into view and a cascade that would leave it goes on in the next column (right, then left), so
+ * repeated adds stay on screen. Once every slot is taken a second pass half a step over fills the gaps between them,
+ * and past that the cascade leaves the view, so two nodes never sit exactly on each other.
+ */
+export function findFreeNodePosition(nodes: Array<Pick<ModuleGraphNode, 'position'>>, position: { x: number; y: number }, bounds?: FlowBounds) {
+  const isFree = (slot: { x: number; y: number }, gap = NODE_STACK_STEP) => !nodes.some((node) => Math.abs(node.position.x - slot.x) < gap && Math.abs(node.position.y - slot.y) < gap)
+  const cascade = (from: { x: number; y: number }) => {
+    let next = from
+    while (!isFree(next)) next = { x: next.x + NODE_STACK_STEP, y: next.y + NODE_STACK_STEP }
+    return next
+  }
+  if (!bounds) {
+    return cascade(position)
+  }
+
+  const maxX = bounds.right - NODE_VISIBLE_SIZE.width
+  const maxY = bounds.bottom - NODE_VISIBLE_SIZE.height
+  const start = { x: Math.max(bounds.left, Math.min(position.x, maxX)), y: Math.max(bounds.top, Math.min(position.y, maxY)) }
+  const columnXs = [start.x]
+  for (let x = start.x + NODE_CASCADE_COLUMN_STEP; x <= maxX; x += NODE_CASCADE_COLUMN_STEP) columnXs.push(x)
+  for (let x = start.x - NODE_CASCADE_COLUMN_STEP; x >= bounds.left; x -= NODE_CASCADE_COLUMN_STEP) columnXs.push(x)
+  for (const offset of [0, NODE_STACK_STEP / 2]) {
+    for (const columnX of columnXs) {
+      for (let slot = { x: columnX + offset, y: start.y + offset }; slot.x <= maxX && slot.y <= maxY; slot = { x: slot.x + NODE_STACK_STEP, y: slot.y + NODE_STACK_STEP }) {
+        if (isFree(slot, NODE_STACK_STEP - offset)) return slot
+      }
+    }
+  }
+  return cascade(start)
 }

@@ -70,12 +70,6 @@ function buildKeyValueConnectionKey(connectionPrefix: string | undefined, key: s
   return connectionPrefix && trimmedKey ? `${connectionPrefix}.${trimmedKey}` : null
 }
 
-export function getKeyValueConnectionKeys(value: unknown, connectionPrefix: string) {
-  return normalizeKeyValueEntries(value)
-    .map((entry) => buildKeyValueConnectionKey(connectionPrefix, entry.key))
-    .filter((key): key is string => Boolean(key))
-}
-
 /** Render an expandable key/value list for API headers and request values. */
 export function ModuleGraphKeyValueListInput({
   value,

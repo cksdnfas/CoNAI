@@ -3,10 +3,9 @@ import type { GraphWorkflowExposedInput, GraphWorkflowFolderRecord, GraphWorkflo
 import { publicPageDraftOf, publicPagePayload, type PublicPageDraft } from '@/features/image-generation/components/comfy-workflow-public-settings'
 import { useI18n } from '@/i18n'
 import type { RuntimeWorkflowSettings } from '@/lib/api-settings'
-import { buildGraphEditorSnapshot, getModuleNodeDisplayLabel, parseHandleId, type ModuleGraphEdge, type ModuleGraphNode } from './module-graph-shared'
+import { buildGraphEditorSnapshot, buildGraphPayload, type ModuleGraphEdge, type ModuleGraphNode } from './module-graph-shared'
 import { deriveWorkflowExposedInputsFromNodes } from './module-graph-workflow-inputs'
 import { buildWorkflowValidationIssues } from './module-graph-validation'
-import { buildWorkflowExposedInputId } from './module-graph-workflow-input-ids'
 
 /** Build the derived view-model state used by the module graph page without changing page behavior. */
 export function useModuleGraphPageViewModel({
@@ -51,8 +50,8 @@ export function useModuleGraphPageViewModel({
   const { t } = useI18n()
 
   const nodeDerivedWorkflowExposedInputs = useMemo(
-    () => deriveWorkflowExposedInputsFromNodes(nodes),
-    [nodes],
+    () => deriveWorkflowExposedInputsFromNodes(nodes, edges),
+    [edges, nodes],
   )
 
   const currentSnapshot = useMemo(
@@ -86,52 +85,16 @@ export function useModuleGraphPageViewModel({
   const moduleDefinitionById = useMemo(() => new Map(modules.map((module) => [module.id, module])), [modules])
   const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes])
 
-  const workflowInputCandidates = useMemo(
-    () =>
-      nodes.flatMap((node) => {
-        const uiFieldByKey = new Map((node.data.module.ui_schema ?? []).map((field) => [field.key, field]))
-        const nodeDisplayLabel = getModuleNodeDisplayLabel(node)
-
-        return node.data.module.exposed_inputs.map((port) => {
-          const uiField = uiFieldByKey.get(port.key)
-          return {
-            id: buildWorkflowExposedInputId(node.id, port.key),
-            node_id: node.id,
-            port_key: port.key,
-            label: `${nodeDisplayLabel} · ${port.label}`,
-            data_type: port.data_type,
-            ui_data_type: uiField?.data_type,
-            description: port.description,
-            required: port.required,
-            placeholder: uiField?.placeholder || port.description || port.label,
-            default_value: port.default_value,
-            options: uiField?.options,
-            module_id: node.data.module.id,
-            module_name: nodeDisplayLabel,
-          }
-        })
-      }),
-    [nodes],
-  )
-
   const selectedNode = useMemo(() => selectedNodeId ? nodeById.get(selectedNodeId) ?? null : null, [nodeById, selectedNodeId])
   const selectedEdge = useMemo(() => edges.find((edge) => edge.id === selectedEdgeId) ?? null, [edges, selectedEdgeId])
 
   const editorValidationIssues = useMemo(
     () =>
       buildWorkflowValidationIssues({
-        nodes: nodes.map((node) => ({
-          id: node.id,
-          module: node.data.module,
-          inputValues: node.data.inputValues ?? {},
-          disabled: node.data.disabled === true,
-        })),
-        edges: edges
-          .map((edge) => ({
-            targetNodeId: edge.target,
-            targetPortKey: parseHandleId(edge.targetHandle)?.portKey ?? '',
-          }))
-          .filter((edge) => edge.targetPortKey.length > 0),
+        // The graph a save sends, so the editor checks what the server will run.
+        graph: buildGraphPayload(nodes, edges),
+        // A missing module's stand-in stays out, so the node shows the error the server refuses a run with.
+        modulesById: new Map(nodes.flatMap((node) => (node.data.missingModule ? [] : [[node.data.module.id, node.data.module] as const]))),
         exposedInputs: nodeDerivedWorkflowExposedInputs,
         settings,
         translate: t,
@@ -145,16 +108,8 @@ export function useModuleGraphPageViewModel({
     }
 
     return buildWorkflowValidationIssues({
-      nodes: selectedGraphRecord.graph.nodes.map((node) => ({
-        id: node.id,
-        module: moduleDefinitionById.get(node.module_id) ?? null,
-        inputValues: node.input_values ?? {},
-        disabled: node.disabled === true,
-      })),
-      edges: selectedGraphRecord.graph.edges.map((edge) => ({
-        targetNodeId: edge.target_node_id,
-        targetPortKey: edge.target_port_key,
-      })),
+      graph: selectedGraphRecord.graph,
+      modulesById: moduleDefinitionById,
       exposedInputs: workflowExposedInputs,
       runtimeInputValues: workflowRunInputValues,
       settings,
@@ -171,7 +126,6 @@ export function useModuleGraphPageViewModel({
     shouldBlockGraphExit,
     selectedGraphRecord,
     selectedFolderRecord,
-    workflowInputCandidates,
     selectedNode,
     selectedEdge,
     editorValidationIssues,

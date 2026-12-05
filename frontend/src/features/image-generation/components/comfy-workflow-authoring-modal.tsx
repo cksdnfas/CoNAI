@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Background,
@@ -23,6 +23,7 @@ import { useUnsavedSettingsGuard } from '@/features/settings/use-unsaved-setting
 import { useI18n } from '@/i18n'
 import type { CustomDropdownList } from '@/lib/api-image-generation-types'
 import { useDesktopPageLayout } from '@/lib/use-desktop-page-layout'
+import { getReactFlowAriaLabels } from '@/lib/react-flow-aria-labels'
 import { cn } from '@/lib/utils'
 import { nodeTypes, styleAuthoringEdges, type AuthoringEdge, type AuthoringNode } from './comfy-workflow-authoring-graph'
 import { ComfyWorkflowAuthoringSettings } from './comfy-workflow-authoring-settings'
@@ -107,6 +108,7 @@ export function ComfyWorkflowAuthoringModal({
   onSaved,
 }: ComfyWorkflowAuthoringModalProps) {
   const { t } = useI18n()
+  const ariaLabelConfig = useMemo(() => getReactFlowAriaLabels(t), [t])
   const confirm = useConfirm()
   const isWideLayout = useDesktopPageLayout()
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -302,13 +304,14 @@ export function ComfyWorkflowAuthoringModal({
       <ReactFlow<AuthoringNode, AuthoringEdge>
         className={isCoarsePointer ? 'theme-graph-flow touch-scroll-safe' : 'theme-graph-flow'}
         nodes={graphNodes}
-        edges={styleAuthoringEdges(parsedGraph.edges, selectedFieldNodeId)}
+        edges={styleAuthoringEdges(parsedGraph.edges, selectedFieldNodeId, parsedGraph.nodes)}
         nodeTypes={nodeTypes}
         onInit={setAuthoringFlowInstance}
         fitViewOptions={INITIAL_AUTHORING_FIT_VIEW_OPTIONS}
         defaultViewport={INITIAL_AUTHORING_VIEWPORT}
         colorMode={reactFlowColorMode}
         proOptions={{ hideAttribution: true }}
+        ariaLabelConfig={ariaLabelConfig}
         defaultMarkerColor="var(--foreground)"
         defaultEdgeOptions={{ animated: false }}
         nodesDraggable

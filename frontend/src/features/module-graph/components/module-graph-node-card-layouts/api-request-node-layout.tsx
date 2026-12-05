@@ -1,5 +1,5 @@
 import { useI18n } from '@/i18n'
-import { getKeyValueConnectionKeys, normalizeKeyValueEntries } from '../module-graph-key-value-list-input'
+import { normalizeKeyValueEntries } from '../module-graph-key-value-list-input'
 import type { ModuleGraphNode } from '../../module-graph-shared'
 import { NodeInputRow, NodeRowDivider } from '../module-graph-node-rows'
 import type { ModuleGraphNodeLayoutProps } from '../module-graph-node-layout-renderer'
@@ -12,21 +12,10 @@ function getApiRequestKeyValueFieldValue(data: ModuleGraphNode['data'], portKey:
   return data.inputValues?.[portKey] ?? port?.default_value ?? field?.default_value
 }
 
-export function getApiRequestDynamicInputPortKeys(data: ModuleGraphNode['data']) {
-  return [
-    ...getKeyValueConnectionKeys(getApiRequestKeyValueFieldValue(data, 'values'), 'values'),
-    ...getKeyValueConnectionKeys(getApiRequestKeyValueFieldValue(data, 'headers'), 'headers'),
-  ]
-}
-
 export function getRandomTextChoiceFieldValue(data: ModuleGraphNode['data']) {
   const port = data.module.exposed_inputs?.find((candidate) => candidate.key === 'options')
   const field = data.module.ui_schema?.find((candidate) => candidate.key === 'options')
   return data.inputValues?.options ?? port?.default_value ?? field?.default_value
-}
-
-export function getRandomTextChoiceDynamicInputPortKeys(data: ModuleGraphNode['data']) {
-  return getKeyValueConnectionKeys(getRandomTextChoiceFieldValue(data), 'options')
 }
 
 /** API request: URL, method and body mode, then the value and header lists, payload and timeout. */

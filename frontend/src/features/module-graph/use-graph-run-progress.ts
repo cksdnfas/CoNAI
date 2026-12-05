@@ -14,7 +14,7 @@ const NODE_PROGRESS_STATE: Record<GraphNodeRunState, NodeProgress['state']> = {
   reused: 'done',
   skipped: 'skipped',
   failed: 'failed',
-  aborted: 'failed',
+  aborted: 'skipped',
 }
 
 /** Node-by-node progress from the run's plan order and the node states the server holds for it. */

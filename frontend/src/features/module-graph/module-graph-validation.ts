@@ -1,4 +1,6 @@
+import { validateGraphWorkflow, type GraphInputRule, type GraphValidationIssue } from '@conai/shared'
 import type {
+  GraphWorkflowDocument,
   GraphWorkflowExposedInput,
   ModuleDefinitionRecord,
 } from '@/lib/api-module-graph'
@@ -6,20 +8,9 @@ import type { TranslationInput, TranslationParams } from '@/i18n'
 import type { RuntimeWorkflowSettings } from '@/lib/api-settings'
 import type { WorkflowValidationIssue } from './module-graph-types'
 import { hasMeaningfulValue } from './module-graph-value-utils'
-import { isFinalResultModule } from './module-graph-module-helpers'
+import { MISSING_MODULE_TITLE, getModuleNodeTitle, isFinalResultModule } from './module-graph-module-helpers'
 import { buildWorkflowExposedInputId } from './module-graph-workflow-input-ids'
-
-export type ValidationNodeRecord = {
-  id: string
-  module: ModuleDefinitionRecord | null
-  inputValues: Record<string, unknown>
-  disabled?: boolean
-}
-
-export type ValidationEdgeRecord = {
-  targetNodeId: string
-  targetPortKey: string
-}
+import { findMissingWorkflowRunInputs } from './module-graph-workflow-inputs'
 
 type ValidationTranslator = (input: TranslationInput, params?: TranslationParams) => string
 
@@ -46,61 +37,147 @@ function resolveSystemCapabilityIssue(module: ModuleDefinitionRecord, translate:
   return null
 }
 
-/** Build validation issues for one workflow graph based on nodes, edges, and runtime inputs. */
+const INPUT_RULE_COPY: Record<GraphInputRule, { title: TranslationInput; detail: TranslationInput }> = {
+  'profile-or-setting': {
+    title: { ko: '캐릭터는 하나만 골라줘', en: 'Pick one character source' },
+    detail: { ko: '프로필(profile_id)과 캐릭터 외형 설정(character_setting_id) 중 하나만 채워줘.', en: 'Fill either profile_id or character_setting_id, not both.' },
+  },
+  'room-id': {
+    title: { ko: '채팅방을 골라줘', en: 'Pick a chat room' },
+    detail: { ko: '대상이 채팅방이면 room_id가 필요해.', en: 'A chat-room target needs room_id.' },
+  },
+  'profile-id': {
+    title: { ko: '캐릭터를 골라줘', en: 'Pick a character' },
+    detail: { ko: '캐릭터 전용 대화방을 깨우려면 profile_id가 필요해.', en: "Waking a character's own chat needs profile_id." },
+  },
+  choices: {
+    title: { ko: '선택지가 모자라', en: 'Not enough choices' },
+    detail: { ko: '선택지 모드는 선택지를 두 줄 이상 적어줘.', en: 'Choice mode needs at least two choice lines.' },
+  },
+  'text-or-image': {
+    title: { ko: '올릴 내용이 없어', en: 'Nothing to post' },
+    detail: { ko: '내용(text)이나 이미지(image) 중 하나는 넣어줘.', en: 'Add text or an image.' },
+  },
+  'reference-or-hash': {
+    title: { ko: '불러올 이미지가 없어', en: 'No image to load' },
+    detail: { ko: 'reference나 composite_hash 중 하나는 넣어줘.', en: 'Add a reference or a composite_hash.' },
+  },
+}
+
+/** Word one shared graph issue (the same list the server refuses a run with) for the editor. */
+function describeGraphIssue(
+  issue: GraphValidationIssue,
+  graph: Pick<GraphWorkflowDocument, 'nodes' | 'edges'>,
+  modulesById: ReadonlyMap<number, ModuleDefinitionRecord>,
+  translate: ValidationTranslator,
+): WorkflowValidationIssue {
+  const workflowLabel = translate({ ko: '워크플로', en: 'Workflow' })
+  const unknownLabel = translate(MISSING_MODULE_TITLE)
+  const labelOf = (nodeId: string) => {
+    const node = graph.nodes.find((candidate) => candidate.id === nodeId)
+    const module = node && modulesById.get(node.module_id)
+    return module ? getModuleNodeTitle(module, node?.label, translate) : unknownLabel
+  }
+
+  switch (issue.code) {
+    case 'missing-module':
+      return {
+        id: `missing-module:${issue.nodeId}`,
+        nodeId: issue.nodeId,
+        nodeLabel: unknownLabel,
+        severity: 'error',
+        activationState: 'definition-missing',
+        title: translate({ ko: '모듈 정의를 찾지 못했어', en: 'Could not find the module definition' }),
+        detail: translate({ ko: '이 노드가 참조하는 모듈이 현재 목록에 없어. 저장된 워크플로와 모듈 카탈로그를 확인해봐.', en: 'The module referenced by this node is missing from the current list. Check the saved workflow and module catalog.' }),
+      }
+    case 'missing-node':
+      return {
+        id: `missing-node:${issue.edgeId}`,
+        nodeLabel: workflowLabel,
+        severity: 'error',
+        title: translate({ ko: '없는 노드에 이어진 연결이 있어', en: 'A link points to a missing node' }),
+        detail: translate({ ko: '지워진 노드를 가리키는 연결이야. 워크플로를 다시 저장해서 정리해줘.', en: 'This link points to a deleted node. Save the workflow again to drop it.' }),
+      }
+    case 'missing-port':
+      return {
+        id: `missing-port:${issue.edgeId}`,
+        nodeId: issue.nodeId,
+        portKey: issue.portKey,
+        nodeLabel: labelOf(issue.nodeId),
+        severity: 'error',
+        title: translate({ ko: '없는 포트에 이어진 연결이 있어', en: 'A link uses a missing port' }),
+        detail: translate({ ko: '{key} 포트가 지금 노드 설정에 없어. 이 연결을 지우거나 다시 이어줘.', en: 'The {key} port is not in the current node settings. Remove or redo this link.' }, { key: issue.portKey }),
+      }
+    case 'port-type-mismatch':
+      return {
+        id: `port-type-mismatch:${issue.edgeId}`,
+        nodeId: issue.nodeId,
+        portKey: issue.portKey,
+        nodeLabel: labelOf(issue.nodeId),
+        severity: 'error',
+        title: translate({ ko: '포트 타입이 안 맞아', en: 'Port types do not match' }),
+        detail: translate({ ko: '{source} 출력은 {key} ({target}) 입력에 이을 수 없어.', en: 'A {source} output cannot feed the {key} ({target}) input.' }, { source: issue.sourceType, target: issue.targetType, key: issue.portKey }),
+      }
+    case 'single-input-taken':
+      return {
+        id: `single-input-taken:${issue.edgeId}`,
+        nodeId: issue.nodeId,
+        portKey: issue.portKey,
+        nodeLabel: labelOf(issue.nodeId),
+        severity: 'error',
+        title: translate({ ko: '입력 하나에 연결이 여럿이야', en: 'One input has several links' }),
+        detail: translate({ ko: '{key} 입력은 연결을 하나만 받아. 한 IF나 Switch의 갈래끼리만 같이 이을 수 있어.', en: 'The {key} input takes one link; only the branches of one IF or Switch may share it.' }, { key: issue.portKey }),
+      }
+    case 'cycle':
+      return {
+        id: 'cycle',
+        nodeLabel: workflowLabel,
+        severity: 'error',
+        title: translate({ ko: '연결이 한 바퀴 돌아', en: 'The links form a cycle' }),
+        detail: translate({ ko: '실행 순서를 정할 수 없어. 고리를 이루는 연결 하나를 끊어줘.', en: 'No run order exists. Remove one link of the cycle.' }),
+      }
+    case 'input-rule':
+      return {
+        id: `input-rule:${issue.nodeId}:${issue.portKey}`,
+        nodeId: issue.nodeId,
+        portKey: issue.portKey,
+        nodeLabel: labelOf(issue.nodeId),
+        severity: 'error',
+        activationState: 'missing-required-input',
+        title: translate(INPUT_RULE_COPY[issue.rule].title),
+        detail: translate(INPUT_RULE_COPY[issue.rule].detail),
+      }
+  }
+}
+
+/** Build validation issues for one workflow graph: what the server refuses a run for, then the editor's own input checks. */
 export function buildWorkflowValidationIssues(params: {
-  nodes: ValidationNodeRecord[]
-  edges: ValidationEdgeRecord[]
+  graph: Pick<GraphWorkflowDocument, 'nodes' | 'edges'>
+  modulesById: ReadonlyMap<number, ModuleDefinitionRecord>
   exposedInputs: GraphWorkflowExposedInput[]
   runtimeInputValues?: Record<string, unknown>
   settings?: RuntimeWorkflowSettings | null
   translate: ValidationTranslator
 }) {
-  const { nodes, edges, exposedInputs, runtimeInputValues = {}, settings, translate } = params
-  const issues: WorkflowValidationIssue[] = []
+  const { graph, modulesById, exposedInputs, runtimeInputValues = {}, settings, translate } = params
+  const issues = validateGraphWorkflow(graph, modulesById).map((issue) => describeGraphIssue(issue, graph, modulesById, translate))
   const connectedInputMap = new Map<string, Set<string>>()
-  const connectedInputCountMap = new Map<string, Map<string, number>>()
   const exposedInputMap = new Map(exposedInputs.map((inputDefinition) => [buildWorkflowExposedInputId(inputDefinition.node_id, inputDefinition.port_key), inputDefinition]))
 
-  for (const edge of edges) {
-    const current = connectedInputMap.get(edge.targetNodeId) ?? new Set<string>()
-    current.add(edge.targetPortKey)
-    connectedInputMap.set(edge.targetNodeId, current)
-
-    const nodeCounts = connectedInputCountMap.get(edge.targetNodeId) ?? new Map<string, number>()
-    nodeCounts.set(edge.targetPortKey, (nodeCounts.get(edge.targetPortKey) ?? 0) + 1)
-    connectedInputCountMap.set(edge.targetNodeId, nodeCounts)
+  for (const edge of graph.edges) {
+    const current = connectedInputMap.get(edge.target_node_id) ?? new Set<string>()
+    current.add(edge.target_port_key)
+    connectedInputMap.set(edge.target_node_id, current)
   }
 
-  const activeNodes = nodes.filter((node) => node.disabled !== true)
-  const finalResultNodes = activeNodes.filter((node) => node.module && isFinalResultModule(node.module))
-  if (finalResultNodes.length === 0) {
-    issues.push({
-      id: 'missing-final-result-node',
-      nodeLabel: translate({ ko: '워크플로우', en: 'Workflow' }),
-      severity: 'error',
-      activationState: 'final-result-required',
-      title: translate({ ko: '최종 결과 노드가 없어', en: 'No final-result node' }),
-      detail: translate({ ko: '실행 결과를 최종 결과로 확정하려면 최종 결과 시스템 노드를 최소 하나 추가해줘.', en: 'Add at least one final-result system node to finalize execution output.' }),
-    })
-  }
-
-  for (const node of activeNodes) {
-    const nodeLabel = node.module?.name ?? translate({ ko: '알 수 없는 모듈', en: 'Unknown module' })
-
-    if (!node.module) {
-      issues.push({
-        id: `missing-module:${node.id}`,
-        nodeId: node.id,
-        nodeLabel,
-        severity: 'error',
-        activationState: 'definition-missing',
-        title: translate({ ko: '모듈 정의를 찾지 못했어', en: 'Could not find the module definition' }),
-        detail: translate({ ko: '이 노드가 참조하는 모듈이 현재 목록에 없어. 저장된 워크플로우와 모듈 카탈로그를 확인해봐.', en: 'The module referenced by this node is missing from the current list. Check the saved workflow and module catalog.' }),
-      })
+  for (const node of graph.nodes) {
+    const module = modulesById.get(node.module_id)
+    if (node.disabled === true || !module) {
       continue
     }
 
-    const capabilityIssue = resolveSystemCapabilityIssue(node.module, translate, settings)
+    const nodeLabel = getModuleNodeTitle(module, node.label, translate)
+    const capabilityIssue = resolveSystemCapabilityIssue(module, translate, settings)
     if (capabilityIssue) {
       issues.push({
         id: `capability:${node.id}`,
@@ -114,35 +191,20 @@ export function buildWorkflowValidationIssues(params: {
     }
 
     const connectedInputKeys = connectedInputMap.get(node.id) ?? new Set<string>()
-    const connectedInputCounts = connectedInputCountMap.get(node.id) ?? new Map<string, number>()
 
-    if (isFinalResultModule(node.module)) {
-      const finalInputCount = connectedInputCounts.get('value') ?? 0
-      if (finalInputCount === 0) {
-        issues.push({
-          id: `final-result-unconnected:${node.id}`,
-          nodeId: node.id,
-          portKey: 'value',
-          nodeLabel,
-          severity: 'error',
-          activationState: 'missing-required-input',
-          title: translate({ ko: '최종 결과 노드 입력이 비어 있어', en: 'The final-result node input is empty' }),
-          detail: translate({ ko: '최종 결과 노드는 값 입력에 최종 결과로 확정할 업스트림 출력을 정확히 1개 연결해야 해.', en: 'A final-result node must have exactly one upstream output connected to its value input.' }),
-        })
-      } else if (finalInputCount > 1) {
-        issues.push({
-          id: `final-result-multi-input:${node.id}`,
-          nodeId: node.id,
-          portKey: 'value',
-          nodeLabel,
-          severity: 'error',
-          activationState: 'missing-required-input',
-          title: translate({ ko: '최종 결과 노드에 입력이 너무 많아', en: 'The final-result node has too many inputs' }),
-          detail: translate({ ko: '최종 결과 노드는 값 입력에 업스트림 출력을 1개만 연결할 수 있어.', en: 'A final-result node can only accept one upstream output on its value input.' }),
-        })
-      }
+    if (isFinalResultModule(module) && !connectedInputKeys.has('value')) {
+      issues.push({
+        id: `final-result-unconnected:${node.id}`,
+        nodeId: node.id,
+        portKey: 'value',
+        nodeLabel,
+        severity: 'error',
+        activationState: 'missing-required-input',
+        title: translate({ ko: '최종 결과 노드 입력이 비어 있어', en: 'The final-result node input is empty' }),
+        detail: translate({ ko: '최종 결과 노드는 값 입력에 최종 결과로 확정할 업스트림 출력을 연결해야 해.', en: 'A final-result node needs an upstream output connected to its value input.' }),
+      })
     }
-    for (const port of node.module.exposed_inputs ?? []) {
+    for (const port of module.exposed_inputs ?? []) {
       if (!port.required) {
         continue
       }
@@ -150,7 +212,7 @@ export function buildWorkflowValidationIssues(params: {
       const exposedInput = exposedInputMap.get(buildWorkflowExposedInputId(node.id, port.key))
       const runtimeValue = exposedInput ? runtimeInputValues[exposedInput.id] : undefined
       const hasConnectedValue = connectedInputKeys.has(port.key)
-        || hasMeaningfulValue(node.inputValues?.[port.key])
+        || hasMeaningfulValue(node.input_values?.[port.key])
         || hasMeaningfulValue(port.default_value)
         || hasMeaningfulValue(exposedInput?.default_value)
       const hasRuntimeValue = hasMeaningfulValue(runtimeValue)
@@ -175,4 +237,33 @@ export function buildWorkflowValidationIssues(params: {
   }
 
   return issues
+}
+
+/** Issues about one node's inputs; they stop a selected-node run only when that node is on its way. */
+const NODE_INPUT_STATES = new Set<WorkflowValidationIssue['activationState']>(['missing-required-input', 'runtime-input-waiting', 'system-capability-disabled'])
+
+/**
+ * What stops a run before it is sent: a graph error anywhere (the server checks the whole graph), or a node input error
+ * or empty required run input upstream of `targetNodeId` (a selected-node run; none: the whole graph).
+ */
+export function findWorkflowRunBlocker(params: {
+  issues: WorkflowValidationIssue[]
+  inputs: GraphWorkflowExposedInput[]
+  runInputValues: Record<string, unknown>
+  edges: Array<{ source: string; target: string }>
+  targetNodeId?: string
+}) {
+  const { issues, inputs, runInputValues, edges, targetNodeId } = params
+  const runNodeIds = new Set(targetNodeId ? [targetNodeId] : [])
+  for (const nodeId of runNodeIds) {
+    for (const edge of edges) {
+      if (edge.target === nodeId) runNodeIds.add(edge.source)
+    }
+  }
+  const onRun = (nodeId?: string) => !targetNodeId || !nodeId || runNodeIds.has(nodeId)
+
+  const issue = issues.find((entry) => entry.severity === 'error' && (!NODE_INPUT_STATES.has(entry.activationState) || onRun(entry.nodeId)))
+  if (issue) return { issue }
+  const [input] = findMissingWorkflowRunInputs(inputs.filter((entry) => onRun(entry.node_id)), runInputValues)
+  return input ? { input } : null
 }

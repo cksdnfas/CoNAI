@@ -21,7 +21,7 @@ import { NodeInspectorPanel } from './components/node-inspector-panel'
 import { WorkflowEditorSettings } from './components/workflow-editor-settings'
 import { WorkflowInputFields } from './components/workflow-input-fields'
 import { getModuleNodeDisplayLabel } from './module-graph-shared'
-import { buildWorkflowRunInputDefaults, deriveWorkflowExposedInputsFromNodes } from './module-graph-workflow-inputs'
+import { WORKFLOW_INPUT_ENABLED_KEY, buildWorkflowRunInputDefaults, deriveWorkflowExposedInputsFromNodes } from './module-graph-workflow-inputs'
 import { GRAPH_FIT_VIEW_OPTIONS } from './module-graph-viewport'
 import { useModuleGraphPageState } from './use-module-graph-page-state'
 import { useModuleGraphPageQueries } from './use-module-graph-page-queries'
@@ -81,8 +81,6 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     setSelectedNodeId,
     selectedEdgeId,
     setSelectedEdgeId,
-    selectedValidationPortKey,
-    setSelectedValidationPortKey,
     lastSavedSnapshot,
     setLastSavedSnapshot,
     historyEpoch,
@@ -208,24 +206,33 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
 
   const {
     enterWorkflowEditor,
+    selectNode,
+    selectEdge,
+    clearSelection,
+    syncCanvasSelection,
+    focusNode,
     focusValidationIssue,
+    focusRequest,
+    clearFocusRequest,
+    highlightedPortKey,
   } = useModuleGraphEditorShell({
     nodes,
     workflowView,
     shouldBlockGraphExit,
-    reactFlow,
     confirmMessage: unsavedChangesConfirmMessage,
+    selectedNodeId,
     setWorkflowView,
+    setNodes,
+    setEdges,
     setSelectedNodeId,
     setSelectedEdgeId,
-    setSelectedValidationPortKey,
   })
 
   const {
     isValidConnection,
     handleConnect,
     handleAddModuleNode,
-    handleDuplicateNodeById,
+    handleDuplicateNodes,
     handleCopySelectedNodesToClipboard,
     handlePasteNodesFromClipboard,
     handleNodeLabelChange,
@@ -286,6 +293,7 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     draftWorkflowFolderId,
     publicPageDraft,
     selectedGraphId,
+    editorValidationIssues,
     selectedWorkflowValidationIssues,
     workflowRunInputValues,
     setNodes,
@@ -315,11 +323,9 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
   const history = useModuleGraphHistory({ nodes, edges, setNodes, setEdges, resetKey: historyEpoch })
 
   const editNodeInPanel = useCallback((nodeId: string, key?: string) => {
-    setSelectedNodeId(nodeId)
-    setSelectedEdgeId(null)
-    setSelectedValidationPortKey(null)
+    selectNode(nodeId)
     setPanelFocus({ key: key ?? null, nonce: Date.now() })
-  }, [setSelectedEdgeId, setSelectedNodeId, setSelectedValidationPortKey])
+  }, [selectNode])
 
   useWorkflowChatPage({
     enabled: workflowView === 'edit' && !modulesQuery.isLoading && !isSavingGraph && executingGraphId === null && !isWorkflowSaveModalOpen && executionList[0]?.status !== 'running' && executionList[0]?.status !== 'queued',
@@ -417,7 +423,7 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
 
   // ------------------------------------------------------------------ derived bits
   const nodeLabelOverrides = useMemo(() => Object.fromEntries(nodes.map((node) => [node.id, getModuleNodeDisplayLabel(node)])), [nodes])
-  const editorExposedInputs = useMemo(() => deriveWorkflowExposedInputsFromNodes(nodes), [nodes])
+  const editorExposedInputs = useMemo(() => deriveWorkflowExposedInputsFromNodes(nodes, edges), [edges, nodes])
   const graphs = graphWorkflowsQuery.data ?? []
   const folders = graphWorkflowFoldersQuery.data ?? []
   const runCount = executionListMeta?.total ?? executionList.length
@@ -466,7 +472,7 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     onDraftChildFolderNameChange: setDraftChildFolderName,
     onDraftChildFolderDescriptionChange: setDraftChildFolderDescription,
     onCreateWorkflowFolder: handleCreateWorkflowFolder,
-    onDuplicateNodeById: handleDuplicateNodeById,
+    onDuplicateNodes: handleDuplicateNodes,
     onDisconnectAllNodeConnections: handleDisconnectAllNodeConnections,
     onToggleNodeDisabled: handleToggleNodeDisabled,
     onRemoveNodeById: handleRemoveNodeById,
@@ -480,40 +486,12 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
     onNodeImageChange: handleNodeImageChange,
     onExecuteNodeById: (nodeId, force) => void handleExecuteNodeById(nodeId, force),
     onEditNodeInPanel: editNodeInPanel,
-    onNodeSelect: (nodeId) => {
-      setSelectedNodeId(nodeId)
-      setSelectedEdgeId(null)
-      setSelectedValidationPortKey(null)
-    },
-    onSelectionChange: ({ nodes: selectedNodes, edges: selectedEdges }) => {
-      if (selectedNodes.length === 1 && selectedEdges.length === 0) {
-        setSelectedNodeId(selectedNodes[0].id)
-        setSelectedEdgeId(null)
-        setSelectedValidationPortKey(null)
-        return
-      }
-
-      if (selectedNodes.length === 0 && selectedEdges.length === 1) {
-        setSelectedEdgeId(selectedEdges[0].id)
-        setSelectedNodeId(null)
-        setSelectedValidationPortKey(null)
-        return
-      }
-
-      setSelectedNodeId(null)
-      setSelectedEdgeId(null)
-      setSelectedValidationPortKey(null)
-    },
-    onEdgeSelect: (edgeId) => {
-      setSelectedEdgeId(edgeId)
-      setSelectedNodeId(null)
-      setSelectedValidationPortKey(null)
-    },
-    onPaneSelect: () => {
-      setSelectedNodeId(null)
-      setSelectedEdgeId(null)
-      setSelectedValidationPortKey(null)
-    },
+    onNodeSelect: selectNode,
+    onSelectionChange: syncCanvasSelection,
+    onEdgeSelect: selectEdge,
+    onPaneSelect: clearSelection,
+    focusRequest,
+    onFocusRequestDone: clearFocusRequest,
     onConnect: handleConnect,
     onAddModuleNode: handleAddModuleNode,
     onCopySelection: handleCopySelectedNodesToClipboard,
@@ -591,7 +569,7 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
               onNodeValueChange={handleNodeValueChange}
               onNodeValueClear={handleNodeValueClear}
               onNodeImageChange={handleNodeImageChange}
-              highlightedPortKey={selectedValidationPortKey}
+              highlightedPortKey={highlightedPortKey}
               focusFieldKey={panelFocus?.key ?? null}
               focusNonce={panelFocus?.nonce ?? null}
               showHeader={false}
@@ -604,10 +582,16 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
               folders={folders}
               folderId={draftWorkflowFolderId}
               publicPage={publicPage}
-              modules={nodes.map((node) => node.data.module)}
+              nodes={nodes}
+              edges={edges}
               onWorkflowDescriptionChange={setWorkflowDescription}
               onFolderChange={setDraftWorkflowFolderId}
               onPublicPageChange={setPublicPageDraft}
+              onFocusNode={(nodeId, portKey) => {
+                editNodeInPanel(nodeId)
+                focusNode(nodeId, portKey)
+              }}
+              onRunInputOff={(nodeId) => handleNodeValueChange(nodeId, WORKFLOW_INPUT_ENABLED_KEY, false)}
             />
           )}
           inputsPanel={editorExposedInputs.length > 0 ? (

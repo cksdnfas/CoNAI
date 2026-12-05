@@ -7,11 +7,14 @@ import { buildGraphEditorSnapshot, type ModuleGraphEdge, type ModuleGraphNode } 
 import { persistWorkflowRunnerDraft } from './workflow-runner-draft-storage'
 import { resolveAccountDraftOwner } from '@/features/auth/auth-permissions'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
+import { useI18n } from '@/i18n'
+import { NEW_WORKFLOW_NAME } from './module-graph-status-labels'
 
 /** Own local page state for the module-graph workspace screen. */
 export function useModuleGraphPageState() {
   const draftStorageOwner = resolveAccountDraftOwner(useAuthStatusQuery().data)
-  const [workflowName, setWorkflowName] = useState('Workflow Draft')
+  const { t } = useI18n()
+  const [workflowName, setWorkflowName] = useState(() => t(NEW_WORKFLOW_NAME))
   const [workflowDescription, setWorkflowDescription] = useState('')
   const [selectedFolderId, setSelectedFolderId] = useState<number | null>(null)
   const [draftWorkflowFolderId, setDraftWorkflowFolderId] = useState<number | null>(null)
@@ -20,11 +23,10 @@ export function useModuleGraphPageState() {
   const [selectedGraphId, setSelectedGraphId] = useState<number | null>(null)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
-  const [selectedValidationPortKey, setSelectedValidationPortKey] = useState<string | null>(null)
   const [editorSessionId, setEditorSessionId] = useState(() => createRandomUuid())
   const [lastSavedSnapshot, storeLastSavedSnapshot] = useState(() =>
     buildGraphEditorSnapshot({
-      name: 'Workflow Draft',
+      name: t(NEW_WORKFLOW_NAME),
       description: '',
       nodes: [],
       edges: [],
@@ -100,8 +102,6 @@ export function useModuleGraphPageState() {
     setSelectedNodeId,
     selectedEdgeId,
     setSelectedEdgeId,
-    selectedValidationPortKey,
-    setSelectedValidationPortKey,
     lastSavedSnapshot,
     setLastSavedSnapshot,
     historyEpoch,

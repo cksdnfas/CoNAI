@@ -12,12 +12,18 @@ const EXCLUSIVE_INPUT_PARTNERS: Readonly<Record<string, string>> = {
   [CHARACTER_SETTING_INPUT_KEY]: 'profile_id',
 }
 
-/** The node's input values after setting `portKey`, without the partner input the new value excludes. */
+/**
+ * The node's input values after setting `portKey` (`undefined` removes it), without the partner input the new value
+ * excludes.
+ */
 export function setExclusiveNodeInputValue(node: ModuleGraphNode, portKey: string, value: unknown) {
   const values = { ...node.data.inputValues, [portKey]: value }
+  if (value === undefined) delete values[portKey]
   const partner = EXCLUSIVE_INPUT_PARTNERS[portKey]
   const hasValue = value !== undefined && value !== null && value !== ''
   const takesBoth = partner && (node.data.module.exposed_inputs ?? []).some((port) => port.key === partner)
   if (hasValue && takesBoth) delete values[partner]
+  // An outfit names one of the setting's outfits, so it leaves with the setting (a profile wears its own outfit).
+  if (portKey === CHARACTER_SETTING_INPUT_KEY ? !hasValue : portKey === 'profile_id' && hasValue) delete values.character_outfit
   return values
 }

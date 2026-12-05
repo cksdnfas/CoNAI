@@ -47,8 +47,8 @@ test('graph editor saves and test runs use the loaded revision, not a refreshed 
   function Editor() {
     const value = useModuleGraphExecutionActions({
       nodes: [node] as never, edges: [], workflowName, workflowDescription: '',
-      draftWorkflowFolderId: 4, selectedGraphId: 7, selectedGraphRecord: { id: 7, name: 'refreshed', revision: 9 } as never,
-      editorBaseRevisionRef: base, selectedNode: null, selectedWorkflowValidationIssues: [],
+      draftWorkflowFolderId: 4, publicPageDraft: null, selectedGraphId: 7, selectedGraphRecord: { id: 7, name: 'refreshed', revision: 9 } as never,
+      editorBaseRevisionRef: base, selectedNode: null, editorValidationIssues: [], selectedWorkflowValidationIssues: [],
       workflowRunInputValues: {}, workflowView: 'edit', isDirty: true,
       onWorkflowNameResolved: noop, onGraphSelected: noop, onNodeSelected: noop,
       onEdgeCleared: noop, onSnapshotSaved: () => { snapshots += 1 }, onNodeImagesMoved: noop,

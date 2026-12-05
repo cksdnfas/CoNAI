@@ -87,7 +87,7 @@ export function getVisibleModuleOutputPorts(
       || connectedInputKeys.has('structured_output_json')
     return (module.output_ports ?? []).filter((port) => {
       if (port.key === 'json') {
-        return hasStructuredOutput || connectedOutputKeys.has(port.key)
+        return hasStructuredOutput || options.includeAdvanced === true || connectedOutputKeys.has(port.key)
       }
 
       if (port.key === 'text') {

@@ -26,6 +26,7 @@ import type {
 } from '@/lib/api-module-graph'
 import { WorkflowInputFields } from './workflow-input-fields'
 import { toWorkflowImageValue } from '../module-graph-image-values'
+import { buildWorkflowRunInputDefaults, findMissingWorkflowRunInputs } from '../module-graph-workflow-inputs'
 import { NumberStepperInput } from '@/components/ui/number-stepper-input'
 import { EmptyState } from '@/components/ui/empty-state'
 import { WorkflowPicker } from './workflow-picker'
@@ -187,9 +188,13 @@ export function ModuleWorkflowSchedulesPanel({
     const workflow = selectedWorkflowDetailQuery.data
     if (editorMode !== null && reviewedWorkflow === null && workflow?.id === draftWorkflowNumericId) {
       setReviewedWorkflow(workflow)
+      // Inputs not set yet start at the workflow's defaults, as on the run screen; filling them does not count as an edit.
+      setDraft((current) => ({ ...current, inputValues: { ...buildWorkflowRunInputDefaults(workflow.graph.metadata?.exposed_inputs ?? []), ...current.inputValues } }))
+      if (openedSnapshot === draftSnapshot) setOpenedSnapshot(null)
     }
-  }, [draftWorkflowNumericId, editorMode, reviewedWorkflow, selectedWorkflowDetailQuery.data])
+  }, [draftSnapshot, draftWorkflowNumericId, editorMode, openedSnapshot, reviewedWorkflow, selectedWorkflowDetailQuery.data])
   const selectedInputDefinitions = reviewedWorkflow?.graph.metadata?.exposed_inputs ?? []
+  const missingInputs = findMissingWorkflowRunInputs(selectedInputDefinitions, draft.inputValues)
 
   // How many autoruns each workflow already has (a line under it in the picker).
   const scheduleCountByWorkflow = useMemo(() => {
@@ -272,7 +277,7 @@ export function ModuleWorkflowSchedulesPanel({
 
   const draftDirty = editorMode !== null && openedSnapshot !== null && draftSnapshot !== openedSnapshot
   const canManage = canEdit
-  const canSaveDraft = canManage && !isMutating && !isSaving && reviewedWorkflow !== null && payload !== null && (draftDirty || editorMode === 'create')
+  const canSaveDraft = canManage && !isMutating && !isSaving && reviewedWorkflow !== null && payload !== null && missingInputs.length === 0 && (draftDirty || editorMode === 'create')
 
   return (
     <>
@@ -292,7 +297,7 @@ export function ModuleWorkflowSchedulesPanel({
               <WorkflowScheduleRow
                 key={schedule.id}
                 schedule={schedule}
-                workflowName={workflowNameById.get(schedule.graph_workflow_id) ?? t({ ko: '워크플로우 #{id}', en: 'Workflow #{id}' }, { id: schedule.graph_workflow_id })}
+                workflowName={workflowNameById.get(schedule.graph_workflow_id) ?? t({ ko: '워크플로 #{id}', en: 'Workflow #{id}' }, { id: schedule.graph_workflow_id })}
                 cover={covers[schedule.graph_workflow_id]}
                 actions={<>
                   <IconButton size="icon-sm" variant="ghost" onClick={() => openEditEditor(schedule)} disabled={!canManage || isMutating} label={t({ ko: '자동 실행 수정', en: 'Edit autorun' })}>
@@ -334,7 +339,7 @@ export function ModuleWorkflowSchedulesPanel({
           <Field label={t({ ko: '이름', en: 'Name' })}>
             <Input variant="settings" value={draft.name} onChange={(event) => set('name', event.target.value)} disabled={isMutating} />
           </Field>
-          <FramedField label={t({ ko: '워크플로우', en: 'Workflow' })}>
+          <FramedField label={t({ ko: '워크플로', en: 'Workflow' })}>
             <WorkflowPicker
               workflows={workflows}
               covers={covers}
@@ -387,6 +392,7 @@ export function ModuleWorkflowSchedulesPanel({
               <WorkflowInputFields
                 inputDefinitions={selectedInputDefinitions}
                 inputValues={draft.inputValues}
+                fieldIssues={Object.fromEntries(missingInputs.map((definition) => [definition.id, t({ ko: '필수 입력이야.', en: 'This field is required.' })]))}
                 onInputValueChange={(inputId, value) => setDraft((current) => ({ ...current, inputValues: { ...current.inputValues, [inputId]: value } }))}
                 onInputImageChange={async (inputId: string, image?: SelectedImageDraft) => {
                   // A library ref when the image can go into the library; the inline image still works if it cannot.

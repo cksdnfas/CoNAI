@@ -7,10 +7,14 @@ import {
   executeGraphWorkflow,
   updateGraphWorkflow,
   type GraphExecutionRecord,
+  type GraphWorkflowExposedInput,
   type GraphWorkflowRecord,
 } from '@/lib/api-module-graph'
 import { buildGraphEditorSnapshot, buildGraphPayload, getModuleNodeDisplayLabel, type ModuleGraphEdge, type ModuleGraphNode } from './module-graph-shared'
 import { deriveWorkflowExposedInputsFromNodes } from './module-graph-workflow-inputs'
+import { findWorkflowRunBlocker } from './module-graph-validation'
+import { NEW_WORKFLOW_NAME } from './module-graph-status-labels'
+import type { WorkflowValidationIssue } from './module-graph-types'
 import { applyNodeImageReplacements, moveNodeImageDataUrlsToLibrary, type NodeImageReplacement } from './module-graph-image-values'
 import { buildGraphWorkflowTargetGroupKey, readGenerationTargetGroupPath } from '@/features/groups/generation-target-group-store'
 import { publicPagePayload, type PublicPageDraft } from '@/features/image-generation/components/comfy-workflow-public-settings'
@@ -28,6 +32,7 @@ export function useModuleGraphExecutionActions({
   selectedGraphRecord,
   editorBaseRevisionRef,
   selectedNode,
+  editorValidationIssues,
   selectedWorkflowValidationIssues,
   workflowRunInputValues,
   workflowView,
@@ -52,7 +57,8 @@ export function useModuleGraphExecutionActions({
   selectedGraphRecord: GraphWorkflowRecord | null
   editorBaseRevisionRef: RefObject<{ id: number; revision: number } | null>
   selectedNode: ModuleGraphNode | null
-  selectedWorkflowValidationIssues: Array<{ severity: 'error' | 'warning' | 'info'; nodeLabel: string; title: string }>
+  editorValidationIssues: WorkflowValidationIssue[]
+  selectedWorkflowValidationIssues: WorkflowValidationIssue[]
   workflowRunInputValues: Record<string, unknown>
   workflowView: 'browse' | 'edit'
   isDirty: boolean
@@ -88,11 +94,11 @@ export function useModuleGraphExecutionActions({
       return null
     }
 
-    const resolvedName = resolveWorkflowDisplayName(workflowName, selectedGraphRecord?.name)
+    const resolvedName = resolveWorkflowDisplayName(workflowName, selectedGraphRecord?.name, t(NEW_WORKFLOW_NAME))
     // Inline images left from older saves move into the library; the graph keeps their refs.
     const imageReplacements = await moveNodeImageDataUrlsToLibrary(nodes)
     const savedNodes = applyNodeImageReplacements(nodes, imageReplacements)
-    const nodeDerivedWorkflowExposedInputs = deriveWorkflowExposedInputsFromNodes(savedNodes)
+    const nodeDerivedWorkflowExposedInputs = deriveWorkflowExposedInputsFromNodes(savedNodes, edges)
     const graph = buildGraphPayload(savedNodes, edges, {
       exposed_inputs: nodeDerivedWorkflowExposedInputs,
     })
@@ -123,7 +129,7 @@ export function useModuleGraphExecutionActions({
       const pausedScheduleCount = updateResult.schedule_maintenance?.pausedScheduleCount ?? 0
       if (!silent && pausedScheduleCount > 0) {
         showSnackbar({
-          message: t({ ko: '워크플로우 변경으로 자동 실행 {count}개를 검토 대기 상태로 전환했어. 다시 확인 후 재개해줘.', en: 'The workflow changed, so {count} autoruns now wait for review. Check them and resume.' }, { count: formatNumber(pausedScheduleCount) }),
+          message: t({ ko: '워크플로 변경으로 자동 실행 {count}개를 검토 대기 상태로 전환했어. 다시 확인 후 재개해줘.', en: 'The workflow changed, so {count} autoruns now wait for review. Check them and resume.' }, { count: formatNumber(pausedScheduleCount) }),
           tone: 'info',
         })
       }
@@ -177,7 +183,7 @@ export function useModuleGraphExecutionActions({
         nodes,
         edges,
         workflowMetadata: {
-          exposed_inputs: deriveWorkflowExposedInputsFromNodes(nodes),
+          exposed_inputs: deriveWorkflowExposedInputsFromNodes(nodes, edges),
         },
       }),
     })
@@ -212,7 +218,7 @@ export function useModuleGraphExecutionActions({
 
       showSnackbar({
         message: saveResult.created
-          ? t({ ko: '새 그래프 워크플로우를 저장했어. ({name})', en: 'Saved the new graph workflow. ({name})' }, { name: saveResult.name })
+          ? t({ ko: '새 그래프 워크플로를 저장했어. ({name})', en: 'Saved the new graph workflow. ({name})' }, { name: saveResult.name })
           : t({ ko: '현재 그래프를 업데이트 저장했어. ({name})', en: 'Saved changes to the current graph. ({name})' }, { name: saveResult.name }),
         tone: 'info',
       })
@@ -243,17 +249,28 @@ export function useModuleGraphExecutionActions({
       })
       await refetchGraphExecutions()
       showSnackbar({
-        message: count > 1 ? t({ ko: '워크플로우 실행 {count}개를 등록했어. 백그라운드 큐에서 차례로 처리돼.', en: 'Queued {count} workflow runs. They are processed in the background queue.' }, { count: formatNumber(count) }) : t({ ko: '워크플로우 실행 요청을 등록했어. 실행 #{id}가 백그라운드 큐에서 처리돼.', en: 'Workflow run requested. Run #{id} will be processed in the background queue.' }, { id: result.executionId }),
+        message: count > 1 ? t({ ko: '워크플로 실행 {count}개를 등록했어. 백그라운드 큐에서 차례로 처리돼.', en: 'Queued {count} workflow runs. They are processed in the background queue.' }, { count: formatNumber(count) }) : t({ ko: '워크플로 실행 요청을 등록했어. 실행 #{id}가 백그라운드 큐에서 처리돼.', en: 'Workflow run requested. Run #{id} will be processed in the background queue.' }, { id: result.executionId }),
         tone: 'info',
       })
       return true
     } catch (error) {
-      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로우 실행에 실패했어.', en: 'Failed to run the workflow.' }), tone: 'error' })
+      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로 실행에 실패했어.', en: 'Failed to run the workflow.' }), tone: 'error' })
       return false
     } finally {
       setExecutingGraphId(null)
     }
   }, [executingGraphId, formatNumber, onGraphSelected, refetchGraphExecutions, showSnackbar, t])
+
+  /** Every editor run goes through here: refuse what the server would refuse, or a required run input left empty. */
+  const confirmRunnable = useCallback((issues: WorkflowValidationIssue[], inputs: GraphWorkflowExposedInput[], targetNodeId?: string) => {
+    const blocker = findWorkflowRunBlocker({ issues, inputs, runInputValues: workflowRunInputValues, edges, targetNodeId })
+    if (blocker?.issue) {
+      showSnackbar({ message: `${blocker.issue.nodeLabel}: ${blocker.issue.title}`, tone: 'error' })
+    } else if (blocker?.input) {
+      showSnackbar({ message: t({ ko: "필수 입력 '{label}' 값을 먼저 넣어줘.", en: "Fill in the required input '{label}' first." }, { label: blocker.input.label }), tone: 'error' })
+    }
+    return blocker === null
+  }, [edges, showSnackbar, t, workflowRunInputValues])
 
   /** Queue execution up to one selected node, auto-saving the graph first when needed. */
   const handleExecuteNodeById = useCallback(async (nodeId: string, forceRerun = false) => {
@@ -264,6 +281,15 @@ export function useModuleGraphExecutionActions({
     }
 
     if (executingGraphId !== null) {
+      return
+    }
+
+    const editing = workflowView === 'edit'
+    if (!confirmRunnable(
+      editing ? editorValidationIssues : selectedWorkflowValidationIssues,
+      editing ? deriveWorkflowExposedInputsFromNodes(nodes, edges) : selectedGraphRecord?.graph.metadata?.exposed_inputs ?? [],
+      nodeId,
+    )) {
       return
     }
 
@@ -316,7 +342,7 @@ export function useModuleGraphExecutionActions({
     } finally {
       setExecutingGraphId(null)
     }
-  }, [executingGraphId, isDirty, nodes, onEdgeCleared, onNodeSelected, persistCurrentGraph, refetchGraphExecutions, selectedGraphId, showSnackbar, t, workflowRunInputValues, workflowView])
+  }, [confirmRunnable, edges, editorValidationIssues, executingGraphId, isDirty, nodes, onEdgeCleared, onNodeSelected, persistCurrentGraph, refetchGraphExecutions, selectedGraphId, selectedGraphRecord, selectedWorkflowValidationIssues, showSnackbar, t, workflowRunInputValues, workflowView])
 
   /** Execute the currently selected node, optionally forcing a full rerun path. */
   const handleExecuteSelectedNode = useCallback(async (forceRerun = false) => {
@@ -331,37 +357,20 @@ export function useModuleGraphExecutionActions({
   /** Run the currently selected saved workflow after validation and required-input checks. */
   const handleRunSelectedWorkflow = useCallback(async (count = 1) => {
     if (selectedGraphRecord === null) {
-      showSnackbar({ message: t({ ko: '먼저 워크플로우를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
+      showSnackbar({ message: t({ ko: '먼저 워크플로를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
       return false
     }
 
-    const blockingValidationIssue = selectedWorkflowValidationIssues.find((issue) => issue.severity === 'error')
-    if (blockingValidationIssue) {
-      showSnackbar({ message: `${blockingValidationIssue.nodeLabel}: ${blockingValidationIssue.title}`, tone: 'error' })
-      return false
-    }
-
-    const exposedInputs = selectedGraphRecord.graph.metadata?.exposed_inputs ?? []
-    const missingRequiredInput = exposedInputs.find((inputDefinition) => {
-      if (!inputDefinition.required) {
-        return false
-      }
-
-      const value = workflowRunInputValues[inputDefinition.id]
-      return value === undefined || value === null || value === ''
-    })
-
-    if (missingRequiredInput) {
-      showSnackbar({ message: t({ ko: "필수 입력 '{label}' 값을 먼저 넣어줘.", en: "Fill in the required input '{label}' first." }, { label: missingRequiredInput.label }), tone: 'error' })
+    if (!confirmRunnable(selectedWorkflowValidationIssues, selectedGraphRecord.graph.metadata?.exposed_inputs ?? [])) {
       return false
     }
 
     return await handleExecuteGraph(selectedGraphRecord.id, workflowRunInputValues, { count, fileName: requestFileName })
-  }, [handleExecuteGraph, requestFileName, selectedGraphRecord, selectedWorkflowValidationIssues, showSnackbar, t, workflowRunInputValues])
+  }, [confirmRunnable, handleExecuteGraph, requestFileName, selectedGraphRecord, selectedWorkflowValidationIssues, showSnackbar, t, workflowRunInputValues])
 
   /** Editor "시험 실행": save the draft when needed, then run the whole graph with the inputs tab's values. */
   const handleTestRunCurrentGraph = useCallback(async () => {
-    if (executingGraphId !== null) {
+    if (executingGraphId !== null || !confirmRunnable(editorValidationIssues, deriveWorkflowExposedInputsFromNodes(nodes, edges))) {
       return
     }
 
@@ -385,7 +394,7 @@ export function useModuleGraphExecutionActions({
     }
 
     await handleExecuteGraph(graphId, workflowRunInputValues)
-  }, [executingGraphId, handleExecuteGraph, isDirty, persistCurrentGraph, selectedGraphId, showSnackbar, t, workflowRunInputValues])
+  }, [confirmRunnable, edges, editorValidationIssues, executingGraphId, handleExecuteGraph, isDirty, nodes, persistCurrentGraph, selectedGraphId, showSnackbar, t, workflowRunInputValues])
 
   /** Rerun the active workflow, auto-saving the editor draft first when necessary. */
   const handleRerunSelectedGraph = useCallback(async () => {
@@ -447,12 +456,12 @@ export function useModuleGraphExecutionActions({
   }
 }
 
-function resolveWorkflowDisplayName(name: string, fallbackName?: string | null) {
+function resolveWorkflowDisplayName(name: string, fallbackName: string | null | undefined, defaultName: string) {
   const trimmedName = name.trim()
   if (trimmedName.length > 0) {
     return trimmedName
   }
 
   const trimmedFallbackName = fallbackName?.trim()
-  return trimmedFallbackName && trimmedFallbackName.length > 0 ? trimmedFallbackName : 'Workflow Draft'
+  return trimmedFallbackName && trimmedFallbackName.length > 0 ? trimmedFallbackName : defaultName
 }

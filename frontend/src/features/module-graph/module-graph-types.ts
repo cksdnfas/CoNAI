@@ -8,6 +8,8 @@ export type ModuleGraphExecutionStatus = 'idle' | 'running' | 'completed' | 'fai
 
 export type ModuleGraphNodeData = {
   module: ModuleDefinitionRecord
+  /** The saved module is gone: `module` is a stand-in that keeps the node's values and links through a save. */
+  missingModule?: true
   label?: string
   disabled?: boolean
   inputValues: Record<string, unknown>
@@ -28,7 +30,7 @@ export type WorkflowValidationIssue = {
   portKey?: string
   nodeLabel: string
   severity: 'error' | 'warning'
-  activationState?: 'definition-missing' | 'final-result-required' | 'missing-required-input' | 'runtime-input-waiting' | 'system-capability-disabled'
+  activationState?: 'definition-missing' | 'missing-required-input' | 'runtime-input-waiting' | 'system-capability-disabled'
   title: string
   detail: string
 }

@@ -12,7 +12,7 @@ export function changeModuleGraphNodeVariant(
   nodeId: string,
   variantId: string,
 ) {
-  const graph = buildGraphPayload(nodes, edges, { exposed_inputs: deriveWorkflowExposedInputsFromNodes(nodes) })
+  const graph = buildGraphPayload(nodes, edges, { exposed_inputs: deriveWorkflowExposedInputsFromNodes(nodes, edges) })
   const next = applyBuiltinNodeVariant(graph, modules, nodeId, variantId)
   const changed = next.nodes.find((node) => node.id === nodeId)!
   const module = modules.find((entry) => entry.id === changed.module_id)!

@@ -9,7 +9,8 @@ import type { LlmPresetOptionCollections, LlmPresetOptionRecord } from '@/lib/ap
 import type { ModulePortDefinition } from '@/lib/api-module-graph'
 import { hasPowerLoraLoaderEntries, isPowerLoraLoaderUiField } from './power-lora-loader-input'
 import { TechnicalReferenceHint, getModuleGraphPortTypeLabel, hasMeaningfulValue } from './module-graph-field-shared'
-import { getModuleNodeDisplayLabel, getModuleOperationKey, normalizeModulePortDescription, parseHandleId, type ModuleGraphNode } from '../module-graph-shared'
+import { findNodePort, getModuleOperationKey, normalizeModulePortDescription, parseHandleId, type ModuleGraphNode } from '../module-graph-shared'
+import { getModuleNodeShownLabel } from '../module-graph-module-helpers'
 
 export type ResolvedEdgeEndpoint = {
   node: ModuleGraphNode | null
@@ -155,8 +156,7 @@ export function resolveEdgeEndpoint(nodes: ModuleGraphNode[], nodeId: string, ha
     return { node, port: null, portKey }
   }
 
-  const portList = direction === 'out' ? node.data.module.output_ports : node.data.module.exposed_inputs
-  const port = portList.find((item) => item.key === portKey) ?? null
+  const port = findNodePort(node, direction, portKey)
 
   return {
     node,
@@ -181,7 +181,7 @@ export function EdgeEndpointCard({
     <Panel tone="container" padding="sm">
       <Text as="div" variant="overline">{heading}</Text>
       <div className="mt-2 flex items-center gap-1">
-        <div className="text-sm font-medium text-foreground">{endpoint.node ? getModuleNodeDisplayLabel(endpoint.node) : t({ ko: '알 수 없는 노드', en: 'Unknown node' })}</div>
+        <div className="text-sm font-medium text-foreground">{endpoint.node ? getModuleNodeShownLabel(endpoint.node, t) : t({ ko: '알 수 없는 노드', en: 'Unknown node' })}</div>
         {endpoint.node?.id ? <TechnicalReferenceHint title={`node ${endpoint.node.id}`} label={t({ ko: '노드 내부 식별자 보기', en: 'Show internal node identifier' })} /> : null}
       </div>
       <div className="mt-3 text-xs font-medium text-foreground">{t({ ko: '{role} 포트', en: '{role} port' }, { role })}</div>

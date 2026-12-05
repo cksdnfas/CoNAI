@@ -16,7 +16,7 @@ import { buildGraphWorkflowTargetGroupKey } from '@/features/groups/generation-t
 import { useI18n } from '@/i18n'
 import type { GraphExecutionRecord, GraphWorkflowExposedInput, GraphWorkflowFolderRecord, GraphWorkflowRecord, GraphWorkflowSummaryRecord } from '@/lib/api-module-graph'
 import type { WorkflowValidationIssue } from '../module-graph-types'
-import { formatWorkflowInputLabel } from '../module-graph-workflow-inputs'
+import { findMissingWorkflowRunInputs, formatWorkflowInputLabel } from '../module-graph-workflow-inputs'
 import { useWorkflowRunnerChatPage } from '../use-workflow-runner-chat-page'
 import { WorkflowInputFields } from './workflow-input-fields'
 import { WorkflowListPanel } from './workflow-list-panel'
@@ -96,10 +96,7 @@ export function WorkflowRunnerPanel({
 
   const repeatCount = Number(repeat)
   const isRepeatValid = Number.isInteger(repeatCount) && repeatCount >= 1 && repeatCount <= maxRepeat
-  const missingInputs = inputDefinitions.filter((definition) => {
-    const value = inputValues[definition.id]
-    return definition.required && (value === undefined || value === null || value === '')
-  })
+  const missingInputs = findMissingWorkflowRunInputs(inputDefinitions, inputValues)
   const errors = validationIssues.filter((issue) => issue.severity === 'error')
   const runDisabled = !canExecute || isExecuting || missingInputs.length > 0 || !isRepeatValid
   const run = () => onExecute(repeatCount)
@@ -128,7 +125,7 @@ export function WorkflowRunnerPanel({
 
   const resetInputs = async () => {
     const confirmed = await confirm({
-      title: t({ ko: '워크플로우 입력을 초기화할까?', en: 'Reset the workflow inputs?' }),
+      title: t({ ko: '워크플로 입력을 초기화할까?', en: 'Reset the workflow inputs?' }),
       description: t({ ko: '{name}의 입력값이 기본값으로 돌아가. 되돌릴 수 없어.', en: 'All inputs of {name} go back to their defaults. This cannot be undone.' }, { name: selectedGraph.name }),
       confirmLabel: t({ ko: '초기화', en: 'Reset' }),
       tone: 'destructive',
@@ -222,7 +219,7 @@ export function WorkflowRunnerPanel({
             </GenerateActionBarIconButton>
           ) : null}
           onReset={inputDefinitions.length > 0 ? () => void resetInputs() : undefined}
-          resetLabel={t({ ko: '워크플로우 설정 초기화', en: 'Reset workflow settings' })}
+          resetLabel={t({ ko: '워크플로 설정 초기화', en: 'Reset workflow settings' })}
           targetGroupStorageKey={buildGraphWorkflowTargetGroupKey(selectedGraph.id)}
         />
       )}

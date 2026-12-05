@@ -634,12 +634,14 @@ export function buildWorkflowMarkedFieldFromInput(
 const AUTHORING_EDGE_STROKE = 'color-mix(in srgb, var(--foreground) 22%, transparent)'
 const AUTHORING_EDGE_FOCUS_STROKE = 'var(--primary)'
 
-/** Style links; the focused node's links are highlighted and named by the input they feed. */
-export function styleAuthoringEdges(edges: AuthoringEdge[], focusNodeId: string | null): AuthoringEdge[] {
+/** Style links; the focused node's links are highlighted and named by the input they feed. Each is read out by node titles. */
+export function styleAuthoringEdges(edges: AuthoringEdge[], focusNodeId: string | null, nodes: AuthoringNode[]): AuthoringEdge[] {
+  const titleById = new Map(nodes.map((node) => [node.id, node.data.title]))
   return edges.map((edge) => {
     const focused = focusNodeId !== null && (edge.source === focusNodeId || edge.target === focusNodeId)
     return {
       ...edge,
+      ariaLabel: `${titleById.get(edge.source) ?? edge.source} → ${titleById.get(edge.target) ?? edge.target}`,
       zIndex: focused ? 1 : 0,
       style: { stroke: focused ? AUTHORING_EDGE_FOCUS_STROKE : AUTHORING_EDGE_STROKE, strokeWidth: focused ? 2 : 1.5 },
       label: focused ? String(edge.data?.inputKey ?? '') : undefined,

@@ -20,8 +20,10 @@ function formatModuleGraphOptionDefaultValue(value: unknown) {
   return serialized.length > 48 ? `${serialized.slice(0, 47)}…` : serialized
 }
 
-export function formatModuleGraphDefaultOptionLabel(t: ReturnType<typeof useI18n>['t'], value: unknown) {
-  const formattedValue = formatModuleGraphOptionDefaultValue(value)
+/** "기본: …" for a select left empty, naming the default by its option label when the list has one. */
+export function formatModuleGraphDefaultOptionLabel(t: ReturnType<typeof useI18n>['t'], value: unknown, options: readonly TypedFieldOption[] | null | undefined) {
+  const option = options?.find((candidate) => typeof candidate !== 'string' && candidate.value === String(value))
+  const formattedValue = typeof option === 'object' ? option.label : formatModuleGraphOptionDefaultValue(value)
   return formattedValue
     ? t({ ko: '기본: {value}', en: 'Default: {value}' }, { value: formattedValue })
     : t({ ko: '선택', en: 'Select' })

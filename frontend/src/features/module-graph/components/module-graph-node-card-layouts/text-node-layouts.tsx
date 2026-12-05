@@ -52,10 +52,10 @@ export function TextTransformNodeLayout(props: ModuleGraphNodeLayoutProps) {
   const { t } = useI18n()
   const { id, data, uiFieldByKey, visibleOutputPorts } = props
   const field = (key: string) => uiFieldByKey.get(key)
-  const mode = getFieldValue(data, field('mode'))
   const flagsField = field('flags')
   const [showFlags, setShowFlags] = useState(() => hasMeaningfulValue(data.inputValues?.flags))
-  const settingKeys = ['mode', 'pattern', mode === 'replace' ? 'replacement' : 'group_index', 'prefix', 'suffix']
+  // The replacement and the group number each show only in their own mode (`visible_when`).
+  const settingKeys = ['mode', 'pattern', 'replacement', 'group_index', 'prefix', 'suffix']
 
   return (
     <>
@@ -109,14 +109,13 @@ export function IfBranchNodeLayout(props: ModuleGraphNodeLayoutProps) {
   const { id, data, uiFieldByKey, visibleOutputPorts } = props
   const modeField = uiFieldByKey.get('mode')
   const expectedTypeField = uiFieldByKey.get('expected_type')
-  const mode = getFieldValue(data, modeField)
 
   return (
     <>
       <NodeOutputRows id={id} ports={visibleOutputPorts} />
       <NodeRowDivider />
       {modeField ? <NodeFieldRow nodeId={id} data={data} field={modeField} allowEmpty={false} /> : null}
-      {expectedTypeField && mode === 'type_is' ? <NodeFieldRow nodeId={id} data={data} field={expectedTypeField} allowEmpty={false} /> : null}
+      {expectedTypeField ? <NodeFieldRow nodeId={id} data={data} field={expectedTypeField} allowEmpty={false} /> : null}
       <InputRows {...props} ports={data.module.exposed_inputs ?? []} />
     </>
   )

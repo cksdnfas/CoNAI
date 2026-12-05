@@ -12,10 +12,11 @@ import { formatModuleGraphDefaultOptionLabel } from './module-graph-simple-value
 import { getModuleGraphPortTypeLabel, hasMeaningfulValue } from './module-graph-field-shared'
 import { buildInputSourceKey, useModuleGraphCanvasContext, useModuleGraphNodeActions } from './module-graph-canvas-context'
 import { ModuleGraphPortHandle } from './module-graph-port-handle'
-import { NodeNumberControl, NodeSelectControl, NodeSwitchControl, NodeTextControl, NodeWidgetContext, stopNodeEvent } from './module-graph-node-controls'
+import { NodeNumberControl, NodeSelectControl, NodeSwitchControl, NodeTextControl, NodeTypedValueControl, NodeWidgetContext, stopNodeEvent } from './module-graph-node-controls'
 import { NodeOptionSourceSelect } from './module-graph-node-option-source'
 import { CharacterSettingIdInput, isCharacterSettingInput } from './module-graph-character-setting-input'
-import { getModuleOperationKey, normalizeModulePortDescription, type ModuleGraphNode } from '../module-graph-shared'
+import { normalizeModulePortDescription, type ModuleGraphNode } from '../module-graph-shared'
+import { isNodeFieldShown } from '../module-graph-node-field-placement'
 
 type Translate = ReturnType<typeof useI18n>['t']
 
@@ -271,14 +272,6 @@ export type NodeInputEditorOverrides = {
   numberPlaceholder?: string
 }
 
-/** Numbers the LLM node treats specially: empty sampling values fall back to the profile's or the model's own. */
-function getLlmNumberOverrides(t: Translate, nodeData: ModuleGraphNode['data'], portKey: string): NodeInputEditorOverrides {
-  if (getModuleOperationKey(nodeData.module) !== 'system.call_llm') return {}
-  if (portKey === 'temperature') return { numberStep: 0.1, numberMin: 0, numberPlaceholder: t({ ko: '기본', en: 'Default' }) }
-  if (portKey === 'max_tokens') return { numberStep: 128, numberMin: 128, numberPlaceholder: t({ ko: '기본', en: 'Default' }) }
-  return {}
-}
-
 export type NodeValueEditor = {
   /** A control that sits in the row (select, number, switch, short text, compact link). */
   inline: ReactNode
@@ -317,7 +310,6 @@ export function useNodeValueEditor({
   const actions = useModuleGraphNodeActions()
   const rawValue = data.inputValues?.[valueKey]
   const change = (value: unknown) => actions.changeValue(nodeId, valueKey, value)
-  const llm = getLlmNumberOverrides(t, data, valueKey)
   const inline = (node: ReactNode): NodeValueEditor => ({ inline: node, below: null, blockText: null })
 
   if (isCharacterSettingInput(valueKey)) {
@@ -352,7 +344,7 @@ export function useNodeValueEditor({
         onChange={change}
         emptyLabel={explicitEmpty && typeof explicitEmpty !== 'string'
           ? explicitEmpty.label
-          : hasMeaningfulValue(defaultValue) ? formatModuleGraphDefaultOptionLabel(t, defaultValue) : t({ ko: '선택', en: 'Select' })}
+          : hasMeaningfulValue(defaultValue) ? formatModuleGraphDefaultOptionLabel(t, defaultValue, options) : t({ ko: '선택', en: 'Select' })}
       />,
     )
   }
@@ -363,10 +355,10 @@ export function useNodeValueEditor({
         ariaLabel={label}
         value={rawValue}
         onChange={change}
-        placeholder={overrides?.numberPlaceholder ?? llm.numberPlaceholder ?? (hasMeaningfulValue(defaultValue) ? String(defaultValue) : undefined)}
-        min={overrides?.numberMin ?? llm.numberMin ?? uiField?.min}
+        placeholder={overrides?.numberPlaceholder ?? uiField?.placeholder ?? (hasMeaningfulValue(defaultValue) ? String(defaultValue) : undefined)}
+        min={overrides?.numberMin ?? uiField?.min}
         max={overrides?.numberMax ?? uiField?.max}
-        step={overrides?.numberStep ?? llm.numberStep}
+        step={overrides?.numberStep ?? uiField?.step}
       />,
     )
   }
@@ -387,7 +379,10 @@ export function useNodeValueEditor({
   }
 
   if (dataType === 'any') {
-    return { inline: null, below: null, blockText: null }
+    // A value input (compare sides, IF compare value) takes a typed value; other "anything" inputs only take links.
+    return uiField?.ui_hint === 'inline'
+      ? inline(<NodeTypedValueControl ariaLabel={label} value={rawValue} onChange={change} onClear={() => actions.clearValue(nodeId, valueKey)} />)
+      : { inline: null, below: null, blockText: null }
   }
 
   const imageSrc = dataType === 'image' || dataType === 'mask' ? getImageValueSrc(rawValue ?? defaultValue) : null
@@ -449,9 +444,12 @@ export function NodeInputRow({
     required: port.required,
     overrides,
   })
+  if (!connected && !isNodeFieldShown(data, port.key)) return null
   const isLifted = liftedLink?.targetNodeId === nodeId && liftedLink.targetPortKey === port.key
   const source = connected ? (isLifted ? liftedLink.sourceLabel : inputSources.get(buildInputSourceKey(nodeId, port.key))) : undefined
   const linkFirst = isLinkFirstPortType(port.data_type)
+  // An unlinked "anything" input that takes a typed value is a widget, its point still always shown.
+  const typedAny = !connected && port.data_type === 'any' && uiField?.ui_hint === 'inline'
   const asBlock = !linkFirst && !connected && editor.blockText !== null
   const tooltip = buildPortTooltip(t, port)
   const rowProps = {
@@ -478,7 +476,7 @@ export function NodeInputRow({
   }
 
   return (
-    <NodeRow {...rowProps} variant={linkFirst ? 'link' : 'widget'} linked={connected} handle={handle} below={connected ? null : editor.below}>
+    <NodeRow {...rowProps} variant={linkFirst && !typedAny ? 'link' : 'widget'} linked={connected} handle={handle} below={connected ? null : editor.below}>
       {connected ? <NodeLinkedSource source={source} /> : editor.inline}
     </NodeRow>
   )
@@ -507,6 +505,7 @@ export function NodeFieldRow({
     defaultValue: field.default_value,
     label: field.label,
   })
+  if (!isNodeFieldShown(data, field.key)) return null
   const isRequiredSelect = !allowEmpty && field.data_type === 'select' && !field.options_source
   const labelTitle = normalizeModulePortDescription(field.description) || field.label
 

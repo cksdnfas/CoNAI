@@ -34,6 +34,8 @@ type NaiVibesEditorProps = {
    * False (module graph) marks such rows as needing an encoding, since nothing encodes them later.
    */
   encodesOnSubmit?: boolean
+  /** Rows whose encoding is in flight (module graph encodes right after an image is added). */
+  encodingIndexes?: number[]
   /** Append one new vibe row from a picked image. */
   onAddImage: (image: SelectedImageDraft) => void
   onRemove: (index: number) => void
@@ -60,6 +62,7 @@ export function NaiVibesEditor({
   defaultOpen = false,
   description,
   encodesOnSubmit = false,
+  encodingIndexes,
   onAddImage,
   onRemove,
   onImageChange,
@@ -75,7 +78,7 @@ export function NaiVibesEditor({
   const { assets, emptyMessage, onSelect, ...browserProps } = library
 
   const renderStatus = (vibe: NAIVibeDraft, index: number) => {
-    if (save?.encodingIndex === index) {
+    if (save?.encodingIndex === index || encodingIndexes?.includes(index)) {
       return <Badge variant="info">{t('image-generation.components.nai.vibes.section.encoding')}</Badge>
     }
     if (vibe.encoded.trim()) {

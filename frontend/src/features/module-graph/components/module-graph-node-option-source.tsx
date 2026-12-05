@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { TypedFieldInput, type TypedFieldOption } from '@/features/shared-fields/typed-field-input'
+import { TypedFieldInput, type TypedFieldInputProps, type TypedFieldOption } from '@/features/shared-fields/typed-field-input'
 import { useI18n } from '@/i18n'
 import type { GraphNodeOption } from '@/lib/api-module-graph'
 import { graphNodeOptionsQuery, toStoredOptionValue as toStoredValue } from '../module-graph-node-option-values'
@@ -33,7 +33,7 @@ function resolveEmptyLabel(t: Translate, options: GraphNodeOption[] | undefined,
   if (isLoading) return t({ ko: '불러오는 중', en: 'Loading' })
   const namedEmpty = options?.find((option) => option.value === '')
   if (namedEmpty) return namedEmpty.label
-  if (hasMeaningfulValue(defaultValue)) return formatModuleGraphDefaultOptionLabel(t, defaultValue)
+  if (hasMeaningfulValue(defaultValue)) return formatModuleGraphDefaultOptionLabel(t, defaultValue, options)
   const defaultOption = options?.find((option) => option.is_default)
   if (defaultOption) return t({ ko: '기본: {value}', en: 'Default: {value}' }, { value: defaultOption.label })
   return required ? t({ ko: '선택', en: 'Select' }) : t({ ko: '없음', en: 'None' })
@@ -75,12 +75,14 @@ export function NodeOptionSourceSelect({ ariaLabel, ...props }: OptionSourceFiel
   )
 }
 
-/** The side-panel select over an option source (phones edit these here). */
-export function OptionSourceFieldInput(props: OptionSourceFieldProps) {
+/** The side-panel and run-form select over an option source (phones edit these here). */
+export function OptionSourceFieldInput({ invalid, errorMessageId, ...props }: OptionSourceFieldProps & Pick<TypedFieldInputProps, 'invalid' | 'errorMessageId'>) {
   const { options, emptyLabel } = useOptionSourceField(props)
   return (
     <TypedFieldInput
       kind="select"
+      invalid={invalid}
+      errorMessageId={errorMessageId}
       value={props.value === undefined || props.value === null ? '' : String(props.value)}
       onChange={(raw) => props.onChange(toStoredValue(typeof raw === 'string' ? raw : String(raw ?? ''), props.numeric))}
       options={options}

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { Select } from '@/components/ui/select'
@@ -6,6 +6,7 @@ import { Switch } from '@/components/ui/switch'
 import type { TypedFieldOption } from '@/features/shared-fields/typed-field-input'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { formatTypedAnyValue, parseTypedAnyValue } from '../module-graph-value-utils'
 
 /**
  * Small controls that live inside node cards. They keep one height (24px) so every node row lines up, never start a
@@ -297,6 +298,54 @@ export function NodeTextControl({
       onMouseDown={stopNodeEvent}
       onPointerDown={stopNodeEvent}
       className={inWidget ? cn(NODE_WIDGET_CONTROL_CLASS, 'w-full [field-sizing:fixed]', className) : cn(NODE_CONTROL_CLASS, 'w-full', className)}
+    />
+  )
+}
+
+/**
+ * Props for a box holding a value typed into an "anything" input. The text stays a draft until blur or Enter, so
+ * typing "1 a" is not read as 1 halfway; then parseTypedAnyValue reads it, and an emptied box clears the value.
+ */
+export function useTypedAnyInput(value: unknown, onChange: (value: unknown) => void, onClear: () => void) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const shown = formatTypedAnyValue(value)
+  return {
+    value: draft ?? shown,
+    onChange: (event: ChangeEvent<HTMLInputElement>) => setDraft(event.target.value),
+    onBlur: () => {
+      if (draft !== null && draft !== shown) {
+        if (draft === '') onClear()
+        else onChange(parseTypedAnyValue(draft))
+      }
+      setDraft(null)
+    },
+    onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === 'Enter') event.currentTarget.blur()
+    },
+  }
+}
+
+/** The card's one-line box for a value typed into an "anything" input. */
+export function NodeTypedValueControl({
+  value,
+  onChange,
+  onClear,
+  ariaLabel,
+}: {
+  value: unknown
+  onChange: (value: unknown) => void
+  onClear: () => void
+  ariaLabel: string
+}) {
+  const inWidget = useContext(NodeWidgetContext)
+  const typed = useTypedAnyInput(value, onChange, onClear)
+  return (
+    <input
+      aria-label={ariaLabel}
+      {...typed}
+      onMouseDown={stopNodeEvent}
+      onPointerDown={stopNodeEvent}
+      className={inWidget ? cn(NODE_WIDGET_CONTROL_CLASS, 'w-full [field-sizing:fixed]') : cn(NODE_CONTROL_CLASS, 'w-full')}
     />
   )
 }

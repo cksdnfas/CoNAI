@@ -1,6 +1,6 @@
 import { requestApiData, requestJson } from '@/lib/api-request'
 import { buildApiUrl } from '@/lib/api-url'
-import type { LibraryImageRef } from '@/lib/library-image-ref'
+import type { LibraryAudioRef, LibraryImageRef } from '@/lib/library-image-ref'
 import { withPublicWorkflowScope } from '@/lib/public-workflow-scope'
 
 import type {
@@ -203,6 +203,17 @@ export async function uploadWorkflowInputImage(dataUrl: string) {
   })
 }
 
+/** Upload one video into the library, or one sound into the audio library, for a node value or a run input. */
+export async function uploadWorkflowInputMedia(file: File, kind: 'video' | 'audio') {
+  const formData = new FormData()
+  formData.append('kind', kind)
+  formData.append('file', file, file.name)
+  return requestApiData<LibraryImageRef | LibraryAudioRef>(withPublicWorkflowScope('/api/graph-workflows/input-media'), {
+    method: 'POST',
+    body: formData,
+  })
+}
+
 /** Update a saved graph workflow document in place. */
 export async function updateGraphWorkflow(workflowId: number, payload: Partial<GraphWorkflowPublicPage> & {
   name?: string
@@ -402,6 +413,15 @@ export async function getGraphWorkflowReservations() {
 /** A run's result that is a library image: its runner sees it without reading the library. */
 export function graphRunMediaUrl(executionId: number, compositeHash: string) {
   return buildApiUrl(`/api/graph-workflows/executions/${executionId}/media/${encodeURIComponent(compositeHash)}`)
+}
+
+/** The file itself, which a video plays from (the address above answers with its poster frame). */
+export function graphRunMediaFileUrl(executionId: number, compositeHash: string) {
+  return buildApiUrl(`/api/graph-workflows/executions/${executionId}/media/${encodeURIComponent(compositeHash)}/file`)
+}
+
+export function graphRunAudioUrl(executionId: number, candidateId: string) {
+  return buildApiUrl(`/api/graph-workflows/executions/${executionId}/audio/${encodeURIComponent(candidateId)}`)
 }
 
 export const GRAPH_WORKFLOW_COVERS_QUERY_KEY = ['graph-workflow-covers'] as const

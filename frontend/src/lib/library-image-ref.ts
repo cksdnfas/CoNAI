@@ -5,6 +5,13 @@ export type LibraryImageRef = { composite_hash: string; grant?: string }
 
 const MEDIA_HASH = /^(?:[a-f0-9]{48}|[a-f0-9]{32})$/
 
+/** A sound of the audio library used as a value (audio nodes, run inputs). */
+export type LibraryAudioRef = { audio_candidate_id: string; grant?: string }
+
+export function isLibraryAudioRef(value: unknown): value is LibraryAudioRef {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value) && typeof (value as { audio_candidate_id?: unknown }).audio_candidate_id === 'string'
+}
+
 export function isLibraryImageRef(value: unknown): value is LibraryImageRef {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const hash = (value as { composite_hash?: unknown }).composite_hash

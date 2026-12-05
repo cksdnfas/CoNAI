@@ -1,11 +1,6 @@
 import type { ModuleDefinitionRecord } from '@/lib/api-module-graph'
 import { getBuiltinNodeFamily } from '@conai/shared'
 
-type ModuleGroupLabel = {
-  key: string
-  label: string
-}
-
 const GET_MODULE_OPERATION_KEYS = new Set([
   'system.find_similar_images',
   'system.load_prompt_from_reference',
@@ -15,14 +10,6 @@ const GET_MODULE_OPERATION_KEYS = new Set([
   'system.load_chat_profile',
   'system.search_lorebook',
 ])
-
-function toTitleCase(rawValue: string) {
-  return rawValue
-    .split(/[-_\s]+/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ')
-}
 
 /** Resolve one stable system-operation key from module metadata when present. */
 export function getModuleLibraryOperationKey(module: ModuleDefinitionRecord) {
@@ -103,31 +90,28 @@ export function shouldHideFromModuleLibrary(module: ModuleDefinitionRecord) {
   return module.name.trim() === '상수 프롬프트' || looksLikeLegacyPromptConstant
 }
 
-/** Build a user-facing group for system modules based on practical workflow role. */
-export function getSystemModuleGroup(module: ModuleDefinitionRecord): ModuleGroupLabel {
+/** The node-menu group of a system module, by its practical workflow role. */
+export function getSystemModuleGroup(module: ModuleDefinitionRecord): string {
   const family = getBuiltinNodeFamily(module)
-  if (family) {
-    const labels: Record<string, string> = { input: 'Input', generation: 'Generation', logic: 'Logic', utility: 'Utility', get: 'Get', llm: 'LLM', output: 'END' }
-    return { key: family.group, label: labels[family.group] ?? 'Other' }
-  }
+  if (family) return family.group
   const category = (module.category ?? '').trim().toLowerCase()
   const name = getNormalizedModuleName(module)
   const operationKey = getModuleLibraryOperationKey(module)
 
   if (isFinalResultModule(module) || category === 'output') {
-    return { key: 'output', label: 'END' }
+    return 'output'
   }
 
   if (category === 'generation' || operationKey === 'system.generate_image_nai' || operationKey === 'system.generate_image_codex') {
-    return { key: 'generation', label: 'Generation' }
+    return 'generation'
   }
 
   if (category === 'logic') {
-    return { key: 'logic', label: 'Logic' }
+    return 'logic'
   }
 
   if (category === 'llm') {
-    return { key: 'llm', label: 'LLM' }
+    return 'llm'
   }
 
   if (
@@ -137,7 +121,7 @@ export function getSystemModuleGroup(module: ModuleDefinitionRecord): ModuleGrou
     || operationKey === 'system.random_prompt_from_group'
     || name.includes('상수')
   ) {
-    return { key: 'input', label: 'Input' }
+    return 'input'
   }
 
   if (
@@ -150,18 +134,14 @@ export function getSystemModuleGroup(module: ModuleDefinitionRecord): ModuleGrou
     || name.includes('불러오기')
     || name.includes('라이브러리')
   ) {
-    return { key: 'get', label: 'Get' }
-  }
-
-  if (category === 'llm') {
-    return { key: 'llm', label: 'LLM' }
+    return 'get'
   }
 
   if (category === 'analysis' || category === 'utility' || category === 'prompt' || name.includes('추출')) {
-    return { key: 'utility', label: 'Utility' }
+    return 'utility'
   }
 
-  return { key: 'other', label: category ? toTitleCase(category) : 'Other' }
+  return 'other'
 }
 
 export function isCustomNodeModule(module: ModuleDefinitionRecord) {

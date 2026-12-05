@@ -1,10 +1,5 @@
 import type { ModuleDefinitionRecord } from '@/lib/api-module-graph'
-import type { ModuleGraphNode } from '../module-graph-shared'
 import { getModuleOperationKey } from '../module-graph-shared'
-import {
-  getApiRequestDynamicInputPortKeys,
-  getRandomTextChoiceDynamicInputPortKeys,
-} from './module-graph-node-card-layouts'
 
 export type ModuleGraphNodeLayoutKey =
   | 'default'
@@ -14,6 +9,7 @@ export type ModuleGraphNodeLayoutKey =
   | 'condition-select'
   | 'if-branch'
   | 'api-request'
+  | 'value-rows'
 
 export type ModuleGraphNodeCustomControlKey =
   | 'llm-preset'
@@ -23,24 +19,21 @@ export type ModuleGraphNodeCustomControlKey =
 /** Operation aliases live here so the node-card body stays independent from module-specific branching. */
 interface ModuleGraphNodeOperationRegistration {
   layoutKey: ModuleGraphNodeLayoutKey
-  resolveDynamicInputPortKeys?: (data: ModuleGraphNode['data']) => string[]
 }
 
 const LEGACY_API_REQUEST_REGISTRATION: ModuleGraphNodeOperationRegistration = {
   layoutKey: 'api-request',
-  resolveDynamicInputPortKeys: getApiRequestDynamicInputPortKeys,
 }
 
 export const MODULE_GRAPH_NODE_LAYOUT_REGISTRY: Readonly<Record<string, ModuleGraphNodeOperationRegistration>> = {
   'system.merge_text': { layoutKey: 'text-merge' },
-  'system.random_text_choice': {
-    layoutKey: 'random-text-choice',
-    resolveDynamicInputPortKeys: getRandomTextChoiceDynamicInputPortKeys,
-  },
+  'system.random_text_choice': { layoutKey: 'random-text-choice' },
   'system.regex_text_transform': { layoutKey: 'text-transform' },
   'system.logic_condition_select': { layoutKey: 'condition-select' },
   'system.logic_if_branch': { layoutKey: 'if-branch' },
   'system.api_request': LEGACY_API_REQUEST_REGISTRATION,
+  'system.text_template': { layoutKey: 'value-rows' },
+  'system.json_build': { layoutKey: 'value-rows' },
 }
 
 export const MODULE_GRAPH_NODE_CUSTOM_CONTROL_REGISTRY: Readonly<Record<string, readonly ModuleGraphNodeCustomControlKey[]>> = {

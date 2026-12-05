@@ -17,7 +17,8 @@ const NODE_STATUS: Record<GraphNodeRunState, ModuleGraphExecutionStatus> = {
   completed: 'completed',
   reused: 'completed',
   failed: 'failed',
-  aborted: 'failed',
+  // Cut off by a stop node, a cancel or a failure elsewhere: neutral, not a failure of its own.
+  aborted: 'skipped',
   skipped: 'skipped',
 }
 
@@ -64,7 +65,7 @@ export function useModuleGraphWorkspaceSync({
   }, [previewRun])
 
   useEffect(() => {
-    const exposedInputs = runOnlyInputs ?? deriveWorkflowExposedInputsFromNodes(nodes)
+    const exposedInputs = runOnlyInputs ?? deriveWorkflowExposedInputsFromNodes(nodes, edges)
     const inputDefaults = buildWorkflowRunInputDefaults(exposedInputs)
 
     setWorkflowExposedInputs(exposedInputs)
@@ -83,7 +84,7 @@ export function useModuleGraphWorkspaceSync({
 
       return nextValues
     })
-  }, [nodes, runOnlyInputs, setWorkflowExposedInputs, setWorkflowRunInputValues])
+  }, [edges, nodes, runOnlyInputs, setWorkflowExposedInputs, setWorkflowRunInputValues])
 
   useEffect(() => {
     const previousStatuses = previousExecutionStatusesRef.current

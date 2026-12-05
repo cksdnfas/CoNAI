@@ -44,14 +44,15 @@ function readRecentModules(): RecentModule[] {
 function rememberRecentModule(row: PickerRow) {
   try {
     const entry = { moduleId: row.module.id, variantId: row.variant?.id }
-    const next = [entry, ...readRecentModules().filter((recent) => recent.moduleId !== entry.moduleId)].slice(0, RECENT_LIMIT)
+    const next = [entry, ...readRecentModules().filter((recent) => recent.moduleId !== entry.moduleId || recent.variantId !== entry.variantId)].slice(0, RECENT_LIMIT)
     window.localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next))
   } catch {
     // Storage blocked: recent nodes just do not show next time.
   }
 }
 
-type PickerRow = { module: ModuleDefinitionRecord; variant?: BuiltinNodeVariant; label: string; hint: string | null }
+/** A family row lists its variants as chips, so each one is a click away without searching. */
+type PickerRow = { module: ModuleDefinitionRecord; variant?: BuiltinNodeVariant; label: string; hint: string | null; chips?: PickerRow[] }
 type PickerGroup = { key: string; label: string; rows: PickerRow[] }
 
 /**
@@ -86,6 +87,7 @@ export function ModuleGraphQuickCreateMenu({
   const [query, setQuery] = useState('')
   const [kindFilter, setKindFilter] = useState<ModuleNodeKind | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
+  const [activeChip, setActiveChip] = useState<number | null>(null)
   const [recentModules] = useState(readRecentModules)
   useOverlayBackClose({ open: true, onClose })
 
@@ -96,7 +98,7 @@ export function ModuleGraphQuickCreateMenu({
     llm: 'LLM',
     logic: t({ ko: '로직', en: 'Logic' }),
     utility: t({ ko: '유틸리티', en: 'Utility' }),
-    output: t({ ko: '최종 결과', en: 'Result' }),
+    output: t({ ko: '출력', en: 'Output' }),
     custom: t({ ko: '커스텀', en: 'Custom' }),
     other: t({ ko: '기타', en: 'Other' }),
   }
@@ -134,8 +136,10 @@ export function ModuleGraphQuickCreateMenu({
         const key = family ? `family:${family.id}` : `module:${module.id}`
         if (seen.has(key)) return []
         seen.add(key)
-        const preferred = family ? listBuiltinNodeVariants(candidates, family.id)[0] : undefined
-        return [toRow(preferred?.module ?? module, preferred?.variant, true)]
+        const variants = family ? listBuiltinNodeVariants(candidates, family.id) : []
+        const [preferred] = variants
+        const row = toRow(preferred?.module ?? module, preferred?.variant, true)
+        return [variants.length > 1 ? { ...row, chips: variants.map((entry) => ({ module: entry.module, variant: entry.variant, label: t(entry.variant.label), hint: null })) } : row]
       })
     }
 
@@ -176,16 +180,17 @@ export function ModuleGraphQuickCreateMenu({
     if (kindFilter) {
       return representatives.length > 0 ? [{ key: kindFilter, label: kindLabels[kindFilter], rows: representatives.sort(byName) }] : []
     }
-    const recentFamilies = new Set<string>()
+    // Keyed by module and variant: siblings of one family (값 · 이미지, 값 · 텍스트) both stay.
+    const recentKeys = new Set<string>()
     const recent = recentModules.flatMap((entry) => {
       const module = pool.find((candidate) => candidate.id === entry.moduleId)
       if (!module) return []
       const family = getBuiltinNodeFamily(module)
-      const key = family ? `family:${family.id}` : `module:${module.id}`
-      if (recentFamilies.has(key)) return []
-      recentFamilies.add(key)
       const variant = (family ? listBuiltinNodeVariants([module], family.id).find((candidate) => candidate.variant.id === entry.variantId)?.variant : undefined)
         ?? getBuiltinNodeVariant(module) ?? undefined
+      const key = `${module.id}:${variant?.id ?? ''}`
+      if (recentKeys.has(key)) return []
+      recentKeys.add(key)
       return [toRow(module, variant)]
     })
     if (recent.length > 0) result.push({ key: 'recent', label: t({ ko: '최근', en: 'Recent' }), rows: recent })
@@ -201,10 +206,23 @@ export function ModuleGraphQuickCreateMenu({
   const flatRows = useMemo(() => groups.flatMap((group) => group.rows), [groups])
   const presentKinds = useMemo(() => KIND_ORDER.filter((kind) => eligibleModules.some((module) => getModuleNodeKindVisual(module).kind === kind)), [eligibleModules])
   const safeActiveIndex = Math.min(activeIndex, Math.max(flatRows.length - 1, 0))
+  const activeChips = flatRows[safeActiveIndex]?.chips
+  const safeActiveChip = activeChips && activeChip !== null && activeChip < activeChips.length ? activeChip : null
+  const activate = (index: number, chip: number | null = null) => {
+    setActiveIndex(index)
+    setActiveChip(chip)
+    // A highlighted chip holds focus, so its own focus ring marks it; otherwise focus stays in the search.
+    const target = chip === null ? searchInputRef.current : listRef.current?.querySelector<HTMLElement>(`[data-chip="${index}:${chip}"]`)
+    if (target && target !== document.activeElement) target.focus()
+  }
 
-  useEffect(() => setActiveIndex(0), [query, kindFilter])
   useEffect(() => {
-    listRef.current?.querySelector(`[data-row-index="${safeActiveIndex}"]`)?.scrollIntoView({ block: 'nearest' })
+    setActiveIndex(0)
+    setActiveChip(null)
+  }, [query, kindFilter])
+  useEffect(() => {
+    // The row's block holds its chips too, so a family row comes into view whole.
+    listRef.current?.querySelector(`[data-row-block="${safeActiveIndex}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [safeActiveIndex])
 
   const select = (row: PickerRow) => {
@@ -236,12 +254,20 @@ export function ModuleGraphQuickCreateMenu({
             event.preventDefault()
             if (flatRows.length === 0) return
             const delta = event.key === 'ArrowDown' ? 1 : -1
-            setActiveIndex((safeActiveIndex + delta + flatRows.length) % flatRows.length)
+            activate((safeActiveIndex + delta + flatRows.length) % flatRows.length)
             return
           }
+          // Only rows with chips take ←→ (they show without a query, so the search caret is never in the way).
+          if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && activeChips) {
+            event.preventDefault()
+            activate(safeActiveIndex, event.key === 'ArrowRight' ? Math.min((safeActiveChip ?? -1) + 1, activeChips.length - 1) : safeActiveChip ? safeActiveChip - 1 : null)
+            return
+          }
+          // Typing on a focused chip goes on in the search.
+          if (event.key.length === 1 && event.key !== ' ' && document.activeElement?.hasAttribute('data-chip')) searchInputRef.current?.focus()
           if (event.key === 'Enter' && flatRows[safeActiveIndex]) {
             event.preventDefault()
-            select(flatRows[safeActiveIndex])
+            select(activeChips && safeActiveChip !== null ? activeChips[safeActiveChip] : flatRows[safeActiveIndex])
           }
         }}
       >
@@ -273,26 +299,48 @@ export function ModuleGraphQuickCreateMenu({
                 const index = rowIndex
                 const visual = getModuleNodeKindVisual(row.module)
                 const Icon = visual.icon
+                const rowActive = index === safeActiveIndex && safeActiveChip === null
                 return (
-                  <Button
-                    key={`${group.key}-${row.module.id}-${row.variant?.id ?? ''}`}
-                    type="button"
-                    variant="nav"
-                    size="sm"
-                    role="option"
-                    aria-selected={index === safeActiveIndex}
-                    data-active={index === safeActiveIndex}
-                    data-row-index={index}
-                    title={row.module.description || undefined}
-                    onMouseEnter={() => setActiveIndex(index)}
-                    onClick={() => select(row)}
-                  >
-                    <span className="grid size-4.5 shrink-0 place-items-center rounded-sm" style={{ background: `color-mix(in srgb, ${visual.color} 16%, transparent)`, color: visual.color }} aria-hidden>
-                      <Icon className="size-3" strokeWidth={2.25} />
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">{row.label}</span>
-                    {row.hint ? <span className="max-w-[40%] shrink-0 truncate text-2xs font-normal text-muted-foreground">{row.hint}</span> : null}
-                  </Button>
+                  <div key={`${group.key}-${row.module.id}-${row.variant?.id ?? ''}`} data-row-block={index}>
+                    <Button
+                      type="button"
+                      variant="nav"
+                      size="sm"
+                      role="option"
+                      aria-selected={rowActive}
+                      data-active={rowActive}
+                      data-row-index={index}
+                      title={row.module.description || undefined}
+                      onMouseEnter={() => activate(index)}
+                      onClick={() => select(row)}
+                    >
+                      <span className="grid size-4.5 shrink-0 place-items-center rounded-sm" style={{ background: `color-mix(in srgb, ${visual.color} 16%, transparent)`, color: visual.color }} aria-hidden>
+                        <Icon className="size-3" strokeWidth={2.25} />
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">{row.label}</span>
+                      {row.hint ? <span className="max-w-[40%] shrink-0 truncate text-2xs font-normal text-muted-foreground">{row.hint}</span> : null}
+                    </Button>
+                    {row.chips ? (
+                      <div className="flex flex-wrap gap-1 pt-0.5 pr-3 pb-1.5 pl-9.5">
+                        {row.chips.map((chip, chipIndex) => {
+                          const chipActive = index === safeActiveIndex && chipIndex === safeActiveChip
+                          return (
+                            <ToggleChip
+                              key={chip.variant?.id ?? chip.module.id}
+                              size="sm"
+                              role="option"
+                              aria-selected={chipActive}
+                              data-chip={`${index}:${chipIndex}`}
+                              onMouseEnter={() => activate(index, chipIndex)}
+                              onClick={() => select(chip)}
+                            >
+                              {chip.label}
+                            </ToggleChip>
+                          )
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
                 )
               })}
             </div>

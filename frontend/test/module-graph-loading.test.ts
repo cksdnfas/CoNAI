@@ -43,7 +43,7 @@ test('workflow loads preserve newer navigation and edits made while loading', as
   })
   const graph = (id: number): Graph => ({ id, name: `Graph ${id}`, description: '', folder_id: null, graph: { nodes: [], edges: [] } })
   const editorRevisionRef = { current: {
-    snapshot: 'original', sessionId: 'session', graphId: null as number | null, view: 'edit' as 'browse' | 'edit',
+    snapshot: 'original', publicPage: null, sessionId: 'session', graphId: null as number | null, view: 'edit' as 'browse' | 'edit',
     draftFolderId: null as number | null, name: 'Draft', description: '', runInputs: {} as Record<string, unknown>,
   } }
   const graphLoadRequestRef = { current: 0 }

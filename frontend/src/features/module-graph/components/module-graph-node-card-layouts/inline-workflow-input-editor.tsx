@@ -1,14 +1,23 @@
-import { Eraser } from 'lucide-react'
+import { useState } from 'react'
+import { Asterisk, Eraser, Pencil } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { ImageAttachmentPickerButton } from '@/features/image-generation/components/image-attachment-picker'
 import { InlineMediaPreview } from '@/features/images/components/inline-media-preview'
+import { TypedFieldInput } from '@/features/shared-fields/typed-field-input'
 import { useI18n } from '@/i18n'
 import { getImageValueSrc } from '@/lib/library-image-ref'
 import { hasMeaningfulValue } from '../module-graph-field-shared'
-import { WORKFLOW_INPUT_ENABLED_KEY, isWorkflowInputEnabledForNode } from '../../module-graph-workflow-inputs'
-import type { ModuleGraphNode } from '../../module-graph-shared'
+import {
+  WORKFLOW_INPUT_DESCRIPTION_KEY,
+  WORKFLOW_INPUT_ENABLED_KEY,
+  WORKFLOW_INPUT_LABEL_KEY,
+  WORKFLOW_INPUT_REQUIRED_KEY,
+  isWorkflowInputEnabledForNode,
+  isWorkflowInputRequiredForNode,
+} from '../../module-graph-workflow-inputs'
+import { getModuleNodeDisplayLabelFromData, type ModuleGraphNode } from '../../module-graph-shared'
 import { useModuleGraphNodeActions } from '../module-graph-canvas-context'
-import { NodeNumberControl, NodeSwitchControl, stopNodeEvent } from '../module-graph-node-controls'
+import { NodeNumberControl, NodeSwitchControl, NodeTextControl, stopNodeEvent } from '../module-graph-node-controls'
 import { NodeRow, NodeRowDivider, NodeValuePreview } from '../module-graph-node-rows'
 import type { ModuleGraphNodeLayoutProps } from '../module-graph-node-layout-renderer'
 import { NodeOutputRows } from './default-port-rows'
@@ -17,6 +26,7 @@ import { NodeOutputRows } from './default-port-rows'
 export function WorkflowInputSourceBody({ id, data, visibleOutputPorts }: ModuleGraphNodeLayoutProps) {
   const { t } = useI18n()
   const actions = useModuleGraphNodeActions()
+  const [isNaming, setIsNaming] = useState(false)
   const sourcePort = data.module.exposed_inputs[0] ?? null
   const outputPorts = data.module.output_ports.length > 0 ? data.module.output_ports : visibleOutputPorts
   if (!sourcePort) {
@@ -25,6 +35,7 @@ export function WorkflowInputSourceBody({ id, data, visibleOutputPorts }: Module
 
   const rawValue = data.inputValues?.[sourcePort.key]
   const runInput = isWorkflowInputEnabledForNode({ id, data } as ModuleGraphNode)
+  const required = isWorkflowInputRequiredForNode({ id, data } as ModuleGraphNode)
   const isImage = sourcePort.data_type === 'image' || sourcePort.data_type === 'mask'
   const imageSrc = isImage ? getImageValueSrc(rawValue) : null
   const isLong = sourcePort.data_type === 'prompt' || sourcePort.data_type === 'text' || sourcePort.data_type === 'json'
@@ -78,7 +89,42 @@ export function WorkflowInputSourceBody({ id, data, visibleOutputPorts }: Module
         </div>
       ) : null}
 
-      <NodeRow label={t({ ko: '실행 입력', en: 'Run input' })} labelTitle={t({ ko: '켜면 저장한 워크플로를 실행할 때 이 값을 입력받아.', en: 'When on, runs of the saved workflow ask for this value.' })}>
+      {sourcePort.data_type === 'video' || sourcePort.data_type === 'audio' ? (
+        <div className="nodrag px-3 pb-1.5" onMouseDown={stopNodeEvent}>
+          <TypedFieldInput kind={sourcePort.data_type} density="compact" value={rawValue} onChange={(value) => actions.changeValue(id, sourcePort.key, value)} imageModalTitle={sourcePort.label} imageRemovable />
+        </div>
+      ) : null}
+
+      <NodeRow
+        label={t({ ko: '실행 입력', en: 'Run input' })}
+        labelTitle={t({ ko: '켜면 저장한 워크플로를 실행할 때 이 값을 입력받아.', en: 'When on, runs of the saved workflow ask for this value.' })}
+        below={runInput && isNaming ? (
+          <div className="nodrag space-y-1 pt-1" onMouseDown={stopNodeEvent}>
+            <NodeTextControl
+              ariaLabel={t({ ko: '입력 이름', en: 'Input name' })}
+              value={data.inputValues?.[WORKFLOW_INPUT_LABEL_KEY]}
+              placeholder={getModuleNodeDisplayLabelFromData(data)}
+              onChange={(value) => actions.changeValue(id, WORKFLOW_INPUT_LABEL_KEY, value)}
+            />
+            <NodeTextControl
+              ariaLabel={t({ ko: '입력 설명', en: 'Input description' })}
+              value={data.inputValues?.[WORKFLOW_INPUT_DESCRIPTION_KEY]}
+              placeholder={t({ ko: '설명', en: 'Description' })}
+              onChange={(value) => actions.changeValue(id, WORKFLOW_INPUT_DESCRIPTION_KEY, value)}
+            />
+          </div>
+        ) : null}
+      >
+        {runInput ? (
+          <span className="nodrag flex items-center" onMouseDown={stopNodeEvent}>
+            <IconButton size="icon-xs" variant="ghost" active={required} label={t({ ko: '필수', en: 'Required' })} onClick={() => actions.changeValue(id, WORKFLOW_INPUT_REQUIRED_KEY, !required)}>
+              <Asterisk />
+            </IconButton>
+            <IconButton size="icon-xs" variant="ghost" active={isNaming} label={t({ ko: '이름·설명', en: 'Name and description' })} onClick={() => setIsNaming((current) => !current)}>
+              <Pencil />
+            </IconButton>
+          </span>
+        ) : null}
         <NodeSwitchControl ariaLabel={t({ ko: '실행 입력', en: 'Run input' })} checked={runInput} onChange={(checked) => actions.changeValue(id, WORKFLOW_INPUT_ENABLED_KEY, checked)} />
       </NodeRow>
     </>

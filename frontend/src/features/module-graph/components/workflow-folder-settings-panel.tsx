@@ -118,7 +118,7 @@ export function WorkflowFolderSettingsPanel({
   return (
     <div className="space-y-4">
       {showHeader ? (
-        <Heading level={3}>{selectedWorkflow ? t({ ko: '워크플로우', en: 'Workflow' }) : t({ ko: '폴더', en: 'Folder' })}</Heading>
+        <Heading level={3}>{selectedWorkflow ? t({ ko: '워크플로', en: 'Workflow' }) : t({ ko: '폴더', en: 'Folder' })}</Heading>
       ) : null}
 
       {selectedWorkflow ? (

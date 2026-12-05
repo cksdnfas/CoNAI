@@ -1,4 +1,5 @@
-import { getWorkflowModuleBaseDisplayName } from '@conai/shared'
+import { getBuiltinNodeFamily, getWorkflowModuleBaseDisplayName } from '@conai/shared'
+import type { TranslationInput } from '@/i18n'
 import type {
   ModuleDefinitionRecord,
   ModulePortDataType,
@@ -104,4 +105,25 @@ export function hasCustomModuleNodeLabel(data: ModuleGraphNodeData) {
 /** Resolve the visible node name from one graph node. */
 export function getModuleNodeDisplayLabel(node: ModuleGraphNode) {
   return getModuleNodeDisplayLabelFromData(node.data)
+}
+
+/** The title a node card shows: its own label, else the built-in family it belongs to ("조건 검사"), else its name. */
+export function getModuleNodeTitle(module: ModuleDefinitionRecord, label: string | null | undefined, translate: (input: TranslationInput) => string) {
+  const baseLabel = getModuleBaseDisplayName(module)
+  const nodeLabel = label?.trim() || baseLabel
+  const family = getBuiltinNodeFamily(module)
+  return family && (nodeLabel === baseLabel || nodeLabel === module.name) ? translate(family.label) : nodeLabel
+}
+
+/** What a node whose module is gone is called, on its card and wherever it is named. */
+export const MISSING_MODULE_TITLE = { ko: '없는 모듈', en: 'Missing module' }
+
+/** The name a node goes by where it is named in passing (a linked input, a menu): its name, or the stand-in title. */
+export function getModuleNodeShownLabel(node: ModuleGraphNode, translate: (input: TranslationInput) => string) {
+  return getModuleNodeDisplayLabel(node) || (node.data.missingModule ? translate(MISSING_MODULE_TITLE) : '')
+}
+
+/** A node's card title, the stand-in for a gone module included. */
+export function getModuleNodeCardTitle(data: ModuleGraphNodeData, translate: (input: TranslationInput) => string) {
+  return data.missingModule ? translate(MISSING_MODULE_TITLE) : getModuleNodeTitle(data.module, data.label, translate)
 }

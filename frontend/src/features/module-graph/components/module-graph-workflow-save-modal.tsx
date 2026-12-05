@@ -6,6 +6,7 @@ import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Modal } from '@/components/ui/modal'
 import { useI18n } from '@/i18n'
+import { NEW_WORKFLOW_NAME } from '../module-graph-status-labels'
 
 interface ModuleGraphWorkflowSaveModalProps {
   open: boolean
@@ -56,20 +57,20 @@ export function ModuleGraphWorkflowSaveModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={selectedGraphVersion !== null ? t({ ko: '워크플로우 저장', en: 'Save workflow' }) : t({ ko: '워크플로우 등록', en: 'Register workflow' })}
+      title={selectedGraphVersion !== null ? t({ ko: '워크플로 저장', en: 'Save workflow' }) : t({ ko: '워크플로 등록', en: 'Register workflow' })}
       size="lg"
       height="medium"
       onSave={canSave ? () => void handleSave() : undefined}
     >
       <div className="space-y-5">
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="min-w-0 truncate font-medium text-foreground">{selectedGraphName || workflowName.trim() || t({ ko: '워크플로우 초안', en: 'Workflow Draft' })}</span>
+          <span className="min-w-0 truncate font-medium text-foreground">{selectedGraphName || workflowName.trim() || t(NEW_WORKFLOW_NAME)}</span>
           <Badge variant="outline">{selectedGraphVersion !== null ? `v${selectedGraphVersion}` : t({ ko: '초안', en: 'Draft' })}</Badge>
           {isDirty ? <span className="text-xs text-muted-foreground">{t({ ko: '미저장', en: 'Unsaved' })}</span> : null}
         </div>
 
         <div className="grid gap-3 md:grid-cols-2">
-          <Field label={t({ ko: '워크플로우 이름', en: 'Workflow name' })}>
+          <Field label={t({ ko: '워크플로 이름', en: 'Workflow name' })}>
             <Input variant="settings" value={workflowName} onChange={(event) => onWorkflowNameChange(event.target.value)} />
           </Field>
           <Field label={t({ ko: '설명', en: 'Description' })}>

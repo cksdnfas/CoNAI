@@ -104,7 +104,7 @@ export function PublicGraphWorkflowPage({ slug, workflow, refetch }: { slug: str
       if (!isWideLayout) setNarrowView('result')
       return true
     } catch (error) {
-      showSnackbar({ message: getErrorMessage(error, t({ ko: '워크플로우 실행에 실패했어.', en: 'Failed to run the workflow.' })), tone: 'error' })
+      showSnackbar({ message: getErrorMessage(error, t({ ko: '워크플로 실행에 실패했어.', en: 'Failed to run the workflow.' })), tone: 'error' })
       return false
     } finally {
       setIsRunning(false)

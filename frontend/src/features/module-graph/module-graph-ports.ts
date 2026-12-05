@@ -1,7 +1,9 @@
-import { isMiniMaxDirectorInputPortActive } from './module-graph-minimax-director-ports'
+import { GRAPH_ROW_PORT_FIELDS, findGraphInputPort, getModulePortCompatibility, isGraphInputPortActive, listGraphRowInputPorts } from '@conai/shared'
 import { getModuleOperationKey, getPortTypeColor } from './module-graph-module-helpers'
 import type { ModuleGraphNode } from './module-graph-types'
-import type { ModulePortDataType, ModulePortDefinition } from '@/lib/api-module-graph'
+import type { ModuleDefinitionRecord, ModulePortDataType, ModulePortDefinition } from '@/lib/api-module-graph'
+
+export { getModulePortCompatibility }
 
 /** Parse a React Flow handle id and recover the port key. */
 export function parseHandleId(handleId?: string | null) {
@@ -22,83 +24,47 @@ export function buildHandleId(direction: 'in' | 'out', portKey: string) {
 }
 
 
+type NodePortState = { module: ModuleDefinitionRecord; inputValues?: Record<string, unknown> }
+
+/** Input ports a link can land on: active declared inputs (a row field gives way to its rows) and the live rows. */
+export function getConnectableInputPorts(state: NodePortState) {
+  const rowFields = GRAPH_ROW_PORT_FIELDS[getModuleOperationKey(state.module) ?? ''] ?? {}
+  return [
+    ...(state.module.exposed_inputs ?? []).filter((port) => !Object.hasOwn(rowFields, port.key) && isGraphInputPortActive(state.module, state.inputValues, port)),
+    ...listGraphRowInputPorts(state.module, state.inputValues),
+  ]
+}
+
 /** Resolve one module port from a node/handle pair. */
 export function findNodePort(node: ModuleGraphNode | undefined, direction: 'in' | 'out', portKey?: string | null): ModulePortDefinition | null {
   if (!node || !portKey) {
     return null
   }
 
-  const portList = direction === 'out' ? node.data.module.output_ports : node.data.module.exposed_inputs
-  const directPort = portList.find((port) => port.key === portKey)
-  if (directPort) {
-    if (direction === 'in' && !isMiniMaxDirectorInputPortActive(node.data.module, node.data.inputValues, directPort)) {
-      return null
-    }
-    return directPort
-  }
-
-  const operationKey = getModuleOperationKey(node.data.module)
-
-  if (direction !== 'in') {
-    return null
-  }
-
-  if (operationKey === 'system.random_text_choice') {
-    const dynamicKey = portKey.startsWith('options.') ? portKey.slice('options.'.length).trim() : ''
-    const parentPort = node.data.module.exposed_inputs.find((port) => port.key === 'options')
-    if (!parentPort || !dynamicKey) {
-      return null
-    }
-
-    return {
-      ...parentPort,
-      key: portKey,
-      label: dynamicKey,
-      data_type: 'any',
-      required: false,
-      multiple: false,
-      default_value: undefined,
-    }
-  }
-
-  if (operationKey !== 'system.api_request') {
-    return null
-  }
-
-  const dynamicParentKey = portKey.startsWith('values.') ? 'values' : portKey.startsWith('headers.') ? 'headers' : null
-  if (!dynamicParentKey) {
-    return null
-  }
-
-  const parentPort = node.data.module.exposed_inputs.find((port) => port.key === dynamicParentKey)
-  const dynamicLabel = portKey.slice(`${dynamicParentKey}.`.length).trim()
-  if (!parentPort || !dynamicLabel) {
-    return null
-  }
-
-  return {
-    ...parentPort,
-    key: portKey,
-    label: dynamicLabel,
-    data_type: dynamicParentKey === 'headers' ? 'text' : 'any',
-    required: false,
-    multiple: false,
-    default_value: undefined,
-  }
+  return direction === 'out'
+    ? node.data.module.output_ports.find((port) => port.key === portKey) ?? null
+    : findGraphInputPort(node.data.module, node.data.inputValues, portKey)
 }
 
-/** Group prompt/text into one string family so graph users can bridge them intentionally. */
-export function getModulePortCompatibility(sourceType?: ModulePortDataType | null, targetType?: ModulePortDataType | null) {
-  if (!sourceType || !targetType) {
-    return 'incompatible' as const
-  }
+/** A port whose value is picked from a list or a custom editor takes a link only when it is dropped right on it. */
+function isPickerPort(module: ModuleDefinitionRecord, port: ModulePortDefinition) {
+  const field = module.ui_schema?.find((candidate) => candidate.key === port.key)
+  return Boolean(field && (field.data_type === 'select' || field.options?.length || field.options_source || field.dropdown_list_name || field.node_editor))
+}
 
-  if (sourceType === targetType || targetType === 'any' || sourceType === 'any') {
-    return 'exact' as const
+/**
+ * The input a link of `sourceType` takes when it was not aimed at one (new node, node body): required inputs, then
+ * prompt inputs, then declaration order; an exact type beats text↔prompt only between equally ranked inputs.
+ */
+export function pickAutoConnectPort(ports: ModulePortDefinition[], sourceType: ModulePortDataType | null | undefined, module: ModuleDefinitionRecord) {
+  let best: { port: ModulePortDefinition; rank: number } | null = null
+  for (const port of ports) {
+    const compatibility = getModulePortCompatibility(sourceType, port.data_type)
+    if (compatibility === 'incompatible' || isPickerPort(module, port)) continue
+    const rank = (port.required ? 4 : 0) + (port.data_type === 'prompt' ? 2 : 0) + (compatibility === 'exact' ? 1 : 0)
+    if (!best || rank > best.rank) best = { port, rank }
   }
-
-  const isStringBridge = (sourceType === 'text' && targetType === 'prompt') || (sourceType === 'prompt' && targetType === 'text')
-  return isStringBridge ? 'string-bridge' as const : 'incompatible' as const
+  return best?.port ?? null
 }
 
 /** Every link is a solid line in its source port's type color (text→prompt included); the module edge draws it. */

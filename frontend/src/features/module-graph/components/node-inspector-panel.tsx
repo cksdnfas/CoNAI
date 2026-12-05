@@ -13,7 +13,7 @@ import { getNaiFixedNegativeHint, type SelectedImageDraft } from '@/features/ima
 import { getNaiFixedModelSettings, SNAPREF_SIMPLE_NODE_EDITOR } from '@conai/shared'
 import { useI18n, type TranslationInput } from '@/i18n'
 import { getLlmPresetOptions, LLM_PRESET_OPTIONS_QUERY_KEY } from '@/lib/api-settings-llm'
-import type { ModuleEngineType, ModulePortDefinition, ModuleUiFieldDefinition } from '@/lib/api-module-graph'
+import type { ModuleDefinitionRecord, ModuleEngineType, ModulePortDefinition, ModuleUiFieldDefinition } from '@/lib/api-module-graph'
 import { ModuleGraphKeyValueListInput } from './module-graph-key-value-list-input'
 import { formatModuleGraphDefaultOptionLabel } from './module-graph-simple-value-input'
 import { PowerLoraLoaderInput, hasPowerLoraLoaderEntries, isPowerLoraLoaderUiField } from './power-lora-loader-input'
@@ -44,10 +44,11 @@ import { TypedFieldInput, type TypedFieldKind } from '@/features/shared-fields/t
 import { MiniMaxH3DirectorDasiwaInput } from '@/features/image-generation/components/minimax-h3-director-dasiwa-input'
 import { SnapRefSimpleInput } from '@/features/image-generation/components/snapref-simple-input'
 import { useIsCoarsePointer } from '@/lib/use-is-coarse-pointer'
-import { isEditedOnNodeCard } from '../module-graph-node-field-placement'
+import { isEditedOnNodeCard, isNodeFieldShown, isSettingEditedOnNodeCard } from '../module-graph-node-field-placement'
 import { resolveModuleGraphNodeLayout } from './module-graph-node-card-operation-registry'
 import { OptionSourceFieldInput } from './module-graph-node-option-source'
 import { CharacterSettingIdInput, isCharacterSettingInput } from './module-graph-character-setting-input'
+import { useTypedAnyInput } from './module-graph-node-controls'
 
 const MODULE_ENGINE_LABELS: Record<ModuleEngineType, TranslationInput> = {
   nai: 'NovelAI',
@@ -65,9 +66,22 @@ function resolveInspectorFieldKind(dataType: string): TypedFieldKind {
   return dataType === 'image' || dataType === 'mask' ? 'image' : 'text'
 }
 
-/** Scope wildcard autocomplete to the node's engine; built-in and custom nodes use the general set. */
-function resolvePromptWildcardTool(engineType: ModuleEngineType): PromptWildcardTool {
-  return engineType === 'nai' || engineType === 'comfyui' || engineType === 'codex' ? engineType : 'general'
+/** The panel's box for a value typed into an "anything" input, read the way the card reads it. */
+function TypedAnyValueInput({ ariaLabel, value, onChange, onClear }: { ariaLabel: string; value: unknown; onChange: (value: unknown) => void; onClear: () => void }) {
+  return <Input aria-label={ariaLabel} {...useTypedAnyInput(value, onChange, onClear)} />
+}
+
+/** Built-in generation nodes that draw with one engine's wildcards. */
+const BUILTIN_PROMPT_WILDCARD_TOOLS: Readonly<Record<string, PromptWildcardTool>> = {
+  'system.generate_image_nai': 'nai',
+  'system.generate_image_codex': 'codex',
+}
+
+/** Scope wildcard autocomplete to the engine the node draws with; other built-in and custom nodes use the general set. */
+function resolvePromptWildcardTool(module: ModuleDefinitionRecord): PromptWildcardTool {
+  const builtinTool = BUILTIN_PROMPT_WILDCARD_TOOLS[getModuleOperationKey(module) ?? '']
+  if (builtinTool) return builtinTool
+  return module.engine_type === 'nai' || module.engine_type === 'comfyui' || module.engine_type === 'codex' ? module.engine_type : 'general'
 }
 
 type NodeInspectorPanelProps = {
@@ -104,7 +118,6 @@ export function NodeInspectorPanel({
   const isCoarsePointer = useIsCoarsePointer()
   const panelRef = useRef<HTMLDivElement | null>(null)
   const selectedNodeOperationKey = selectedNode ? getModuleOperationKey(selectedNode.data.module) : null
-  const isSystemCallLlmNode = selectedNodeOperationKey === 'system.call_llm'
   const isSystemLoadLlmPresetNode = selectedNodeOperationKey === 'system.load_llm_preset'
   const llmPresetsQuery = useQuery({
     queryKey: LLM_PRESET_OPTIONS_QUERY_KEY,
@@ -130,19 +143,6 @@ export function NodeInspectorPanel({
     const rawValue = node.data.inputValues?.[port.key]
     const uiField = findNodeUiField(node, port.key)
     const normalizedDescription = normalizeModulePortDescription(port.description)
-    const numberStep = isSystemCallLlmNode && port.key === 'temperature'
-      ? 0.1
-      : isSystemCallLlmNode && port.key === 'max_tokens'
-        ? 128
-        : undefined
-    const numberMin = isSystemCallLlmNode && port.key === 'temperature'
-      ? 0
-      : isSystemCallLlmNode && port.key === 'max_tokens'
-        ? 128
-        : uiField?.min
-    const numberPlaceholder = isSystemCallLlmNode && (port.key === 'temperature' || port.key === 'max_tokens')
-      ? t({ ko: '기본', en: 'Default' })
-      : (uiField?.placeholder || port.label)
     const hasExplicitValue = hasMeaningfulValue(rawValue)
     const missingRequired = Boolean(port.required && !isNodeInputSatisfied(node, port))
     const isHighlightedPort = highlightedPortKey === port.key
@@ -266,7 +266,7 @@ export function NodeInspectorPanel({
           options={selectOptions.filter((option) => (typeof option === 'string' ? option : option.value) !== '')}
           emptyLabel={explicitEmpty && typeof explicitEmpty !== 'string'
             ? explicitEmpty.label
-            : hasMeaningfulValue(defaultSelectValue) ? formatModuleGraphDefaultOptionLabel(t, defaultSelectValue) : undefined}
+            : hasMeaningfulValue(defaultSelectValue) ? formatModuleGraphDefaultOptionLabel(t, defaultSelectValue, selectOptions) : undefined}
           emptyOption={explicitEmpty ? 'selectable' : 'auto'}
         />,
       )
@@ -276,19 +276,25 @@ export function NodeInspectorPanel({
       return renderPortCard(<ModuleGraphKeyValueListInput value={rawValue ?? uiField.default_value ?? port.default_value} onChange={changePortValue} />)
     }
 
-    const kind = resolveInspectorFieldKind(port.data_type)
+    if (port.data_type === 'any') {
+      return renderPortCard(<TypedAnyValueInput ariaLabel={port.label} value={rawValue} onChange={changePortValue} onClear={clearPortValue} />)
+    }
+
+    // Only a value node keeps a video or sound itself; other video and audio ports take a link or a typed file name.
+    const kind = getWorkflowInputSourcePort(node)?.key === port.key && (port.data_type === 'video' || port.data_type === 'audio') ? port.data_type : resolveInspectorFieldKind(port.data_type)
 
     return renderPortCard(
       <TypedFieldInput
         kind={kind}
-        value={rawValue}
+        value={kind === 'boolean' ? (rawValue ?? port.default_value ?? uiField?.default_value) : rawValue}
         onChange={changePortValue}
-        placeholder={kind === 'number' ? numberPlaceholder : kind === 'text' ? (uiField?.placeholder || normalizedDescription || port.label) : (normalizedDescription || port.label)}
-        rows={kind === 'json' ? 6 : kind === 'prompt' ? 4 : undefined}
-        promptTool={resolvePromptWildcardTool(node.data.module.engine_type)}
-        min={numberMin}
+        ariaLabel={port.label}
+        placeholder={kind === 'number' ? (uiField?.placeholder || port.label) : (uiField?.placeholder || normalizedDescription || port.label)}
+        rows={kind === 'json' ? 6 : kind === 'prompt' ? 4 : kind === 'text' && uiField?.ui_hint !== 'inline' ? 3 : undefined}
+        promptTool={resolvePromptWildcardTool(node.data.module)}
+        min={uiField?.min}
         max={uiField?.max}
-        step={numberStep}
+        step={uiField?.step}
         imageModalTitle={port.label}
         onImageChange={(image) => onNodeImageChange(node.id, port.key, image)}
       />,
@@ -351,16 +357,18 @@ export function NodeInspectorPanel({
       return (
         <TypedFieldInput
           kind={kind === 'image' ? 'text' : kind}
-          value={requiresConcreteSelection ? (rawValue ?? field.default_value) : rawValue}
+          value={requiresConcreteSelection || kind === 'boolean' ? (rawValue ?? field.default_value) : rawValue}
+          ariaLabel={field.label}
           onChange={(value) => onNodeValueChange(node.id, field.key, value)}
           placeholder={kind === 'number' ? (field.placeholder || field.label) : (field.placeholder || normalizedDescription || field.label)}
           rows={field.data_type === 'json' ? 6 : field.data_type === 'prompt' || field.data_type === 'text' ? 2 : undefined}
-          promptTool={resolvePromptWildcardTool(node.data.module.engine_type)}
+          promptTool={resolvePromptWildcardTool(node.data.module)}
           options={field.options}
-          emptyLabel={isSelect && hasMeaningfulValue(field.default_value) ? formatModuleGraphDefaultOptionLabel(t, field.default_value) : undefined}
+          emptyLabel={isSelect && hasMeaningfulValue(field.default_value) ? formatModuleGraphDefaultOptionLabel(t, field.default_value, field.options) : undefined}
           emptyOption={requiresConcreteSelection ? 'none' : undefined}
           min={field.min}
           max={field.max}
+          step={field.step}
         />
       )
     }
@@ -396,8 +404,8 @@ export function NodeInspectorPanel({
   const selectedNodeHasLayout = selectedNode ? resolveModuleGraphNodeLayout(selectedNode.data.module) !== 'default' : false
   const selectedNodeConnectedInputKeys = new Set(selectedNode?.data.connectedInputKeys ?? [])
   const isPanelPort = (node: ModuleGraphNode, port: ModulePortDefinition) => {
-    // A linked input takes its value from the link (the card names the source), and `any` ports only take links.
-    if (selectedNodeConnectedInputKeys.has(port.key) || port.data_type === 'any') return false
+    // A linked input takes its value from the link (the card names the source); an `any` port takes only links unless it takes a typed value.
+    if (selectedNodeConnectedInputKeys.has(port.key) || (port.data_type === 'any' && findNodeUiField(node, port.key)?.ui_hint !== 'inline')) return false
     // Ports that stand for a part of a composite editor (MiniMax Director) are edited through that editor.
     if (port.node_binding?.node_editor) return false
     if (isCoarsePointer) return true
@@ -405,21 +413,16 @@ export function NodeInspectorPanel({
     if (uiField?.ui_hint === 'key_value_entries' && selectedNodeHasLayout) return false
     return !isEditedOnNodeCard(node, port, uiField)
   }
-  const isPanelField = (field: ModuleUiFieldDefinition) => {
-    if (isCoarsePointer || field.node_editor) return true
-    // A live-list pick that is not an input port has no row on the default card, so it lives here.
-    if (field.options_source) return !selectedNodeHasLayout
-    if (selectedNodeHasLayout) return field.data_type === 'json' || field.data_type === 'prompt'
-    return !(field.data_type === 'select' || field.data_type === 'number' || field.data_type === 'boolean')
-  }
   const selectedNodeAllInputPorts = selectedNode ? getEditableNodeInputPorts(selectedNode) : []
-  const selectedNodeInputPorts = selectedNode ? selectedNodeAllInputPorts.filter((port) => isPanelPort(selectedNode, port)) : []
+  const selectedNodeInputPorts = selectedNode ? selectedNodeAllInputPorts.filter((port) => isPanelPort(selectedNode, port) && isNodeFieldShown(selectedNode.data, port.key)) : []
   const missingRequiredInputs = selectedNode
     ? selectedNodeAllInputPorts.filter((port) => port.required && !isNodeInputSatisfied(selectedNode, port))
     : []
   const selectedNodeWorkflowInputPort = selectedNode ? getWorkflowInputSourcePort(selectedNode) : null
-  const selectedNodeStandaloneUiFields = selectedNode ? getStandaloneNodeUiFields(selectedNode).filter(isPanelField) : []
-  // A value node's card previews long text and edits numbers, switches and images itself; long values open here.
+  const selectedNodeStandaloneUiFields = selectedNode
+    ? getStandaloneNodeUiFields(selectedNode).filter((field) => (isCoarsePointer || !isSettingEditedOnNodeCard(selectedNode, field)) && isNodeFieldShown(selectedNode.data, field.key))
+    : []
+  // A value node's card previews long text and edits numbers, switches, images, videos and sounds itself; long values open here.
   const showWorkflowInputValue = Boolean(selectedNodeWorkflowInputPort && (
     isCoarsePointer || ['text', 'prompt', 'json'].includes(selectedNodeWorkflowInputPort.data_type)
   ))

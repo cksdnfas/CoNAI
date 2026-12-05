@@ -3,6 +3,7 @@ import {
   getNaiQualityTags,
   getNaiUcPresetIds,
   NAI_ENHANCE_AMOUNTS,
+  NAI_SAMPLER_IDS,
   planNaiEnhance,
   type NaiCharacterReferenceType,
   type NaiEnhanceAmount,
@@ -185,12 +186,7 @@ export const NAI_ACTION_OPTIONS = [
   { value: 'infill', label: { ko: '인페인트 (infill)', en: 'Inpaint (infill)' } },
 ] as const
 
-export const NAI_SAMPLER_OPTIONS = [
-  { value: 'k_euler', label: 'k_euler' },
-  { value: 'k_euler_ancestral', label: 'k_euler_ancestral' },
-  { value: 'k_dpmpp_2s_ancestral', label: 'k_dpmpp_2s_ancestral' },
-  { value: 'k_dpmpp_2m', label: 'k_dpmpp_2m' },
-] as const
+export const NAI_SAMPLER_OPTIONS = NAI_SAMPLER_IDS.map((value) => ({ value, label: value }))
 
 export const NAI_SCHEDULER_OPTIONS = [
   { value: 'karras', label: 'karras' },

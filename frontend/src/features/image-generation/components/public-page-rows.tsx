@@ -32,10 +32,14 @@ function useRoleLimitGroups(enabled: boolean, limits: Record<string, string>) {
   }, [permissionGroupsQuery.data, limits])
 }
 
-/** A workflow's public page settings, the same for ComfyUI and node workflows. `children`: rows shown while it is on. */
-export function PublicPageRows({ draft, onPatch, children }: {
+/**
+ * A workflow's public page settings, the same for ComfyUI and node workflows. While it is on, `warnings` are rows right
+ * under the switch and `children` rows at the end.
+ */
+export function PublicPageRows({ draft, onPatch, warnings, children }: {
   draft: PublicPageDraft
   onPatch: (patch: Partial<PublicPageDraft>) => void
+  warnings?: ReactNode
   children?: ReactNode
 }) {
   const { t, language } = useI18n()
@@ -48,6 +52,7 @@ export function PublicPageRows({ draft, onPatch, children }: {
       </SettingRow>
       {draft.isPublicPage ? (
         <>
+          {warnings}
           <SettingRow label={t({ ko: '주소', en: 'Address' })} htmlFor="workflow-public-slug">
             <div className="flex w-full min-w-0 items-center gap-1.5 sm:w-80">
               <span className="shrink-0 font-mono text-xs text-muted-foreground">/public/workflows/</span>

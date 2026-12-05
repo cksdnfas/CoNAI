@@ -27,7 +27,7 @@ import {
   type ModuleDefinitionRecord,
 } from '@/lib/api-module-graph'
 import { buildFlowFromGraphRecord, buildGraphEditorSnapshot, type ModuleGraphEdge, type ModuleGraphNode } from './module-graph-shared'
-import { deriveWorkflowExposedInputsFromNodes } from './module-graph-workflow-inputs'
+import { buildWorkflowRunInputDefaults, deriveWorkflowExposedInputsFromNodes } from './module-graph-workflow-inputs'
 import { clearPersistedWorkflowRunnerDraft, loadPersistedWorkflowRunnerDraft } from './workflow-runner-draft-storage'
 
 /** The existing editor snapshot and session, plus draft values a graph load replaces. */
@@ -156,7 +156,7 @@ export function useModuleGraphBrowseActions({
         queryFn: () => getGraphWorkflow(target.id),
       })
     } catch (error) {
-      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로우를 불러오지 못했어.', en: 'Failed to load the workflow.' }), tone: 'error' })
+      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로를 불러오지 못했어.', en: 'Failed to load the workflow.' }), tone: 'error' })
       return null
     }
   }, [queryClient, selectedGraphRecord, showSnackbar, t])
@@ -164,7 +164,8 @@ export function useModuleGraphBrowseActions({
   /** Apply one saved workflow record into the current editor state. */
   const applyGraphRecordToEditor = useCallback((graph: GraphWorkflowRecord) => {
     const { nodes: nextNodes, edges: nextEdges } = buildFlowFromGraphRecord(graph, modules)
-    const exposedInputs = deriveWorkflowExposedInputsFromNodes(nextNodes)
+    // A run-only viewer gets no nodes, only the saved run inputs; deriving from none would wipe their saved draft.
+    const exposedInputs = graph.run_only ? graph.graph.metadata?.exposed_inputs ?? [] : deriveWorkflowExposedInputsFromNodes(nextNodes, nextEdges)
     const defaultInputValues = buildWorkflowRunInputDefaults(exposedInputs)
     const persistedInputValues = loadPersistedWorkflowRunnerDraft(draftStorageOwner, graph.id, exposedInputs)
 
@@ -227,7 +228,7 @@ export function useModuleGraphBrowseActions({
         })
       } catch (error) {
         if (graphLoadRequestRef.current === requestId) {
-          showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로우를 불러오지 못했어.', en: 'Failed to load the workflow.' }), tone: 'error' })
+          showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로를 불러오지 못했어.', en: 'Failed to load the workflow.' }), tone: 'error' })
         }
         return false
       }
@@ -239,7 +240,7 @@ export function useModuleGraphBrowseActions({
       enterWorkflowEditor()
     }
     if (!options?.silent) {
-      showSnackbar({ message: t({ ko: '저장된 워크플로우를 불러왔어.', en: 'Loaded the saved workflow.' }), tone: 'info' })
+      showSnackbar({ message: t({ ko: '저장된 워크플로를 불러왔어.', en: 'Loaded the saved workflow.' }), tone: 'info' })
     }
 
     return true
@@ -258,7 +259,7 @@ export function useModuleGraphBrowseActions({
     resetWorkflowDraft()
     setDraftWorkflowFolderId(selectedFolderId)
     enterWorkflowEditor()
-    showSnackbar({ message: t({ ko: '새 워크플로우 초안을 열었어.', en: 'Opened a new workflow draft.' }), tone: 'info' })
+    showSnackbar({ message: t({ ko: '새 워크플로 초안을 열었어.', en: 'Opened a new workflow draft.' }), tone: 'info' })
     return true
   }, [canApplyGraphNavigation, confirmDiscardUnsavedChanges, editorRevisionRef, enterWorkflowEditor, graphLoadRequestRef, onDirectGraphNavigation, resetWorkflowDraft, selectedFolderId, setDraftWorkflowFolderId, showSnackbar, t])
 
@@ -361,7 +362,7 @@ export function useModuleGraphBrowseActions({
   /** Reassign the selected workflow into another folder or back to root. */
   const handleAssignSelectedWorkflowFolder = useCallback(async (folderId: number | null, expectedRevision: number) => {
     if (!selectedGraphRecord) {
-      showSnackbar({ message: t({ ko: '먼저 워크플로우를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
+      showSnackbar({ message: t({ ko: '먼저 워크플로를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
       return
     }
 
@@ -371,11 +372,11 @@ export function useModuleGraphBrowseActions({
       const result = await updateGraphWorkflow(selectedGraphRecord.id, { folder_id: folderId, expected_revision: expectedRevision })
       if (stillOnFolderTarget(before, request)) setSelectedFolderId(folderId)
       await refetchGraphWorkflows()
-      showSnackbar({ message: folderId === null ? t({ ko: '워크플로우를 Root에 할당했어.', en: 'Moved the workflow to Root.' }) : t({ ko: '워크플로우 폴더 할당을 바꿨어.', en: 'Changed the workflow folder.' }), tone: 'info' })
+      showSnackbar({ message: folderId === null ? t({ ko: '워크플로를 Root에 할당했어.', en: 'Moved the workflow to Root.' }) : t({ ko: '워크플로 폴더 할당을 바꿨어.', en: 'Changed the workflow folder.' }), tone: 'info' })
       return result.revision
     } catch (error) {
       if (error instanceof ApiRequestError && error.status === 409) void refetchGraphWorkflows()
-      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로우 폴더 할당에 실패했어.', en: 'Failed to change the workflow folder.' }), tone: 'error' })
+      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로 폴더 할당에 실패했어.', en: 'Failed to change the workflow folder.' }), tone: 'error' })
       return undefined
     }
   }, [editorRevisionRef, graphLoadRequestRef, refetchGraphWorkflows, selectedGraphRecord, setSelectedFolderId, showSnackbar, stillOnFolderTarget, t])
@@ -384,7 +385,7 @@ export function useModuleGraphBrowseActions({
   const handleEditSelectedWorkflow = useCallback((target?: GraphWorkflowSummaryRecord | GraphWorkflowRecord) => {
     const graph = target ?? selectedGraphRecord
     if (!graph) {
-      showSnackbar({ message: t({ ko: '먼저 워크플로우를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
+      showSnackbar({ message: t({ ko: '먼저 워크플로를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
       return
     }
 
@@ -395,7 +396,7 @@ export function useModuleGraphBrowseActions({
   const handleDuplicateSelectedWorkflow = useCallback(async (target?: GraphWorkflowSummaryRecord) => {
     const sourceGraph = await resolveTargetGraph(target)
     if (!sourceGraph) {
-      if (!target) showSnackbar({ message: t({ ko: '먼저 워크플로우를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
+      if (!target) showSnackbar({ message: t({ ko: '먼저 워크플로를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
       return
     }
 
@@ -420,9 +421,9 @@ export function useModuleGraphBrowseActions({
       await refetchGraphWorkflows()
       setSelectedGraphId(result.id)
       setWorkflowView('browse')
-      showSnackbar({ message: t({ ko: '워크플로우를 복제했어.', en: 'Duplicated the workflow.' }), tone: 'info' })
+      showSnackbar({ message: t({ ko: '워크플로를 복제했어.', en: 'Duplicated the workflow.' }), tone: 'info' })
     } catch (error) {
-      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로우 복제에 실패했어.', en: 'Failed to duplicate the workflow.' }), tone: 'error' })
+      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로 복제에 실패했어.', en: 'Failed to duplicate the workflow.' }), tone: 'error' })
     }
   }, [graphWorkflows, refetchGraphWorkflows, resolveTargetGraph, setSelectedGraphId, setWorkflowView, showSnackbar, t])
 
@@ -430,7 +431,7 @@ export function useModuleGraphBrowseActions({
   const handleExportSelectedWorkflow = useCallback(async (target?: GraphWorkflowSummaryRecord) => {
     const exportTarget = target ?? selectedGraphRecord
     if (!exportTarget) {
-      showSnackbar({ message: t({ ko: '먼저 워크플로우를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
+      showSnackbar({ message: t({ ko: '먼저 워크플로를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
       return
     }
 
@@ -443,9 +444,9 @@ export function useModuleGraphBrowseActions({
         .replace(/^-+|-+$/g, '')
         || `workflow-${exportTarget.id}`
       triggerBlobDownload(blob, `${safeName}.conai-workflow.json`)
-      showSnackbar({ message: t({ ko: '워크플로우 내보내기 파일을 만들었어.', en: 'Created the workflow export file.' }), tone: 'info' })
+      showSnackbar({ message: t({ ko: '워크플로 내보내기 파일을 만들었어.', en: 'Created the workflow export file.' }), tone: 'info' })
     } catch (error) {
-      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로우 내보내기에 실패했어.', en: 'Failed to export the workflow.' }), tone: 'error' })
+      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로 내보내기에 실패했어.', en: 'Failed to export the workflow.' }), tone: 'error' })
     }
   }, [selectedGraphRecord, showSnackbar, t])
 
@@ -464,12 +465,12 @@ export function useModuleGraphBrowseActions({
       setWorkflowView('browse')
       showSnackbar({
         message: result.placeholder_module_count > 0
-          ? t({ ko: '워크플로우를 가져왔어. 없는 모듈 {count}개는 빈 노드로 만들었어.', en: 'Imported the workflow. {count} missing modules became placeholder nodes.' }, { count: formatNumber(result.placeholder_module_count) })
-          : t({ ko: '워크플로우를 가져왔어.', en: 'Imported the workflow.' }),
+          ? t({ ko: '워크플로를 가져왔어. 없는 모듈 {count}개는 빈 노드로 만들었어.', en: 'Imported the workflow. {count} missing modules became placeholder nodes.' }, { count: formatNumber(result.placeholder_module_count) })
+          : t({ ko: '워크플로를 가져왔어.', en: 'Imported the workflow.' }),
         tone: 'info',
       })
     } catch (error) {
-      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로우 가져오기에 실패했어.', en: 'Failed to import the workflow.' }), tone: 'error' })
+      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로 가져오기에 실패했어.', en: 'Failed to import the workflow.' }), tone: 'error' })
     }
   }, [formatNumber, refetchGraphWorkflows, refetchModules, selectedFolderId, setSelectedGraphId, setWorkflowView, showSnackbar, t])
 
@@ -477,15 +478,15 @@ export function useModuleGraphBrowseActions({
   const handleDeleteSelectedWorkflow = useCallback(async (target?: GraphWorkflowSummaryRecord) => {
     const deleteTarget = target ?? selectedGraphRecord
     if (!deleteTarget) {
-      showSnackbar({ message: t({ ko: '먼저 워크플로우를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
+      showSnackbar({ message: t({ ko: '먼저 워크플로를 하나 선택해줘.', en: 'Select a workflow first.' }), tone: 'error' })
       return
     }
     const isOpenWorkflow = selectedGraphRecord?.id === deleteTarget.id
 
     const confirmed = await confirm({
-      title: t({ ko: '워크플로우 삭제', en: 'Delete workflow' }),
+      title: t({ ko: '워크플로 삭제', en: 'Delete workflow' }),
       description: t(
-        { ko: '워크플로우 "{name}"을(를) 삭제할까? 이 작업은 되돌릴 수 없어.', en: 'Delete the workflow "{name}"? This cannot be undone.' },
+        { ko: '워크플로 "{name}"을(를) 삭제할까? 이 작업은 되돌릴 수 없어.', en: 'Delete the workflow "{name}"? This cannot be undone.' },
         { name: deleteTarget.name },
       ),
       confirmLabel: t({ ko: '삭제', en: 'Delete' }),
@@ -509,13 +510,13 @@ export function useModuleGraphBrowseActions({
       showSnackbar({
         message: deletedScheduleCount > 0 || cancelledQueuedCount > 0 || runningCancelRequestCount > 0
           ? (runningCancelRequestCount > 0
-            ? t({ ko: '워크플로우를 삭제했고, 연결된 자동 실행 {schedules}개와 예약 {queued}개를 정리했어. 실행 중 {running}개에는 취소 요청도 넣었어.', en: 'Deleted the workflow, removed {schedules} linked autoruns and {queued} queued runs, and requested cancel for {running} running runs.' }, { schedules: formatNumber(deletedScheduleCount), queued: formatNumber(cancelledQueuedCount), running: formatNumber(runningCancelRequestCount) })
-            : t({ ko: '워크플로우를 삭제했고, 연결된 자동 실행 {schedules}개와 예약 {queued}개를 정리했어.', en: 'Deleted the workflow and removed {schedules} linked autoruns and {queued} queued runs.' }, { schedules: formatNumber(deletedScheduleCount), queued: formatNumber(cancelledQueuedCount) }))
-          : t({ ko: '워크플로우를 삭제했어.', en: 'Deleted the workflow.' }),
+            ? t({ ko: '워크플로를 삭제했고, 연결된 자동 실행 {schedules}개와 예약 {queued}개를 정리했어. 실행 중 {running}개에는 취소 요청도 넣었어.', en: 'Deleted the workflow, removed {schedules} linked autoruns and {queued} queued runs, and requested cancel for {running} running runs.' }, { schedules: formatNumber(deletedScheduleCount), queued: formatNumber(cancelledQueuedCount), running: formatNumber(runningCancelRequestCount) })
+            : t({ ko: '워크플로를 삭제했고, 연결된 자동 실행 {schedules}개와 예약 {queued}개를 정리했어.', en: 'Deleted the workflow and removed {schedules} linked autoruns and {queued} queued runs.' }, { schedules: formatNumber(deletedScheduleCount), queued: formatNumber(cancelledQueuedCount) }))
+          : t({ ko: '워크플로를 삭제했어.', en: 'Deleted the workflow.' }),
         tone: 'info',
       })
     } catch (error) {
-      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로우 삭제에 실패했어.', en: 'Failed to delete the workflow.' }), tone: 'error' })
+      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '워크플로 삭제에 실패했어.', en: 'Failed to delete the workflow.' }), tone: 'error' })
     }
   }, [confirm, draftStorageOwner, formatNumber, refetchGraphWorkflows, resetWorkflowDraft, selectedGraphRecord, setWorkflowView, showSnackbar, t])
 
@@ -569,14 +570,4 @@ export function useModuleGraphBrowseActions({
     handleLeaveWorkflowEditor,
     handleRefreshWorkspace,
   }
-}
-
-/** Build runtime input defaults from one saved exposed-input definition list. */
-function buildWorkflowRunInputDefaults(exposedInputs: GraphWorkflowExposedInput[]) {
-  return exposedInputs.reduce<Record<string, unknown>>((acc, inputDefinition) => {
-    if (inputDefinition.default_value !== undefined) {
-      acc[inputDefinition.id] = inputDefinition.default_value
-    }
-    return acc
-  }, {})
 }

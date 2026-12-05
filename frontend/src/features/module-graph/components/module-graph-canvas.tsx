@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Background, Controls, MiniMap, ReactFlow, useNodesInitialized, type Connection, type OnConnectEnd, type OnConnectStart, type OnEdgesChange, type OnNodesChange, type ReactFlowInstance } from '@xyflow/react'
 import type { ModuleDefinitionRecord } from '@/lib/api-module-graph'
 import { useIsCoarsePointer } from '@/lib/use-is-coarse-pointer'
+import { getReactFlowAriaLabels } from '@/lib/react-flow-aria-labels'
+import { useI18n } from '@/i18n'
 import { hasOpenDialog, isTypingTarget } from '@/lib/keyboard-shortcut'
 import { ModuleGraphActionMenu, type ModuleGraphActionMenuState } from './module-graph-action-menu'
 import { ModuleGraphQuickCreateMenu, type RecommendedModuleMatch } from './module-graph-quick-create-menu'
@@ -23,7 +25,6 @@ import {
   buildHandleId,
   findNodePort,
   getModuleBaseDisplayName,
-  getModuleNodeDisplayLabel,
   getModulePortCompatibility,
   getPortTypeColor,
   getVisibleModuleOutputPorts,
@@ -33,8 +34,11 @@ import {
   type ModuleGraphEdge,
   type ModuleGraphNode,
 } from '../module-graph-shared'
-import { getActiveModuleInputPorts } from '../module-graph-minimax-director-ports'
+import { getConnectableInputPorts, pickAutoConnectPort } from '../module-graph-ports'
+import { getModuleNodeCardTitle, getModuleNodeShownLabel } from '../module-graph-module-helpers'
 import { GRAPH_FIT_VIEW_OPTIONS, GRAPH_MIN_ZOOM } from '../module-graph-viewport'
+import type { FlowBounds } from '../module-graph-flow'
+import type { ModuleGraphFocusRequest } from '../use-module-graph-editor-shell'
 
 export type { RecommendedModuleMatch } from './module-graph-quick-create-menu'
 
@@ -126,15 +130,16 @@ function getRecommendedModulesFromConnectionStart(
     return []
   }
 
-  const fromPort = connectionStart.handleType === 'source'
-    ? existingNode.data.module.output_ports.find((port) => port.key === parsedHandle.portKey)
-    : getActiveModuleInputPorts(existingNode.data.module, existingNode.data.inputValues).find((port) => port.key === parsedHandle.portKey)
+  const fromPort = findNodePort(existingNode, connectionStart.handleType === 'source' ? 'out' : 'in', parsedHandle.portKey)
   if (!fromPort) {
     return []
   }
 
   const matches = modules.flatMap((module) => {
-    const candidates = connectionStart.handleType === 'source' ? getActiveModuleInputPorts(module) : module.output_ports
+    // A new node's link goes where quick create puts it, so the port named here is the one that gets connected.
+    const candidates = connectionStart.handleType === 'source'
+      ? [pickAutoConnectPort(getConnectableInputPorts({ module }), fromPort.data_type, module)].filter((port) => port !== null)
+      : module.output_ports
     let best: { compatibility: 'exact' | 'string-bridge'; portLabel: string } | null = null
     for (const port of candidates) {
       const compatibility = connectionStart.handleType === 'source'
@@ -174,8 +179,9 @@ function getDefaultConnectionStartForNode(node: ModuleGraphNode): PendingConnect
 }
 
 /**
- * Where a link dropped on a node body goes: the node's first free port that takes it (exact types before
- * text↔prompt), else the first occupied one. Reads the rendered handles so only visible ports are candidates.
+ * Where a link dropped on a node body goes: a free port before an occupied one, an input picked as for a new node
+ * (pickAutoConnectPort), an output by exact type before text↔prompt. Reads the rendered handles so only visible
+ * ports are candidates.
  */
 function pickBodyDropConnection({
   nodeElement,
@@ -196,25 +202,25 @@ function pickBodyDropConnection({
 
   const wantsInput = drag.handleType === 'source'
   const handleElements = Array.from(nodeElement.querySelectorAll<HTMLElement>(`.react-flow__handle.${wantsInput ? 'target' : 'source'}`))
-  let best: { handleId: string; connection: Connection; score: number } | null = null
-
-  for (const handleElement of handleElements) {
+  const candidates = handleElements.flatMap((handleElement) => {
     const handleId = handleElement.getAttribute('data-handleid')
-    if (!handleId) continue
+    if (!handleId) return []
     const connection: Connection = wantsInput
       ? { source: drag.nodeId, sourceHandle: drag.handleId, target: targetNodeId, targetHandle: handleId }
       : { source: targetNodeId, sourceHandle: handleId, target: drag.nodeId, targetHandle: drag.handleId }
-    if (!isValidConnection(connection)) continue
     const port = findNodePort(targetNode, wantsInput ? 'in' : 'out', parseHandleId(handleId)?.portKey)
-    const compatibility = wantsInput
-      ? getModulePortCompatibility(drag.dataType, port?.data_type)
-      : getModulePortCompatibility(port?.data_type, drag.dataType)
-    const occupied = wantsInput && !port?.multiple && edges.some((edge) => edge.target === targetNodeId && edge.targetHandle === handleId)
-    const score = (occupied ? 0 : 10) + getCompatibilityRank(compatibility)
-    if (!best || score > best.score) best = { handleId, connection, score }
+    if (!port || !isValidConnection(connection)) return []
+    const occupied = wantsInput && !port.multiple && edges.some((edge) => edge.target === targetNodeId && edge.targetHandle === handleId)
+    return [{ handleId, connection, port, occupied }]
+  })
+  const pick = (list: typeof candidates) => {
+    const port = wantsInput
+      ? pickAutoConnectPort(list.map((candidate) => candidate.port), drag.dataType, targetNode.data.module)
+      : (list.find((candidate) => getModulePortCompatibility(candidate.port.data_type, drag.dataType) === 'exact') ?? list[0])?.port
+    return list.find((candidate) => candidate.port === port) ?? null
   }
 
-  return best
+  return pick(candidates.filter((candidate) => !candidate.occupied)) ?? pick(candidates)
 }
 
 /** Render the React Flow canvas for the module-graph editor. */
@@ -233,12 +239,14 @@ export function ModuleGraphCanvas({
   onAddModuleNode,
   onCopySelection,
   onPasteSelection,
-  onDuplicateNodeById,
+  onDuplicateNodes,
   onDisconnectAllNodeConnections,
   onToggleNodeDisabled,
   onRemoveNodeById,
   isValidConnection,
   fitViewKey,
+  focusRequest = null,
+  onFocusRequestDone,
   quickCreateRequest = 0,
   onOpenCustomNodeManager,
   nodeActions,
@@ -258,16 +266,19 @@ export function ModuleGraphCanvas({
   onPaneSelect: () => void
   onSelectionChange: (selection: { nodes: ModuleGraphNode[]; edges: ModuleGraphEdge[] }) => void
   onConnect: (connection: Connection) => void
-  onAddModuleNode: (module: ModuleDefinitionRecord, options?: { position?: { x: number; y: number }; connectionStart?: PendingConnectionStart; inputValues?: Record<string, unknown> }) => void
+  onAddModuleNode: (module: ModuleDefinitionRecord, options?: { position?: { x: number; y: number }; bounds?: FlowBounds; connectionStart?: PendingConnectionStart; inputValues?: Record<string, unknown> }) => void
   onCopySelection: () => Promise<boolean>
   onPasteSelection: (options?: { position?: { x: number; y: number } }) => Promise<boolean>
-  onDuplicateNodeById: (nodeId: string) => void
+  onDuplicateNodes: (nodeIds: string[]) => void
   onDisconnectAllNodeConnections: (nodeId: string) => void
   onToggleNodeDisabled: (nodeId: string) => void
   onRemoveNodeById: (nodeId: string) => void
   isValidConnection: (connection: Connection | ModuleGraphEdge) => boolean
   /** Changing it (another workflow loaded) fits the view once the new nodes are measured. */
   fitViewKey?: string | number | null
+  /** A node to center on (a check or a publish blocker); done once the canvas has done it. */
+  focusRequest?: ModuleGraphFocusRequest | null
+  onFocusRequestDone?: () => void
   /** Bumping it opens the node picker at the middle of the canvas (the editor bar's "+ 노드"). */
   quickCreateRequest?: number
   onOpenCustomNodeManager?: () => void
@@ -281,6 +292,8 @@ export function ModuleGraphCanvas({
   const [reactFlowInstance, setReactFlowInstance] = useState<ReactFlowInstance<ModuleGraphNode, ModuleGraphEdge> | null>(null)
   const [quickCreateState, setQuickCreateState] = useState<QuickCreateState | null>(null)
   const isCoarsePointer = useIsCoarsePointer()
+  const { t } = useI18n()
+  const ariaLabelConfig = useMemo(() => getReactFlowAriaLabels(t), [t])
   const [actionMenuState, setActionMenuState] = useState<ActionMenuState | null>(null)
   const [drag, setDrag] = useState<ModuleGraphConnectionDrag | null>(null)
   const [dropTarget, setDropTarget] = useState<{ nodeId: string; handleId: string } | null>(null)
@@ -305,13 +318,29 @@ export function ModuleGraphCanvas({
   const nodesInitialized = useNodesInitialized()
   const [fittedKey, setFittedKey] = useState<string | number | null | undefined>(undefined)
 
+  // One place sets the view once nodes are measured: a node asked for takes the place of the first fit, so neither
+  // lands after the other (a queued fit resolves on a later frame).
   useEffect(() => {
-    if (!reactFlowInstance || !nodesInitialized || fittedKey === fitViewKey) {
+    if (!reactFlowInstance || !nodesInitialized) {
+      return
+    }
+    const target = focusRequest ? reactFlowInstance.getInternalNode(focusRequest.nodeId) : undefined
+    if (focusRequest) onFocusRequestDone?.()
+    if (target) {
+      setFittedKey(fitViewKey)
+      void reactFlowInstance.setCenter(
+        target.internals.positionAbsolute.x + (target.measured.width ?? 0) / 2,
+        target.internals.positionAbsolute.y + (target.measured.height ?? 0) / 2,
+        { zoom: 1.1, duration: 220 },
+      )
+      return
+    }
+    if (fittedKey === fitViewKey) {
       return
     }
     setFittedKey(fitViewKey)
     void reactFlowInstance.fitView(GRAPH_FIT_VIEW_OPTIONS)
-  }, [fitViewKey, fittedKey, nodesInitialized, reactFlowInstance])
+  }, [fitViewKey, fittedKey, focusRequest, nodesInitialized, onFocusRequestDone, reactFlowInstance])
 
   const recommendedModules = useMemo(
     () => getRecommendedModulesFromConnectionStart(modules, nodeById, quickCreateState?.connectionStart ?? null),
@@ -323,20 +352,24 @@ export function ModuleGraphCanvas({
     [isCoarsePointer, nodes],
   )
 
-  // Links saved before the module edge existed get its look as well; links into a running node flow.
+  // Links saved before the module edge existed get its look as well; links into a running node flow; a link is named by
+  // the card titles it joins (React Flow's own name is English, with node ids).
   const runningNodeSignature = nodes.filter((node) => node.data.executionStatus === 'running').map((node) => node.id).join('\u0000')
+  const titleSignature = nodes.map((node) => `${node.id}\u0001${getModuleNodeCardTitle(node.data, t)}`).join('\u0002')
   const reactFlowEdges = useMemo(() => {
     const runningNodeIds = new Set(runningNodeSignature ? runningNodeSignature.split('\u0000') : [])
+    const titleById = new Map(titleSignature.split('\u0002').filter(Boolean).map((entry) => entry.split('\u0001') as [string, string]))
     return edges.map((edge) => {
       const animated = runningNodeIds.has(edge.target)
-      return edge.type === 'module' && !edge.markerEnd && Boolean(edge.animated) === animated
+      const ariaLabel = `${titleById.get(edge.source) ?? ''} → ${titleById.get(edge.target) ?? ''}`
+      return edge.type === 'module' && !edge.markerEnd && Boolean(edge.animated) === animated && edge.ariaLabel === ariaLabel
         ? edge
-        : { ...edge, type: 'module', markerEnd: undefined, animated }
+        : { ...edge, type: 'module', markerEnd: undefined, animated, ariaLabel }
     })
-  }, [edges, runningNodeSignature])
+  }, [edges, runningNodeSignature, titleSignature])
 
   // "← source" labels for linked inputs; only recomputed when links or node names change, not on every move.
-  const labelSignature = nodes.map((node) => `${node.id}\u0001${getModuleNodeDisplayLabel(node)}`).join('\u0002')
+  const labelSignature = nodes.map((node) => `${node.id}\u0001${getModuleNodeShownLabel(node, t)}`).join('\u0002')
   const inputSources = useMemo(() => {
     const labelById = new Map(labelSignature.split('\u0002').filter(Boolean).map((entry) => entry.split('\u0001') as [string, string]))
     const sources = new Map<string, string>()
@@ -414,21 +447,21 @@ export function ModuleGraphCanvas({
       anchor,
       flowPosition: reactFlowInstance.screenToFlowPosition(anchor),
       nodeId,
-      nodeName: getModuleNodeDisplayLabel(node),
+      nodeName: getModuleNodeShownLabel(node, t),
       hasAdvancedOutputPorts: hasAdvancedModuleOutputPorts(node.data.module, node.data.inputValues),
       advancedOutputPortsEnabled: isAdvancedOutputPortsEnabled(node.data.inputValues),
       disabled: node.data.disabled === true,
     })
-  }, [reactFlowInstance, suppressNextPaneClick])
+  }, [reactFlowInstance, suppressNextPaneClick, t])
 
   // Node cards get one stable actions object; it always calls the latest handlers.
   const nodeActionsRef = useRef(nodeActions)
   const openNodeActionMenuAtRef = useRef(openNodeActionMenuAt)
-  const graphActionsRef = useRef({ onDuplicateNodeById, onToggleNodeDisabled, onRemoveNodeById, onNodesChange })
+  const graphActionsRef = useRef({ onDuplicateNodes, onToggleNodeDisabled, onRemoveNodeById, onNodesChange })
   useEffect(() => {
     nodeActionsRef.current = nodeActions
     openNodeActionMenuAtRef.current = openNodeActionMenuAt
-    graphActionsRef.current = { onDuplicateNodeById, onToggleNodeDisabled, onRemoveNodeById, onNodesChange }
+    graphActionsRef.current = { onDuplicateNodes, onToggleNodeDisabled, onRemoveNodeById, onNodesChange }
   })
   const stableNodeActions = useMemo<ModuleGraphNodeActions>(() => ({
     changeVariant: (nodeId, variantId) => nodeActionsRef.current.changeVariant(nodeId, variantId),
@@ -442,7 +475,7 @@ export function ModuleGraphCanvas({
       graphActionsRef.current.onNodesChange(nodesRef.current.map((node) => ({ type: 'select', id: node.id, selected: node.id === nodeId })))
       nodeActionsRef.current.editInPanel(nodeId, key)
     },
-    duplicate: (nodeId) => graphActionsRef.current.onDuplicateNodeById(nodeId),
+    duplicate: (nodeId) => graphActionsRef.current.onDuplicateNodes([nodeId]),
     toggleDisabled: (nodeId) => graphActionsRef.current.onToggleNodeDisabled(nodeId),
     remove: (nodeId) => graphActionsRef.current.onRemoveNodeById(nodeId),
     openMenu: (nodeId, anchor) => openNodeActionMenuAtRef.current(nodeId, anchor),
@@ -467,13 +500,13 @@ export function ModuleGraphCanvas({
         sourcePortKey,
         targetNodeId: nodeId,
         targetPortKey,
-        sourceLabel: sourceNode ? getModuleNodeDisplayLabel(sourceNode) : '',
+        sourceLabel: sourceNode ? getModuleNodeShownLabel(sourceNode, t) : '',
       })
     }
     onEdgesChange([{ type: 'remove', id: edge.id }])
     // React Flow starts a link from a mousedown on a handle; the held button carries the drag on from here.
     sourceHandleElement.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: point.x, clientY: point.y, button: 0, buttons: 1, view: window }))
-  }, [onEdgesChange])
+  }, [onEdgesChange, t])
 
   const canvasContextValue = useMemo<ModuleGraphCanvasContextValue>(() => ({
     drag,
@@ -508,6 +541,15 @@ export function ModuleGraphCanvas({
     }
 
     lastInteractionFlowPositionRef.current = reactFlowInstance.screenToFlowPosition({ x: clientPoint.x, y: clientPoint.y })
+  }, [reactFlowInstance])
+
+  /** The canvas area on screen, in flow coordinates: a node added from the menu lands inside it. */
+  const getVisibleFlowBounds = useCallback((): FlowBounds | undefined => {
+    const rect = canvasRootRef.current?.getBoundingClientRect()
+    if (!rect || !reactFlowInstance) return undefined
+    const topLeft = reactFlowInstance.screenToFlowPosition({ x: rect.left, y: rect.top })
+    const bottomRight = reactFlowInstance.screenToFlowPosition({ x: rect.right, y: rect.bottom })
+    return { left: topLeft.x, top: topLeft.y, right: bottomRight.x, bottom: bottomRight.y }
   }, [reactFlowInstance])
 
   const getPasteFlowPosition = useCallback(() => {
@@ -569,9 +611,7 @@ export function ModuleGraphCanvas({
 
       if (code === 'KeyD' || key === 'd') {
         event.preventDefault()
-        for (const node of nodesRef.current.filter((candidate) => candidate.selected)) {
-          onDuplicateNodeById(node.id)
-        }
+        onDuplicateNodes(nodesRef.current.filter((candidate) => candidate.selected).map((node) => node.id))
         return
       }
 
@@ -604,7 +644,7 @@ export function ModuleGraphCanvas({
       window.removeEventListener('pointerdown', handlePointerDown, true)
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [closeActionMenu, closeQuickCreateMenu, getPasteFlowPosition, onCopySelection, onDuplicateNodeById, onPasteSelection, onRedo, onUndo, rememberInteractionPoint, selectAll])
+  }, [closeActionMenu, closeQuickCreateMenu, getPasteFlowPosition, onCopySelection, onDuplicateNodes, onPasteSelection, onRedo, onUndo, rememberInteractionPoint, selectAll])
 
   const handleConnectStart = useCallback<OnConnectStart>((event, params) => {
     rememberInteractionPoint(event)
@@ -763,6 +803,7 @@ export function ModuleGraphCanvas({
               defaultViewport={INITIAL_GRAPH_VIEWPORT}
               colorMode={reactFlowColorMode}
               proOptions={PRO_OPTIONS}
+              ariaLabelConfig={ariaLabelConfig}
               nodesDraggable
               elementsSelectable
               zoomOnDoubleClick={false}
@@ -822,7 +863,7 @@ export function ModuleGraphCanvas({
                 onDuplicateNode={() => {
                   const nodeId = actionMenuState.nodeId
                   closeActionMenu()
-                  if (nodeId) onDuplicateNodeById(nodeId)
+                  if (nodeId) onDuplicateNodes([nodeId])
                 }}
                 onDisconnectAllConnections={() => {
                   const nodeId = actionMenuState.nodeId
@@ -876,6 +917,7 @@ export function ModuleGraphCanvas({
                   onAddModuleNode(module, {
                     inputValues,
                     position: quickCreateState.flowPosition,
+                    bounds: getVisibleFlowBounds(),
                     connectionStart: quickCreateState.connectionStart ?? undefined,
                   })
                   closeQuickCreateMenu()

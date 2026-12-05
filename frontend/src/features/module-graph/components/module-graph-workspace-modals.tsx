@@ -110,7 +110,7 @@ export function ModuleGraphWorkspaceModals({
           <Button type="button" variant="ghost" onClick={onCloseFolderDelete}>
             {t({ ko: '취소', en: 'Cancel' })}
           </Button>
-          <Tip content={t({ ko: '안의 폴더·워크플로우까지 지워', en: 'Child folders and workflows go too' })}>
+          <Tip content={t({ ko: '안의 폴더·워크플로까지 지워', en: 'Child folders and workflows go too' })}>
             <Button type="button" variant="destructive" onClick={() => onConfirmDeleteFolder('delete_tree')}>
               {t({ ko: '내용 포함 삭제', en: 'Delete with contents' })}
             </Button>

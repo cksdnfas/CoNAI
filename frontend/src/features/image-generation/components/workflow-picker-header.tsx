@@ -8,7 +8,7 @@ import { useI18n } from '@/i18n'
 export function WorkflowPickerButton({ name, description, ...props }: ComponentProps<typeof Button> & { name?: string; description?: string | null }) {
   const { t } = useI18n()
   return (
-    <Button type="button" variant="secondary" aria-label={t({ ko: '워크플로우 고르기', en: 'Choose workflow' })} title={description || undefined} className="max-w-full min-w-0 shrink justify-start" {...props}>
+    <Button type="button" variant="secondary" aria-label={t({ ko: '워크플로 고르기', en: 'Choose workflow' })} title={description || undefined} className="max-w-full min-w-0 shrink justify-start" {...props}>
       <Workflow aria-hidden />
       <span className="min-w-0 truncate">{name}</span>
       <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -21,12 +21,12 @@ export function WorkflowPickerHeader({ onBack, picker, onEdit, editDisabled }: {
   const { t } = useI18n()
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <IconButton variant="ghost" size="icon-sm" className="shrink-0" onClick={onBack} label={t({ ko: '워크플로우 목록으로 돌아가기', en: 'Back to workflow list' })}>
+      <IconButton variant="ghost" size="icon-sm" className="shrink-0" onClick={onBack} label={t({ ko: '워크플로 목록으로 돌아가기', en: 'Back to workflow list' })}>
         <ArrowLeft />
       </IconButton>
       {picker}
       {onEdit ? (
-        <IconButton variant="ghost" size="icon-sm" className="ml-auto shrink-0" onClick={onEdit} disabled={editDisabled} label={t({ ko: '워크플로우 편집', en: 'Edit workflow' })}>
+        <IconButton variant="ghost" size="icon-sm" className="ml-auto shrink-0" onClick={onEdit} disabled={editDisabled} label={t({ ko: '워크플로 편집', en: 'Edit workflow' })}>
           <Pencil />
         </IconButton>
       ) : null}

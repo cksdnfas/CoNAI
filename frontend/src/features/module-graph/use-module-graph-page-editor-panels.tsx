@@ -5,6 +5,8 @@ import type { SelectedImageDraft } from '@/features/image-generation/image-gener
 import { ModuleGraphWorkflowSaveModal } from './components/module-graph-workflow-save-modal'
 import { ModuleGraphWorkflowSetupFolderPanel } from './components/module-graph-workflow-setup-folder-panel'
 import type { ModuleGraphEdge, ModuleGraphNode } from './module-graph-shared'
+import type { FlowBounds } from './module-graph-flow'
+import type { ModuleGraphFocusRequest } from './use-module-graph-editor-shell'
 
 const ModuleGraphCanvasLazy = lazy(async () => {
   const module = await import('./components/module-graph-canvas')
@@ -43,7 +45,7 @@ export function useModuleGraphPageEditorPanels({
   onDraftChildFolderNameChange,
   onDraftChildFolderDescriptionChange,
   onCreateWorkflowFolder,
-  onDuplicateNodeById,
+  onDuplicateNodes,
   onDisconnectAllNodeConnections,
   onToggleNodeDisabled,
   onRemoveNodeById,
@@ -61,6 +63,8 @@ export function useModuleGraphPageEditorPanels({
   onEdgeSelect,
   onPaneSelect,
   onSelectionChange,
+  focusRequest,
+  onFocusRequestDone,
   onConnect,
   onAddModuleNode,
   onCopySelection,
@@ -96,7 +100,7 @@ export function useModuleGraphPageEditorPanels({
   onDraftChildFolderNameChange: Dispatch<SetStateAction<string>>
   onDraftChildFolderDescriptionChange: Dispatch<SetStateAction<string>>
   onCreateWorkflowFolder: (input: { name: string; description?: string; parent_id?: number | null }) => Promise<unknown>
-  onDuplicateNodeById: (nodeId: string) => void
+  onDuplicateNodes: (nodeIds: string[]) => void
   onDisconnectAllNodeConnections: (nodeId: string) => void
   onToggleNodeDisabled: (nodeId: string) => void
   onRemoveNodeById: (nodeId: string) => void
@@ -115,8 +119,10 @@ export function useModuleGraphPageEditorPanels({
   onEdgeSelect: (edgeId: string) => void
   onPaneSelect: () => void
   onSelectionChange: (selection: { nodes: ModuleGraphNode[]; edges: ModuleGraphEdge[] }) => void
+  focusRequest: ModuleGraphFocusRequest | null
+  onFocusRequestDone: () => void
   onConnect: (connection: Connection) => void
-  onAddModuleNode: (module: ModuleDefinitionRecord, options?: { position?: { x: number; y: number }; connectionStart?: { nodeId: string; handleId: string; handleType: 'source' | 'target' }; inputValues?: Record<string, unknown> }) => void
+  onAddModuleNode: (module: ModuleDefinitionRecord, options?: { position?: { x: number; y: number }; bounds?: FlowBounds; connectionStart?: { nodeId: string; handleId: string; handleType: 'source' | 'target' }; inputValues?: Record<string, unknown> }) => void
   onCopySelection: () => Promise<boolean>
   onPasteSelection: (options?: { position?: { x: number; y: number } }) => Promise<boolean>
   isValidConnection: (connection: Connection | ModuleGraphEdge) => boolean
@@ -177,11 +183,13 @@ export function useModuleGraphPageEditorPanels({
         onEdgeSelect={onEdgeSelect}
         onPaneSelect={onPaneSelect}
         onSelectionChange={onSelectionChange}
+        focusRequest={focusRequest}
+        onFocusRequestDone={onFocusRequestDone}
         onConnect={onConnect}
         onAddModuleNode={onAddModuleNode}
         onCopySelection={onCopySelection}
         onPasteSelection={onPasteSelection}
-        onDuplicateNodeById={onDuplicateNodeById}
+        onDuplicateNodes={onDuplicateNodes}
         onDisconnectAllNodeConnections={onDisconnectAllNodeConnections}
         onToggleNodeDisabled={onToggleNodeDisabled}
         onRemoveNodeById={onRemoveNodeById}

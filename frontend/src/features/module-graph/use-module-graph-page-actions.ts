@@ -38,6 +38,7 @@ export function useModuleGraphPageActions({
   draftWorkflowFolderId,
   publicPageDraft,
   selectedGraphId,
+  editorValidationIssues,
   selectedWorkflowValidationIssues,
   workflowRunInputValues,
   setNodes,
@@ -89,6 +90,7 @@ export function useModuleGraphPageActions({
   draftWorkflowFolderId: number | null
   publicPageDraft: PublicPageDraft | null
   selectedGraphId: number | null
+  editorValidationIssues: WorkflowValidationIssue[]
   selectedWorkflowValidationIssues: WorkflowValidationIssue[]
   workflowRunInputValues: Record<string, unknown>
   setNodes: Dispatch<SetStateAction<ModuleGraphNode[]>>
@@ -139,8 +141,7 @@ export function useModuleGraphPageActions({
     isValidConnection,
     handleConnect,
     handleAddModuleNode,
-    handleDuplicateNodeById,
-    handleDuplicateSelectedNode,
+    handleDuplicateNodes,
     handleCopySelectedNodesToClipboard,
     handlePasteNodesFromClipboard,
     handleNodeLabelChange,
@@ -164,7 +165,6 @@ export function useModuleGraphPageActions({
     nodes,
     edges,
     modules,
-    selectedNode,
     selectedNodeId,
     selectedEdgeId,
     selectedFolderId,
@@ -265,6 +265,7 @@ export function useModuleGraphPageActions({
     selectedGraphRecord,
     editorBaseRevisionRef,
     selectedNode,
+    editorValidationIssues,
     selectedWorkflowValidationIssues,
     workflowRunInputValues,
     workflowView,
@@ -290,8 +291,7 @@ export function useModuleGraphPageActions({
     isValidConnection,
     handleConnect,
     handleAddModuleNode,
-    handleDuplicateNodeById,
-    handleDuplicateSelectedNode,
+    handleDuplicateNodes,
     handleCopySelectedNodesToClipboard,
     handlePasteNodesFromClipboard,
     handleNodeLabelChange,

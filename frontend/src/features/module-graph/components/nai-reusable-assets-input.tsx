@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSerializedDrafts } from './use-serialized-drafts'
 import { useQuery } from '@tanstack/react-query'
 import { NAI_CHARACTER_REFERENCE_TYPES, supportsNaiCharacterReferences } from '@conai/shared'
@@ -7,15 +7,19 @@ import { sortNaiSavedAssets, useNaiSavedAssetPreferences } from '@/features/imag
 import { NaiVibesEditor } from '@/features/image-generation/components/nai-assets/nai-vibes-editor'
 import { buildSelectedImageDraftFromUrl } from '@/features/image-generation/image-generation-drafts'
 import {
+  getErrorMessage,
   getNaiVibesUnsupportedMessage,
+  parseNumberInput,
   supportsNaiVibes,
   type NAICharacterReferenceDraft,
   type NAIVibeDraft,
   type SelectedImageDraft,
 } from '@/features/image-generation/image-generation-shared'
+import { useSnackbar } from '@/components/ui/snackbar-context'
 import { Text } from '@/components/ui/text'
 import { useI18n } from '@/i18n'
 import {
+  encodeNaiVibe,
   getNaiVibeAsset,
   listNaiCharacterReferenceAssets,
   listNaiVibeAssets,
@@ -174,6 +178,11 @@ function toImageDraft(image?: string): SelectedImageDraft | undefined {
   return image ? { fileName: '', dataUrl: image } : undefined
 }
 
+/** Same fallback the backend encode route uses when no model is sent. */
+const DEFAULT_VIBE_ENCODE_MODEL = 'nai-diffusion-4-5-curated'
+
+const vibeEncodeKey = (draft: Pick<NaiVibeDraft, 'image' | 'informationExtracted'>) => `${draft.informationExtracted}|${draft.image}`
+
 function replaceAt<T>(items: T[], index: number, patch: Partial<T>) {
   return items.map((item, itemIndex) => (itemIndex === index ? { ...item, ...patch } : item))
 }
@@ -187,11 +196,41 @@ export function NaiReusableAssetInput({ kind, value, onChange, model }: NaiReusa
 
 function NaiVibeNodeInput({ value, onChange, model }: Omit<NaiReusableAssetInputProps, 'kind'>) {
   const { t, locale } = useI18n()
+  const { showSnackbar } = useSnackbar()
   const supportsVibes = model === undefined || supportsNaiVibes(model)
   const [search, setSearch] = useState('')
   const preferences = useNaiSavedAssetPreferences('conai.nai.vibes')
-  const [drafts, updateVibes] = useSerializedDrafts(value, parseNaiVibeDrafts, buildNaiVibeValue, onChange)
+  const [drafts, updateSerializedVibes] = useSerializedDrafts(value, parseNaiVibeDrafts, buildNaiVibeValue, onChange)
   const formDrafts = useMemo<NAIVibeDraft[]>(() => drafts.map((draft) => ({ ...draft, image: toImageDraft(draft.image) })), [drafts])
+  const [encodingKeys, setEncodingKeys] = useState<string[]>([])
+  // Encoding finishes later; it must patch the rows as they are then, not the ones captured at click time.
+  const latestDrafts = useRef(drafts)
+  useEffect(() => {
+    latestDrafts.current = drafts
+  })
+  const updateVibes = (next: NaiVibeDraft[]) => {
+    latestDrafts.current = next
+    updateSerializedVibes(next)
+  }
+
+  /** Encode one image once (the run never encodes); a failed row stays so a retry or pasted encoding is possible. */
+  const encodeVibe = async (draft: NaiVibeDraft) => {
+    if (!draft.image || draft.encoded.trim()) return
+    const key = vibeEncodeKey(draft)
+    setEncodingKeys((keys) => [...keys, key])
+    try {
+      const response = await encodeNaiVibe({
+        image: draft.image,
+        model: model ?? DEFAULT_VIBE_ENCODE_MODEL,
+        information_extracted: parseNumberInput(draft.informationExtracted, 1),
+      })
+      updateVibes(latestDrafts.current.map((entry) => (!entry.encoded.trim() && vibeEncodeKey(entry) === key ? { ...entry, encoded: response.encoded } : entry)))
+    } catch (error) {
+      showSnackbar({ message: getErrorMessage(error, t('image-generation.components.use.nai.asset.library.vibe.encoding.failed')), tone: 'error' })
+    } finally {
+      setEncodingKeys((keys) => keys.filter((_, index) => index !== keys.indexOf(key)))
+    }
+  }
 
   const savedVibesQuery = useQuery({
     queryKey: naiVibeAssetsQueryKey(),
@@ -248,10 +287,26 @@ function NaiVibeNodeInput({ value, onChange, model }: Omit<NaiReusableAssetInput
         vibes={formDrafts}
         supportsVibes={supportsVibes}
         defaultOpen
-        onAddImage={(image) => updateVibes([...drafts, { image: image.dataUrl, encoded: '', strength: '0.6', informationExtracted: '1' }])}
+        encodingIndexes={drafts.flatMap((draft, index) => (encodingKeys.includes(vibeEncodeKey(draft)) && !draft.encoded.trim() ? [index] : []))}
+        onAddImage={(image) => {
+          const draft = { image: image.dataUrl, encoded: '', strength: '0.6', informationExtracted: '1' }
+          updateVibes([...latestDrafts.current, draft])
+          void encodeVibe(draft)
+        }}
         onRemove={(index) => updateVibes(drafts.filter((_, draftIndex) => draftIndex !== index))}
-        onImageChange={(index, image) => updateVibes(replaceAt(drafts, index, { image: image?.dataUrl }))}
-        onFieldChange={(index, field, nextValue) => updateVibes(replaceAt(drafts, index, { [field]: nextValue }))}
+        onImageChange={(index, image) => {
+          // A new image invalidates the old encoding.
+          const draft = { ...drafts[index], image: image?.dataUrl, encoded: '' }
+          updateVibes(replaceAt(drafts, index, draft))
+          void encodeVibe(draft)
+        }}
+        onFieldChange={(index, field, nextValue) => {
+          const draft = { ...drafts[index], [field]: nextValue }
+          // Information extracted changes the encoding; strength does not.
+          if (field === 'informationExtracted' && nextValue !== drafts[index].informationExtracted) draft.encoded = ''
+          updateVibes(replaceAt(drafts, index, draft))
+          if (field === 'informationExtracted') void encodeVibe(draft)
+        }}
         onEncodedChange={(index, encoded) => updateVibes(replaceAt(drafts, index, { encoded }))}
         library={{
           assets: filteredSavedVibes,
