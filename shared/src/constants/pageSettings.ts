@@ -1,4 +1,4 @@
-import { CHAT_CAPTURE_LIMITS, LORE_SELECTION_LIMITS, TOOL_ROUND_LIMITS } from './chatLimits';
+import { CHAT_CAPTURE_LIMITS, LORE_SELECTION_LIMITS, PI_COMPACT_PERCENT_LIMITS, PI_IDLE_COMPACT_MINUTES_LIMITS, TOOL_ROUND_LIMITS } from './chatLimits';
 import { ADMIN_PAGE_PERMISSION } from './permissions';
 
 /** Safe settings exposed beside a page (administrators only). Paths are an explicit allowlist, never client supplied paths. */
@@ -125,6 +125,8 @@ export const PAGE_SETTINGS_SCOPES = {
     number('loreSelectionLimit', '선택 로어 상위 개수', 'Top lore entries kept', LORE_SELECTION_LIMITS.min, LORE_SELECTION_LIMITS.max),
     { ...number('toolRoundLimit', '도구 호출 반복 한도', 'Tool round limit', TOOL_ROUND_LIMITS.min, TOOL_ROUND_LIMITS.max), heading: { ko: '도구 사용', en: 'Tool use' } },
     flag('piCodemode', 'pi codemode', 'pi codemode'),
+    number('piCompactPercent', 'pi 자동 압축 기준(%)', 'pi compaction threshold (%)', PI_COMPACT_PERCENT_LIMITS.min, PI_COMPACT_PERCENT_LIMITS.max),
+    number('piIdleCompactMinutes', 'pi 유휴 선압축(분)', 'pi idle compaction (minutes)', PI_IDLE_COMPACT_MINUTES_LIMITS.min, PI_IDLE_COMPACT_MINUTES_LIMITS.max),
     { ...choice('webResearch.engine', '웹 검색 담당', 'Web search by', ['off', 'codex', 'claude']), heading: { ko: '웹 검색', en: 'Web search' } },
     { ...flag('diagnostics.enabled', '답변 진단', 'Answer diagnostics'), heading: { ko: '진단', en: 'Diagnostics' } },
     flag('diagnostics.captureRaw', '원문 기록', 'Capture raw requests'),
@@ -236,6 +238,8 @@ const SETTINGS_ROW_DEFINITIONS: readonly SettingRowDefinition[] = [
   setting('headerNavigation', '상단 고정 페이지', 'Pinned pages', { ko: '누른 페이지는 상단에 이름과 함께 늘 보이고(휴대폰은 앞 4개가 하단 탭), 나머지는 라이브러리·만들기·확장 메뉴에 들어가. 끌어서 순서를 바꿔. 공용 설정이야.', en: 'Pinned pages stay in the top bar with their names (the first four are the phone’s bottom tabs); the rest sit in the Library, Create and Extensions menus. Drag to reorder. Shared for everyone.' }, 'general', 'display', 'page.settings.view', false, 'shared', ['상단 메뉴', '고정', '핀', '하단 탭', 'navigation', 'pin', 'header menu']),
   setting('headerTools', '오른쪽 고정 메뉴', 'Fixed right-side menu', { ko: '헤더 오른쪽에 고정되는 메뉴야. 눌러서 표시 여부를 바꿔.', en: 'These controls stay on the right of the header. Click to show or hide them.' }, 'general', 'display', 'page.settings.view'),
   setting('chat.piCodemode', 'pi codemode', 'pi codemode', { ko: 'pi 프로필이 짧은 스크립트로 도구 여러 개를 호출해. 도구 호출 반복 한도가 적용돼.', en: 'Let pi profiles call tools through short scripts. The tool round limit applies.' }, 'chat', 'tools', ADMIN_PAGE_PERMISSION),
+  setting('chat.piCompactPercent', 'pi 자동 압축 기준(%)', 'pi compaction threshold (%)', { ko: 'pi 대화가 컨텍스트 창의 이 비율을 넘으면 기억을 요약해. 창을 모르면 128k 기준이야.', en: 'pi chats fold their memory past this share of the context window (128k when the window is unknown).' }, 'chat', 'tools', ADMIN_PAGE_PERMISSION, false, 'shared', ['compaction', '압축', '요약']),
+  setting('chat.piIdleCompactMinutes', 'pi 유휴 선압축(분)', 'pi idle compaction (minutes)', { ko: '마지막 대화 뒤 이만큼 지나면 다음 턴 전에 긴 기억을 먼저 요약해. 0이면 꺼.', en: 'After this many idle minutes, a long pi memory is folded before the next turn. 0 turns it off.' }, 'chat', 'tools', ADMIN_PAGE_PERMISSION, false, 'shared', ['compaction', '압축', '유휴']),
   setting('contentEvaluation.modelSlotId', '주제 관련도 판단 모델', 'Topic relevance judge model', { ko: '등록한 주제의 관련도를 평가할 모델이야.', en: 'The model that evaluates relevance to registered topics.' }, 'posts', 'topics', 'page.settings.view'),
   setting('posts.knowledge.judgeSlotId', '지식 판단 모델', 'Knowledge judge model', { ko: '지식 문서의 근거와 품질을 평가할 모델이야.', en: 'The model that evaluates knowledge evidence and quality.' }, 'posts', 'knowledge', ADMIN_PAGE_PERMISSION),
   setting('posts.knowledge.weights', '평가 비중', 'Feedback weights', { ko: '사람·사용 AI·판단 모델의 평가 비중을 정해.', en: 'Set the weights of human, use-AI and judge feedback.' }, 'posts', 'knowledge', ADMIN_PAGE_PERMISSION, true),

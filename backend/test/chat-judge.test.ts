@@ -564,6 +564,17 @@ test('judge presets: no-judge parity, original text, tool steering, fallback, lo
     assert.equal(after.items[0].outcome.followUp, 'sent')
   })
 
+  await t.test('an automation wake is not judged before the reply; the after-reply judge still runs', async (s) => {
+    const calls = route(s, (body) => (body.questions.lore ? { lore: { type: 'noul', noul: 0.92 } } : { 'follow-up': { type: 'noul', noul: 0.1 } }))
+    const thread = threadOf(judged.id)
+    const { wakeChatRoom } = await import('../src/services/codex-chat/chatRoomWake')
+    const wake = await wakeChatRoom({ requester, threadId: thread.id, instruction: '일어날 시간이야.', routing: { source: 'routine', id: null, name: 'Morning' } })
+    assert.equal(wake.replies.length, 1)
+    assert.equal(calls.filter((call) => call.url.endsWith('/v1/systemone') && call.body.questions.lore).length, 0, 'no before-reply judge request')
+    assert.deepEqual(ChatJudgeLogStore.list({ threadId: thread.id, stage: 'before' }), [])
+    await waitFor(() => ChatJudgeLogStore.list({ threadId: thread.id, stage: 'after' }).some((run) => run.items.length > 0), 'after-reply run')
+  })
+
   await t.test('a completed plugin primary reply survives a failed native follow-up', async s => {
     let replies = 0
     route(s, body => body.questions.lore ? { lore: { type: 'noul', noul: 0.5 } } : { 'follow-up': { type: 'noul', noul: 0.95 } },

@@ -146,9 +146,10 @@ export type WebResearchSettings = { engine: 'off' | 'codex' | 'claude'; model: s
 /**
  * `toolRoundLimit`: the one tool limit, model ↔ tool round trips per reply for every profile, engine and plugin run (1–200).
  * `loreSelectionLimit`: keyword lore entries a judge or plugin selection keeps, best matches first.
+ * `piCompactPercent`: share of the context window at which pi chats fold their memory; `piIdleCompactMinutes`: idle minutes before a pi chat folds first (0: off).
  */
-export type ChatAdminSettings = { enabled: boolean; diagnostics: { enabled: boolean; captureRaw: boolean; captureLimit: number }; loreAutoSave: boolean; loreKeyLanguage: string | null; webResearch: WebResearchSettings; piCodemode: boolean; toolRoundLimit: number; loreSelectionLimit: number }
-export { TOOL_ROUND_LIMITS, LORE_SELECTION_LIMITS } from '@conai/shared'
+export type ChatAdminSettings = { enabled: boolean; diagnostics: { enabled: boolean; captureRaw: boolean; captureLimit: number }; loreAutoSave: boolean; loreKeyLanguage: string | null; webResearch: WebResearchSettings; piCodemode: boolean; toolRoundLimit: number; loreSelectionLimit: number; piCompactPercent: number; piIdleCompactMinutes: number }
+export { TOOL_ROUND_LIMITS, LORE_SELECTION_LIMITS, PI_COMPACT_PERCENT_LIMITS, PI_IDLE_COMPACT_MINUTES_LIMITS } from '@conai/shared'
 
 export const CHAT_SCOPES: ChatScope[] = ['read', 'generate', 'organize', 'delete', 'configure']
 export const CHAT_PROFILES_QUERY_KEY = ['codex-chat-profiles'] as const
@@ -838,7 +839,7 @@ export function getChatAdminSettings() {
   return requestApiData<ChatAdminSettings>('/api/codex-chat/admin/settings', { cache: 'no-store' })
 }
 
-export function updateChatAdminSettings(patch: { enabled?: boolean; diagnostics?: Partial<ChatAdminSettings['diagnostics']>; loreAutoSave?: boolean; loreKeyLanguage?: string | null; webResearch?: Partial<WebResearchSettings>; piCodemode?: boolean; toolRoundLimit?: number; loreSelectionLimit?: number }) {
+export function updateChatAdminSettings(patch: { enabled?: boolean; diagnostics?: Partial<ChatAdminSettings['diagnostics']>; loreAutoSave?: boolean; loreKeyLanguage?: string | null; webResearch?: Partial<WebResearchSettings>; piCodemode?: boolean; toolRoundLimit?: number; loreSelectionLimit?: number; piCompactPercent?: number; piIdleCompactMinutes?: number }) {
   return requestApiData<ChatAdminSettings>('/api/codex-chat/admin/settings', { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify(patch) })
 }
 

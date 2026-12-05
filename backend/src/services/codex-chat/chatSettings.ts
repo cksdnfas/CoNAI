@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { CHAT_CAPTURE_LIMITS, LORE_SELECTION_LIMITS, normalizeLoreKeyLanguage, TOOL_ROUND_LIMITS } from '@conai/shared'
+import { CHAT_CAPTURE_LIMITS, LORE_SELECTION_LIMITS, normalizeLoreKeyLanguage, PI_COMPACT_PERCENT_LIMITS, PI_IDLE_COMPACT_MINUTES_LIMITS, TOOL_ROUND_LIMITS } from '@conai/shared'
 import { runtimePaths } from '../../config/runtimePaths'
 import { writeJsonFileAtomic } from '../../utils/jsonFile'
 
@@ -42,9 +42,17 @@ export type ChatSettings = {
    * Always-on entries are not counted.
    */
   loreSelectionLimit: number
+  /** Percent of the context window (128k when unknown) at which pi chats fold their memory (piCompactionSettings). */
+  piCompactPercent: number
+  /** Idle minutes after which a pi chat's next turn folds a long memory before it is sent (piIdleResume); 0: off. */
+  piIdleCompactMinutes: number
 }
 
-export { TOOL_ROUND_LIMITS, LORE_SELECTION_LIMITS }
+export { TOOL_ROUND_LIMITS, LORE_SELECTION_LIMITS, PI_COMPACT_PERCENT_LIMITS, PI_IDLE_COMPACT_MINUTES_LIMITS }
+
+function integerIn(limits: { min: number; max: number }, value: unknown, fallback: number) {
+  return Number.isInteger(value) && (value as number) >= limits.min && (value as number) <= limits.max ? value as number : fallback
+}
 
 function toolRoundLimitOf(value: unknown, fallback: number = TOOL_ROUND_LIMITS.default) {
   return Number.isInteger(value) && (value as number) >= TOOL_ROUND_LIMITS.min && (value as number) <= TOOL_ROUND_LIMITS.max ? value as number : fallback
@@ -107,11 +115,14 @@ export function loadChatSettings(): ChatSettings {
       cachedSettings = { enabled: stored.enabled === true, diagnostics: diagnosticsOf(stored.diagnostics), loreAutoSave: stored.loreAutoSave !== false,
         loreKeyLanguage: stored.loreKeyLanguage === undefined ? DEFAULT_LORE_KEY_LANGUAGE : normalizeLoreKeyLanguage(stored.loreKeyLanguage),
         webResearch: webResearchOf(stored.webResearch), piCodemode: stored.piCodemode === true, toolRoundLimit: toolRoundLimitOf(stored.toolRoundLimit),
-        loreSelectionLimit: loreSelectionLimitOf(stored.loreSelectionLimit) }
+        loreSelectionLimit: loreSelectionLimitOf(stored.loreSelectionLimit),
+        piCompactPercent: integerIn(PI_COMPACT_PERCENT_LIMITS, stored.piCompactPercent, PI_COMPACT_PERCENT_LIMITS.default),
+        piIdleCompactMinutes: integerIn(PI_IDLE_COMPACT_MINUTES_LIMITS, stored.piIdleCompactMinutes, PI_IDLE_COMPACT_MINUTES_LIMITS.default) }
     } else {
       // First run after the profile change: chat stays on if either old switch was on.
       const legacyEnabled = readJson(LEGACY_CODEX_SETTINGS_FILE_PATH)?.enabled === true || readJson(LEGACY_LLM_SETTINGS_FILE_PATH)?.enabled === true
-      cachedSettings = { enabled: legacyEnabled, diagnostics: { ...DEFAULT_CHAT_DIAGNOSTICS }, loreAutoSave: true, loreKeyLanguage: DEFAULT_LORE_KEY_LANGUAGE, webResearch: { ...DEFAULT_WEB_RESEARCH }, piCodemode: false, toolRoundLimit: TOOL_ROUND_LIMITS.default, loreSelectionLimit: LORE_SELECTION_LIMITS.default }
+      cachedSettings = { enabled: legacyEnabled, diagnostics: { ...DEFAULT_CHAT_DIAGNOSTICS }, loreAutoSave: true, loreKeyLanguage: DEFAULT_LORE_KEY_LANGUAGE, webResearch: { ...DEFAULT_WEB_RESEARCH }, piCodemode: false, toolRoundLimit: TOOL_ROUND_LIMITS.default, loreSelectionLimit: LORE_SELECTION_LIMITS.default,
+        piCompactPercent: PI_COMPACT_PERCENT_LIMITS.default, piIdleCompactMinutes: PI_IDLE_COMPACT_MINUTES_LIMITS.default }
     }
   }
   return { ...cachedSettings, diagnostics: { ...cachedSettings.diagnostics }, webResearch: { ...cachedSettings.webResearch } }
@@ -127,7 +138,7 @@ export const TOOL_BUDGET_NOTE = 'The tool budget for this reply is used up. Do n
 /** A reply whose text-only last request still says nothing (only a call, or nothing at all) fails with this. */
 export const TOOL_BUDGET_FAILURE = '도구 사용 한도에 닿아서 답을 마치지 못했어.'
 
-export function updateChatSettings(patch: { enabled?: boolean; diagnostics?: Partial<ChatSettings['diagnostics']>; loreAutoSave?: boolean; loreKeyLanguage?: string | null; webResearch?: Partial<WebResearchSettings>; piCodemode?: boolean; toolRoundLimit?: number; loreSelectionLimit?: number }): ChatSettings {
+export function updateChatSettings(patch: { enabled?: boolean; diagnostics?: Partial<ChatSettings['diagnostics']>; loreAutoSave?: boolean; loreKeyLanguage?: string | null; webResearch?: Partial<WebResearchSettings>; piCodemode?: boolean; toolRoundLimit?: number; loreSelectionLimit?: number; piCompactPercent?: number; piIdleCompactMinutes?: number }): ChatSettings {
   const current = loadChatSettings()
   const next: ChatSettings = {
     enabled: typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled,
@@ -141,6 +152,8 @@ export function updateChatSettings(patch: { enabled?: boolean; diagnostics?: Par
     piCodemode: typeof patch.piCodemode === 'boolean' ? patch.piCodemode : current.piCodemode,
     toolRoundLimit: toolRoundLimitOf(patch.toolRoundLimit, current.toolRoundLimit),
     loreSelectionLimit: loreSelectionLimitOf(patch.loreSelectionLimit, current.loreSelectionLimit),
+    piCompactPercent: integerIn(PI_COMPACT_PERCENT_LIMITS, patch.piCompactPercent, current.piCompactPercent),
+    piIdleCompactMinutes: integerIn(PI_IDLE_COMPACT_MINUTES_LIMITS, patch.piIdleCompactMinutes, current.piIdleCompactMinutes),
   }
   writeJsonFileAtomic(CHAT_SETTINGS_FILE_PATH, next)
   cachedSettings = next

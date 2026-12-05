@@ -508,8 +508,10 @@ async function streamReply(turn: LlmTurn, requester: McpRequester, profile: Chat
     preparation?.catch(() => undefined)
     // Closeness in meaning to the latest exchange comes first: the judge's lore and recall candidates use it.
     const semantic = !turn.research && !turn.reaction && !turn.order && turn.continuing === undefined ? await replySemanticContext(turn.threadId, profile, turnHistory(turn, profile), turn.controller.signal, turn.historySource) : null
-    // The judge reads the user's own words, so it runs while their message is translated for the model.
+    // The judge reads the user's own words, so it runs while their message is translated for the model. An
+    // automation's wake (routing.routine) is not the user's words: it is not judged before the reply.
     const judging = !turn.research && !turn.reaction && !turn.order && turn.continuing === undefined
+      && ![...turnHistory(turn, profile)].reverse().find((message) => message.role === 'user')?.routing?.routine
       ? judgeBeforeReply({ profile, threadId: turn.threadId, replyId: chatContext?.replyId ?? null, availableTools: [...visible.map((tool) => tool.function.name), ...catalogued], messages: turnHistory(turn, profile), context: true, signal: turn.controller.signal, semantic })
       : Promise.resolve(null)
     judged = (await Promise.all([judging, preparation]))[0]

@@ -135,6 +135,44 @@ test('pi sessions: tool rounds, forked turns, failures leave no trace, compactio
     sessionId = done[0]
   })
 
+  await t.test('an idle chat folds its memory before the turn is sent, which is not a fold during the turn', async () => {
+    // A chat of its own: a new session drops the folder's others.
+    const idleDir = claudeSessionDir(2, 'pi')
+    type IdleSession = { resumeId: string | null; onDone: (id: string, compacted: boolean) => void; idleResume?: { compact: boolean; done?: boolean } }
+    const idle = (session: IdleSession, text: string) => streamPiChatCompletion({
+      target: { ...target(session, 4096), piSession: { dir: idleDir, ...session } },
+      messages: [{ role: 'system', content: 'You are a test.' }, { role: 'user', content: text }],
+      signal: new AbortController().signal,
+    })
+    // Two long turns: pi keeps the latest (~0.8k tokens at a 4k window) and folds the one before.
+    const done: Array<[string, boolean]> = []
+    const onDone = (id: string, compacted: boolean) => { done.push([id, compacted]) }
+    mock.script.push({ kind: 'text', text: 'Noted.' }, { kind: 'text', text: 'Noted again.' })
+    await idle({ resumeId: null, onDone }, `remember this ${'please '.repeat(500)}`)
+    await idle({ resumeId: done[0][0], onDone }, `and this ${'again '.repeat(600)}`)
+    assert.equal(done[1][1], false)
+    mock.requests.length = 0
+    mock.script.push({ kind: 'text', text: 'Back.' })
+    const idleResume: { compact: boolean; done?: boolean } = { compact: true }
+    const result = await idle({ resumeId: done[1][0], idleResume, onDone }, 'I am back')
+    assert.equal(result.content, 'Back.')
+    assert.deepEqual(mock.requests.map((request) => request.summary), [true, false], 'the summary comes before the turn')
+    assert.equal(idleResume.done, true)
+    assert.equal(done[2][1], false, 'the turn itself was not folded')
+
+    // Too little to fold: the turn goes on as it is.
+    const tiny: Array<[string, boolean]> = []
+    mock.script.push({ kind: 'text', text: 'Short.' }, { kind: 'text', text: 'Hi again.' })
+    await idle({ resumeId: null, onDone: (id, compacted) => { tiny.push([id, compacted]) } }, 'hi')
+    mock.requests.length = 0
+    const nothing: { compact: boolean; done?: boolean } = { compact: true }
+    const again = await idle({ resumeId: tiny[0][0], idleResume: nothing, onDone: (id, compacted) => { tiny.push([id, compacted]) } }, 'hello')
+    assert.equal(again.content, 'Hi again.')
+    assert.ok(mock.requests.every((request) => !request.summary))
+    assert.equal(nothing.done, undefined)
+    assert.equal(tiny[1][1], false)
+  })
+
   await t.test('a failed turn leaves the chat on the session it was on', async () => {
     mock.script.push({ kind: 'tool', promptTokens: 1200 }, { kind: 'error' })
     const done: string[] = []
@@ -472,7 +510,7 @@ test('pi sessions: tool rounds, forked turns, failures leave no trace, compactio
       assert.equal(body.temperature, 1, 'held to Anthropic\'s 0-1')
       assert.deepEqual(body.thinking, { type: 'disabled' })
       assert.deepEqual(Object.keys(body).filter((key) => /reasoning|chat_template|max_completion/.test(key)), [], 'no OpenAI-shaped fields')
-      const ephemeral = { type: 'ephemeral' }
+      const ephemeral = { type: 'ephemeral', ttl: '1h' }
       assert.deepEqual(body.system.at(-1).cache_control, ephemeral)
       assert.deepEqual(body.tools.at(-1).cache_control, ephemeral)
       assert.deepEqual(body.messages.at(-1).content.at(-1), { type: 'text', text: 'cache me', cache_control: ephemeral })

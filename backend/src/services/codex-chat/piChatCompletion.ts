@@ -17,6 +17,8 @@ import { chatToolRoundLimit, loadChatSettings, TOOL_BUDGET_FAILURE, TOOL_BUDGET_
 import { noteTextToolCalls, recoverTextToolCalls, textToolCallFilter, type TextToolCallTools } from './textToolCalls'
 import { createRepetitionWatch, withoutRepetition } from './repetitionGuard'
 import { supersededPageViewEdits } from './piPageViewEdits'
+import { staleToolResultEdits } from './piToolResultEdits'
+import { PI_COMPACT_PERCENT_LIMITS } from '@conai/shared'
 
 /**
  * API LLM chats that run through pi (ChatLlmRuntime 'pi'): the pi agent SDK, embedded in-process, keeps the chat as
@@ -34,9 +36,11 @@ import { supersededPageViewEdits } from './piPageViewEdits'
 
 /**
  * A pi chat's session, kept like a Claude Code one (claudeChatSessions.ts): every turn forks the file it continues.
- * `onCompaction`: pi folded the memory in the middle of the run.
+ * `onCompaction`: pi folded the memory in the middle of the run. `idleResume`: the chat comes back after a long pause
+ * (piIdleResume); `compact`: fold before the turn is sent, `done` once that went through.
  */
-export type PiChatSession = ClaudeChatSession & { onCompaction?: () => void }
+export type PiIdleResume = { compact: boolean; done?: boolean }
+export type PiChatSession = ClaudeChatSession & { onCompaction?: () => void; idleResume?: PiIdleResume }
 
 /** The provider id the profile's connection is registered under, in a model runtime of its own per run. */
 const PI_PROVIDER = 'conai'
@@ -97,19 +101,72 @@ export function piToolResult(result: ChatMcpToolResult) {
   return { content: content.length ? content : [{ type: 'text' as const, text: '(no output)' }], details: {}, ...(result.isError ? { isError: true } : {}) }
 }
 
+/** The fold threshold's base when neither the server nor the profile tells the context window. */
+const PI_UNKNOWN_WINDOW_BASE = 128_000
 /**
- * The compaction budget for a context window: pi folds the memory once the context passes `window - reserve`, and
- * keeps the latest `keepRecent` tokens verbatim. Its defaults (16k / 20k) suit a large hosted model; a small local
- * context gets proportionate ones. A configured output that fits the window is reserved before the next request;
- * this changes the compaction threshold, not the output ceiling sent to the provider.
+ * The window pi registers the model with: the known one, else 1M. A smaller made-up window would let pi-ai's overflow
+ * check (usage over the window on a normal answer) take a good answer for an overflow and retry it.
  */
-export function piCompactionSettings(contextWindow: number, maxTokens?: number | null, requestMargin = 0) {
-  const outputReserve = typeof maxTokens === 'number' && maxTokens > 0 && maxTokens < contextWindow ? maxTokens : 0
+export function piContextWindow(contextWindow: number) {
+  return contextWindow > 0 ? contextWindow : 1_000_000
+}
+
+/**
+ * The compaction budget for a context window: pi folds the memory once the context passes `window - reserve` (the
+ * registered window, piContextWindow), and keeps the latest `keepRecent` tokens verbatim. The fold comes at `percent`
+ * of the window (ChatSettings.piCompactPercent; of 128k when the window is unknown). A configured output that fits the
+ * window is reserved before the next request; this changes the compaction threshold, not the output ceiling sent to
+ * the provider.
+ */
+export function piCompactionSettings(contextWindow: number, maxTokens?: number | null, requestMargin = 0, percent: number = PI_COMPACT_PERCENT_LIMITS.default) {
+  const base = contextWindow > 0 ? contextWindow : PI_UNKNOWN_WINDOW_BASE
+  const piWindow = piContextWindow(contextWindow)
+  const clampedPercent = Math.min(PI_COMPACT_PERCENT_LIMITS.max, Math.max(PI_COMPACT_PERCENT_LIMITS.min, percent))
+  const threshold = Math.max(1, Math.floor(base * (clampedPercent / 100)))
+  const outputReserve = typeof maxTokens === 'number' && maxTokens > 0 && maxTokens < piWindow ? maxTokens : 0
+  const reserveTokens = Math.max(piWindow - threshold, outputReserve) + requestMargin
+  const effectiveThreshold = Math.max(1, piWindow - reserveTokens)
   return {
-    enabled: contextWindow > 0,
-    reserveTokens: Math.max(Math.min(16_384, Math.max(1, Math.floor(contextWindow * 0.2))), outputReserve) + requestMargin,
-    keepRecentTokens: Math.min(20_000, Math.max(1, Math.floor(contextWindow * 0.25))),
+    enabled: true,
+    reserveTokens,
+    keepRecentTokens: Math.min(20_000, Math.max(1, Math.floor(effectiveThreshold * 0.25))),
   }
+}
+
+/** A long memory (the latest answer's prompt and output since the last fold) worth folding after a pause. */
+const PI_IDLE_COMPACT_MIN_TOKENS = 40_000
+
+/**
+ * Whether a pi chat comes back after `idleMinutes` without an exchange (null: it does not, the setting is off, or the
+ * session cannot be read), and whether its memory should be folded before the turn: not right after a fold, and only
+ * when the latest answer since the last fold used at least PI_IDLE_COMPACT_MIN_TOKENS. The provider's prompt cache has
+ * gone cold by then, so the fold costs no cached prefix.
+ */
+export function piIdleResume(dir: string, sessionId: string, idleMinutes = 0, nowMs = Date.now()): PiIdleResume | null {
+  if (!(idleMinutes > 0)) return null
+  let entries: Array<{ type?: unknown; timestamp?: unknown; message?: { role?: unknown; usage?: Record<string, unknown> } }>
+  try {
+    entries = fs.readFileSync(piSessionFile(dir, sessionId), 'utf8').split('\n').flatMap((line) => {
+      if (!line.trim()) return []
+      const entry: unknown = JSON.parse(line)
+      return entry && typeof entry === 'object' && !Array.isArray(entry) ? [entry as (typeof entries)[number]] : []
+    })
+  } catch {
+    return null
+  }
+  const last = entries.at(-1)
+  const lastMs = typeof last?.timestamp === 'string' ? Date.parse(last.timestamp) : NaN
+  if (!last || !Number.isFinite(lastMs) || nowMs - lastMs < idleMinutes * 60_000) return null
+  if (last.type === 'compaction') return { compact: false }
+  // The latest answer after the last fold (entries end with no fold, checked above).
+  let usage: Record<string, unknown> | undefined
+  for (let index = entries.length - 1; index >= 0 && entries[index].type !== 'compaction' && !usage; index -= 1) {
+    const { type, message } = entries[index]
+    if (type === 'message' && message?.role === 'assistant') usage = message.usage ?? {}
+  }
+  const count = (key: string) => (typeof usage?.[key] === 'number' ? usage[key] as number : 0)
+  const tokens = count('totalTokens') || count('input') + count('output') + count('cacheRead') + count('cacheWrite')
+  return { compact: tokens >= PI_IDLE_COMPACT_MIN_TOKENS }
 }
 
 /** pi's catalog entry for a model: its thinking style, compat flags, image limits and output ceiling. */
@@ -322,7 +379,7 @@ function cacheMarkFetch(target: ChatCompletionTarget): typeof fetch {
 
 /**
  * The run's model, as pi registers it, with the profile's options. On Anthropic's own API (`anthropic`) pi's native
- * Messages API marks the system prompt, last tool and last message for caching, and pi's catalog entry for the model
+ * Messages API marks the system prompt, last tool and last message for caching (1-hour ttl), and pi's catalog entry for the model
  * decides the thinking payload. Every native request carries an output limit (the native API requires one), the
  * profile's or else the model's own (`requestOptions.maxTokens`), which pi cuts to the room the request's prompt leaves
  * in the context window and fits any thinking budget under. Anywhere else the connection's OpenAI-compatible API with
@@ -483,7 +540,7 @@ async function runPiChatCompletion(params: {
   const anthropicRoot = piAnthropicRoot(params.target)
   const anthropic = anthropicRoot ? await piAnthropicLimits(anthropicRoot, modelRuntime.getModel('anthropic', params.target.model), params.target, params.signal) : undefined
   const contextWindow = anthropic?.contextWindow ?? params.target.contextWindow ?? 0
-  const { thinkingLevel, provider, requestOptions, payloadMaxTokens, cacheMarks } = piModelConfig(params.target, contextWindow, Boolean(params.target.piVision), anthropic)
+  const { thinkingLevel, provider, requestOptions, payloadMaxTokens, cacheMarks } = piModelConfig(params.target, piContextWindow(contextWindow), Boolean(params.target.piVision), anthropic)
   const toolSchemas = new Map<string, JsonSchema>(anthropic ? tools.map((tool) => [tool.function.name, anthropicToolSchema((tool.function.parameters ?? { type: 'object', properties: {} }) as JsonSchema)]) : [])
 
   const input = piPromptInput(params.messages)
@@ -498,12 +555,14 @@ async function runPiChatCompletion(params: {
     for (const name of fs.readdirSync(sessionsDir)) fs.rmSync(path.join(sessionsDir, name), { recursive: true, force: true })
   }
   const sessionManager = file ? pi.SessionManager.open(file, sessionsDir, cwd) : pi.SessionManager.create(cwd, sessionsDir)
-  // A resumed session's superseded screens keep only their residual (supersededPageViewEdits): only as a turn starts (a
-  // provider's prompt cache rewrites what follows an edited message), kept in the fork, so every request, restart and
-  // compaction reads the same content, and a failed turn takes its edits with it.
+  // A resumed session's superseded screens keep only their residual (supersededPageViewEdits) and its old long tool
+  // results their head (staleToolResultEdits): only as a turn starts (a provider's prompt cache rewrites what follows an
+  // edited message), kept in the fork, so every request, restart and compaction reads the same content, and a failed
+  // turn takes its edits with it.
   if (file) {
     try {
-      for (const edit of supersededPageViewEdits(sessionManager.buildSessionProjection().entries, input.text)) {
+      const projection = sessionManager.buildSessionProjection().entries
+      for (const edit of [...supersededPageViewEdits(projection, input.text), ...staleToolResultEdits(projection, Boolean(session.idleResume))]) {
         sessionManager.appendContextEdit(edit.targetId, { content: edit.content } as Parameters<typeof sessionManager.appendContextEdit>[1])
       }
     } catch (error) {
@@ -517,7 +576,7 @@ async function runPiChatCompletion(params: {
   const system = params.messages.filter((message) => message.role === 'system').map((message) => message.content).join('\n\n')
   const settingsManager = pi.SettingsManager.inMemory({
     // Natively pi cuts each request's output to the room the prompt leaves less its own margin; compaction keeps that margin too.
-    compaction: params.research ? { enabled: false } : piCompactionSettings(contextWindow, params.target.generation.maxTokens, anthropic ? PI_CONTEXT_SAFETY_TOKENS : 0),
+    compaction: params.research ? { enabled: false } : piCompactionSettings(contextWindow, params.target.generation.maxTokens, anthropic ? PI_CONTEXT_SAFETY_TOKENS : 0, loadChatSettings().piCompactPercent),
     httpIdleTimeoutMs: params.target.timeoutMs ?? 0,
     retry: { enabled: !params.research, maxRetries: params.research ? 0 : 2, ...(params.target.timeoutMs != null ? { provider: { timeoutMs: params.target.timeoutMs } } : {}) },
     enableInstallTelemetry: false,
@@ -610,6 +669,8 @@ async function runPiChatCompletion(params: {
   const usage: LlmTokenCounts = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }
   let reportedUsage = false
   let compacting = false
+  // An idle fold before the turn's input is sent (session.idleResume) is not one in the middle of the run.
+  let preCompacting = false
   const noteRequest = (message: { usage?: Parameters<typeof addUsage>[1]; stopReason: string; durationMs?: number }) => {
     const counts = message.usage
     // pi initializes absent provider usage to zero; keep our fallback estimate available in that case.
@@ -631,6 +692,8 @@ async function runPiChatCompletion(params: {
   const send: typeof stream = (requestModel, context, options) => stream(requestModel, context, requestOptions ? {
     ...options,
     ...requestOptions,
+    // 1-hour cache for the run; pi's compaction summaries pass 'none' and keep it. After `...options`: an explicit undefined must not win.
+    cacheRetention: options?.cacheRetention ?? 'long',
     onPayload: async (payload, model) => noted(withFittingThinking(withToolSchemas(await options?.onPayload?.(payload, model) ?? payload, toolSchemas))),
   } : {
     ...options,
@@ -714,7 +777,7 @@ async function runPiChatCompletion(params: {
     if (event.type === 'compaction_start') compacting = true
     if (event.type === 'compaction_end') {
       compacting = false
-      if (event.result && !event.aborted) {
+      if (event.result && !event.aborted && !preCompacting) {
         compacted = true
         session.onCompaction?.()
       }
@@ -724,6 +787,18 @@ async function runPiChatCompletion(params: {
   try {
     verifyPiTools(agent.getActiveToolNames(), tools, codemode ? [CODEMODE_TOOL] : [])
     params.signal.throwIfAborted()
+    if (!params.research && session.idleResume?.compact) {
+      preCompacting = true
+      try {
+        await agent.compact()
+        session.idleResume.done = true
+      } catch (error) {
+        params.signal.throwIfAborted()
+        console.warn('[pi-chat] idle pre-compaction skipped:', error instanceof Error ? error.message : String(error))
+      } finally {
+        preCompacting = false
+      }
+    }
     try {
       await agent.prompt(input.text, { expandPromptTemplates: false, ...(input.images.length ? { images: input.images } : {}) })
     } catch (error) {

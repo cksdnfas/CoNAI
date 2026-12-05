@@ -10,7 +10,7 @@ import { SettingsSwitchRow } from '@/components/ui/settings-switch-row'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useI18n } from '@/i18n'
 import { getClaudeModels } from '@/lib/api-agent-cli'
-import { CHAT_ADMIN_SETTINGS_QUERY_KEY, CHAT_STATUS_QUERY_KEY, LORE_SELECTION_LIMITS, TOOL_ROUND_LIMITS, getChatAdminSettings, updateChatAdminSettings, type WebResearchSettings } from '@/lib/api-codex-chat'
+import { CHAT_ADMIN_SETTINGS_QUERY_KEY, CHAT_STATUS_QUERY_KEY, LORE_SELECTION_LIMITS, PI_COMPACT_PERCENT_LIMITS, PI_IDLE_COMPACT_MINUTES_LIMITS, TOOL_ROUND_LIMITS, getChatAdminSettings, updateChatAdminSettings, type WebResearchSettings } from '@/lib/api-codex-chat'
 import { getCodexGenerationModels } from '@/lib/api-image-generation-queue'
 import { getErrorMessage } from '@/lib/error-message'
 import { SettingsRowsSkeleton } from './settings-rows'
@@ -74,7 +74,8 @@ function LoreSelectionLimitRow({ value, disabled, onChange }: { value: number; d
 
 /**
  * Settings › 채팅 › 도구 사용: the one tool limit (ChatAdminSettings.toolRoundLimit) every profile, engine runtime and
- * plugin run follows, and pi's codemode tool (ChatAdminSettings.piCodemode).
+ * plugin run follows, pi's codemode tool (ChatAdminSettings.piCodemode) and when pi folds its memory
+ * (ChatAdminSettings.piCompactPercent, piIdleCompactMinutes).
  */
 export function ChatToolSettings() {
   const { t } = useI18n()
@@ -95,7 +96,23 @@ export function ChatToolSettings() {
         <SettingsSwitchRow label={<ChatFilledLabel fieldId="chat.piCodemode" />} checked={settings.piCodemode} disabled={settingsMutation.isPending}
           info={t({ ko: 'pi가 짧은 스크립트로 여러 도구를 부르며, 작은 모델은 잘 못 쓸 수 있어.', en: 'Let pi call multiple tools through short scripts, which smaller models may struggle with.' })}
           onCheckedChange={(piCodemode) => settingsMutation.mutate({ piCodemode })} />
-      </> : settingsQuery.isError ? null : <SettingsRowsSkeleton rows={2} />}
+        <SettingRow label={<ChatFilledLabel fieldId="chat.piCompactPercent" />} info={t({
+          ko: 'pi 대화가 컨텍스트 창의 이 비율을 넘으면 기억을 요약해. 창을 모르면 128k 기준이야.',
+          en: 'pi chats fold their memory past this share of the context window (128k when unknown).',
+        })}>
+          <NumberStepperInput variant="settings" className="w-24" min={PI_COMPACT_PERCENT_LIMITS.min} max={PI_COMPACT_PERCENT_LIMITS.max} precision={0} value={settings.piCompactPercent}
+            aria-label={t(SETTINGS_ROW_BY_ID['chat.piCompactPercent'].label)} disabled={settingsMutation.isPending}
+            onValueCommit={(value) => { const piCompactPercent = Number(value); if (Number.isInteger(piCompactPercent) && piCompactPercent !== settings.piCompactPercent) settingsMutation.mutate({ piCompactPercent }) }} />
+        </SettingRow>
+        <SettingRow label={<ChatFilledLabel fieldId="chat.piIdleCompactMinutes" />} info={t({
+          ko: '마지막 대화 뒤 이만큼 지나면 다음 턴 전에 긴 기억을 먼저 요약해. 0이면 꺼.',
+          en: 'After this many idle minutes, a long pi memory is folded before the next turn. 0 turns it off.',
+        })}>
+          <NumberStepperInput variant="settings" className="w-24" min={PI_IDLE_COMPACT_MINUTES_LIMITS.min} max={PI_IDLE_COMPACT_MINUTES_LIMITS.max} precision={0} value={settings.piIdleCompactMinutes}
+            aria-label={t(SETTINGS_ROW_BY_ID['chat.piIdleCompactMinutes'].label)} disabled={settingsMutation.isPending}
+            onValueCommit={(value) => { const piIdleCompactMinutes = Number(value); if (Number.isInteger(piIdleCompactMinutes) && piIdleCompactMinutes !== settings.piIdleCompactMinutes) settingsMutation.mutate({ piIdleCompactMinutes }) }} />
+        </SettingRow>
+      </> : settingsQuery.isError ? null : <SettingsRowsSkeleton rows={4} />}
     </RowGroup>
   )
 }

@@ -79,6 +79,12 @@ export const CHAT_PROFILE_DEFAULTS = {
 /** Model ↔ tool round trips one reply may take, app-wide (ChatSettings.toolRoundLimit). */
 export const TOOL_ROUND_LIMITS = { min: 1, max: 200, default: 50 } as const
 
+/** Percent of the context window at which a pi chat folds its memory, app-wide (ChatSettings.piCompactPercent). */
+export const PI_COMPACT_PERCENT_LIMITS = { min: 20, max: 90, default: 80 } as const
+
+/** Minutes since a pi chat's last exchange after which its next turn folds the memory first (ChatSettings.piIdleCompactMinutes; 0: off). */
+export const PI_IDLE_COMPACT_MINUTES_LIMITS = { min: 0, max: 1440, default: 50 } as const
+
 /**
  * Keyword lore entries one judge or plugin selection keeps, best matches first, app-wide (ChatSettings.loreSelectionLimit).
  * Always-on entries are not counted.

@@ -18,7 +18,8 @@ import { buildReplyContext } from './chatReplyContext'
 import { codexHistoryRecap, codexInputMeta, nextLoreSent, pendingAgentResults, pendingAuthorNote, pendingBlockState, prepareSessionLore, pendingRejectedLore, readLoreSent } from './chatSessionMemory'
 import { userPersonaForThread } from './chatUserProfiles'
 import { claudeChatPrivateRoot, claudeSessionFileExists, type ClaudeChatSession } from './claudeChatCompletion'
-import { piChatPrivateRoot, piSessionFileExists } from './piChatCompletion'
+import { piChatPrivateRoot, piIdleResume, piSessionFileExists, type PiIdleResume } from './piChatCompletion'
+import { loadChatSettings } from './chatSettings'
 import { pendingGenerationOutcomes } from './codexChatMedia'
 import { CodexChatStore, type ChatHistorySource, type CodexChatMessageRecord, type CodexChatThreadRecord } from './codexChatStore'
 import { buildGroupCodexInput, buildGroupHeader, groupMissedMessages, type GroupHistory } from './groupChatContext'
@@ -44,9 +45,9 @@ export type SessionRuntime = 'claude' | 'pi'
  * A session a turn continues, with the agent it belongs to. `shownPageView` (a pi reply): the sent key of the screen the
  * model holds, the turn's own at its start and then the one its page tools showed (llmChatService), which the session
  * holds once the turn goes through; PAGE_VIEW_UNKNOWN when the model may not hold it whole, which makes the next turn
- * carry the screen.
+ * carry the screen. `idleResume` (pi): the chat comes back after a pause (PiChatSession).
  */
-export type EngineSession = ClaudeChatSession & { runtime: SessionRuntime; shownPageView?: string }
+export type EngineSession = ClaudeChatSession & { runtime: SessionRuntime; shownPageView?: string; idleResume?: PiIdleResume }
 
 const SESSION_VALUE: Record<SessionRuntime, RegExp> = {
   claude: /^claude:([0-9a-f-]{36}):([0-9a-f]{12})$/,
@@ -129,7 +130,9 @@ export async function buildClaudeSessionTurn(params: {
   const workspaceKey = workspaceRuntimeKey(workspaces)
   const dir = workspaceKey ? path.join(baseDir, 'projects', workspaceKey) : baseDir
   const resumeId = resumableSession(thread?.codex_thread_id, systemHash, dir, runtime)
-  const sent = resumeId ? readLoreSent(thread?.codex_lore_sent ?? null) : new Set<string>()
+  // A pi memory folded before this turn (idleResume.compact) lost what it was given: everything goes in again now.
+  const idleResume = runtime === 'pi' && resumeId ? piIdleResume(dir, resumeId, loadChatSettings().piIdleCompactMinutes) : null
+  const sent = resumeId && !idleResume?.compact ? readLoreSent(thread?.codex_lore_sent ?? null) : new Set<string>()
 
   const latest = [...history].reverse().find((message) => message.role === 'user') ?? null
   const earlier = latest ? history.filter((message) => message.id < latest.id) : history
@@ -171,13 +174,15 @@ export async function buildClaudeSessionTurn(params: {
     resumeId,
     // A pi reply's page tools carry on from the screen the turn starts on (pageViewAfter in llmChatService).
     ...(runtime === 'pi' && pageReference.viewKey ? { shownPageView: pageReference.viewKey } : {}),
+    ...(idleResume ? { idleResume } : {}),
     onDone: (sessionId, compacted) => {
       const value = `${runtime}:${sessionId}:${systemHash}`
       CodexChatStore.setCodexThreadId(threadId, value)
-      // A folded memory lost what it was given: everything goes in again from the next turn.
-      if (compacted) CodexChatStore.markCodexCompacted(value, earlier.at(-1)?.id ?? null)
+      // A folded memory lost what it was given: everything goes in again from the next turn. A fold before the turn
+      // (idleResume.done) came before this turn's input, which the session holds.
+      if (compacted || session.idleResume?.done) CodexChatStore.markCodexCompacted(value, earlier.at(-1)?.id ?? null)
       // The screen the reply's own page tools showed last supersedes the one it started on.
-      else CodexChatStore.setCodexLoreSent(threadId, nextLoreSent(sent, session.shownPageView ? [...keys.filter((key) => !key.startsWith(PAGE_VIEW_KEY)), session.shownPageView] : keys))
+      if (!compacted) CodexChatStore.setCodexLoreSent(threadId, nextLoreSent(sent, session.shownPageView ? [...keys.filter((key) => !key.startsWith(PAGE_VIEW_KEY)), session.shownPageView] : keys))
     },
   }
   const contextMeta = codexInputMeta(profile, latest ? [latest] : [], lore, text, keys, [
@@ -227,7 +232,8 @@ export async function buildClaudeGroupSessionTurn(params: {
   const dir = claudeMemberSessionDir(thread.id, profile.id, runtime)
   const member = ChatGroupStore.member(thread.id, profile.id)
   const resumeId = resumableSession(member?.codex_thread_id, systemHash, dir, runtime)
-  const sent = resumeId ? readLoreSent(member?.codex_lore_sent ?? null) : new Set<string>()
+  const idleResume = runtime === 'pi' && resumeId ? piIdleResume(dir, resumeId, loadChatSettings().piIdleCompactMinutes) : null
+  const sent = resumeId && !idleResume?.compact ? readLoreSent(member?.codex_lore_sent ?? null) : new Set<string>()
   const lastSeen = resumeId ? member?.last_seen_message_id ?? null : null
 
   const lore = await prepareSessionLore(thread, profile, messages, sent, user, params.judged, params.signal, params.history?.source)
@@ -258,7 +264,9 @@ export async function buildClaudeGroupSessionTurn(params: {
     runtime,
     dir,
     resumeId,
-    // A folded memory lost what it was given: everything goes in again from the next turn.
+    ...(idleResume ? { idleResume } : {}),
+    // A folded memory lost what it was given: everything goes in again from the next turn (a fold before the turn
+    // started `sent` empty, so this turn's keys are all it holds).
     onDone: (sessionId, compacted) => ChatGroupStore.setMemberClaudeSession(thread.id, profile.id, `${runtime}:${sessionId}:${systemHash}`, compacted ? null : nextLoreSent(sent, keys), seen),
   }
   const contextMeta = codexInputMeta(profile, shown, lore, text, keys, [

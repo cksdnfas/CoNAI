@@ -1572,7 +1572,8 @@ export const CodexChatService = {
         const pageReference = pendingPageReference(knowledgePage, requester, sent, profileContentLimit(profile))
         const cards = pendingProposalOutcomes(threadId, sent)
         // The judge's yes items add their directives (Codex keeps its tools for the whole thread, so none are steered).
-        turn.judged = await judgeBeforeReply({ profile, threadId, replyId: turn.delivery.context.replyId ?? null, availableTools: null, messages: history, signal: controller.signal }).catch((error: unknown) => {
+        // An automation's wake is not the user's words: it is not judged before the reply.
+        turn.judged = options.routine ? null : await judgeBeforeReply({ profile, threadId, replyId: turn.delivery.context.replyId ?? null, availableTools: null, messages: history, signal: controller.signal }).catch((error: unknown) => {
           turn.controller?.signal.throwIfAborted()
           console.warn('[codex-chat] judge failed:', error instanceof Error ? error.message : error)
           return null
