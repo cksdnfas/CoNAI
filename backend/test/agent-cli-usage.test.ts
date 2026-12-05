@@ -5,7 +5,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { claudeConfigDir } from '../src/services/claudeCli'
 import type * as completion from '../src/services/codex-chat/claudeChatCompletion'
-import { getAgentCliUsage } from '../src/services/agentCliUsage'
+import { claudeRenewal, getAgentCliUsage } from '../src/services/agentCliUsage'
 
 test('Claude usage renews only on explicit refresh, isolates the probe, and coalesces concurrent requests', async (t) => {
   const originalEnv = { api: process.env.ANTHROPIC_API_KEY, oauth: process.env.CLAUDE_CODE_OAUTH_TOKEN }
@@ -30,7 +30,7 @@ test('Claude usage renews only on explicit refresh, isolates the probe, and coal
   let failProbe = false
   let waitForProbe: Promise<void> | null = null
   let waitForUsage: Promise<void> | null = null
-  t.mock.module('../src/services/codex-chat/claudeChatCompletion.ts', { namedExports: { CLAUDE_CHAT_PROVIDER: '__conai_claude_code__', streamClaudeChatCompletion: async (params: Parameters<typeof completion.streamClaudeChatCompletion>[0]) => {
+  t.mock.method(claudeRenewal, 'load', async () => ({ CLAUDE_CHAT_PROVIDER: '__conai_claude_code__', streamClaudeChatCompletion: async (params: Parameters<typeof completion.streamClaudeChatCompletion>[0]) => {
     probes++
     assert.equal(params.maxToolRounds, 0)
     assert.equal(params.target.claudeSession, undefined)
@@ -43,7 +43,7 @@ test('Claude usage renews only on explicit refresh, isolates the probe, and coal
     expired = false
     failAuth = false
     return { content: 'OK' }
-  } } })
+  } }))
   t.mock.method(globalThis, 'fetch', async () => {
     usageCalls++
     if (waitForUsage) await waitForUsage

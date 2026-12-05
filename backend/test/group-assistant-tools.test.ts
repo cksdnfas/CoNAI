@@ -44,6 +44,8 @@ test('group assistant tools: rules, page actions and MCP group create/update/run
         await new Promise((resolve) => setTimeout(resolve, 50))
       }
     }
+    // A job's child process exits after it marks the job done; a stopped runner leaves that exit off the closed databases.
+    runtimeJobs.RuntimeJobRunner.shutdown()
     authModule.getAuthDb().close()
     user.closeUserSettingsDb()
     main.closeDatabase()

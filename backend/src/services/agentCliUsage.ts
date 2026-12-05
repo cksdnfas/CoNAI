@@ -96,11 +96,14 @@ function claudeAccessToken() {
   } catch { return null }
 }
 
+/** The chat runner, loaded on a manual renewal only; a seam so tests can renew without the Claude CLI. */
+export const claudeRenewal = { load: () => import('./codex-chat/claudeChatCompletion') }
+
 /** Manual refresh only: reuse the chat runner's isolation, request lock and credential refresh/write-back. */
 async function renewClaudeToken() {
   // A configured API key or fixed OAuth token cannot renew the file-based subscription login.
   if (process.env.ANTHROPIC_API_KEY?.trim() || process.env.CLAUDE_CODE_OAUTH_TOKEN?.trim()) return
-  const { streamClaudeChatCompletion, CLAUDE_CHAT_PROVIDER } = await import('./codex-chat/claudeChatCompletion')
+  const { streamClaudeChatCompletion, CLAUDE_CHAT_PROVIDER } = await claudeRenewal.load()
   try {
     await streamClaudeChatCompletion({
       target: { providerName: CLAUDE_CHAT_PROVIDER, displayName: 'Claude Code', endpoint: 'claude-code://local', apiKey: null, model: 'haiku', generation: { maxTokens: 16, reasoningEffort: 'none' }, promptCacheMarks: false, timeoutMs: 60000 },
