@@ -78,7 +78,8 @@ type ComfyGenerationPanelProps = {
 /** Workflow list screen: arranged by the `comfy-home` preset (columns on wide screens, stacked otherwise). */
 function ComfyHomeLayout({ blocks, columns }: { blocks: Record<'workflows' | 'management', ReactNode>; columns: boolean }) {
   const { preset } = useGenerationLayoutSurface('comfy-home')
-  if (columns) return <GenerationBlockLayout surface="comfy-home" blocks={blocks} />
+  // The list screen scrolls with the page (no result pane holds the height), so its columns take their content height.
+  if (columns) return <GenerationBlockLayout surface="comfy-home" blocks={blocks} flow="page" stickyClassName={null} />
   return (
     <div className="space-y-6">
       {stackedLayoutBlocks(preset)

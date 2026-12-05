@@ -378,10 +378,10 @@ function ImageGenerationPageContent() {
         className={cn(
           fillsHeight
             ? 'flex h-[calc(100vh-var(--theme-shell-header-height)-var(--theme-shell-main-padding-bottom)-var(--shell-bottom-inset)-var(--page-top-offset,0px))] min-h-0 flex-col ring-room-clip'
-            : cn('space-y-4', isWideLayout || isGraphOpen ? 'pb-0' : 'pb-6'),
+            : isWideLayout || isGraphOpen ? 'pb-0' : 'pb-6',
         )}
       >
-        <div className={cn(fillsHeight && 'shrink-0 pb-2')}>
+        <div className="shrink-0 pb-2">
           {toolbar}
         </div>
         {isNarrowLayoutEditing ? <GenerationLayoutListEditor surface={layoutEditingSurface} /> : null}
@@ -399,12 +399,12 @@ function ImageGenerationPageContent() {
   return (
     <div
       className={cn(
-        'space-y-4',
         useNarrowTabs && narrowView === 'edit' ? 'pb-28' : isWideLayout ? 'pb-0' : 'pb-6',
-        useFixedHeightLayout && 'flex h-[calc(100vh-var(--theme-shell-header-height)-var(--theme-shell-main-padding-bottom)-var(--shell-bottom-inset)-var(--page-top-offset,0px))] min-h-0 flex-col space-y-0 ring-room-clip',
+        useFixedHeightLayout && 'flex h-[calc(100vh-var(--theme-shell-header-height)-var(--theme-shell-main-padding-bottom)-var(--shell-bottom-inset)-var(--page-top-offset,0px))] min-h-0 flex-col ring-room-clip',
       )}
     >
-      <div className={cn(useFixedHeightLayout && 'shrink-0 pb-2')}>
+      {/* Every screen keeps the same gap under the toolbar; reservations have no visible toolbar, only the gap above their own row. */}
+      <div className={activeTab === 'reservations' ? 'pb-4' : 'shrink-0 pb-2'}>
         {toolbar}
       </div>
 

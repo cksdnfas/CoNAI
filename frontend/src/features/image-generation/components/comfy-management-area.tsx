@@ -36,7 +36,7 @@ export function ComfyManagementArea({
   onToggleServerActive: ServerListProps['onToggleServerActive']
 }) {
   return (
-    <>
+    <div className="space-y-6">
       <ComfyServerListSection
         servers={servers}
         serverTests={serverTests}
@@ -54,6 +54,6 @@ export function ComfyManagementArea({
         onDeleteList={onDeleteList}
         onScanAutoLists={onScanAutoLists}
       />
-    </>
+    </div>
   )
 }
