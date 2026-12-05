@@ -244,6 +244,9 @@ export interface GraphExecutionOutput {
   type: ModulePortDataType | 'file'
   composite_hash?: string | null
   history_id?: number | null
+  /** The library group the result was actually assigned to; absent when none. */
+  group_id?: number | null
+  group_path?: string | null
   /** A sound result: its candidate in the audio library. */
   audio_candidate_id?: string | null
   /** That sound as the history's audio rows show it, added when the run is read; null once it is deleted. */

@@ -11,7 +11,7 @@ import { getGenerationQueueServerCapacity } from './generationQueueRouting'
 import { parseGraphWorkflowRecord, parseModuleDefinition } from './graph-workflow-executor/shared'
 import { ChatGenerationPresetStore, presetGenerationService } from './codex-chat/chatGenerationPresets'
 import { parsePositiveIntegerish } from '../utils/valueNormalization'
-import type { GraphWorkflowDocument, GraphWorkflowNode } from '../types/moduleGraph'
+import type { GraphExecutionRecord, GraphExecutionStatus, GraphWorkflowDocument, GraphWorkflowNode } from '../types/moduleGraph'
 import { clearGraphExecutionTempFiles } from './graph-workflow-executor/reuse-cache'
 import { requestGraphExecutionAbort } from './graph-workflow-executor/execution-abort'
 import { encodeQueuedExecutionMetadata, parseQueuedExecutionMetadata } from './graphWorkflowExecutionQueueMetadata'
@@ -39,6 +39,10 @@ type EnqueueExecutionMetadata = {
   fileName?: string
   /** The account that started the run; nodes that touch an account's chat data check it. */
   requestedByAccountId?: number | null
+  /** A retry key (MCP): the same scope and key return the earlier run instead of queuing another. */
+  idempotencyScope?: string
+  idempotencyKey?: string
+  idempotencyRequestHash?: string
 }
 
 type CancelExecutionResult = {
@@ -64,6 +68,8 @@ const OTHER_PROCESS_RUNNING_EXECUTION_MESSAGE = 'Execution is running in another
 const QUEUE_RECHECK_INTERVAL_MS = 5000
 const SCHEDULE_DISPATCH_SCAN_LIMIT = 200
 const RESERVATION_LANE_CACHE_MAX_ENTRIES = 300
+/** Manual and MCP runs started side by side (strict FIFO); their generation nodes still wait on per-service queue limits. */
+export const MANUAL_GRAPH_MAX_CONCURRENT_JOBS = 3
 
 function formatExecutionError(error: unknown) {
   return error instanceof Error ? error.message : 'Unknown execution error'
@@ -219,6 +225,9 @@ export class GraphWorkflowExecutionQueue {
       execution_plan: encodeQueuedExecutionMetadata(job),
       started_at: null,
       requested_by_account_id: executionMeta?.requestedByAccountId ?? null,
+      idempotency_scope: executionMeta?.idempotencyScope ?? null,
+      idempotency_key: executionMeta?.idempotencyKey ?? null,
+      idempotency_request_hash: executionMeta?.idempotencyRequestHash ?? null,
     })
     job.executionId = executionId
 
@@ -238,13 +247,37 @@ export class GraphWorkflowExecutionQueue {
       throw new Error('Graph workflow not found')
     }
 
-    const job = this.createQueuedJob(workflow, inputValues, targetNodeId, forceRerun, executionMeta)
+    const scope = executionMeta?.idempotencyScope
+    const key = executionMeta?.idempotencyKey
+    const existing = scope && key ? GraphExecutionModel.findByIdempotencyKey(scope, key) : null
+    if (existing) return this.reuseIdempotentExecution(existing, executionMeta!)
+
+    let job: QueuedExecutionJob
+    try {
+      job = this.createQueuedJob(workflow, inputValues, targetNodeId, forceRerun, executionMeta)
+    } catch (error) {
+      // Another process claimed the same key between the read and the insert (unique index).
+      const raced = scope && key ? GraphExecutionModel.findByIdempotencyKey(scope, key) : null
+      if (!raced) throw error
+      return this.reuseIdempotentExecution(raced, executionMeta!)
+    }
     this.processQueue()
 
     return {
       executionId: job.executionId,
-      status: 'queued' as const,
+      status: 'queued' as GraphExecutionStatus,
     }
+  }
+
+  /** The run an earlier request with the same retry key queued: only for the same owner and the same request. */
+  private static reuseIdempotentExecution(existing: GraphExecutionRecord, executionMeta: EnqueueExecutionMetadata) {
+    if ((existing.requested_by_account_id ?? null) !== (executionMeta.requestedByAccountId ?? null)) {
+      throw new Error('Idempotent graph execution ownership mismatch')
+    }
+    if ((existing.idempotency_request_hash ?? null) !== (executionMeta.idempotencyRequestHash ?? null)) {
+      throw new Error(`idempotency_key "${executionMeta.idempotencyKey}" was already used with a different request`)
+    }
+    return { executionId: existing.id, status: existing.status, deduplicated: true as const }
   }
 
   /** Enqueue multiple identical workflow executions and process the queue once. */
@@ -474,7 +507,7 @@ export class GraphWorkflowExecutionQueue {
   /** Start one dispatchable job, prioritizing manual work over reservation work. */
   private static tryStartNextJob() {
     const manualRunning = this.countRunningJobs('manual')
-    if (manualRunning === 0) {
+    if (manualRunning < MANUAL_GRAPH_MAX_CONCURRENT_JOBS) {
       const manualExecution = GraphExecutionModel.claimNextQueued('manual')
       if (manualExecution) {
         this.startJob(buildQueuedJobFromExecution(manualExecution))

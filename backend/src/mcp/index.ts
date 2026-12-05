@@ -40,6 +40,8 @@ router.use('/mcp', validateMcpRequestBody);
  * 각 요청마다 새로운 McpServer 인스턴스를 생성한다.
  */
 router.post('/mcp', async (req: Request, res: Response) => {
+  // Long-wait tools (graph run, job wait, sprite job) outlive the server's default socket timeout.
+  res.socket?.setTimeout(0);
   const auth = (res.locals as McpResponseLocals).mcpAuth;
   try {
     const baseUrl = `${req.protocol}://${req.get('host')}`;

@@ -88,6 +88,10 @@ export async function executeFinalResultNode(
     output.composite_hash = promotionResult.compositeHash
     output.history_id = 'historyId' in promotionResult && typeof promotionResult.historyId === 'number' ? promotionResult.historyId : null
     output.mime_type = promotionResult.mimeType
+    if (targetGroup.groupId) {
+      output.group_id = targetGroup.groupId
+      if (targetGroup.path) output.group_path = targetGroup.path
+    }
   } else if (audioCandidateId) {
     output.audio_candidate_id = audioCandidateId
     output.mime_type = promotionResult.mimeType

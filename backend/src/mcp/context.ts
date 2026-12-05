@@ -93,7 +93,7 @@ export function resolveMcpInlineWaitMs(source: McpRequestContext['source'], seco
  * Withheld from chat agents: a chat reply must not block on a generation job (Codex jobs can run for minutes).
  * The job is linked to the reply at submission and the app attaches the result when it lands.
  */
-export const CHAT_BLOCKED_TOOLS = new Set(['wait_generation_job', 'wait_audio_order', 'execute_graph_workflow', 'import_workflow_definition']);
+export const CHAT_BLOCKED_TOOLS = new Set(['wait_generation_job', 'wait_audio_order', 'import_workflow_definition']);
 /** A page grants a bounded input task; explicitly linked generation presets keep their independent grant. */
 export const CHAT_PAGE_TOOLS = new Set(['get_current_page', 'page_fill', 'page_act', 'get_workflow_editor', 'list_workflow_modules', 'workflow_edit', 'read_page_data', 'propose_page_action']);
 const WORKFLOW_EDITOR_TOOLS = new Set(['get_workflow_editor', 'list_workflow_modules', 'workflow_edit']);
@@ -337,6 +337,7 @@ const TOOL_SCOPES: Record<string, McpHttpScope> = {
   generate_comfyui_all_servers: 'generate',
   generate_nai: 'generate',
   execute_graph_workflow: 'generate',
+  cancel_graph_workflow_execution: 'generate',
   submit_generation_job: 'generate',
   build_refmod: 'generate',
   cancel_generation_job: 'generate',

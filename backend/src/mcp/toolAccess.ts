@@ -1,6 +1,6 @@
 import { AuthAccount } from '../models/AuthAccount';
 import { hasConfiguredAuth } from '../services/auth/sessionAccess';
-import { isRequesterAdmin, keyGroupPermissionKeys, keyHasGroup, requesterPermissionKeys, requireContextRight, requireRequesterRight, withRequesterPermissionGrant } from '../middleware/featureAccess';
+import { isRequesterAdmin, keyGroupPermissionKeys, RUN_ACCESS_PERMISSIONS, keyHasGroup, requesterPermissionKeys, requireContextRight, requireRequesterRight, withRequesterPermissionGrant } from '../middleware/featureAccess';
 import { ChatProfileStore, isVisionTool, profileSeesImages } from '../services/codex-chat/chatProfiles';
 import { requireChatMcpAccountAccess } from '../services/codex-chat/codexChatAccess';
 import { requireActiveChatReply } from '../services/codex-chat/chatReplyRegistry';
@@ -83,7 +83,7 @@ export function nativeToolNames(): string[] {
  * the room's own history stay closed. The shared file store is open as in any chat (an owner-run instance policy);
  * linked files and the project workspace still follow the profile (see placesForRequest and chatWorkspace).
  */
-const BOARD_CALL_BLOCKED_TOOLS = new Set(['run_plugin_action', 'get_plugin_action', 'cancel_plugin_action', 'list_plugin_pages', 'edit_lore_file', 'room_history_search', 'room_history_read']);
+const BOARD_CALL_BLOCKED_TOOLS = new Set(['run_plugin_action', 'get_plugin_action', 'cancel_plugin_action', 'list_plugin_pages', 'edit_lore_file', 'room_history_search', 'room_history_read', 'execute_graph_workflow', 'cancel_graph_workflow_execution']);
 /** Posts tools a board-call turn never gets: comments it answers are other people's text, and these cannot be taken back easily. */
 const BOARD_CALL_BLOCKED_POST_TOOLS = new Set(['posts_delete', 'posts_restore_revision', 'post_comment_delete']);
 
@@ -136,6 +136,7 @@ function accountHoldsTool(context: McpRequestContext, toolName: string): boolean
   if (isChatMcpSource(context.source) && CHAT_PAGE_TOOLS.has(toolName) && !profile?.pageAssist) return false;
   if (profile && isVisionTool(toolName) && !profileSeesImages(profile)) return false;
   if (profile && (toolName === 'save_lore' || toolName === 'edit_lore_file') && !profile.allowLoreProposals) return false;
+  if (isChatMcpSource(context.source) && toolName === 'execute_graph_workflow' && !admin && !RUN_ACCESS_PERMISSIONS.some((key) => keys.has(key))) return false;
   return true;
 }
 
@@ -240,6 +241,10 @@ export function requireMcpToolAccess(context: McpRequestContext, toolName: strin
   if (scope && lentToolKeys(context, toolName).length) context.requester = withRequesterPermissionGrant(context.requester!, () => lentKeysFor(scope, toolName));
   if (isChatMcpSource(context.source)) {
     requireChatMcpAccountAccess(context, toolName);
+    // As REST's requireRunAccess: running a saved workflow needs content.read or page.generation.view.
+    if (toolName === 'execute_graph_workflow' && !isRequesterAdmin(context.requester!) && !RUN_ACCESS_PERMISSIONS.some((key) => requesterPermissionKeys(context.requester!).includes(key))) {
+      throw new Error('Permission required: running a workflow needs content.read or page.generation.view.');
+    }
     if (execution !== 'queued') {
       if (execution === 'reply') requireActiveChatReply(context.chatContext);
       const pluginPageAction = (toolName === 'page_act' || toolName === 'propose_page_action') && currentMcpChatPage(context)?.kind === 'extension';

@@ -5,7 +5,10 @@ import { GraphWorkflowModel } from '../../models/GraphWorkflow'
 import { GraphWorkflowExecutionQueue } from '../../services/graphWorkflowExecutionQueue'
 import { decorateGraphExecutionRecord } from '../../services/graphWorkflowViewService'
 import type { GraphWorkflowDocument, GraphWorkflowExposedInput } from '../../types/moduleGraph'
-import { resolveMcpInlineWaitMs, type McpRequestContext } from '../context'
+import { isChatMcpSource, resolveMcpInlineWaitMs, type McpRequestContext } from '../context'
+import { buildIdempotencyRequestHash, resolveIdempotencyScope } from './generationJobTools'
+import { ModuleDefinitionModel } from '../../models/ModuleDefinition'
+import { parseModuleDefinition, resolveSystemOperationKey } from '../../services/graph-workflow-executor/shared'
 import { McpArtifactService } from '../../services/mcpArtifactService'
 import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel'
 import { ImageSafetyService } from '../../services/imageSafetyService'
@@ -58,6 +61,20 @@ function withStoredDefault(graph: GraphWorkflowDocument, input: GraphWorkflowExp
 // An input with no value is left out: a null would be a supplied value, which clears an optional input or fails a required one.
 function createGraphInputTemplate(inputs: GraphWorkflowExposedInput[]) {
   return Object.fromEntries(inputs.flatMap(input => input.default_value === undefined ? [] : [[input.id, input.default_value]]))
+}
+
+/** The enabled final-result nodes: where a run's outputs come from, with the group path a node fixes for its results. */
+function describeFinalResultNodes(graph: GraphWorkflowDocument) {
+  const finalModuleIds = new Set(ModuleDefinitionModel.findByIds([...new Set(graph.nodes.map((node) => node.module_id))])
+    .filter((module) => module.engine_type === 'system' && resolveSystemOperationKey(parseModuleDefinition(module)) === 'system.final_result')
+    .map((module) => module.id))
+  const fedAtRun = (nodeId: string) => graph.edges.some((edge) => edge.target_node_id === nodeId && edge.target_port_key === 'group_path')
+    || (graph.metadata?.exposed_inputs ?? []).some((input) => input.node_id === nodeId && input.port_key === 'group_path')
+  return graph.nodes.filter((node) => node.disabled !== true && finalModuleIds.has(node.module_id)).map((node) => {
+    const path = node.input_values?.group_path
+    const fixedGroupPath = typeof path === 'string' && path.trim() && !fedAtRun(node.id) ? path.trim() : null
+    return { node_id: node.id, label: node.label ?? null, ...(fixedGroupPath ? { group_path: fixedGroupPath } : {}) }
+  })
 }
 
 const FINISHED_RUN_STATUSES = new Set(['completed', 'failed', 'cancelled'])
@@ -114,10 +131,16 @@ async function compactGraphExecution(executionId: number, context: McpRequestCon
 export function registerGraphWorkflowTools(server: McpServer, context: McpRequestContext): void {
   server.registerTool(
     'list_graph_workflows',
-    { description: 'List user-built workflows from the /generation?tab=workflows workspace.', inputSchema: z.object({ active_only: z.boolean().default(false).describe('Show only active graph workflows') }) },
-    async ({ active_only }) => {
+    { description: 'List user-built workflows from the /generation?tab=workflows workspace.', inputSchema: z.object({
+      active_only: z.boolean().default(false).describe('Show only active graph workflows'),
+      query: z.string().trim().min(1).max(200).optional().describe('Case-insensitive text matched against name or description'),
+      folder_id: z.number().int().positive().optional().describe('Only workflows directly in this workflow folder'),
+    }) },
+    async ({ active_only, query, folder_id }) => {
       try {
-        return textResult(GraphWorkflowModel.findAllSummaries(active_only))
+        const workflows = folder_id === undefined ? GraphWorkflowModel.findAllSummaries(active_only) : GraphWorkflowModel.findSummariesByFolderIds([folder_id], active_only)
+        const needle = query?.toLowerCase()
+        return textResult(needle ? workflows.filter((workflow) => `${workflow.name}\n${workflow.description ?? ''}`.toLowerCase().includes(needle)) : workflows)
       } catch (error) {
         return errorResult(`Error: ${(error as Error).message}`)
       }
@@ -143,6 +166,7 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
           is_active: workflow.is_active,
           input_schema: inputSchema,
           input_values_template: inputTemplate,
+          final_result_nodes: describeFinalResultNodes(graph),
           invocation: {
             tool: 'execute_graph_workflow',
             arguments: { workflow_id: workflow.id, input_values: inputTemplate },
@@ -154,15 +178,25 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
     },
   )
 
+  const chatSource = isChatMcpSource(context.source)
+  const executeSchema = z.object({
+    workflow_id: z.number().int().describe('Graph workflow ID'),
+    input_values: z.record(z.string(), z.unknown()).default({}).describe('Values keyed by exposed input ID; omitted inputs use defaults. Image/mask values must be {composite_hash: "library hash"}, never files or data URLs.'),
+    group_id: z.number().int().positive().optional().describe('Default image group for final results. A final-result node with its own group path overrides it.'),
+    group_path: mcpGroupPathSchema,
+    idempotency_key: z.string().trim().min(1).max(200).optional().describe('Retry key: the same key with the same request returns the earlier run instead of queuing another; a different request with it is refused.'),
+    wait_seconds: z.number().min(0).max(120).optional().describe('Seconds to wait for the run to finish (default 60, max 120); 0 returns at once.'),
+  })
   server.registerTool(
     'execute_graph_workflow',
-    { description: 'Run a graph workflow on the graph run queue and wait up to 60 seconds; returns execution status and outputs (what its final-result nodes produced: library media by composite_hash, text and numbers inline). If still queued or running, poll get_graph_workflow_execution with execution.id. On input errors, read get_graph_workflow_details and correct values before retrying.', inputSchema: z.object({
-      workflow_id: z.number().int().describe('Graph workflow ID'),
-      input_values: z.record(z.string(), z.unknown()).default({}).describe('Values keyed by exposed input ID; omitted inputs use defaults. Image/mask values must be {composite_hash: "library hash"}, never files or data URLs.'),
-      group_id: z.number().int().positive().optional().describe('Default image group for final results. A final-result node with its own group path overrides it.'),
-      group_path: mcpGroupPathSchema,
-    }) },
-    async ({ workflow_id, input_values, group_id, group_path }) => {
+    {
+      description: chatSource
+        ? 'Queue a graph workflow run and return at once with graph_execution_id. What its final-result nodes produce attaches to your reply automatically when it finishes: do not poll or wait. On input errors, read get_graph_workflow_details and correct values before retrying.'
+        : 'Run a graph workflow on the graph run queue and wait up to wait_seconds (default 60; 0 returns at once); returns graph_execution_id, execution status and outputs (what its final-result nodes produced: library media by composite_hash, text and numbers inline). If still queued or running, poll get_graph_workflow_execution with graph_execution_id. Pass idempotency_key to retry safely. On input errors, read get_graph_workflow_details and correct values before retrying.',
+      // A chat never waits: its reply shows the results when the run ends.
+      inputSchema: (chatSource ? executeSchema.omit({ wait_seconds: true }) : executeSchema) as typeof executeSchema,
+    },
+    async ({ workflow_id, input_values, group_id, group_path, idempotency_key, wait_seconds }) => {
       try {
         const workflow = GraphWorkflowModel.findById(workflow_id)
         if (!workflow) throw new Error(`Graph workflow ${workflow_id} not found`)
@@ -171,15 +205,42 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
         const runtimeInputs = validateGraphRunInputs(graph.metadata?.exposed_inputs ?? [], input_values as Record<string, unknown>)
         validateGraphMediaInputs(graph, input_values as Record<string, unknown>)
         assertRunnerInputsAllowed(graph, input_values as Record<string, unknown>, context)
-        const overLimit = checkWorkflowRoleQueueLimit({ ...graphRoleLimitInput(workflow, context.requester?.accountId ?? null, context.requester?.accountType ?? null), requestedCount: 1 })
-        if (overLimit) throw new QueueRoleLimitError(overLimit)
+        const idempotencyScope = idempotency_key ? resolveIdempotencyScope(context) : undefined
+        // A retry of a run already queued is not another run: the role limit counted it the first time.
+        if (!(idempotencyScope && idempotency_key && GraphExecutionModel.findByIdempotencyKey(idempotencyScope, idempotency_key))) {
+          const overLimit = checkWorkflowRoleQueueLimit({ ...graphRoleLimitInput(workflow, context.requester?.accountId ?? null, context.requester?.accountType ?? null), requestedCount: 1 })
+          if (overLimit) throw new QueueRoleLimitError(overLimit)
+        }
         const outputGroupId = resolveMcpTargetGroup(group_id, group_path)
-        const run = GraphWorkflowExecutionQueue.enqueue(workflow_id, runtimeInputs, undefined, false, { outputGroupId: outputGroupId ?? null, requestedByAccountId: context.requester?.accountId ?? null })
-        await waitForGraphRun(run.executionId, resolveMcpInlineWaitMs(context.source, undefined))
+        const run = GraphWorkflowExecutionQueue.enqueue(workflow_id, runtimeInputs, undefined, false, {
+          outputGroupId: outputGroupId ?? null,
+          requestedByAccountId: context.requester?.accountId ?? null,
+          ...(idempotencyScope && idempotency_key ? {
+            idempotencyScope,
+            idempotencyKey: idempotency_key,
+            idempotencyRequestHash: buildIdempotencyRequestHash({ workflow_id, input_values: runtimeInputs, group_id: group_id ?? null, group_path: group_path ?? null }),
+          } : {}),
+        })
+        const waitMs = chatSource ? 0 : resolveMcpInlineWaitMs(context.source, wait_seconds)
+        if (waitMs > 0) await waitForGraphRun(run.executionId, waitMs)
         const compactResult = await compactGraphExecution(run.executionId, context)
-        return textResult(compactResult)
+        return textResult({ graph_execution_id: run.executionId, ...('deduplicated' in run ? { deduplicated: true } : {}), ...compactResult })
       } catch (error) {
         return errorResult(`Graph workflow execution error: ${(error as Error).message}`)
+      }
+    },
+  )
+
+  server.registerTool(
+    'cancel_graph_workflow_execution',
+    { description: 'Cancel a queued or running graph workflow execution you started (graph_execution_id from execute_graph_workflow). A finished run cannot be cancelled.', inputSchema: z.object({ execution_id: z.number().int().positive().describe('Graph workflow execution ID') }) },
+    async ({ execution_id }) => {
+      try {
+        const execution = GraphExecutionModel.findById(execution_id)
+        if (!execution || !mayReadExecution(context, execution.requested_by_account_id ?? null)) throw new Error(`Graph workflow execution ${execution_id} not found`)
+        return textResult({ execution_id, ...GraphWorkflowExecutionQueue.cancel(execution_id) })
+      } catch (error) {
+        return errorResult(`Error: ${(error as Error).message}`)
       }
     },
   )

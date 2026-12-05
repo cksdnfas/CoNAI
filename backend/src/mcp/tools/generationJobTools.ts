@@ -47,7 +47,7 @@ export function buildIdempotencyRequestHash(value: Record<string, unknown>) {
 }
 
 /** Scope idempotency to the authenticated MCP key, with one local transport fallback. */
-function resolveIdempotencyScope(context: McpRequestContext) {
+export function resolveIdempotencyScope(context: McpRequestContext) {
   if (isChatMcpSource(context.source) && context.requester) return `chat-account:${context.requester.accountId ?? 'bootstrap'}`;
   return context.keyId ? `mcp-key:${context.keyId}` : 'mcp-local';
 }
@@ -273,7 +273,8 @@ async function enqueueGenerationJob(context: McpRequestContext, input: McpGenera
 
   const createData = {
     service_type,
-    priority,
+    // HTTP keys and chats may not jump ahead of the website queue (default 100); the hash above keeps the requested value.
+    priority: (context.source === 'http' && !context.requester) || isChatMcpSource(context.source) ? Math.max(100, priority) : priority,
     workflow_id: workflow_id ?? null,
     workflow_name: workflowName,
     requested_group_id: targetGroupId ?? null,

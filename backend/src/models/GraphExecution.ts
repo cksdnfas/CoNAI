@@ -178,6 +178,12 @@ export class GraphExecutionModel {
     return row?.total ?? 0
   }
 
+  /** The run an MCP request queued under one scoped retry key. */
+  static findByIdempotencyKey(scope: string, key: string): GraphExecutionRecord | null {
+    const db = getUserSettingsDb()
+    return (db.prepare('SELECT * FROM graph_executions WHERE idempotency_scope = ? AND idempotency_key = ?').get(scope, key) as GraphExecutionRecord | undefined) ?? null
+  }
+
   /** Create one execution row for manual or schedule-triggered workflow execution. */
   static create(data: {
     graph_workflow_id: number
@@ -188,6 +194,9 @@ export class GraphExecutionModel {
     execution_plan?: string | null
     started_at?: string | null
     requested_by_account_id?: number | null
+    idempotency_scope?: string | null
+    idempotency_key?: string | null
+    idempotency_request_hash?: string | null
   }): number {
     const db = getUserSettingsDb()
     const status = data.status ?? 'running'
@@ -200,8 +209,9 @@ export class GraphExecutionModel {
 
     const info = db.prepare(`
       INSERT INTO graph_executions (
-        graph_workflow_id, graph_version, status, trigger_type, schedule_id, execution_plan, started_at, requested_by_account_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        graph_workflow_id, graph_version, status, trigger_type, schedule_id, execution_plan, started_at, requested_by_account_id,
+        idempotency_scope, idempotency_key, idempotency_request_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.graph_workflow_id,
       data.graph_version,
@@ -211,6 +221,9 @@ export class GraphExecutionModel {
       data.execution_plan ?? null,
       startedAt,
       data.requested_by_account_id ?? null,
+      data.idempotency_scope ?? null,
+      data.idempotency_key ?? null,
+      data.idempotency_request_hash ?? null,
     )
 
     const executionId = info.lastInsertRowid as number

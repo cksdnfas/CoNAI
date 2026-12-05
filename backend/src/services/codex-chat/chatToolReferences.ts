@@ -5,7 +5,7 @@ const MAX_REFERENCES_PER_CALL = 24
 type McpToolResult = { content?: unknown[]; structuredContent?: unknown } | null | undefined
 
 /** Tools whose result is one generation queue job (its `id`). */
-const JOB_RESULT_TOOLS = new Set(['submit_generation_job', 'get_generation_job', 'wait_generation_job', 'get_generation_artifacts'])
+const JOB_RESULT_TOOLS = new Set(['submit_generation_job', 'get_generation_job', 'wait_generation_job', 'get_generation_artifacts', 'execute_graph_workflow'])
 /** Tools whose result is an audio order: several queue jobs (`job_ids`, with per-job status in `jobs`). */
 const AUDIO_ORDER_RESULT_TOOLS = new Set(['order_audio', 'get_audio_order', 'wait_audio_order', 'cancel_audio_order', 'retry_audio_order_job'])
 const AUDIO_CANDIDATE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

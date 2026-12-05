@@ -202,6 +202,10 @@ export interface GraphExecutionRecord {
   outputs?: string | null
   /** The account that started a manual run (null: a scheduled run, or no accounts configured). */
   requested_by_account_id?: number | null
+  /** An MCP retry key's scope, key and request hash (execute_graph_workflow idempotency_key). */
+  idempotency_scope?: string | null
+  idempotency_key?: string | null
+  idempotency_request_hash?: string | null
   queue_position?: number | null
   cancel_requested?: boolean
   created_date: string

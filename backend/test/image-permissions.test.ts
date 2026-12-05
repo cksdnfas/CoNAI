@@ -1040,7 +1040,23 @@ test('permissions: independent pages, features, migration, grants, scopes and ro
       assert.doesNotThrow(() => requireQueuedChatGenerationAccess(codexJob))
       dispatch.mock.resetCalls()
       const before = db.prepare('SELECT COUNT(*) AS count FROM generation_queue_jobs').get() as { count: number }
-      assert.equal((await bridge.call('execute_graph_workflow', { workflow_id: 1 })).isError, true)
+      // A profile linked to generation presets keeps to them; one without presets queues a saved workflow and returns at once.
+      const chatWorkflowId = Number(db.prepare(`INSERT INTO graph_workflows (name, graph_json) VALUES ('Chat-run workflow', '{"nodes":[],"edges":[]}')`).run().lastInsertRowid)
+      const graphRuns = () => db.prepare('SELECT COUNT(*) FROM graph_executions').pluck().get()
+      const runsBefore = graphRuns()
+      const workflowPreset = ChatGenerationPresetStore.create({ name: 'Workflow boundary', kind: 'nai' })
+      const presetBridge = await openChatMcpBridge({ accountId, accountType: 'admin' }, ['read', 'generate'], null, { chatContext: context, generationPresetIds: [workflowPreset.id] })
+      try {
+        assert.equal((await presetBridge.call('execute_graph_workflow', { workflow_id: chatWorkflowId })).isError, true)
+      } finally { await presetBridge.close() }
+      assert.equal(graphRuns(), runsBefore, 'the preset-bound profile queued nothing')
+      const queuedRun = await bridge.call('execute_graph_workflow', { workflow_id: chatWorkflowId })
+      assert.notEqual(queuedRun.isError, true, JSON.stringify(queuedRun))
+      const queuedBody = JSON.parse((queuedRun.content as Array<{ text: string }>)[0].text)
+      assert.equal(typeof queuedBody.graph_execution_id, 'number')
+      assert.ok(['queued', 'running'].includes(queuedBody.execution.status), 'a chat does not wait for the run')
+      assert.equal((db.prepare('SELECT requested_by_account_id FROM graph_executions WHERE id = ?').get(queuedBody.graph_execution_id) as { requested_by_account_id: number }).requested_by_account_id, accountId)
+      db.prepare("UPDATE graph_executions SET status = 'cancelled' WHERE id = ?").run(queuedBody.graph_execution_id)
       for (const payload of [{ nested: { filePath: 'C:\\private\\secret' } }, { timeline_data: '{"assets":{"x":{"storagePath":"C:\\\\private\\\\secret"}}}' }, { __ref: 'queue-input', sha256: 'a'.repeat(64) }]) {
         assert.equal((await bridge.call('submit_generation_job', { service_type: 'comfyui', workflow_id: 1, inputs: payload })).isError, true)
       }

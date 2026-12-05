@@ -3,10 +3,10 @@ import compression from 'compression';
 import cors from 'cors';
 import type { Express, Request, RequestHandler, Response as ExpressResponse } from 'express';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { createTieredBodyParsers, resolveRequestBodyLimitsMb } from '../middleware/requestBodyLimits';
 import { logger } from '../utils/logger';
-import { requireMcpHttpAccess } from '../mcp/httpAccess';
+import { requireMcpHttpAccess, type McpResponseLocals } from '../mcp/httpAccess';
 import { pluginAssetRoutes, pluginMediaRoutes } from '../routes/plugin-assets.routes';
 
 type CorsMiddlewareOptions = Parameters<typeof cors<Request>>[0];
@@ -164,10 +164,15 @@ export function configureAppMiddleware(
     max: 300,
     standardHeaders: true,
     legacyHeaders: false,
+    // Bucket per API key; unauthenticated paths (signed artifacts) fall back to the IP.
+    keyGenerator: (req, res) => {
+      const keyId = (res.locals as McpResponseLocals).mcpAuth?.keyId;
+      return keyId ? `key:${keyId}` : ipKeyGenerator(req.ip ?? '');
+    },
     handler: (_req, res) => {
       res.status(429).json({
         jsonrpc: '2.0',
-        error: { code: -32002, message: 'Too many MCP requests from this IP' },
+        error: { code: -32002, message: 'Too many MCP requests' },
         id: null,
       });
     },

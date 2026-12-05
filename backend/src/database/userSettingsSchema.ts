@@ -300,6 +300,9 @@ export function createUserSettingsSchema(db: Database.Database): void {
       created_date DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_date DATETIME DEFAULT CURRENT_TIMESTAMP,
       failed_node_id TEXT,
+      idempotency_scope TEXT,
+      idempotency_key TEXT,
+      idempotency_request_hash TEXT,
       FOREIGN KEY (graph_workflow_id) REFERENCES graph_workflows(id) ON DELETE CASCADE,
       FOREIGN KEY (schedule_id) REFERENCES graph_workflow_schedules(id) ON DELETE SET NULL
     )
@@ -1387,6 +1390,13 @@ export function createUserSettingsSchema(db: Database.Database): void {
     console.log('  Migrating graph_executions: adding outputs column');
     db.exec('ALTER TABLE graph_executions ADD COLUMN outputs TEXT');
   }
+  // An MCP retry key: the same (scope, key) returns the earlier run instead of queuing another.
+  for (const column of ['idempotency_scope', 'idempotency_key', 'idempotency_request_hash']) {
+    if (!hasColumn('graph_executions', column)) {
+      console.log(`  Migrating graph_executions: adding ${column} column`);
+      db.exec(`ALTER TABLE graph_executions ADD COLUMN ${column} TEXT`);
+    }
+  }
   // A run used to leave rows in four more tables (every node output, logs, wiring). Carry what the final-result nodes
   // produced onto the run rows, then drop them. These are leaf tables: dropping them touches no other table's rows.
   const tableExists = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
@@ -1582,6 +1592,7 @@ export function createUserSettingsSchema(db: Database.Database): void {
     'CREATE INDEX IF NOT EXISTS idx_graph_executions_trigger_type ON graph_executions(trigger_type)',
     'CREATE INDEX IF NOT EXISTS idx_graph_executions_schedule_id ON graph_executions(schedule_id)',
     'CREATE INDEX IF NOT EXISTS idx_graph_executions_failed_node ON graph_executions(failed_node_id)',
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_graph_executions_idempotency ON graph_executions(idempotency_scope, idempotency_key) WHERE idempotency_scope IS NOT NULL AND idempotency_key IS NOT NULL',
     'CREATE INDEX IF NOT EXISTS idx_graph_workflow_schedules_workflow_id ON graph_workflow_schedules(graph_workflow_id)',
     'CREATE INDEX IF NOT EXISTS idx_graph_workflow_schedules_status ON graph_workflow_schedules(status)',
     'CREATE INDEX IF NOT EXISTS idx_graph_workflow_schedules_next_run_at ON graph_workflow_schedules(next_run_at)',

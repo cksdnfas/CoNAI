@@ -2,7 +2,7 @@
 
 CoNAI는 MCP(Model Context Protocol) 서버를 제공합니다. Claude Code, Hermes Agent, Cursor류 MCP 클라이언트에서 CoNAI의 프롬프트, 이미지, 생성 이력, ComfyUI/NAI 생성 기능을 도구처럼 호출할 수 있습니다.
 
-그래프 워크플로 MCP 도구는 조회·실행만 하며 저장 API의 리비전 검사를 우회하는 변경 도구는 없습니다. 예약 목록은 설정·상태 리비전과 현재 워크플로 버전을 제공하고, HTTP 예약 일시정지·재개도 선택적 예상 리비전·워크플로 버전을 검사합니다. 실행 시각 등 일상 처리 기록은 예약 리비전을 바꾸지 않습니다. HTTP/플러그인 저장과 ComfyUI `If-Match` 계약은 [플러그인 제작 가이드](./PLUGIN_DEVELOPMENT.md#현재-공용-연결-목록)를 참고하세요. 토큰을 생략한 기존 호출은 조건 없는 쓰기입니다.
+그래프 워크플로 MCP 도구는 조회·실행·실행 취소만 하며 저장 API의 리비전 검사를 우회하는 변경 도구는 없습니다. 예약 목록은 설정·상태 리비전과 현재 워크플로 버전을 제공하고, HTTP 예약 일시정지·재개도 선택적 예상 리비전·워크플로 버전을 검사합니다. 실행 시각 등 일상 처리 기록은 예약 리비전을 바꾸지 않습니다. HTTP/플러그인 저장과 ComfyUI `If-Match` 계약은 [플러그인 제작 가이드](./PLUGIN_DEVELOPMENT.md#현재-공용-연결-목록)를 참고하세요. 토큰을 생략한 기존 호출은 조건 없는 쓰기입니다.
 
 ## 핵심 요약
 
@@ -16,7 +16,7 @@ CoNAI는 MCP(Model Context Protocol) 서버를 제공합니다. Claude Code, Her
 
 `open_tools`는 카탈로그 도구와 직접 제공된 도구의 스키마를 모두 조회합니다. 도구 이름(`tools`)을 주면 분류를 함께 줘도 그 도구만 엽니다. 직접 도구를 `run_tool`로 호출하면 직접 호출 방법을 안내합니다. 열어 보지 않은 도구를 `run_tool`로 호출해 실패하면 그 도구의 설명과 입력 스키마가 결과에 함께 옵니다. 작은 도구 목록에서는 설정 조회·제안도 직접 제공하므로 사라지지 않습니다. 페이지 이동 시 API 브리지는 시작 화면을 유지한 채 도구를 다시 연결하고 Claude는 현재 도구 호출의 요청 ID로 연결된 응답 스트림에 목록 변경 알림을 보냅니다. pi의 직접 도구 목록은 실행 시작 때 고정됩니다. Codex 세션 키에는 도메인 도구 집합·노드 편집기 여부·공개 여부가 포함되며 연결 페이지에서는 카탈로그를 항상 유지해 같은 답변에서 새로 얻은 도구를 조회·실행합니다. 시작 화면이나 현재 화면 중 하나라도 공개이면 공개 제한은 계속 적용됩니다.
 
-현재 화면의 입력을 쓰는 실행은 등록된 검토 카드 작업을 사용합니다. `workflow.run`은 그래프를 큐에 넣고, `submit_generation_job`이 제공되는 프로필은 `service_type="codex"`로 비동기 이미지 생성도 요청할 수 있습니다. 검토 카드의 대상과 입력값을 확인하고 적용하며, 만료된 미시작 카드는 새로 제안해야 합니다. 서버가 만료 전에 적용 시작을 확인했다면 완료 확인은 만료 뒤에도 허용합니다.
+현재 화면의 입력을 쓰는 실행은 등록된 검토 카드 작업을 사용합니다. 카드 액션 `workflow.run`은 사용자가 카드를 확인해 적용해야 그래프를 큐에 넣고, MCP 도구 `execute_graph_workflow`([그래프 워크플로](#그래프노드-워크플로))는 카드 없이 바로 실행합니다. 프리셋 없는 작업형 채팅 프로필은 이 도구를 직접 호출할 수 있으며 비동기로 큐에 넣고 `graph_execution_id`만 돌려줍니다(결과는 끝나면 답변에 자동 첨부되므로 폴링·대기 금지). 생성 프리셋을 연결한 프로필과 게시판 호출 턴에서는 제공·실행하지 않습니다. `workflow.run`과 별개로, `submit_generation_job`이 제공되는 프로필은 `service_type="codex"`로 비동기 이미지 생성도 요청할 수 있습니다. 검토 카드의 대상과 입력값을 확인하고 적용하며, 만료된 미시작 카드는 새로 제안해야 합니다. 서버가 만료 전에 적용 시작을 확인했다면 완료 확인은 만료 뒤에도 허용합니다.
 
 ### 채팅 전용 `call_agent`
 
@@ -233,6 +233,32 @@ ComfyUI 이미지 입력은 라이브러리 `composite_hash`(이미지 조회 �
 워크플로 편집기에서 숨긴 marked field(고정값)는 `list_workflows`·`get_workflow_details`와 입력 템플릿에 나오지 않습니다. 그 필드 이름으로 값을 보내도 무시하고 고정값으로 실행합니다.
 
 ComfyUI 시드(`seed`·`noise_seed`)는 실행마다 새로 뽑힙니다. marked field로 0 이상의 값을 넘기거나, 워크플로 노드의 `_meta.conai_fixed_seeds`에 들어 있는 시드만 그대로 유지됩니다. `import_workflow_definition`은 ComfyUI 편집기 workflow도 받아 API 형식으로 바꿔 등록합니다(fixed였던 시드는 고정 유지).
+
+### 그래프(노드) 워크플로
+
+`/generation?tab=workflows`에서 만든 노드 워크플로를 조회·실행합니다. 화면의 그래프 실행 큐를 그대로 씁니다.
+
+| Tool | 주요 인자와 결과 | 도구 범위 |
+| --- | --- | --- |
+| `list_graph_workflows` | `active_only`(기본 `false`), `query`(이름·설명, 대소문자 무시), `folder_id`(그 폴더에 바로 속한 것만). 워크플로 요약 목록 | `read` |
+| `get_graph_workflow_details` | `workflow_id`. 노출 입력 스키마(`input_schema`, 이미지·마스크는 `{ "composite_hash": … }` 형식), 기본값 템플릿 `input_values_template`, 최종 결과 노드 `final_result_nodes`, 호출 예시 `invocation` | `read` |
+| `execute_graph_workflow` | `workflow_id`(활성만), `input_values`(노출 입력 ID별 값, 생략하면 기본값), `group_id`/`group_path`(최종 결과의 기본 그룹, 최종 결과 노드에 자체 그룹 경로가 있으면 그쪽 우선), `idempotency_key`, `wait_seconds`(기본 60·최대 120, 0이면 즉시 반환; 채팅에서는 없음). 결과 `graph_execution_id`와 실행 상태·`outputs[]` | `generate` |
+| `get_graph_workflow_execution` | `execution_id`. 상태·큐 위치·오류와 `outputs[]` | `read` |
+| `cancel_graph_workflow_execution` | `execution_id`. 대기·실행 중인 실행 취소(끝난 실행은 취소 불가) | `generate` |
+
+- `outputs[]`는 최종 결과 노드가 만든 값이다. 라이브러리 미디어는 `composite_hash`와 실제 배정된 `group_id`·`group_path`를 담고, 받을 수 있으면 `download` 정보가 붙는다. 텍스트·숫자는 그대로 들어간다.
+- `wait_seconds` 안에 끝나지 않으면 `get_graph_workflow_execution`을 `graph_execution_id`로 확인한다. `POST /mcp`는 이런 장기 대기를 위해 소켓 타임아웃을 두지 않는다.
+- 입력 오류는 `get_graph_workflow_details`로 스키마를 다시 읽고 값을 고쳐 재시도한다. 이미지·마스크는 라이브러리 해시 참조만 받는다(파일·data URL 불가).
+- `idempotency_key`(최대 200자)는 같은 키·같은 요청이면 새로 넣지 않고 앞선 실행(`deduplicated: true`)을 돌려준다. 같은 키에 다른 요청이면 거절한다. 키는 API 키(채팅은 계정)별로 구분한다.
+- 채팅에서는 `content.read` 또는 `page.generation.view`가 필요하고(관리자 제외), `group_path`를 쓰면 `content.edit`도 필요하다.
+- 실행·취소는 실행한 쪽의 것만 다룬다. 계정은 자기 실행(관리자는 전체), 계정 없는 HTTP 키는 계정 소유가 아닌 실행을 키끼리 공유해 조회·취소한다.
+
+**다중 에이전트 운영 참고**
+
+- `/mcp` 레이트 리밋(분당 300회)은 API 키별로 따로 센다. 인증 없는 경로는 IP 기준이다.
+- 화면·MCP의 수동 그래프 실행은 동시에 3개까지 FIFO로 시작하고 나머지는 대기한다. 안의 생성 노드는 서비스별 큐 한도를 그대로 따른다.
+- HTTP 키와 채팅의 `submit_generation_job` 우선순위(`priority`)는 100 미만으로 내려가지 않는다(웹 화면 큐를 앞지르지 못함).
+- 재시도가 겹칠 수 있는 호출은 `idempotency_key`를 쓴다.
 
 ### RefMod 항목
 

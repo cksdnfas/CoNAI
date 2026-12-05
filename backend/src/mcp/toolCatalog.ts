@@ -31,7 +31,7 @@ export const TOOL_CATEGORIES: Record<ToolCategoryId, string> = {
   emoticons: 'Emoticons: list, view, keywords, groups',
   wallpaper: 'Live wallpapers: list saved ones and the schedule, switch the live one, save the time schedule (widgets are edited on the wallpaper page)',
   generation: 'Generation: NovelAI, ComfyUI workflows, servers, RefMod library and entries, routing, jobs',
-  workflows: 'Graph workflows and definitions: list, inspect, run, export/import',
+  workflows: 'Graph workflows and definitions: list, inspect, run, cancel, export/import',
   prompts: 'Saved prompts and Danbooru tags/artists/characters (including related tags), prompt groups, presets, wildcards, dropdown lists, backups',
   files: 'Shared file store: list, search, read/write/edit text docs, image generation metadata, folders, rename, move, delete, versions (look at stored images with view_images file_ids)',
   posts: 'Posts board and knowledge: search, read, evidence-based assessments, propose knowledge changes for human review, posts and comments, earlier versions',
