@@ -2,10 +2,10 @@ import { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { GraphExecutionModel, parseGraphExecutionOutputs } from '../../models/GraphExecution'
 import { GraphWorkflowModel } from '../../models/GraphWorkflow'
-import { GraphWorkflowExecutor } from '../../services/graphWorkflowExecutor'
+import { GraphWorkflowExecutionQueue } from '../../services/graphWorkflowExecutionQueue'
 import { decorateGraphExecutionRecord } from '../../services/graphWorkflowViewService'
 import type { GraphWorkflowDocument, GraphWorkflowExposedInput } from '../../types/moduleGraph'
-import type { McpRequestContext } from '../context'
+import { resolveMcpInlineWaitMs, type McpRequestContext } from '../context'
 import { McpArtifactService } from '../../services/mcpArtifactService'
 import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel'
 import { ImageSafetyService } from '../../services/imageSafetyService'
@@ -17,6 +17,7 @@ import { isRequesterAdmin } from '../../middleware/featureAccess'
 import { QueueRoleLimitError } from '../../services/generation-queue/queueEnqueue'
 import { checkWorkflowRoleQueueLimit } from '../../services/generation-queue/queueRoleLimitPolicy'
 import { graphRoleLimitInput } from '../../services/publicWorkflows'
+import { validateGraphMediaInputs } from '../../routes/graph-workflows/run-handler'
 
 function parseGraphDocument(graphJson: string): GraphWorkflowDocument {
   const parsed = JSON.parse(graphJson)
@@ -49,8 +50,25 @@ function describeGraphInput(input: GraphWorkflowExposedInput) {
   }
 }
 
+/** The value the maker left in an input, as the run form shows it: the one saved on its node, else the declared default. */
+function withStoredDefault(graph: GraphWorkflowDocument, input: GraphWorkflowExposedInput): GraphWorkflowExposedInput {
+  return { ...input, default_value: graph.nodes.find((node) => node.id === input.node_id)?.input_values?.[input.port_key] ?? input.default_value }
+}
+
+// An input with no value is left out: a null would be a supplied value, which clears an optional input or fails a required one.
 function createGraphInputTemplate(inputs: GraphWorkflowExposedInput[]) {
-  return Object.fromEntries(inputs.map(input => [input.id, input.default_value ?? null]))
+  return Object.fromEntries(inputs.flatMap(input => input.default_value === undefined ? [] : [[input.id, input.default_value]]))
+}
+
+const FINISHED_RUN_STATUSES = new Set(['completed', 'failed', 'cancelled'])
+const RUN_POLL_MS = 1000
+
+/** Wait for a queued run to finish, for at most the inline wait; a run gone from the table counts as finished. */
+async function waitForGraphRun(executionId: number, budgetMs: number) {
+  const deadline = Date.now() + budgetMs
+  while (!FINISHED_RUN_STATUSES.has(GraphExecutionModel.findById(executionId)?.status ?? 'completed') && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, RUN_POLL_MS))
+  }
 }
 
 /** A run is its runner's: an account sees its own (an administrator all), an HTTP key only the runs keys started. */
@@ -114,7 +132,7 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
         const workflow = GraphWorkflowModel.findById(workflow_id)
         if (!workflow) throw new Error(`Graph workflow ${workflow_id} not found`)
         const graph = parseGraphDocument(workflow.graph_json)
-        const exposedInputs = graph.metadata?.exposed_inputs ?? []
+        const exposedInputs = (graph.metadata?.exposed_inputs ?? []).map((input) => withStoredDefault(graph, input))
         const inputSchema = exposedInputs.map(describeGraphInput)
         const inputTemplate = createGraphInputTemplate(exposedInputs)
         return textResult({
@@ -138,7 +156,7 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
 
   server.registerTool(
     'execute_graph_workflow',
-    { description: 'Execute a graph workflow synchronously; returns execution status and outputs (what its final-result nodes produced: library media by composite_hash, text and numbers inline). On input errors, read get_graph_workflow_details and correct values before retrying.', inputSchema: z.object({
+    { description: 'Run a graph workflow on the graph run queue and wait up to 60 seconds; returns execution status and outputs (what its final-result nodes produced: library media by composite_hash, text and numbers inline). If still queued or running, poll get_graph_workflow_execution with execution.id. On input errors, read get_graph_workflow_details and correct values before retrying.', inputSchema: z.object({
       workflow_id: z.number().int().describe('Graph workflow ID'),
       input_values: z.record(z.string(), z.unknown()).default({}).describe('Values keyed by exposed input ID; omitted inputs use defaults. Image/mask values must be {composite_hash: "library hash"}, never files or data URLs.'),
       group_id: z.number().int().positive().optional().describe('Default image group for final results. A final-result node with its own group path overrides it.'),
@@ -151,12 +169,14 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
         if (!workflow.is_active) throw new Error(`Graph workflow ${workflow_id} is inactive`)
         const graph = parseGraphDocument(workflow.graph_json)
         const runtimeInputs = validateGraphRunInputs(graph.metadata?.exposed_inputs ?? [], input_values as Record<string, unknown>)
+        validateGraphMediaInputs(graph, input_values as Record<string, unknown>)
         assertRunnerInputsAllowed(graph, input_values as Record<string, unknown>, context)
         const overLimit = checkWorkflowRoleQueueLimit({ ...graphRoleLimitInput(workflow, context.requester?.accountId ?? null, context.requester?.accountType ?? null), requestedCount: 1 })
         if (overLimit) throw new QueueRoleLimitError(overLimit)
         const outputGroupId = resolveMcpTargetGroup(group_id, group_path)
-        const result = await GraphWorkflowExecutor.execute(workflow_id, { runtimeInputValues: runtimeInputs, outputGroupId: outputGroupId ?? null, requestedByAccountId: context.requester?.accountId ?? null })
-        const compactResult = await compactGraphExecution(result.executionId, context)
+        const run = GraphWorkflowExecutionQueue.enqueue(workflow_id, runtimeInputs, undefined, false, { outputGroupId: outputGroupId ?? null, requestedByAccountId: context.requester?.accountId ?? null })
+        await waitForGraphRun(run.executionId, resolveMcpInlineWaitMs(context.source, undefined))
+        const compactResult = await compactGraphExecution(run.executionId, context)
         return textResult(compactResult)
       } catch (error) {
         return errorResult(`Graph workflow execution error: ${(error as Error).message}`)

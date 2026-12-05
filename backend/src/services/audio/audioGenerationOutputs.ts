@@ -1,7 +1,7 @@
 import path from 'path';
-import { ingestAudioFile } from './audioStore';
+import { ingestAudioCopy, ingestAudioFile } from './audioStore';
 import { ensureNamedAudioProjectInbox } from './audioMaintenance';
-import { registerGeneratedAudioCandidate, type AudioCandidate } from './audioService';
+import { importAudioUpload, registerGeneratedAudioCandidate, type AudioCandidate } from './audioService';
 import type { ComfyCollectedOutputFile } from '../comfyGenerationExecutor';
 
 /** Audio project whose 받은 파일 collects the sounds of generation-tab (image workflow) runs. */
@@ -69,4 +69,33 @@ export async function storeGenerationTabAudioOutputs(outputs: ComfyCollectedOutp
     provenance: { source: 'generation-tab', history_id: context.historyId },
   }, (output, error) => console.error(`❌ Failed to store audio output ${output.filename} of queue job ${context.queueJobId}:`, error));
   return candidates.map((candidate) => candidate.id);
+}
+
+/**
+ * A node workflow's final-result sound: a generated candidate in the 생성 탭 project's 받은 파일, once per run and
+ * final node. The file is copied, as later nodes of the run may still read it.
+ */
+export async function storeGraphResultAudio(filePath: string, fileName: string, context: {
+  executionId: number;
+  finalNodeId: string;
+  workflow: { id: number; name: string };
+  accountId: number | null;
+}): Promise<AudioCandidate> {
+  const groupId = ensureNamedAudioProjectInbox(AUDIO_GENERATION_TAB_PROJECT_NAME);
+  return ingestAudioCopy(filePath, fileName, ({ file }) => registerGeneratedAudioCandidate({
+    groupId, file, name: context.workflow.name, accountId: context.accountId,
+    sourceKey: `graph:${context.executionId}:${context.finalNodeId}`,
+    provenance: {
+      source: 'node-workflow', graph_execution_id: context.executionId, graph_final_node_id: context.finalNodeId,
+      workflow_id: context.workflow.id, workflow_name: context.workflow.name, output_filename: fileName,
+    },
+  }));
+}
+
+/** Audio project whose 받은 파일 keeps sounds uploaded as node workflow inputs (the image library's "워크플로 입력" group). */
+export const WORKFLOW_INPUT_AUDIO_PROJECT_NAME = '워크플로 입력';
+
+/** A sound uploaded as a node workflow's input: kept apart from generated sounds. The staged file is consumed. */
+export function storeWorkflowInputAudio(stagedPath: string, originalName: string, accountId: number | null): Promise<AudioCandidate> {
+  return importAudioUpload({ groupId: ensureNamedAudioProjectInbox(WORKFLOW_INPUT_AUDIO_PROJECT_NAME) }, stagedPath, originalName, accountId);
 }

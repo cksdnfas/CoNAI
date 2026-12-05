@@ -10,12 +10,14 @@ import { isQueueInputRef, resolveQueueInputFilePath } from '../generation-queue/
 import { isWorkflowInputAssetRef, resolveWorkflowInputAssetFilePath } from '../workflowInputAssetStore'
 import { assertNoApiFilePaths } from './apiFileInput'
 import { getTrustedGraphMedia } from './trustedGraphMedia'
+import { saveArtifactBuffer } from './artifacts'
 import { throwIfExecutionAborted } from './execution-abort'
 import { buildRuntimeArtifact, completeSystemNode } from './system-module-artifacts'
 import {
   bufferToDataUrl,
   type ExecutionContext,
   type ParsedModuleDefinition,
+  type RuntimeArtifact,
 } from './shared'
 
 type ApiKeyValueEntry = {
@@ -53,7 +55,7 @@ const TEXT_RESPONSE_CONTENT_TYPES = [
 ]
 
 /** Convert key/value editor output or JSON objects into one plain object. */
-export function normalizeApiKeyValueMap(value: unknown) {
+export function normalizeApiKeyValueMap(value: unknown, normalizeValue: (value: unknown) => unknown = normalizeApiEntryValue) {
   const parsedValue = parseJsonishInput(value, [])
   const result: Record<string, unknown> = {}
 
@@ -69,7 +71,7 @@ export function normalizeApiKeyValueMap(value: unknown) {
         continue
       }
 
-      result[key] = normalizeApiEntryValue(entry.value)
+      result[key] = normalizeValue(entry.value)
     }
 
     return result
@@ -78,7 +80,7 @@ export function normalizeApiKeyValueMap(value: unknown) {
   if (parsedValue && typeof parsedValue === 'object') {
     for (const [key, entryValue] of Object.entries(parsedValue as Record<string, unknown>)) {
       if (key.trim()) {
-        result[key.trim()] = normalizeApiEntryValue(entryValue)
+        result[key.trim()] = normalizeValue(entryValue)
       }
     }
   }
@@ -87,7 +89,7 @@ export function normalizeApiKeyValueMap(value: unknown) {
 }
 
 /** Collect dynamic graph inputs such as `values.image` into the parent key/value map. */
-function normalizeApiPrefixedInputMap(resolvedInputs: Record<string, unknown>, prefix: string) {
+function normalizeApiPrefixedInputMap(resolvedInputs: Record<string, unknown>, prefix: string, normalizeValue: (value: unknown) => unknown = normalizeApiEntryValue) {
   const result: Record<string, unknown> = {}
 
   for (const [inputKey, inputValue] of Object.entries(resolvedInputs)) {
@@ -100,7 +102,7 @@ function normalizeApiPrefixedInputMap(resolvedInputs: Record<string, unknown>, p
       continue
     }
 
-    result[entryKey] = normalizeApiEntryValue(inputValue)
+    result[entryKey] = normalizeValue(inputValue)
   }
 
   return result
@@ -121,11 +123,9 @@ function normalizeApiEntryValue(value: unknown): unknown {
   if (trimmedValue === 'false') return false
   if (trimmedValue === 'null') return null
 
-  if (/^-?\d+(\.\d+)?$/.test(trimmedValue)) {
-    const numericValue = Number(trimmedValue)
-    if (Number.isFinite(numericValue)) {
-      return numericValue
-    }
+  // Only text that survives the round trip becomes a number: "007" and 20-digit ids stay text.
+  if (/^-?\d+(\.\d+)?$/.test(trimmedValue) && String(Number(trimmedValue)) === trimmedValue) {
+    return Number(trimmedValue)
   }
 
   if (trimmedValue.startsWith('{') || trimmedValue.startsWith('[')) {
@@ -136,6 +136,11 @@ function normalizeApiEntryValue(value: unknown): unknown {
     }
   }
 
+  return value
+}
+
+/** Header values go out as typed: no number, boolean or null coercion. */
+function keepApiHeaderValue(value: unknown) {
   return value
 }
 
@@ -165,7 +170,7 @@ function normalizeApiUrl(value: unknown) {
 
 /** Normalize user-provided header values into fetch headers. */
 function normalizeApiHeaders(value: unknown) {
-  const headerMap = normalizeApiKeyValueMap(value)
+  const headerMap = normalizeApiKeyValueMap(value, keepApiHeaderValue)
   const headers: Record<string, string> = {}
 
   for (const [key, entryValue] of Object.entries(headerMap)) {
@@ -335,6 +340,20 @@ function getExtensionForMimeType(mimeType: string) {
   return 'bin'
 }
 
+/** A node output; a data URL is also kept as a run file, so a final result saves the file instead of storing base64. */
+async function buildApiOutputArtifact(context: ExecutionContext, node: GraphWorkflowNode, portKey: string, value: unknown, metadata: Record<string, unknown>): Promise<RuntimeArtifact> {
+  const dataUrl = parseDataUrl(value)
+  if (!dataUrl) {
+    return buildRuntimeArtifact('any', value, metadata)
+  }
+
+  const { storagePath } = await saveArtifactBuffer(context.executionId, node.id, portKey, 'file', dataUrl.buffer, {
+    mimeType: dataUrl.mimeType,
+    originalFileName: `${portKey}.${getExtensionForMimeType(dataUrl.mimeType)}`,
+  })
+  return { type: 'any', value, storagePath, metadata: { ...metadata, mimeType: dataUrl.mimeType } }
+}
+
 /** Check whether any top-level value needs multipart/form-data transport. */
 function hasMultipartValue(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -360,12 +379,6 @@ function buildBlobPartFromBuffer(buffer: Buffer) {
   const arrayBuffer = new ArrayBuffer(buffer.byteLength)
   new Uint8Array(arrayBuffer).set(buffer)
   return arrayBuffer
-}
-
-function appendMultipartDataUrl(formData: FormData, key: string, parsedDataUrl: NormalizedDataUrl, fileName = key) {
-  const extension = getExtensionForMimeType(parsedDataUrl.mimeType)
-  const blob = new Blob([buildBlobPartFromBuffer(parsedDataUrl.buffer)], { type: parsedDataUrl.mimeType })
-  formData.append(key, blob, `${fileName}.${extension}`)
 }
 
 /** Build a Blob-backed multipart body from top-level API body entries. */
@@ -462,7 +475,7 @@ function buildApiRequestPayload(params: {
     ? bodyValue as Record<string, unknown>
     : { payload: bodyValue }
   const containsMultipartValue = hasMultipartValue(normalizedBodyValue)
-  const shouldUseMultipart = bodyMode === 'form' || containsMultipartValue
+  const shouldUseMultipart = bodyMode === 'form' || (bodyMode === 'auto' && containsMultipartValue)
 
   if (shouldUseMultipart) {
     for (const headerName of Object.keys(headers)) {
@@ -491,7 +504,15 @@ async function parseApiResponse(response: Response) {
   if (shouldReadText) {
     const text = await response.text()
     if (contentType.includes('json')) {
-      return text.trim() ? JSON.parse(text) : null
+      if (!text.trim()) {
+        return null
+      }
+      // A body that claims JSON but is not still reaches the node, or the HTTP error, as text.
+      try {
+        return JSON.parse(text)
+      } catch {
+        return text
+      }
     }
 
     return text
@@ -517,8 +538,8 @@ export async function executeApiRequestNode(
     ...normalizeApiPrefixedInputMap(resolvedInputs, API_VALUES_FIELD_PREFIX),
   }
   const headers = normalizeApiHeaders({
-    ...normalizeApiKeyValueMap(resolvedInputs.headers),
-    ...normalizeApiPrefixedInputMap(resolvedInputs, API_HEADERS_FIELD_PREFIX),
+    ...normalizeApiKeyValueMap(resolvedInputs.headers, keepApiHeaderValue),
+    ...normalizeApiPrefixedInputMap(resolvedInputs, API_HEADERS_FIELD_PREFIX, keepApiHeaderValue),
   })
   const inputBody = buildApiBodyValue(entries, resolvedInputs.payload)
   assertNoApiFilePaths(inputBody)
@@ -560,7 +581,7 @@ export async function executeApiRequestNode(
     }
 
     completeSystemNode(context, node, {
-      response: buildRuntimeArtifact('any', responseValue, {
+      response: await buildApiOutputArtifact(context, node, 'response', responseValue, {
         kind: 'system-api-response',
         operationKey: 'system.api_request',
         status: response.status,
@@ -587,9 +608,11 @@ export async function executeBase64EncodeNode(
   assertNoApiFilePaths(resolvedInputs.value)
   const value = await materializeApiFileReferenceValue(resolvedInputs.value)
   const dataUrl = inputMode === 'data_url' || inputMode === 'auto' ? parseDataUrl(value) : null
-  const base64 = dataUrl
-    ? dataUrl.base64
-    : Buffer.from(inputMode === 'json' ? JSON.stringify(parseJsonishInput(value, value)) : String(value ?? ''), 'utf8').toString('base64')
+  // Objects and arrays encode as their JSON text, never "[object Object]".
+  const text = inputMode === 'json' || (typeof value === 'object' && value !== null)
+    ? JSON.stringify(parseJsonishInput(value, value))
+    : String(value ?? '')
+  const base64 = dataUrl ? dataUrl.base64 : Buffer.from(text, 'utf8').toString('base64')
 
   completeSystemNode(context, node, {
     base64: buildRuntimeArtifact('text', base64, {
@@ -601,7 +624,7 @@ export async function executeBase64EncodeNode(
 }
 
 /** Decode base64 into text, JSON, or data URL output. */
-export function executeBase64DecodeNode(
+export async function executeBase64DecodeNode(
   context: ExecutionContext,
   node: GraphWorkflowNode,
   moduleDefinition: ParsedModuleDefinition,
@@ -621,7 +644,7 @@ export function executeBase64DecodeNode(
       : bufferToDataUrl(buffer, parsedDataUrl?.mimeType ?? mimeType)
 
   completeSystemNode(context, node, {
-    value: buildRuntimeArtifact('any', value, {
+    value: await buildApiOutputArtifact(context, node, 'value', value, {
       kind: 'system-base64-decode',
       operationKey: 'system.base64_decode',
       outputMode,

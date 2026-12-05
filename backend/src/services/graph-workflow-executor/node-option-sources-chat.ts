@@ -14,12 +14,15 @@ function askingOwner(context: NodeOptionContext) {
   return hasConfiguredAuth() ? null : { accountId: null, fileOwner: fileOwnerKey(null) }
 }
 
+const PRESET_KIND_LABELS = { nai: 'NAI', codex: 'Codex', image_api: '이미지 API', comfyui: 'ComfyUI' } as const
+
 /** Option lists for chat-data node fields (generation presets, lorebooks, chat rooms). */
 export const CHAT_NODE_OPTION_SOURCES: Record<string, NodeOptionSource> = {
-  chat_generation_presets: () => ChatGenerationPresetStore.list().map((preset) => ({
+  // The node cannot run a node-workflow preset.
+  chat_generation_presets: () => ChatGenerationPresetStore.list().flatMap((preset) => preset.kind === 'graph' ? [] : [{
     value: String(preset.id),
-    label: `${preset.name} · ${preset.kind === 'nai' ? 'NAI' : preset.kind === 'codex' ? 'Codex' : 'ComfyUI'}`,
-  })),
+    label: `${preset.name} · ${PRESET_KIND_LABELS[preset.kind]}`,
+  }]),
 
   // Global books, then the asking account's own books.
   chat_lorebooks: (context) => {

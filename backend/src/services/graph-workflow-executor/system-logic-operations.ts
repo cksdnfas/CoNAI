@@ -1,7 +1,10 @@
+import { isDeepStrictEqual } from 'node:util'
 import { type GraphWorkflowNode } from '../../types/moduleGraph'
+import { getIncomingPortArtifact } from './artifacts'
 import { buildRuntimeArtifact, completeSystemNode } from './system-module-artifacts'
 import {
   GraphWorkflowStoppedError,
+  normalizeOptionalNumber,
   type ExecutionContext,
   type ParsedModuleDefinition,
 } from './shared'
@@ -184,33 +187,39 @@ export function executeLogicNotNode(
 }
 
 /** Compare two workflow values with the configured operator. */
-function compareWorkflowValues(leftValue: unknown, rightValue: unknown, operator: CompareOperator) {
-  if (operator === 'equals') {
-    return JSON.stringify(leftValue) === JSON.stringify(rightValue)
+export function compareWorkflowValues(leftValue: unknown, rightValue: unknown, operator: CompareOperator) {
+  const leftNumber = normalizeOptionalNumber(leftValue)
+  const rightNumber = normalizeOptionalNumber(rightValue)
+
+  if (operator === 'equals' || operator === 'not_equals') {
+    // Numeric text from the UI equals the number; objects match whatever their key order.
+    const equal = leftNumber !== null && rightNumber !== null ? leftNumber === rightNumber : isDeepStrictEqual(leftValue, rightValue)
+    return operator === 'equals' ? equal : !equal
   }
 
-  if (operator === 'not_equals') {
-    return JSON.stringify(leftValue) !== JSON.stringify(rightValue)
+  // Two numbers order as numbers, two non-numeric texts as text (ISO dates, names); anything else (empty, boolean, mixed) never matches.
+  const bothText = typeof leftValue === 'string' && typeof rightValue === 'string' && leftNumber === null && rightNumber === null
+    && leftValue.trim() !== '' && rightValue.trim() !== ''
+  if ((leftNumber === null || rightNumber === null) && !bothText) {
+    return false
   }
-
-  const leftNumber = Number(leftValue)
-  const rightNumber = Number(rightValue)
-  const leftComparable = Number.isFinite(leftNumber) && Number.isFinite(rightNumber) ? leftNumber : normalizeTextValue(leftValue)
-  const rightComparable = Number.isFinite(leftNumber) && Number.isFinite(rightNumber) ? rightNumber : normalizeTextValue(rightValue)
+  const order = leftNumber !== null && rightNumber !== null
+    ? leftNumber - rightNumber
+    : (leftValue as string) < (rightValue as string) ? -1 : (leftValue as string) > (rightValue as string) ? 1 : 0
 
   if (operator === 'greater_than') {
-    return leftComparable > rightComparable
+    return order > 0
   }
 
   if (operator === 'greater_than_or_equal') {
-    return leftComparable >= rightComparable
+    return order >= 0
   }
 
   if (operator === 'less_than') {
-    return leftComparable < rightComparable
+    return order < 0
   }
 
-  return leftComparable <= rightComparable
+  return order <= 0
 }
 
 /** Execute a generic comparison operation. */
@@ -295,8 +304,9 @@ export function executeLogicValuePresenceNode(
 ) {
   const mode = typeof resolvedInputs.mode === 'string' ? resolvedInputs.mode : 'exists'
   const normalizedMode: ValuePresenceMode = ['exists', 'empty', 'not_empty'].includes(mode) ? mode as ValuePresenceMode : 'exists'
-  const exists = hasWorkflowValue(resolvedInputs.value)
-  const result = normalizedMode === 'exists' ? exists : normalizedMode === 'empty' ? !exists : exists
+  const result = normalizedMode === 'exists'
+    ? hasAnyWorkflowValue(resolvedInputs.value)
+    : normalizedMode === 'empty' ? !hasWorkflowValue(resolvedInputs.value) : hasWorkflowValue(resolvedInputs.value)
 
   completeBooleanLogicNode(context, node, moduleDefinition, 'system.logic_value_presence', result)
 }
@@ -309,9 +319,10 @@ export function executeLogicConditionSelectNode(
   resolvedInputs: Record<string, any>,
 ) {
   const condition = normalizeBooleanValue(resolvedInputs.condition, '조건 선택 조건')
-  const value = condition ? resolvedInputs.true_value : resolvedInputs.false_value
+  const selectedPort = condition ? 'true_value' : 'false_value'
   const nodeArtifacts = {
-    value: buildRuntimeArtifact('any', value, {
+    // The selected artifact goes on as it is, so a file keeps its path and library identity.
+    value: getIncomingPortArtifact(context, node.id, selectedPort) ?? buildRuntimeArtifact('any', resolvedInputs[selectedPort], {
       kind: 'system-logic-operation',
       operationKey: 'system.logic_condition_select',
       selectedBranch: condition ? 'true' : 'false',
@@ -362,7 +373,8 @@ export function executeLogicIfBranchNode(
   context.disabledOutputPorts?.add(`${node.id}:${inactivePort}`)
 
   const nodeArtifacts = {
-    [selectedPort]: buildRuntimeArtifact('any', resolvedInputs.value, {
+    // The taken path carries the incoming artifact itself, so a file keeps its path and library identity.
+    [selectedPort]: getIncomingPortArtifact(context, node.id, 'value') ?? buildRuntimeArtifact('any', resolvedInputs.value, {
       kind: 'system-logic-operation',
       operationKey: 'system.logic_if_branch',
       selectedBranch: result ? 'true' : 'false',

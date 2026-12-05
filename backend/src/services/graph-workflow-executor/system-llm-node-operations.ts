@@ -16,9 +16,10 @@ import { ModelSlotStore } from '../codex-chat/modelSlots'
 import { askJudge, choiceQuestion, resolveJudgeConnection, yesNoQuestion } from '../judge/judgeEngine'
 import { parseImageDataUrl } from '../llmProviderService'
 import { buildRuntimeArtifact, completeSystemNode } from './system-module-artifacts'
-import { normalizeOptionalId, normalizeOptionalNumber, runNodeLlmRequest, workflowModelSlotId } from './system-llm-operations'
+import { normalizeOptionalId, runNodeLlmRequest, workflowModelSlotId } from './system-llm-operations'
 import { requireWorkflowProfile, runWorkflowLlmText } from './workflow-llm-runtime'
 import {
+  normalizeOptionalNumber,
   normalizeOptionalString,
   type ExecutionContext,
   type ParsedModuleDefinition,
@@ -30,9 +31,6 @@ const TRANSLATION_LANGUAGES: Record<string, string> = {
   'English': 'English',
   '日本語': 'Japanese',
   '简体中文': 'Simplified Chinese',
-}
-
-function logRequestStarted(context: ExecutionContext, node: GraphWorkflowNode, moduleDefinition: ParsedModuleDefinition, operationKey: string, details: Record<string, unknown>) {
 }
 
 export async function executeTranslateTextNode(
@@ -49,7 +47,6 @@ export async function executeTranslateTextNode(
   const profileId = normalizeOptionalId(resolvedInputs.profile_id)
   const modelSlotId = workflowModelSlotId(node, resolvedInputs)
   const profile = profileId !== null ? requireWorkflowProfile(profileId) : null
-  logRequestStarted(context, node, moduleDefinition, operationKey, { profileId, modelSlotId, language })
 
   // Translation runs cool and without thinking, like the chat's.
   const result = await runNodeLlmRequest(context, node, () => runWorkflowLlmText({
@@ -93,7 +90,6 @@ export async function executeJudgeTextNode(
       : '판단 대표모델이 비어 있어. 설정 › LLM › 대표모델에서 판단 모델을 정하거나 노드에서 모델을 골라줘.')
   }
   const connection = resolveJudgeConnection(row.providerName, row.model)
-  logRequestStarted(context, node, moduleDefinition, operationKey, { modelSlotId: row.id, engine: connection.engine, mode })
 
   const asked = mode === 'choice'
     ? choiceQuestion('answer', question, choices.map((label) => [label, '', false]))
@@ -149,7 +145,6 @@ export async function executeChatProfileReplyNode(
     userName: normalizeOptionalString(resolvedInputs.user_name),
     useLorebooks: resolvedInputs.use_lorebooks !== false && resolvedInputs.use_lorebooks !== 'false',
   })
-  logRequestStarted(context, node, moduleDefinition, operationKey, { profileId, modelSlotId, messageCount: messages.length })
 
   const result = await runNodeLlmRequest(context, node, () => runWorkflowLlmText({
     target: { profileId, modelSlotId },
@@ -185,7 +180,6 @@ export async function executeDraftAppearanceTagsNode(
     ? await appearanceImageDataUrl(Buffer.from(parsedImage.base64, 'base64'))
     : profile ? await profileReferenceImageDataUrl(profile) : null
   if (!image && !description) throw new Error('설명이나 이미지를 넣어줘')
-  logRequestStarted(context, node, moduleDefinition, operationKey, { profileId, modelSlotId, hasImage: Boolean(image), descriptionLength: description.length })
 
   const content: ChatContentPart[] = [{ type: 'text', text: appearanceSourceText(profile?.name ?? null, description) }]
   if (image) content.push({ type: 'image_url', image_url: { url: image } })

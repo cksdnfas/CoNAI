@@ -7,6 +7,8 @@ import type { ServiceType } from '../../types/generationHistory'
 import { HistoryCommandService } from '../historyCommandService'
 import { GenerationHistoryService } from '../generationHistoryService'
 import { FileDiscoveryService } from '../folderScan/fileDiscoveryService'
+import { storeGraphResultAudio } from '../audio/audioGenerationOutputs'
+import { getAudioCandidate } from '../audio/audioService'
 import { GraphAbortError, throwIfGraphExecutionAborted } from './execution-abort'
 import type { graphRunOwner, RuntimeArtifact } from './shared'
 
@@ -381,12 +383,32 @@ function linkQueueUploadedHistoryToGraphExecution(params: FinalResultPromotionPa
   return historyId
 }
 
-/** Promote one explicit final-result visual artifact into the shared image-generation result list. */
+/**
+ * A sound result stays in the audio library: one already there (a ComfyUI sound, an audio node's value) is pointed at,
+ * any other sound file becomes a generated candidate of the 생성 탭 project. Null for anything that is not a sound.
+ */
+async function keepFinalResultAudio(params: FinalResultPromotionParams, candidate: FinalResultPromotionCandidate) {
+  if (params.sourceArtifact.type !== 'audio' && !candidate.mimeType?.startsWith('audio/')) return null
+  // Only executor-written metadata names a candidate; an artifact's value is upstream data and could name any sound.
+  const existingId = optionalString(parseMetadata(params.sourceArtifact.metadata).audioCandidateId)
+  if (existingId) return { audioCandidateId: getAudioCandidate(existingId).id, mimeType: candidate.mimeType }
+  const stored = await storeGraphResultAudio(candidate.storagePath as string, candidate.originalFileName ?? path.basename(candidate.storagePath as string), {
+    executionId: params.executionId,
+    finalNodeId: params.finalNodeId,
+    workflow: { id: params.workflowId, name: params.workflowName },
+    accountId: params.owner.requested_by_account_id ?? null,
+  })
+  return { audioCandidateId: stored.id, mimeType: stored.file.mime_type }
+}
+
+/** Promote one explicit final-result visual artifact into the shared image-generation result list; a sound goes to the audio library. */
 export async function promoteFinalResultArtifactToGenerationHistory(params: FinalResultPromotionParams) {
   // abort 된 실행은 생성 히스토리에 결과를 만들지 않는다. 여기가 late write 차단의 핵심 지점이다.
   throwIfGraphExecutionAborted(params.executionId, params.finalNodeId)
 
   const candidate = resolveFinalResultPromotionCandidate(params.sourceArtifact)
+  const audio = candidate.reason === 'not_visual_media' ? await keepFinalResultAudio(params, candidate) : null
+  if (audio) return { ...candidate, reason: 'audio_kept', ...audio }
   if (!candidate.shouldPromote) {
     const historyId = candidate.reason === 'already_uploaded' ? linkQueueUploadedHistoryToGraphExecution(params) : null
     return historyId ? { ...candidate, historyId } : candidate

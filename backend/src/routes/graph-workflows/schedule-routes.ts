@@ -8,6 +8,8 @@ import { enqueueScheduleRuns, parseStoredScheduleInputValues } from '../../servi
 import { GraphWorkflowScheduleService } from '../../services/graphWorkflowScheduleService'
 import { decorateGraphWorkflowScheduleRecords, visibleSchedules } from '../../services/graphWorkflowViewService'
 import { assertRunnerInputsAllowed, GraphRunInputError } from '../../services/graph-workflow-executor/graphRunRules'
+import { ComfyInputValidationError } from '../../services/prepareComfyPromptData'
+import { validateGraphMediaInputs } from './run-handler'
 import { asyncHandler } from '../../middleware/asyncHandler'
 import { parsePositiveInteger, sendRouteBadRequest } from '../routeValidation'
 import type { GraphWorkflowDocument, ModuleGraphResponse } from '../../types/moduleGraph'
@@ -100,7 +102,7 @@ export function createGraphWorkflowScheduleRoutes() {
     }
 
     if (!Number.isFinite(workflowId)) {
-      return sendRouteBadRequest(res, '워크플로우 ID가 필요해.')
+      return sendRouteBadRequest(res, '워크플로 ID가 필요해.')
     }
 
     if (!name) {
@@ -144,7 +146,9 @@ export function createGraphWorkflowScheduleRoutes() {
     }
 
     try {
-      assertRunnerInputsAllowed(JSON.parse(workflow.graph_json) as GraphWorkflowDocument, inputValues, { requester: getRequester(req) })
+      const graph = JSON.parse(workflow.graph_json) as GraphWorkflowDocument
+      validateGraphMediaInputs(graph, inputValues ?? undefined)
+      assertRunnerInputsAllowed(graph, inputValues, { requester: getRequester(req) })
       const nextRunAt = status === 'active'
         ? GraphWorkflowScheduleService.buildInitialNextRunAt({
           scheduleType,
@@ -184,6 +188,7 @@ export function createGraphWorkflowScheduleRoutes() {
 
       return res.status(201).json({ success: true, data: { id: scheduleId, message: '예약작업을 생성했어.' } } as ModuleGraphResponse)
     } catch (error) {
+      if (error instanceof ComfyInputValidationError) return sendRouteBadRequest(res, error.message)
       if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error creating graph workflow schedule:', error)
       return res.status(500).json({ success: false, error: '예약작업 생성에 실패했어.' } as ModuleGraphResponse)
@@ -263,7 +268,11 @@ export function createGraphWorkflowScheduleRoutes() {
       const inputSignature = GraphWorkflowScheduleService.buildInputSignature(finalInputValues)
       const inputChanged = inputValues !== undefined
         && inputSignature !== GraphWorkflowScheduleService.buildInputSignature(currentInputValues)
-      if (inputChanged) assertRunnerInputsAllowed(JSON.parse(workflow.graph_json) as GraphWorkflowDocument, inputValues, { requester: getRequester(req) })
+      if (inputChanged) {
+        const graph = JSON.parse(workflow.graph_json) as GraphWorkflowDocument
+        validateGraphMediaInputs(graph, inputValues ?? undefined)
+        assertRunnerInputsAllowed(graph, inputValues, { requester: getRequester(req) })
+      }
       const sameRunAt = finalRunAt === (schedule.run_at ?? null)
         || (finalRunAt !== null && schedule.run_at != null && Date.parse(finalRunAt) === Date.parse(schedule.run_at))
       const timingChanged = finalScheduleType !== schedule.schedule_type || !sameRunAt
@@ -308,6 +317,7 @@ export function createGraphWorkflowScheduleRoutes() {
 
       return res.json({ success: updated, data: { id: scheduleId, message: updated ? '예약작업을 업데이트했어.' : '예약작업 변경사항이 없어.' } } as ModuleGraphResponse)
     } catch (error) {
+      if (error instanceof ComfyInputValidationError) return sendRouteBadRequest(res, error.message)
       if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error updating graph workflow schedule:', error)
       return res.status(500).json({ success: false, error: '예약작업 수정에 실패했어.' } as ModuleGraphResponse)

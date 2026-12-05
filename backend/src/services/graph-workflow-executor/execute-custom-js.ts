@@ -4,6 +4,7 @@ import { spawn } from 'child_process'
 import { type GraphWorkflowNode, type ModulePortDefinition } from '../../types/moduleGraph'
 import { saveArtifactBuffer } from './artifacts'
 import { GraphAbortError } from './execution-abort'
+import { getGraphExecutionTempDir } from './reuse-cache'
 import {
   bufferToDataUrl,
   type ExecutionContext,
@@ -12,9 +13,25 @@ import {
 } from './shared'
 
 const CUSTOM_NODE_TIMEOUT_MS = 30_000
+// stdout carries only this framed line, so stray console.log or package output cannot corrupt the result.
+const CUSTOM_NODE_RESULT_MARKER = '__CONAI_CUSTOM_NODE_RESULT__'
+const CUSTOM_NODE_MAX_LOGS = 100
+// The child gets no backend secrets: only what Node and npm packages need to run.
+const CUSTOM_NODE_ENV_KEYS = ['PATH', 'SystemRoot', 'windir', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'LANG', 'NODE_ENV', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy']
 
 const CUSTOM_NODE_CHILD_RUNNER_SOURCE = String.raw`
 const { pathToFileURL } = require('url')
+const { format } = require('util')
+const RESULT_MARKER = '${CUSTOM_NODE_RESULT_MARKER}'
+const writeResult = (payload) => process.stdout.write('\n' + RESULT_MARKER + JSON.stringify(payload) + '\n')
+const checkedFetch = async (url, init) => {
+  const response = await fetch(url, init)
+  if (!response.ok) {
+    const body = (await response.text().catch(() => '')).slice(0, 200)
+    throw new Error('HTTP ' + response.status + ' from ' + url + (body ? ': ' + body : ''))
+  }
+  return response
+}
 
 function readStdin() {
   return new Promise((resolve, reject) => {
@@ -73,6 +90,14 @@ async function loadCustomNodeModule(entryPath) {
       message: typeof message === 'string' ? message : String(message),
     })
   }
+  // console output goes to stderr (and the node log) so it never mixes into the result channel.
+  for (const name of ['log', 'info', 'debug']) {
+    console[name] = (...args) => {
+      const message = format(...args)
+      appendLog('info', message)
+      process.stderr.write(message + '\n')
+    }
+  }
 
   const ctx = {
     inputs: payload.inputs ?? {},
@@ -82,25 +107,23 @@ async function loadCustomNodeModule(entryPath) {
     helpers: {
       log: (message, level = 'info') => appendLog(level, message),
       fetchJson: async (url, init) => {
-        const response = await fetch(url, init)
-        return await response.json()
+        return await (await checkedFetch(url, init)).json()
       },
       fetchText: async (url, init) => {
-        const response = await fetch(url, init)
-        return await response.text()
+        return await (await checkedFetch(url, init)).text()
       },
     },
   }
 
   const result = await handler(ctx)
-  process.stdout.write(JSON.stringify({ success: true, result, logs }))
+  writeResult({ success: true, result, logs })
 })().catch((error) => {
   const message = error instanceof Error ? error.message : String(error)
   const stack = error instanceof Error ? error.stack : undefined
   if (stack) {
     process.stderr.write(stack)
   }
-  process.stdout.write(JSON.stringify({ success: false, error: message, stack }))
+  writeResult({ success: false, error: message, stack })
   process.exit(1)
 })
 `
@@ -134,35 +157,31 @@ export type CustomNodeExecutionResult = {
   logs: Array<{ level?: 'info' | 'warn' | 'error'; message: string }>
 }
 
-/** Guess one image mime type from a file extension for custom-node binary outputs. */
-function guessCustomNodeImageMimeType(filePath: string) {
-  const extension = path.extname(filePath).toLowerCase()
-  if (extension === '.jpg' || extension === '.jpeg') {
-    return 'image/jpeg'
-  }
-  if (extension === '.webp') {
-    return 'image/webp'
-  }
-  if (extension === '.gif') {
-    return 'image/gif'
-  }
-  if (extension === '.bmp') {
-    return 'image/bmp'
-  }
-  if (extension === '.tif' || extension === '.tiff') {
-    return 'image/tiff'
-  }
-  return 'image/png'
+const CUSTOM_NODE_MIME_BY_EXTENSION: Record<string, string> = {
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp', '.tif': 'image/tiff', '.tiff': 'image/tiff',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
 }
 
-/** Resolve a custom-node image or mask output from either a data URL or a file path string. */
-async function resolveCustomNodeBinaryOutput(value: unknown, nodeFolderPath: string) {
+/** Guess one mime type from a file extension for custom-node binary outputs. */
+function guessCustomNodeMimeType(filePath: string, dataType: string) {
+  return CUSTOM_NODE_MIME_BY_EXTENSION[path.extname(filePath).toLowerCase()] ?? (dataType === 'video' ? 'video/mp4' : dataType === 'audio' ? 'audio/mpeg' : 'image/png')
+}
+
+/** True when target is root itself or inside it (a bare startsWith would accept a sibling folder sharing the prefix). */
+export function isPathInside(root: string, target: string) {
+  const relative = path.relative(root, target)
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+}
+
+/** Resolve a custom-node binary output from either a data URL or a file path inside the node folder or this run's temp folder. */
+async function resolveCustomNodeBinaryOutput(value: unknown, nodeFolderPath: string, dataType: string, executionId: number) {
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw new Error('Binary custom node outputs must be non-empty strings')
   }
 
   const trimmedValue = value.trim()
-  const dataUrlMatch = trimmedValue.match(/^data:(image\/[^;]+);base64,(.+)$/)
+  const dataUrlMatch = trimmedValue.match(/^data:((?:image|video|audio)\/[^;]+);base64,(.+)$/)
   if (dataUrlMatch) {
     return {
       buffer: Buffer.from(dataUrlMatch[2], 'base64'),
@@ -172,14 +191,21 @@ async function resolveCustomNodeBinaryOutput(value: unknown, nodeFolderPath: str
     }
   }
 
-  const resolvedPath = path.isAbsolute(trimmedValue) ? trimmedValue : path.resolve(nodeFolderPath, trimmedValue)
+  const resolvedPath = path.resolve(nodeFolderPath, trimmedValue)
+  if (!isPathInside(path.resolve(nodeFolderPath), resolvedPath) && !isPathInside(path.resolve(getGraphExecutionTempDir(executionId)), resolvedPath)) {
+    throw new Error('Custom node binary output path must stay inside the node folder or the run temp folder')
+  }
   const buffer = await fs.promises.readFile(resolvedPath)
   return {
     buffer,
-    mimeType: guessCustomNodeImageMimeType(resolvedPath),
+    mimeType: guessCustomNodeMimeType(resolvedPath, dataType),
     sourcePathForMetadata: resolvedPath,
     originalFileName: path.basename(resolvedPath),
   }
+}
+
+function isCustomNodeBinaryType(dataType: string) {
+  return dataType === 'image' || dataType === 'mask' || dataType === 'video' || dataType === 'audio'
 }
 
 /** Build one runtime artifact for a validated custom-node output value. */
@@ -190,9 +216,11 @@ async function buildCustomRuntimeArtifact(params: {
   value: unknown
   moduleName: string
   nodeFolderPath: string
+  resultMetadata?: Record<string, unknown>
 }): Promise<RuntimeArtifact> {
-  if (params.port.data_type === 'image' || params.port.data_type === 'mask') {
-    const resolvedBinary = await resolveCustomNodeBinaryOutput(params.value, params.nodeFolderPath)
+  const metadata = { ...params.resultMetadata, kind: 'custom-js-output', module: params.moduleName }
+  if (isCustomNodeBinaryType(params.port.data_type)) {
+    const resolvedBinary = await resolveCustomNodeBinaryOutput(params.value, params.nodeFolderPath, params.port.data_type, params.executionId)
     const { storagePath } = await saveArtifactBuffer(
       params.executionId,
       params.nodeId,
@@ -210,17 +238,14 @@ async function buildCustomRuntimeArtifact(params: {
       type: params.port.data_type,
       value: bufferToDataUrl(resolvedBinary.buffer, resolvedBinary.mimeType),
       storagePath,
-      metadata: {
-        kind: 'custom-js-output',
-        module: params.moduleName,
-      },
+      metadata,
     }
   }
 
   return {
     type: params.port.data_type,
     value: params.value,
-    metadata: { kind: 'custom-js-output', module: params.moduleName },
+    metadata,
   }
 }
 
@@ -247,7 +272,7 @@ function validateCustomNodeOutputValue(port: ModulePortDefinition, value: unknow
     return
   }
 
-  if (port.data_type === 'image' || port.data_type === 'mask') {
+  if (isCustomNodeBinaryType(port.data_type)) {
     if (typeof value !== 'string' || value.trim().length === 0) {
       throw new Error(`Custom node output ${port.key} must be a data URL or file path string for ${port.data_type}`)
     }
@@ -262,7 +287,7 @@ function validateCustomNodeOutputValue(port: ModulePortDefinition, value: unknow
 }
 
 /** Normalize the raw child-process result into the execution contract used by the graph executor. */
-function normalizeCustomNodeExecutionResult(processResponse: CustomNodeProcessResponse): CustomNodeExecutionResult {
+function normalizeCustomNodeExecutionResult(processResponse: CustomNodeProcessResponse, declaredOutputKeys: ReadonlySet<string>): CustomNodeExecutionResult {
   const rawResult = processResponse.result
   const rawLogs = Array.isArray(processResponse.logs) ? processResponse.logs : []
 
@@ -274,15 +299,16 @@ function normalizeCustomNodeExecutionResult(processResponse: CustomNodeProcessRe
   }
 
   const resultRecord = rawResult as Record<string, unknown>
-  const rawOutputs = 'outputs' in resultRecord && resultRecord.outputs && typeof resultRecord.outputs === 'object' && !Array.isArray(resultRecord.outputs)
+  // An output port literally named "outputs" means the result is flat; the {outputs, metadata, logs} wrapper only applies otherwise.
+  const rawOutputs = !declaredOutputKeys.has('outputs') && 'outputs' in resultRecord && resultRecord.outputs && typeof resultRecord.outputs === 'object' && !Array.isArray(resultRecord.outputs)
     ? resultRecord.outputs as Record<string, unknown>
     : resultRecord
 
-  const metadata = 'metadata' in resultRecord && resultRecord.metadata && typeof resultRecord.metadata === 'object' && !Array.isArray(resultRecord.metadata)
+  const metadata = !declaredOutputKeys.has('metadata') && 'metadata' in resultRecord && resultRecord.metadata && typeof resultRecord.metadata === 'object' && !Array.isArray(resultRecord.metadata)
     ? resultRecord.metadata as Record<string, unknown>
     : undefined
 
-  const resultLogs = Array.isArray(resultRecord.logs)
+  const resultLogs = !declaredOutputKeys.has('logs') && Array.isArray(resultRecord.logs)
     ? resultRecord.logs
       .filter((item): item is { level?: 'info' | 'warn' | 'error'; message: string } => !!item && typeof item === 'object' && 'message' in item && typeof item.message === 'string')
     : []
@@ -305,6 +331,7 @@ async function runCustomNodeProcess(payload: CustomNodeProcessPayload, signal?: 
     const child = spawn(process.execPath, ['-e', CUSTOM_NODE_CHILD_RUNNER_SOURCE], {
       cwd: path.dirname(payload.entryPath),
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: Object.fromEntries(CUSTOM_NODE_ENV_KEYS.flatMap((key) => (process.env[key] === undefined ? [] : [[key, process.env[key]]]))),
     })
 
     let stdout = ''
@@ -363,7 +390,11 @@ async function runCustomNodeProcess(payload: CustomNodeProcessPayload, signal?: 
       signal?.removeEventListener('abort', onAbort)
 
       try {
-        const parsed = JSON.parse(stdout || '{}') as CustomNodeProcessResponse
+        const markerIndex = stdout.lastIndexOf(CUSTOM_NODE_RESULT_MARKER)
+        if (markerIndex < 0) {
+          throw new Error(stderr || `Custom node produced no result: ${stdout.slice(0, 200)}`)
+        }
+        const parsed = JSON.parse(stdout.slice(markerIndex + CUSTOM_NODE_RESULT_MARKER.length)) as CustomNodeProcessResponse
         if (!parsed.success && stderr && !parsed.stack) {
           parsed.stack = stderr
         }
@@ -373,6 +404,8 @@ async function runCustomNodeProcess(payload: CustomNodeProcessPayload, signal?: 
       }
     })
 
+    // The child may exit before reading its input; the close handler reports why.
+    child.stdin.on('error', () => {})
     child.stdin.write(JSON.stringify(payload))
     child.stdin.end()
   })
@@ -413,8 +446,8 @@ export async function runCustomJsModuleOnce(params: {
     throw new Error(processResponse.error || `Custom JS module failed: ${params.moduleDefinition.name}`)
   }
 
-  const executionResult = normalizeCustomNodeExecutionResult(processResponse)
   const declaredOutputPorts = new Map(params.moduleDefinition.output_ports.map((port) => [port.key, port]))
+  const executionResult = normalizeCustomNodeExecutionResult(processResponse, new Set(declaredOutputPorts.keys()))
   const outputKeys = Object.keys(executionResult.outputs)
   const unknownOutputKeys = outputKeys.filter((key) => !declaredOutputPorts.has(key))
   if (unknownOutputKeys.length > 0) {
@@ -478,6 +511,10 @@ export async function executeCustomJsModule(
       value,
       moduleName: moduleDefinition.name,
       nodeFolderPath: folderPath,
+      resultMetadata: {
+        ...executionResult.metadata,
+        ...(executionResult.logs.length > 0 ? { logs: executionResult.logs.slice(-CUSTOM_NODE_MAX_LOGS) } : {}),
+      },
     })
   }
 

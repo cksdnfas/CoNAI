@@ -14,7 +14,7 @@ import { OwnedLorebookStore } from '../codex-chat/chatLorebookFiles'
 import { MEDIA_MIME_TYPES } from '../codex-chat/chatMediaLinks'
 import { fillCharacterPlaceholders } from '../codex-chat/chatPlaceholders'
 import { profileAssetFields, resolveProfileAsset, type ChatProfileAssetKind } from '../codex-chat/chatProfileAssets'
-import { ChatProfileStore, type ChatProfile } from '../codex-chat/chatProfiles'
+import type { ChatProfile } from '../codex-chat/chatProfiles'
 import { getCharacterSetting } from '../characterLibrary'
 import { CodexChatStore } from '../codex-chat/codexChatStore'
 import { ensureAutomationRoom, wakeChatRoom, wakeFailure, wakeReplyText, ChatWakeBusyError } from '../codex-chat/chatRoomWake'
@@ -31,6 +31,7 @@ import { GenerationQueueModel } from '../../models/GenerationQueue'
 import { validateComfyPromptData } from '../prepareComfyPromptData'
 import { attachGraphImageGrant, buildQueuePayload, resolveQueueBackedOutput } from './execute-comfy'
 import { makerAccountId } from './graphRunRules'
+import { requireWorkflowProfile } from './workflow-llm-runtime'
 import { executeNaiModule } from './execute-nai'
 import { executeCodexImageGenerationNode } from './system-codex-operations'
 import { executeImageApiGenerationNode } from './system-image-api-operations'
@@ -68,16 +69,6 @@ function runAccounts(context: ExecutionContext): Array<number | null> {
   const accounts = [makerAccountId(context), context.requestedByAccountId ?? null]
   // Once accounts exist, no account owns nothing.
   return [...new Set(hasConfiguredAuth() ? accounts.filter((account) => account !== null) : accounts)]
-}
-
-/** A character a workflow may use: it exists and is switched on. */
-function requireWorkflowProfile(value: unknown): ChatProfile {
-  const profileId = parsePositiveIntegerish(value)
-  if (profileId === null) throw new Error('캐릭터를 골라줘.')
-  const profile = ChatProfileStore.find(profileId)
-  if (!profile) throw new Error(`캐릭터를 찾을 수 없어: ${profileId}`)
-  if (!profile.isEnabled) throw new Error(`꺼진 캐릭터야: ${profile.name}`)
-  return profile
 }
 
 /** The library id of an image input: a library ref as it is, a data URL put into the library (reused when already there). */
@@ -370,7 +361,7 @@ function requireRunRoom(context: ExecutionContext, value: unknown) {
   const accounts = runAccounts(context)
   if (accounts.length === 0) throw new Error(NO_MAKER_MESSAGE)
   const thread = accounts.map((account) => CodexChatStore.findThread(roomId, account)).find((found) => found)
-  if (!thread) throw new Error(`워크플로를 저장한 계정의 채팅방이 아니거나 없는 채팅방이야: ${roomId}`)
+  if (!thread) throw new Error(`워크플로를 저장한 계정이나 실행한 계정의 채팅방이 아니거나 없는 채팅방이야: ${roomId}`)
   return thread
 }
 

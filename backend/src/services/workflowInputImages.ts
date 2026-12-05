@@ -12,7 +12,9 @@ import { resolveImageIdentity } from './imageIdentityService'
 import { ImageSimilarityService } from './imageSimilarity'
 import { ImageUploadService } from './imageUploadService'
 import { CODEX_MAX_ATTACHMENT_BYTES } from './codexImageInputs'
+import { IMAGE_API_MAX_REFERENCES, type ImageApiProvider } from '@conai/shared'
 import { parseJsonishInput } from '../utils/jsonishInput'
+import { normalizeOptionalString } from '../utils/valueNormalization'
 import { mcpHttpSettingsService } from './mcpHttpSettingsService'
 
 /**
@@ -32,12 +34,25 @@ export class WorkflowInputImageError extends Error {
   }
 }
 
-/** `{ composite_hash }` pointing at a library image (other keys are ignored). */
+/** `{ composite_hash }` pointing at a library image or video (other keys are ignored). */
 export function isLibraryImageRef(value: unknown): value is LibraryImageRef {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const hash = (value as { composite_hash?: unknown }).composite_hash
   return typeof hash === 'string' && MEDIA_HASH_PATTERN.test(hash)
 }
+
+/** A sound of the audio library, the value of audio nodes and run inputs. */
+export type LibraryAudioRef = { audio_candidate_id: string }
+
+/** `{ audio_candidate_id }` pointing at an audio candidate (other keys are ignored). */
+export function isLibraryAudioRef(value: unknown): value is LibraryAudioRef {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const id = (value as { audio_candidate_id?: unknown }).audio_candidate_id
+  return typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+}
+
+// Composite hashes are hex, so a sound's key never names a library image.
+const grantKey = (ref: LibraryImageRef | LibraryAudioRef) => ('composite_hash' in ref ? ref.composite_hash : `audio:${ref.audio_candidate_id}`)
 
 function signInputImage(accountId: number | null, compositeHash: string) {
   return crypto.createHmac('sha256', mcpHttpSettingsService.getSigningSecret())
@@ -46,14 +61,14 @@ function signInputImage(accountId: number | null, compositeHash: string) {
     .digest('hex')
 }
 
-/** Proof that this account brought the image itself, so it may use and see it without reading the library. */
-export function withInputImageGrant(ref: LibraryImageRef, accountId: number | null): LibraryImageRef & { grant: string } {
-  return { ...ref, grant: signInputImage(accountId, ref.composite_hash) }
+/** Proof that this account brought the image (or sound) itself, so it may use and see it without reading the library. */
+export function withInputImageGrant<T extends LibraryImageRef | LibraryAudioRef>(ref: T, accountId: number | null): T & { grant: string } {
+  return { ...ref, grant: signInputImage(accountId, grantKey(ref)) }
 }
 
-export function isOwnInputImage(value: LibraryImageRef & { grant?: unknown }, accountId: number | null): boolean {
+export function isOwnInputImage(value: (LibraryImageRef | LibraryAudioRef) & { grant?: unknown }, accountId: number | null): boolean {
   if (typeof value.grant !== 'string' || !/^[a-f0-9]{64}$/.test(value.grant)) return false
-  return crypto.timingSafeEqual(Buffer.from(value.grant, 'hex'), Buffer.from(signInputImage(accountId, value.composite_hash), 'hex'))
+  return crypto.timingSafeEqual(Buffer.from(value.grant, 'hex'), Buffer.from(signInputImage(accountId, grantKey(value)), 'hex'))
 }
 
 const IMAGE_DATA_URL = /^data:image\/[a-z0-9.+-]+;base64,([\s\S]+)$/i
@@ -70,29 +85,36 @@ const ingestions = new Map<string, Promise<LibraryImageRef>>()
 export async function ingestWorkflowInputImage(dataUrl: string): Promise<LibraryImageRef> {
   const match = IMAGE_DATA_URL.exec(dataUrl.trim())
   if (!match) throw new WorkflowInputImageError('이미지 data URL 형식이 아니야.')
-  const buffer = Buffer.from(match[1], 'base64')
-  if (buffer.length === 0) throw new WorkflowInputImageError('빈 이미지야.')
+  return ingestWorkflowInputMedia(Buffer.from(match[1], 'base64'), 'image')
+}
+
+/** Put one image or video file into the library ("워크플로 입력"); the same file again is reused instead of copied. */
+export async function ingestWorkflowInputMedia(buffer: Buffer, kind: 'image' | 'video'): Promise<LibraryImageRef> {
+  const label = kind === 'image' ? '이미지' : '영상'
+  if (buffer.length === 0) throw new WorkflowInputImageError(kind === 'image' ? '빈 이미지야.' : '빈 영상이야.')
 
   let extension: string
   try {
     extension = await sniffMediaExtension(buffer)
   } catch {
-    throw new WorkflowInputImageError('이미지 파일이 아니야.')
+    throw new WorkflowInputImageError(`${label} 파일이 아니야.`)
   }
   const mimeType = MEDIA_MIME_TYPES[extension]
-  if (!mimeType?.startsWith('image/')) throw new WorkflowInputImageError('이미지 파일만 넣을 수 있어.')
+  if (!mimeType?.startsWith(`${kind}/`)) throw new WorkflowInputImageError(`${label} 파일만 넣을 수 있어.`)
 
   const file = path.join(workflowInputDir(), `${crypto.createHash('sha256').update(buffer).digest('hex')}.${extension}`)
-  const source = sharp(buffer, { limitInputPixels: MEDIA_MAX_PIXELS })
-  const generated = await ImageSimilarityService.generateHashAndHistogram(file, source)
-  const identity = await resolveImageIdentity({ filePath: file, perceptualCompositeHash: generated.hashes.compositeHash, source })
+  // Videos have no pixel identity: the same bytes land on the same file, which indexes to the same id.
+  const source = kind === 'image' ? sharp(buffer, { limitInputPixels: MEDIA_MAX_PIXELS }) : null
+  const identity = source
+    ? await resolveImageIdentity({ filePath: file, perceptualCompositeHash: (await ImageSimilarityService.generateHashAndHistogram(file, source)).hashes.compositeHash, source })
+    : null
 
-  const key = identity.compositeHash
+  const key = identity?.compositeHash ?? file
   const previous = ingestions.get(key)
   const pending = (async () => {
     if (previous) await previous.catch(() => {})
-    const existing = ImageUploadService.getActiveFilePath(identity.compositeHash)
-    if (existing && fs.existsSync(resolveUploadsPath(existing))) return { composite_hash: identity.compositeHash }
+    const existing = identity ? ImageUploadService.getActiveFilePath(identity.compositeHash) : null
+    if (identity && existing && fs.existsSync(resolveUploadsPath(existing))) return { composite_hash: identity.compositeHash }
     if (!fs.existsSync(file)) await fs.promises.writeFile(file, buffer)
     const result = await BackgroundProcessorService.processSavedMediaFile(file, { mimeType, metadataMode: 'background', quiet: true })
     if (!result.compositeHash) throw new WorkflowInputImageError('라이브러리에 저장하지 못했어.', 500)
@@ -116,7 +138,7 @@ export async function readLibraryImageAsDataUrl(ref: LibraryImageRef, maxBytes =
   const mimeType = MEDIA_MIME_TYPES[extension === 'jpeg' ? 'jpg' : extension]
   if (!mimeType?.startsWith('image/')) throw new WorkflowInputImageError('Workflow image input must reference an image, not video or other media')
   const stat = await fs.promises.stat(filePath)
-  if (!stat.isFile() || stat.size > maxBytes) throw new WorkflowInputImageError('Workflow image input exceeds the byte limit (10 MiB for Codex)')
+  if (!stat.isFile() || stat.size > maxBytes) throw new WorkflowInputImageError('Workflow image input exceeds the byte limit (10 MiB)')
   // Header probing is file-backed, before loading/encoding the complete library file.
   const metadata = await sharp(filePath, { limitInputPixels: MEDIA_MAX_PIXELS }).metadata()
   if (!metadata.width || !metadata.height) throw new WorkflowInputImageError('Workflow input is not a decodable image')
@@ -127,24 +149,29 @@ export async function readLibraryImageAsDataUrl(ref: LibraryImageRef, maxBytes =
 
 /**
  * Image inputs given as library refs become data URLs for every engine except ComfyUI, which uploads the library
- * file itself (prepareComfyPromptData reads `{ composite_hash }`).
+ * file itself (prepareComfyPromptData reads `{ composite_hash }`). Codex and image API nodes get their engine's limits.
  */
 export async function materializeLibraryImageInputs(
   engineType: string,
   exposedInputs: ModulePortDefinition[],
   inputs: Record<string, any>,
+  operationKey: string | null = null,
 ): Promise<Record<string, any>> {
   if (engineType === 'comfyui') return inputs
-  const isCodex = engineType === 'codex' || (engineType === 'system' && exposedInputs.some((port) => port.key === 'references'))
-  const readImage = (ref: LibraryImageRef) => readLibraryImageAsDataUrl(ref, isCodex ? CODEX_MAX_ATTACHMENT_BYTES : Infinity, isCodex ? 4096 : undefined)
+  const isCodex = engineType === 'codex' || operationKey === 'system.generate_image_codex'
+  const isImageApi = operationKey === 'system.generate_image_api'
+  const readImage = (ref: LibraryImageRef) => readLibraryImageAsDataUrl(ref, isCodex || isImageApi ? CODEX_MAX_ATTACHMENT_BYTES : Infinity, isCodex ? 4096 : undefined)
   let next = inputs
   for (const port of exposedInputs) {
-    // Codex/system Codex nodes use an ordered JSON references port with the same data_url field as the API.
+    // Codex and image API nodes use an ordered JSON references port with the same data_url field as the API.
     if ((engineType === 'codex' || engineType === 'system') && port.key === 'references') {
       const references = parseJsonishInput(inputs[port.key], undefined) ?? undefined
       const resolved = []
       if (Array.isArray(references)) {
-        if (references.length + Number(Boolean(inputs.image)) + Number(Boolean(inputs.mask)) > 5) throw new WorkflowInputImageError('Codex accepts at most 5 attachments including source and mask')
+        const attachments = references.length + Number(Boolean(inputs.image)) + Number(Boolean(inputs.mask))
+        if (isCodex && attachments > 5) throw new WorkflowInputImageError('Codex accepts at most 5 attachments including source and mask')
+        const provider = (normalizeOptionalString(inputs.provider) ?? 'openai') as ImageApiProvider
+        if (isImageApi && attachments > IMAGE_API_MAX_REFERENCES[provider]) throw new WorkflowInputImageError(`${provider} accepts at most ${IMAGE_API_MAX_REFERENCES[provider]} reference images`)
         for (const reference of references) {
           resolved.push(reference && isLibraryImageRef(reference.data_url)
             ? { ...reference, data_url: await readImage(reference.data_url) }

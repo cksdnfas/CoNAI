@@ -60,6 +60,13 @@ function shouldBypassArtifactTransform(mimeType?: string | null, sourcePathForMe
   return normalizedMime === 'image/gif' || extension === '.gif' || extension === '.apng'
 }
 
+// A data URL output has a MIME type but no file name.
+const EXTENSION_BY_MIME_TYPE: Record<string, string> = {
+  'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/bmp': 'bmp', 'image/avif': 'avif',
+  'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'video/x-matroska': 'mkv',
+  'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg', 'audio/flac': 'flac', 'audio/webm': 'weba',
+}
+
 type SaveArtifactBufferOptions = {
   mimeType?: string
   sourcePathForMetadata?: string
@@ -89,7 +96,9 @@ export async function saveArtifactBuffer(
   const outputFormat = shouldTransform
     ? resolveArtifactOutputFormat(imageSaveSettings.defaultFormat, options?.mimeType, options?.sourcePathForMetadata)
     : null
-  const extension = outputFormat ? (outputFormat === 'jpeg' ? 'jpg' : outputFormat) : (path.extname(options?.sourcePathForMetadata || '') || 'png').replace(/^\./, '')
+  const extension = outputFormat ? (outputFormat === 'jpeg' ? 'jpg' : outputFormat) : path.extname(options?.sourcePathForMetadata || options?.originalFileName || '').replace(/^\./, '')
+    || EXTENSION_BY_MIME_TYPE[(options?.mimeType || '').toLowerCase()]
+    || (artifactType === 'image' || artifactType === 'mask' ? 'png' : 'bin')
   const filePath = path.join(executionDir, `${sanitizeFileSegment(nodeId)}_${sanitizeFileSegment(portKey)}_${Date.now()}.${extension}`)
 
   let outputBuffer = buffer
@@ -156,6 +165,15 @@ export function getSourceArtifact(context: ExecutionContext, edge: GraphWorkflow
   return nodeArtifacts?.[edge.source_port_key]
 }
 
+/** The artifact a live edge brought to one input port; null when the port holds the node's own value. */
+export function getIncomingPortArtifact(context: ExecutionContext, nodeId: string, portKey: string) {
+  for (const edge of getExecutionGraphIndex(context).edgesByTarget.get(nodeId) ?? []) {
+    const artifact = edge.target_port_key === portKey ? getSourceArtifact(context, edge) : undefined
+    if (artifact) return artifact
+  }
+  return null
+}
+
 /** Collect all incoming artifacts for a target node, materializing binary values only when the target needs inline data. */
 export async function getIncomingArtifacts(context: ExecutionContext, nodeId: string) {
   const incomingArtifacts: Record<string, RuntimeArtifact | RuntimeArtifact[]> = {}
@@ -185,13 +203,16 @@ function getTargetModuleForEdge(context: ExecutionContext, edge: GraphWorkflowEd
   return targetNode ? context.modulesById.get(targetNode.module_id) ?? null : null
 }
 
-function isFinalResultTarget(context: ExecutionContext, edge: GraphWorkflowEdge) {
+// These nodes record or forward a file artifact as it is (audio edit finds its sound in the audio library, media edits read the file themselves), so its bytes are never read for them.
+const FILE_PASS_THROUGH_OPERATION_KEYS = new Set(['system.final_result', 'system.logic_if_branch', 'system.logic_condition_select', 'system.logic_switch', 'system.coalesce', 'system.audio_edit', 'system.video_frame', 'system.image_resize', 'system.video_trim', 'system.video_concat', 'system.ai_erase', 'system.add_to_group'])
+
+function isFilePassThroughTarget(context: ExecutionContext, edge: GraphWorkflowEdge) {
   const targetModule = getTargetModuleForEdge(context, edge)
-  return targetModule ? resolveSystemOperationKey(targetModule) === 'system.final_result' : false
+  return targetModule ? FILE_PASS_THROUGH_OPERATION_KEYS.has(resolveSystemOperationKey(targetModule) ?? '') : false
 }
 
 function canTargetConsumeFileReference(context: ExecutionContext, edge: GraphWorkflowEdge, artifactType: ModulePortDataType | 'file') {
-  if (isFinalResultTarget(context, edge)) {
+  if (isFilePassThroughTarget(context, edge)) {
     return true
   }
 
@@ -258,7 +279,7 @@ async function resolveArtifactForTarget(context: ExecutionContext, edge: GraphWo
   }
 
   if (canTargetConsumeFileReference(context, edge, artifact.type)) {
-    if (isFinalResultTarget(context, edge)) return artifact
+    if (isFilePassThroughTarget(context, edge)) return artifact
     const metadata = normalizeArtifactMetadata(artifact.metadata ?? {})
     return {
       ...artifact,
@@ -322,7 +343,14 @@ export function resolveNodeInputs(
     }
   }
 
-  Object.assign(resolvedInputs, explicitInputs)
+  // A node sets its own ports and fields; other fixed values (operation_key) stay the module's.
+  const fieldTypes = new Map<string, string>([...moduleDefinition.exposed_inputs, ...(moduleDefinition.ui_schema ?? [])].map((entry) => [entry.key, entry.data_type]))
+  for (const [key, value] of Object.entries(explicitInputs)) {
+    if (value === undefined || (Object.prototype.hasOwnProperty.call(internalFixedValues, key) && !fieldTypes.has(key))) continue
+    // An empty value keeps the default, except in text, where empty is a value.
+    if (value === '' && resolvedInputs[key] !== undefined && fieldTypes.get(key) !== 'text' && fieldTypes.get(key) !== 'prompt') continue
+    resolvedInputs[key] = value
+  }
 
   for (const [portKey, artifact] of Object.entries(incomingArtifacts)) {
     resolvedInputs[portKey] = Array.isArray(artifact) ? artifact.map((item) => item.value) : artifact.value

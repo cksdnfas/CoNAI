@@ -1,3 +1,4 @@
+import { findGraphNodeMeta } from '@conai/shared'
 import { AuthAccount } from '../models/AuthAccount'
 import { GraphExecutionModel } from '../models/GraphExecution'
 import { GraphWorkflowModel } from '../models/GraphWorkflow'
@@ -13,6 +14,7 @@ import { executeNaiModule } from './graph-workflow-executor/execute-nai'
 import { executeCodexImageGenerationNode } from './graph-workflow-executor/system-codex-operations'
 import { executeSystemModule } from './graph-workflow-executor/execute-system'
 import { normalizeMiniMaxDirectorLegacyGraphEdges } from './moduleDefinitions/minimaxDirectorPorts'
+import type { GraphWorkflowDocument, GraphWorkflowEdge } from '../types/moduleGraph'
 import {
   applyWorkflowRuntimeInputs,
   buildRuntimeInputSignature,
@@ -46,20 +48,14 @@ type GraphExecutionPlan = {
   outputGroupId?: number | null
 }
 
-const VOLATILE_SYSTEM_OPERATION_KEYS = new Set([
-  'system.random_text_choice',
-  'system.apply_wildcards',
-  'system.random_prompt_from_group',
-  'system.random_image_from_library',
-  'system.random_video_from_library',
-])
-
 function buildNodeOutputKey(nodeId: string, portKey: string) {
   return `${nodeId}:${portKey}`
 }
 
-function buildNodeDependencies(graph: { edges: Array<{ source_node_id: string; target_node_id: string }> }, orderedNodeIds: string[]) {
+function buildNodeDependencies(graph: GraphWorkflowDocument, orderedNodeIds: string[]) {
   const executableNodeIds = new Set(orderedNodeIds)
+  // A disabled node is only marked skipped, so it waits for nothing (links into it may even close a cycle).
+  const disabledNodeIds = new Set(graph.nodes.filter((node) => node.disabled === true).map((node) => node.id))
   const dependenciesByNode = new Map<string, Set<string>>()
 
   for (const nodeId of orderedNodeIds) {
@@ -67,7 +63,7 @@ function buildNodeDependencies(graph: { edges: Array<{ source_node_id: string; t
   }
 
   for (const edge of graph.edges) {
-    if (!executableNodeIds.has(edge.source_node_id) || !executableNodeIds.has(edge.target_node_id)) {
+    if (!executableNodeIds.has(edge.source_node_id) || !executableNodeIds.has(edge.target_node_id) || disabledNodeIds.has(edge.target_node_id)) {
       continue
     }
 
@@ -75,15 +71,6 @@ function buildNodeDependencies(graph: { edges: Array<{ source_node_id: string; t
   }
 
   return dependenciesByNode
-}
-
-function isVolatileSystemModule(moduleDefinition: { engine_type: string; internal_fixed_values?: Record<string, any>; template_defaults?: Record<string, any> }) {
-  if (moduleDefinition.engine_type !== 'system') {
-    return false
-  }
-
-  const operationKey = resolveSystemOperationKey(moduleDefinition)
-  return Boolean(operationKey && VOLATILE_SYSTEM_OPERATION_KEYS.has(operationKey))
 }
 
 /** Collect volatile nodes and their downstream dependents so partial runs do not reuse stale random outputs. */
@@ -99,7 +86,7 @@ function collectVolatileAffectedNodeIds(params: {
   for (const nodeId of params.orderedNodeIds) {
     adjacency.set(nodeId, [])
     const moduleDefinition = params.moduleByNodeId.get(nodeId)
-    if (moduleDefinition && isVolatileSystemModule(moduleDefinition)) {
+    if (moduleDefinition && findGraphNodeMeta(moduleDefinition)?.volatile) {
       affectedNodeIds.add(nodeId)
     }
   }
@@ -124,48 +111,38 @@ function collectVolatileAffectedNodeIds(params: {
   return affectedNodeIds
 }
 
-function isExternalGenerationModule(moduleDefinition: { engine_type: string; internal_fixed_values?: Record<string, any>; template_defaults?: Record<string, any> }) {
-  if (moduleDefinition.engine_type === 'comfyui' || moduleDefinition.engine_type === 'codex' || moduleDefinition.engine_type === 'nai') {
+function getNodeThrottleLane(moduleDefinition: ParsedModuleDefinition): GraphNodeThrottleLane | null {
+  return findGraphNodeMeta(moduleDefinition)?.lane ? 'external_generation' : null
+}
+
+function isBranchModule(moduleDefinition: { internal_fixed_values?: Record<string, any>; template_defaults?: Record<string, any> }) {
+  const operationKey = resolveSystemOperationKey(moduleDefinition)
+  return operationKey === 'system.logic_if_branch' || operationKey === 'system.logic_switch'
+}
+
+/** An edge that will never deliver: its source was skipped, or it leaves an IF branch that was not taken. */
+function isDeadEdge(context: ExecutionContext, edge: GraphWorkflowEdge) {
+  if (context.skippedNodeIds?.has(edge.source_node_id) || context.disabledOutputPorts?.has(buildNodeOutputKey(edge.source_node_id, edge.source_port_key))) {
     return true
   }
 
-  if (moduleDefinition.engine_type !== 'system') {
-    return false
-  }
-
-  const operationKey = resolveSystemOperationKey(moduleDefinition)
-  return operationKey === 'system.generate_image_nai' || operationKey === 'system.generate_image_codex' || operationKey === 'system.generate_image_api'
+  const sourceNode = getExecutionGraphIndex(context).nodeById.get(edge.source_node_id)
+  const sourceModule = sourceNode ? context.modulesById.get(sourceNode.module_id) : null
+  const sourceArtifacts = context.artifactsByNode.get(edge.source_node_id)
+  // A reused IF or Switch node kept only the branch it took.
+  return Boolean(sourceModule && isBranchModule(sourceModule) && sourceArtifacts && !sourceArtifacts[edge.source_port_key])
 }
 
-function getNodeThrottleLane(moduleDefinition: { engine_type: string; internal_fixed_values?: Record<string, any>; template_defaults?: Record<string, any> }): GraphNodeThrottleLane | null {
-  return isExternalGenerationModule(moduleDefinition) ? 'external_generation' : null
-}
+/** Skip a node that nothing live reaches, or whose required input gets only dead edges; other dead edges just leave their input empty. */
+function shouldSkipForDeadInputs(context: ExecutionContext, nodeId: string, moduleDefinition: ParsedModuleDefinition) {
+  const edges = getExecutionGraphIndex(context).edgesByTarget.get(nodeId) ?? []
+  const deadEdges = edges.filter((edge) => isDeadEdge(context, edge))
+  if (deadEdges.length === 0) return false
+  if (deadEdges.length === edges.length) return true
 
-function isIfBranchModule(moduleDefinition: { internal_fixed_values?: Record<string, any>; template_defaults?: Record<string, any> }) {
-  return resolveSystemOperationKey(moduleDefinition) === 'system.logic_if_branch'
-}
-
-function findInactiveBranchInputReasons(context: ExecutionContext, nodeId: string) {
-  const { nodeById, edgesByTarget } = getExecutionGraphIndex(context)
-  return (edgesByTarget.get(nodeId) ?? [])
-    .flatMap((edge) => {
-      if (context.skippedNodeIds?.has(edge.source_node_id)) {
-        return [{ ...edge, reason: 'source_node_skipped' }]
-      }
-
-      if (context.disabledOutputPorts?.has(buildNodeOutputKey(edge.source_node_id, edge.source_port_key))) {
-        return [{ ...edge, reason: 'source_output_disabled' }]
-      }
-
-      const sourceNode = nodeById.get(edge.source_node_id)
-      const sourceModule = sourceNode ? context.modulesById.get(sourceNode.module_id) : null
-      const sourceArtifacts = context.artifactsByNode.get(edge.source_node_id)
-      if (sourceModule && isIfBranchModule(sourceModule) && sourceArtifacts && !sourceArtifacts[edge.source_port_key]) {
-        return [{ ...edge, reason: 'inactive_if_branch' }]
-      }
-
-      return []
-    })
+  const livePortKeys = new Set(edges.filter((edge) => !deadEdges.includes(edge)).map((edge) => edge.target_port_key))
+  return deadEdges.some((edge) => !livePortKeys.has(edge.target_port_key)
+    && moduleDefinition.exposed_inputs.some((port) => port.key === edge.target_port_key && port.required))
 }
 
 function markNodeOutputsSkipped(
@@ -220,6 +197,8 @@ export class GraphWorkflowExecutor {
     fileName?: string
     /** The account that started the run (null: scheduled, or no accounts configured). */
     requestedByAccountId?: number | null
+    /** A workflow call node's run: the workflows above it, outermost first, and the signal of the run that called it. */
+    caller?: { workflowIds: number[]; signal: AbortSignal }
   }) {
     const workflowRecord = GraphWorkflowModel.findById(workflowId)
     if (!workflowRecord) {
@@ -233,19 +212,14 @@ export class GraphWorkflowExecutor {
 
     const moduleIds = [...new Set(workflow.graph.nodes.map(node => node.module_id))]
     const modulesById = new Map(ModuleDefinitionModel.findByIds(moduleIds).map(row => [row.id, parseModuleDefinition(row)]))
-    for (const id of moduleIds) {
-      if (!modulesById.has(id)) throw new Error(`Module definition ${id} not found`)
-    }
     workflow.graph = normalizeMiniMaxDirectorLegacyGraphEdges(workflow.graph, modulesById)
-    validateGraphTypes(workflow.graph, modulesById)
-    const moduleByNodeId = new Map(workflow.graph.nodes.map((node) => {
-      const moduleDefinition = modulesById.get(node.module_id)
-      if (!moduleDefinition) {
-        throw new Error(`Module definition ${node.module_id} not found`)
-      }
-      return [node.id, moduleDefinition] as const
-    }))
     const targetNodeId = options?.targetNodeId
+    // Also refuses an enabled node whose module is gone; a disabled one only gets skipped.
+    validateGraphTypes(workflow.graph, modulesById, targetNodeId)
+    const moduleByNodeId = new Map(workflow.graph.nodes.flatMap((node) => {
+      const moduleDefinition = modulesById.get(node.module_id)
+      return moduleDefinition ? [[node.id, moduleDefinition] as const] : []
+    }))
     const forceRerun = options?.forceRerun === true
     const orderedNodeIds = buildExecutionOrder(workflow.graph, targetNodeId)
     const runtimeInputSignature = buildRuntimeInputSignature(runtimeInputValues)
@@ -294,6 +268,8 @@ export class GraphWorkflowExecutor {
     let terminalStatusWritten = false
     let completedOutputs: Map<string, Record<string, RuntimeArtifact>> | null = null
     const abortHandle = createExecutionAbortHandle(executionId)
+    // A called run stops as soon as the run that called it does, even in the middle of a node.
+    const stopWithCaller = () => abortHandle.abort({ kind: 'user_cancel', message: null })
 
     // 종료 상태는 실행당 한 번만 쓴다. 드레인을 넘긴 고아 노드나 큐 백스톱이 확정된 결과를 되돌리지 못하게 한다.
     const finalizeExecutionStatus = (
@@ -315,6 +291,7 @@ export class GraphWorkflowExecutor {
     try {
       // 실행 컨텍스트는 지역 변수라 외부에서 도달할 수 없다. abort 핸들만 레지스트리에 올려 두고 finally 에서 해제한다.
       registerExecutionAbortHandle(abortHandle)
+      options?.caller?.signal.addEventListener('abort', stopWithCaller, { once: true })
 
       const context: ExecutionContext = {
         executionId,
@@ -333,6 +310,7 @@ export class GraphWorkflowExecutor {
         fileName: options?.fileName,
         requestedByAccountId: options?.requestedByAccountId ?? null,
         requestedByAccountType: accountTypeOf(options?.requestedByAccountId),
+        workflowCallChain: options?.caller?.workflowIds,
       }
 
       const { nodeById } = getExecutionGraphIndex(context)
@@ -355,11 +333,17 @@ export class GraphWorkflowExecutor {
             }
 
             const moduleDefinition = moduleByNodeId.get(nodeId)
+            if (node.disabled === true) {
+              markNodeOutputsSkipped(context, node.id, moduleDefinition ?? { output_ports: [] })
+              setGraphNodeRunState(executionId, node.id, 'skipped')
+              return
+            }
+
             if (!moduleDefinition) {
               throw new Error(`Module ${node.module_id} not found during execution`)
             }
 
-            if (node.disabled === true || findInactiveBranchInputReasons(context, node.id).length > 0) {
+            if (shouldSkipForDeadInputs(context, node.id, moduleDefinition)) {
               markNodeOutputsSkipped(context, node.id, moduleDefinition)
               setGraphNodeRunState(executionId, node.id, 'skipped')
               return
@@ -377,9 +361,13 @@ export class GraphWorkflowExecutor {
               moduleDefinition.engine_type,
               moduleDefinition.exposed_inputs,
               resolveNodeInputs(node, moduleDefinition, incomingArtifacts),
+              resolveSystemOperationKey(moduleDefinition),
             )
 
-            validateRequiredInputs(node, moduleDefinition, resolvedInputs)
+            // A stop node fires when a live edge reaches its trigger, whatever the value.
+            if (!(resolveSystemOperationKey(moduleDefinition) === 'system.workflow_stop' && incomingArtifacts.condition)) {
+              validateRequiredInputs(node, moduleDefinition, resolvedInputs)
+            }
 
             if (moduleDefinition.engine_type === 'nai') {
               await executeNaiModule(context, node, moduleDefinition, resolvedInputs)
@@ -397,6 +385,11 @@ export class GraphWorkflowExecutor {
 
             setGraphNodeRunState(executionId, node.id, 'completed')
           } catch (error) {
+            // A stop node that fired did its job: the run ends cancelled with its reason, and nothing failed.
+            if (error instanceof GraphWorkflowStoppedError) {
+              setGraphNodeRunState(executionId, nodeId, 'completed')
+              throw error
+            }
             // With parallel nodes, the first failure's message is what gets persisted; keep its hint.
             // Siblings killed by that first failure raise GraphAbortError, so they must not steal the hint.
             if (failedNodeIdHint === null && !(error instanceof GraphAbortError)) {
@@ -432,6 +425,7 @@ export class GraphWorkflowExecutor {
     } finally {
       // The abort registry is module-level; release it here so no execution id leaks.
       unregisterExecutionAbortHandle(executionId)
+      options?.caller?.signal.removeEventListener('abort', stopWithCaller)
       endGraphRun({
         workflowId: workflow.id,
         executionId,

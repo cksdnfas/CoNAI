@@ -42,6 +42,7 @@ export class CustomNodeWatcherService {
         pollInterval: 100,
       },
       depth: 3,
+      ignored: (targetPath: string) => /(^|[\\/])(node_modules|\.git)([\\/]|$)/.test(targetPath),
     });
 
     this.watcher = watcher;

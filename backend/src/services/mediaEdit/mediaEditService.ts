@@ -47,6 +47,10 @@ export interface ConvertImagesParams extends EditTarget {
   format: 'png' | 'webp' | 'jpeg'
   quality: number
   background: string
+  /** Cut first, in EXIF-oriented source pixels. */
+  rect?: { x: number; y: number; width: number; height: number }
+  /** Then resize: a missing side keeps the aspect ratio; scale applies when neither side is given. */
+  resize?: { width?: number; height?: number; scale?: number; fit: 'contain' | 'cover' | 'fill' }
 }
 export interface ClipVideoParams extends EditTarget {
   operation: 'clip_video'
@@ -56,6 +60,8 @@ export interface ClipVideoParams extends EditTarget {
   format?: 'mp4' | 'webm' | 'gif' | 'webp'
   fps?: number
   width?: number
+  /** Re-encode so the cut lands on the asked times, not on the keyframes around them. */
+  exact?: boolean
 }
 export interface JoinVideosParams extends EditTarget {
   operation: 'join_videos'
@@ -71,6 +77,10 @@ export interface MediaEditResult {
   failed: Array<{ source: string; error: string; seconds?: number; frame_index?: number; position?: 'first' | 'middle' | 'last' }>
   streamCopy?: boolean
 }
+
+/** Turns a source the params name into a file to read: the job reads ready library items, a workflow node its run's media. */
+export type MediaEditSource = (source: string) => Promise<LibraryMedia>
+type EditContext = Pick<RuntimeJobContext<MediaEditParams>, 'signal' | 'throwIfCancelled' | 'flush' | 'report' | 'recordError' | 'yield'>
 
 const DEFAULT_GROUP = {
   save_video_frame: '영상 캡처', crop_images: '이미지 자르기', convert_images: '이미지 변환', clip_video: '영상 편집', join_videos: '영상 이어붙이기',
@@ -96,8 +106,8 @@ function requireEditableVideo(media: LibraryMedia): void {
   if (media.fileType !== 'video' && !media.mimeType.startsWith('video/')) throw new Error('Media editing requires a library video; use crop_images or convert_images for still images.')
 }
 
-async function captureFrames(ctx: RuntimeJobContext<MediaEditParams>, params: SaveVideoFrameParams, directory: string, result: MediaEditResult): Promise<void> {
-  const media = await readableMedia(params.compositeHash, params.contentRatingLimit)
+async function captureFrames(ctx: EditContext, params: SaveVideoFrameParams, directory: string, result: MediaEditResult, source: MediaEditSource): Promise<void> {
+  const media = await source(params.compositeHash)
   const animation = media.mimeType.startsWith('image/')
   // libvips can retain an animated WebP file handle after metadata(); bytes let Windows remove source/temp files.
   const animationBytes = animation ? await fs.promises.readFile(media.filePath) : null
@@ -161,11 +171,11 @@ async function captureFrames(ctx: RuntimeJobContext<MediaEditParams>, params: Sa
   }
 }
 
-async function editImages(ctx: RuntimeJobContext<MediaEditParams>, params: CropImagesParams | ConvertImagesParams, result: MediaEditResult): Promise<void> {
+async function editImages(ctx: EditContext, params: CropImagesParams | ConvertImagesParams, result: MediaEditResult, read: MediaEditSource): Promise<void> {
   for (const [index, source] of params.compositeHashes.entries()) {
     ctx.throwIfCancelled()
     try {
-      const media = await readableMedia(source, params.contentRatingLimit)
+      const media = await read(source)
       if (media.fileType === 'video' || media.fileType === 'animated' || !media.mimeType.startsWith('image/')) {
         result.skipped.push({ source, reason: 'Only still images are supported; videos and animations are skipped.' })
       } else {
@@ -174,14 +184,24 @@ async function editImages(ctx: RuntimeJobContext<MediaEditParams>, params: CropI
         if ((metadata.pages ?? 1) > 1) {
           result.skipped.push({ source, reason: 'Animated images are skipped.' })
         } else {
-          if (params.operation === 'crop_images') {
-            const { x, y, width, height } = params.rect
-            const swapped = (metadata.orientation ?? 1) >= 5
-            const sourceWidth = (swapped ? metadata.height : metadata.width)!
-            const sourceHeight = (swapped ? metadata.width : metadata.height)!
+          const swapped = (metadata.orientation ?? 1) >= 5
+          const sourceWidth = (swapped ? metadata.height : metadata.width)!
+          const sourceHeight = (swapped ? metadata.width : metadata.height)!
+          const rect = params.rect
+          if (rect) {
+            const { x, y, width, height } = rect
             if (x + width > sourceWidth || y + height > sourceHeight) throw new Error(`Crop rectangle exceeds the oriented source size ${sourceWidth}×${sourceHeight}.`)
             checkPixels(width, height)
             image = image.extract({ left: x, top: y, width, height })
+          }
+          if (params.operation === 'convert_images' && params.resize) {
+            const { width, height, scale, fit } = params.resize
+            const [baseWidth, baseHeight] = rect ? [rect.width, rect.height] : [sourceWidth, sourceHeight]
+            const outputWidth = Math.max(1, Math.round(width ?? (height ? baseWidth * height / baseHeight : baseWidth * (scale ?? 1))))
+            const outputHeight = Math.max(1, Math.round(height ?? (width ? baseHeight * width / baseWidth : baseHeight * (scale ?? 1))))
+            checkPixels(outputWidth, outputHeight)
+            // Letterbox bars stay transparent, except in JPEG, which has no alpha.
+            image = image.resize(outputWidth, outputHeight, { fit, background: params.format === 'jpeg' ? params.background : { r: 0, g: 0, b: 0, alpha: 0 } })
           }
           const format = params.operation === 'crop_images' ? 'png' : params.format
           const quality = params.operation === 'convert_images' ? params.quality : 90
@@ -213,14 +233,14 @@ async function editImages(ctx: RuntimeJobContext<MediaEditParams>, params: CropI
   }
 }
 
-async function clipVideo(ctx: RuntimeJobContext<MediaEditParams>, params: ClipVideoParams, directory: string, result: MediaEditResult): Promise<void> {
-  const media = await readableMedia(params.compositeHash, params.contentRatingLimit)
+async function clipVideo(ctx: EditContext, params: ClipVideoParams, directory: string, result: MediaEditResult, source: MediaEditSource): Promise<void> {
+  const media = await source(params.compositeHash)
   requireEditableVideo(media)
   const info = await probeVideo(media.filePath, ctx.signal)
   if (params.startSeconds >= info.duration || params.endSeconds > info.duration) throw new Error(`Range exceeds the source duration (${info.duration} seconds).`)
   const sourceFormat = sourceClipFormat(media.filePath, media.mimeType)
   const format = params.format ?? sourceFormat
-  const copy = format === sourceFormat && !['gif', 'webp'].includes(format) && params.fps === undefined && params.width === undefined
+  const copy = !params.exact && format === sourceFormat && !['gif', 'webp'].includes(format) && params.fps === undefined && params.width === undefined
   const width = params.width ?? info.width
   checkPixels(width + 1, Math.ceil(info.height * width / info.width) + 1)
   const output = path.join(directory, `clip.${format}`)
@@ -234,7 +254,7 @@ async function clipVideo(ctx: RuntimeJobContext<MediaEditParams>, params: ClipVi
 
 interface JoinClip { media: LibraryMedia; info: SpriteVideoInfo; streams: JoinStreams; format: ClipFormat | null }
 
-async function joinVideos(ctx: RuntimeJobContext<MediaEditParams>, params: JoinVideosParams, directory: string, result: MediaEditResult): Promise<void> {
+async function joinVideos(ctx: EditContext, params: JoinVideosParams, directory: string, result: MediaEditResult, source: MediaEditSource): Promise<void> {
   const itemError = (hash: string, error: unknown) => {
     const items = params.compositeHashes.flatMap((item, index) => item === hash ? [index + 1] : [])
     return `item ${items.join(', ')} (${hash}): ${error instanceof Error ? error.message : String(error)}`
@@ -244,7 +264,7 @@ async function joinVideos(ctx: RuntimeJobContext<MediaEditParams>, params: JoinV
   for (const hash of new Set(params.compositeHashes)) {
     ctx.throwIfCancelled()
     try {
-      const media = await readableMedia(hash, params.contentRatingLimit)
+      const media = await source(hash)
       requireEditableVideo(media)
       const info = await probeVideo(media.filePath, ctx.signal)
       const streams = await probeJoinStreams(media.filePath, ctx.signal)
@@ -304,19 +324,19 @@ async function joinVideos(ctx: RuntimeJobContext<MediaEditParams>, params: JoinV
   ctx.report({ processed: copy ? 1 : clips.size + 1 })
 }
 
-async function runMediaEdit(ctx: RuntimeJobContext<MediaEditParams>): Promise<MediaEditResult> {
+/** Run one edit and save its outputs as new library items. */
+export async function editMedia(ctx: EditContext, params: MediaEditParams, source: MediaEditSource): Promise<MediaEditResult> {
   ctx.throwIfCancelled()
   ctx.flush({ phase: 'editing', message: 'Editing library media' })
-  const params = ctx.params
   const groupId = resolveSpriteGroup({ groupId: params.groupId, groupPath: params.groupPath || DEFAULT_GROUP[params.operation] })
   const result: MediaEditResult = { groupId, saved: [], identical: [], skipped: [], failed: [] }
   await fs.promises.mkdir(runtimePaths.tempDir, { recursive: true })
   const directory = await fs.promises.mkdtemp(path.join(runtimePaths.tempDir, 'media-edit-'))
   try {
-    if (params.operation === 'save_video_frame') await captureFrames(ctx, params, directory, result)
-    else if (params.operation === 'clip_video') await clipVideo(ctx, params, directory, result)
-    else if (params.operation === 'join_videos') await joinVideos(ctx, params, directory, result)
-    else await editImages(ctx, params, result)
+    if (params.operation === 'save_video_frame') await captureFrames(ctx, params, directory, result, source)
+    else if (params.operation === 'clip_video') await clipVideo(ctx, params, directory, result, source)
+    else if (params.operation === 'join_videos') await joinVideos(ctx, params, directory, result, source)
+    else await editImages(ctx, params, result, source)
     return result
   } finally {
     await fs.promises.rm(directory, { recursive: true, force: true }).catch(() => undefined)
@@ -324,7 +344,7 @@ async function runMediaEdit(ctx: RuntimeJobContext<MediaEditParams>): Promise<Me
 }
 
 export function registerMediaEditJobHandlers(): void {
-  RuntimeJobRunner.register<MediaEditParams, MediaEditResult>({ kind: 'media-edit', singletonKey: () => null, handler: (ctx) => inLane(ctx, () => runMediaEdit(ctx), 'Waiting for the previous media job') })
+  RuntimeJobRunner.register<MediaEditParams, MediaEditResult>({ kind: 'media-edit', singletonKey: () => null, handler: (ctx) => inLane(ctx, () => editMedia(ctx, ctx.params, (hash) => readableMedia(hash, ctx.params.contentRatingLimit)), 'Waiting for the previous media job') })
 }
 
 export function startMediaEditJob(params: MediaEditParams): RuntimeJobRecord {

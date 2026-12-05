@@ -46,7 +46,7 @@ export const BUILTIN_CHAT_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[] = [
       { key: 'preset_id', label: '프리셋', data_type: 'number', options_source: 'chat_generation_presets' },
       { key: 'prompt', label: '프롬프트', data_type: 'prompt' },
       { key: 'profile_id', label: '캐릭터', data_type: 'number', options_source: 'chat_profiles' },
-      { key: 'character_setting_id', label: '캐릭터 외형 설정 (프로필과 함께 선택 불가)', data_type: 'number' },
+      { key: 'character_setting_id', label: '캐릭터 외형 설정 (프로필과 함께 선택 불가)', data_type: 'number', options_source: 'character_settings' },
       { key: 'character_outfit', label: '의상 이름 (외형 설정과 함께, 비우면 기본 의상)', data_type: 'text' },
       { key: 'reference_image', label: '참조 이미지', data_type: 'image' },
     ],
@@ -108,7 +108,7 @@ export const BUILTIN_CHAT_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[] = [
   },
   {
     name: '채팅방 깨우기',
-    description: '채팅방에 지시를 보내서 캐릭터가 자기 도구로 일하게 해. 실행한 계정의 방에서, 프로필 권한만큼 움직여.',
+    description: '채팅방에 지시를 보내서 캐릭터가 자기 도구로 일하게 해. 전용 방은 워크플로를 저장한 계정의 방이고, 프로필 권한만큼 움직여.',
     category: 'output',
     exposedInputs: [
       { key: 'target', label: '보낼 곳', direction: 'input', data_type: 'text', required: false, multiple: false, default_value: 'dedicated' },
@@ -135,8 +135,8 @@ export const BUILTIN_CHAT_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[] = [
           { value: 'room', label: '고른 방' },
         ],
       },
-      { key: 'profile_id', label: '캐릭터', data_type: 'number', options_source: 'chat_profiles' },
-      { key: 'room_id', label: '채팅방', data_type: 'number', options_source: 'chat_rooms' },
+      { key: 'profile_id', label: '캐릭터', data_type: 'number', options_source: 'chat_profiles', visible_when: { key: 'target', values: ['dedicated'] } },
+      { key: 'room_id', label: '채팅방', data_type: 'number', options_source: 'chat_rooms', visible_when: { key: 'target', values: ['room'] } },
       { key: 'message', label: '지시', data_type: 'text' },
       { key: 'wait', label: '답장 기다리기', data_type: 'boolean', default_value: true },
       { key: 'chain_limit', label: '이어 부르기', data_type: 'number', min: 0, max: 10 },
@@ -145,7 +145,7 @@ export const BUILTIN_CHAT_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[] = [
   },
   {
     name: '게시판에 올리기',
-    description: '게시판에 글을 올려. 캐릭터를 고르면 그 봇 이름으로, 비우면 실행한 계정 이름으로 올라가.',
+    description: '게시판에 글을 올려. 캐릭터를 고르면 그 봇 이름으로, 비우면 워크플로를 저장한 계정 이름으로 올라가.',
     category: 'output',
     exposedInputs: [
       { key: 'title', label: '제목', direction: 'input', data_type: 'text', required: true, multiple: false },

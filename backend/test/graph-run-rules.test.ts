@@ -31,7 +31,7 @@ import { GraphWorkflowExecutor, recordFailedGraphRun } from '../src/services/gra
 import { GraphWorkflowExecutionQueue } from '../src/services/graphWorkflowExecutionQueue'
 import { GraphWorkflowScheduleService } from '../src/services/graphWorkflowScheduleService'
 import { executeComfyModule } from '../src/services/graph-workflow-executor/execute-comfy'
-import { assertRunnerInputsAllowed, assertSaverMayUseProfiles } from '../src/services/graph-workflow-executor/graphRunRules'
+import { assertRunnerInputsAllowed, assertSaverMayUseProfiles, validateGraphRunInputs } from '../src/services/graph-workflow-executor/graphRunRules'
 import { executeGenerationQueueJob } from '../src/services/generation-queue/queueJobExecutors'
 import { withInputImageGrant } from '../src/services/workflowInputImages'
 import { graphWorkflowRoutes } from '../src/routes/graphWorkflows'
@@ -363,6 +363,18 @@ test('a node workflow is published on one set of addresses, and not when a runne
   assert.equal((await call(admin, 'PUT', `/${id}`, { graph })).status, 200)
 })
 
+test('a workflow published before the publish rules is refused at run, with the publish message', async () => {
+  const call_api = module('legacy call api', 'system.call_api', [port('url'), port('body')])
+  const graph = graphOf(call_api, { url: 'https://example.com' }, ['url'])
+  const id = GraphWorkflowModel.create({ name: 'legacy public', graph, public_page: { is_public_page: true, public_slug: 'legacy-page', public_queue_max_count: 2, public_queue_role_limits: null } })
+  const publish = await call(admin, 'POST', '', { name: 'legacy again', graph, is_public_page: true, public_slug: 'legacy-again' })
+  const run = await call(guest, 'POST', '/../public-workflows/legacy-page/run', { input_values: { url: 'http://127.0.0.1:1' } })
+  assert.equal(publish.status, 400)
+  assert.equal(run.status, 400)
+  assert.equal(run.body.error, publish.body.error)
+  assert.equal(GraphExecutionModel.countByWorkflow(id, guest).queued_count, 0)
+})
+
 test('anyone signed in runs a published node workflow and gets only their own result', async () => {
   const constant = module('published constant', 'system.constant_text', [port('text')], ['text'])
   const id = (await call(admin, 'POST', '', { name: 'published', graph: graphOf(constant, { text: 'stored' }, ['text']), is_public_page: true, public_slug: 'published', public_queue_max_count: 2, public_queue_role_limits: { 'rules-other': 0 } })).body.data.id
@@ -405,4 +417,95 @@ test('the page of a published node workflow lets its runner bring an input image
   assert.equal(uploaded.status, 201)
   const run = await call(guest, 'POST', '/../public-workflows/upload-page/run', { input_values: { image: uploaded.body.data } })
   assert.equal(run.status, 201, run.body?.error)
+})
+
+test('an on/off run input takes the old true/false text from MCP and chat and hands on a boolean', () => {
+  const toggle = { id: 'toggle', node_id: 'n', port_key: 'boolean', label: 'Toggle', data_type: 'boolean' as const, required: true }
+  // Workflows saved before the switch still list the old select.
+  const savedAsSelect = { ...toggle, ui_data_type: 'select' as const, options: ['true', 'false'] }
+  for (const input of [toggle, savedAsSelect]) {
+    assert.deepEqual(validateGraphRunInputs([input], { toggle: 'true' }), { toggle: true })
+    assert.deepEqual(validateGraphRunInputs([input], { toggle: ' FALSE ' }), { toggle: false })
+    assert.deepEqual(validateGraphRunInputs([input], { toggle: false }), { toggle: false }, 'off is a value, not a missing input')
+  }
+  assert.deepEqual(validateGraphRunInputs([{ ...toggle, default_value: false }], {}), { toggle: false })
+  assert.throws(() => validateGraphRunInputs([toggle], { toggle: 'yes' }), /must be a boolean/)
+})
+
+const nodeOf = (id: string, module_id: number, input_values: Record<string, unknown> = {}) => ({ id, module_id, position: { x: 0, y: 0 }, input_values })
+const edgeOf = (source: string, source_port_key: string, target: string, target_port_key: string) => ({ id: `${source}-${target}`, source_node_id: source, source_port_key, target_node_id: target, target_port_key })
+const exposedOf = (id: string, node_id: string, port_key: string) => ({ id, node_id, port_key, label: id, data_type: 'any' as never })
+
+test('a run input answers at the ports it reaches through the nodes between', () => {
+  const number = module('reach number', 'system.constant_number', [port('number', 'number')], ['number'])
+  const text = module('reach text', 'system.constant_text', [port('text')], ['text'])
+  const character = module('reach character', 'system.load_chat_profile', [port('profile_id', 'number')])
+  const picture = module('reach picture', 'system.load_image_from_reference', [port('composite_hash')])
+  const vip = createAccount('rules-vip', [])
+  invalidateConfiguredAuthCache()
+  const vipKey = (getAuthDb().prepare("SELECT group_key FROM auth_permission_groups WHERE name = 'rules-vip'").get() as { group_key: string }).group_key
+  const members = ChatProfileStore.create({ name: 'Members only', engine: 'codex' })
+  getUserSettingsDb().prepare('UPDATE llm_chat_profiles SET allowed_group_keys = ? WHERE id = ?').run(JSON.stringify([vipKey]), members.id)
+  const graph = {
+    nodes: [nodeOf('number', number), nodeOf('text', text), nodeOf('character', character), nodeOf('picture', picture)],
+    edges: [edgeOf('number', 'number', 'character', 'profile_id'), edgeOf('text', 'text', 'picture', 'composite_hash')],
+    metadata: { exposed_inputs: [exposedOf('number', 'number', 'number'), exposedOf('text', 'text', 'text')] },
+  } as never
+  const as = (accountId: number) => ({ requester: { accountId, accountType: null } })
+
+  assert.throws(() => assertRunnerInputsAllowed(graph, { number: members.id }, as(guest)), { name: 'GraphRunInputError' })
+  assert.doesNotThrow(() => assertRunnerInputsAllowed(graph, { number: members.id }, as(vip)))
+  assert.throws(() => assertRunnerInputsAllowed(graph, { text: 'b'.repeat(48) }, as(guest)), { name: 'GraphRunInputError' })
+  assert.doesNotThrow(() => assertRunnerInputsAllowed(graph, { text: 'b'.repeat(48) }, as(reader)))
+
+  // A character the maker stores in a constant is checked against whoever saves it, and only when it is new.
+  const stored = { ...(graph as any), nodes: [nodeOf('number', number, { number: members.id }), ...(graph as any).nodes.slice(1)] }
+  assert.throws(() => assertSaverMayUseProfiles(stored, graph, guest), { name: 'GraphRunInputError' })
+  assert.doesNotThrow(() => assertSaverMayUseProfiles(stored, graph, vip))
+  assert.doesNotThrow(() => assertSaverMayUseProfiles(stored, stored, guest), 'an unchanged character is left alone')
+  assert.doesNotThrow(() => assertRunnerInputsAllowed(stored, { number: members.id }, as(guest)), 'the maker\'s own value')
+})
+
+test('a node workflow is not published when a runner could pick a character through a constant', async () => {
+  const number = module('publish number', 'system.constant_number', [port('number', 'number')], ['number'])
+  const character = module('publish character', 'system.load_chat_profile', [port('profile_id', 'number')])
+  const graph = {
+    nodes: [nodeOf('number', number, { number: 1 }), nodeOf('character', character)],
+    edges: [edgeOf('number', 'number', 'character', 'profile_id')],
+    metadata: { exposed_inputs: [exposedOf('number', 'number', 'number')] },
+  }
+  const refused = await call(admin, 'POST', '', { name: 'pick a character', graph, is_public_page: true, public_slug: 'pick-character' })
+  assert.equal(refused.status, 400)
+  assert.match(refused.body.error, /'number'/)
+  const fixed = await call(admin, 'POST', '', { name: 'the maker picks', graph: { ...graph, metadata: { exposed_inputs: [] } }, is_public_page: true, public_slug: 'maker-character' })
+  assert.equal(fixed.status, 201)
+})
+
+test('the run form gets a grant for each image the maker left inside a list of references', async () => {
+  const moduleId = module('nested refs', 'system.constant_json', [port('references', 'json')], ['references'])
+  const id = save('nested refs', graphOf(moduleId, { references: JSON.stringify([{ role: 'item', data_url: ref }]) }, ['references']))
+  account = runner
+  const [input] = (await (await fetch(`${origin}/${id}`)).json() as any).data.graph.metadata.exposed_inputs
+  const [entry] = JSON.parse(input.default_value)
+  assert.equal(entry.data_url.composite_hash, hash)
+  assert.equal((await fetch(`${origin}/input-images/${hash}?grant=${entry.data_url.grant}`)).status, 200)
+  const run = await call(runner, 'POST', `/${id}/execute`, { input_values: { references: JSON.parse(input.default_value) } })
+  assert.equal(run.status, 201, 'handing the maker\'s images back is not reading the library')
+})
+
+test('a schedule takes only the media values a run takes', async () => {
+  const moduleId = module('schedule media', 'system.constant_image', [port('image', 'image')], ['image'])
+  const id = save('schedule media', graphOf(moduleId, {}, ['image']))
+  const create = (input_values: unknown) => call(admin, 'POST', '/schedules', { graph_workflow_id: id, name: 'media', schedule_type: 'interval', interval_minutes: 5, input_values })
+  assert.equal((await create({ image: { storagePath: 'C:/secret.png' } })).status, 400)
+  const created = await create({ image: ref })
+  assert.equal(created.status, 201)
+  assert.equal((await call(admin, 'PUT', `/schedules/${created.body.data.id}`, { input_values: { image: { composite_hash: 'not a hash' } } })).status, 400)
+})
+
+test('the character list of a node shows only characters the account may use', async () => {
+  const members = ChatProfileStore.create({ name: 'Listed for members', engine: 'codex' })
+  getUserSettingsDb().prepare('UPDATE llm_chat_profiles SET allowed_group_keys = ? WHERE id = ?').run(JSON.stringify(['no-such-group']), members.id)
+  const listed = async (as: number) => (await call(as, 'GET', '/node-options/chat_profiles')).body.data.some((option: any) => option.value === String(members.id))
+  assert.deepEqual([await listed(reader), await listed(admin)], [false, true])
 })

@@ -96,6 +96,18 @@ test('workflow input images: data URLs go into the library once and come back as
     await assert.rejects(materializeLibraryImageInputs('codex', referencePorts, { references: JSON.stringify(references) }), /byte limit/)
   })
 
+  await t.test('the image API node takes its provider\'s reference count and no Codex size cap; a Codex node keeps Codex limits', async () => {
+    const wide = await ingestWorkflowInputImage(`data:image/png;base64,${(await sharp({ create: { width: 4100, height: 4, channels: 3, background: '#cc6633' } }).png().toBuffer()).toString('base64')}`)
+    const refs = (count: number, data_url = ref) => JSON.stringify(Array.from({ length: count }, () => ({ data_url })))
+    const imageApi = (references: string, provider?: string) => materializeLibraryImageInputs('system', referencePorts, { provider, references }, 'system.generate_image_api')
+    const codex = (references: string) => materializeLibraryImageInputs('system', referencePorts, { references }, 'system.generate_image_codex')
+    assert.equal((await imageApi(refs(8))).references.length, 8)
+    assert.equal((await imageApi(refs(1, wide))).references.length, 1)
+    await assert.rejects(imageApi(refs(15), 'gemini'), /at most 14/)
+    await assert.rejects(codex(refs(6)), /at most 5/)
+    await assert.rejects(codex(refs(1, wide)), /4096/)
+  })
+
   await t.test('Codex graph node normalizes editor JSON and library references before durable enqueue', async (sub) => {
     const { executeCodexImageGenerationNode } = await import('../src/services/graph-workflow-executor/system-codex-operations')
     const { GenerationQueueService } = await import('../src/services/generationQueueService')

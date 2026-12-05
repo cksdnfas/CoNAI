@@ -160,23 +160,36 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
     assert.equal(covers()[workflowId], 'legacy-hash')
   })
 
-  await t.test('MCP preserves zero and false defaults and rejects invalid inputs before execution', async (sub) => {
+  await t.test('MCP shows the saved input values, runs its own template and goes through the graph run queue', async (sub) => {
     const { McpServer } = await import('@modelcontextprotocol/server')
     const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client')
     const { registerGraphWorkflowTools } = await import('../src/mcp/tools/graphWorkflowTools')
     const { GraphWorkflowExecutor } = await import('../src/services/graphWorkflowExecutor')
+    const { GraphWorkflowExecutionQueue } = await import('../src/services/graphWorkflowExecutionQueue')
     const graphId = Number(db.prepare('INSERT INTO graph_workflows (name, graph_json) VALUES (?, ?)').run('MCP inputs', JSON.stringify({
-      nodes: [], edges: [], metadata: { exposed_inputs: [
+      nodes: [
+        { id: 'n-count', module_id: 1, position: { x: 0, y: 0 }, input_values: { value: 3 } },
+        { id: 'n-title', module_id: 1, position: { x: 0, y: 0 }, input_values: { text: 'saved title' } },
+      ],
+      edges: [], metadata: { exposed_inputs: [
         { id: 'amount', label: 'Amount', data_type: 'number', required: true, default_value: 0 },
         { id: 'enabled', label: 'Enabled', data_type: 'boolean', required: true, default_value: false },
+        // The node was edited after the input list was written: the node's value is the one a run starts from.
+        { id: 'count', node_id: 'n-count', port_key: 'value', label: 'Count', data_type: 'number', default_value: 1 },
+        { id: 'title', node_id: 'n-title', port_key: 'text', label: 'Title', data_type: 'text', required: true },
+        { id: 'seed', label: 'Seed', data_type: 'number' },
       ] },
     })).lastInsertRowid)
     const storedOutputs = [{ node_id: 'final', source_node_id: 'n1', source_port_key: 'text', type: 'text', value: 'stored result' }]
-    const execution = { id: Number(db.prepare("INSERT INTO graph_executions (graph_workflow_id, graph_version, status, outputs) VALUES (?, 1, 'completed', ?)").run(graphId, JSON.stringify(storedOutputs)).lastInsertRowid) }
-    const execute = sub.mock.method(GraphWorkflowExecutor, 'execute', async () => ({ executionId: execution.id }))
+    // The real executor ends the run row it is given; this one does the same without running nodes.
+    const execute = sub.mock.method(GraphWorkflowExecutor, 'execute', async (_workflowId: number, options: { executionId: number }) => {
+      db.prepare("UPDATE graph_executions SET status = 'completed', outputs = ? WHERE id = ?").run(JSON.stringify(storedOutputs), options.executionId)
+      return { executionId: options.executionId }
+    })
+    GraphWorkflowExecutionQueue.start()
     const server = new McpServer({ name: 'graph-inputs-test', version: '1.0.0' })
     const client = new Client({ name: 'graph-inputs-test-client', version: '1.0.0' })
-    sub.after(async () => { await client.close(); await server.close() })
+    sub.after(async () => { await client.close(); await server.close(); await GraphWorkflowExecutionQueue.stop() })
     registerGraphWorkflowTools(server, { scopes: ['read', 'generate'] })
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
     await server.connect(serverTransport)
@@ -185,17 +198,22 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
     const response = await client.callTool({ name: 'get_graph_workflow_details', arguments: { workflow_id: graphId } })
     assert.notEqual(response.isError, true)
     const details = JSON.parse((response.content![0] as { text: string }).text)
-    assert.deepEqual(details.input_values_template, { amount: 0, enabled: false })
-    assert.deepEqual(details.invocation, { tool: 'execute_graph_workflow', arguments: { workflow_id: graphId, input_values: { amount: 0, enabled: false } } })
+    const template = { amount: 0, enabled: false, count: 3, title: 'saved title' }
+    assert.deepEqual(details.input_values_template, template, 'an input with no value is left out, not sent as null')
+    assert.deepEqual(details.invocation, { tool: 'execute_graph_workflow', arguments: { workflow_id: graphId, input_values: template } })
     assert.deepEqual(details.input_schema.map(({ id, required, default_value }: { id: string; required: boolean; default_value: unknown }) => ({ id, required, default_value })), [
       { id: 'amount', required: true, default_value: 0 },
       { id: 'enabled', required: true, default_value: false },
+      { id: 'count', required: false, default_value: 3 },
+      { id: 'title', required: true, default_value: 'saved title' },
+      { id: 'seed', required: false, default_value: undefined },
     ])
 
     for (const [input, message] of [
       [{ unknown: 1 }, /Unknown graph workflow input/],
       [{ amount: '1' }, /must be a finite number/],
-      [{ enabled: 'true' }, /must be a boolean/],
+      [{ enabled: 'yes' }, /must be a boolean/],
+      [{ title: JSON.stringify({ file_path: '/srv/private.png' }) }, /서버 파일 경로/],
     ] as const) {
       const rejected = await client.callTool({ name: 'execute_graph_workflow', arguments: { workflow_id: graphId, input_values: input } })
       assert.equal(rejected.isError, true)
@@ -203,14 +221,18 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
     }
     assert.equal(execute.mock.callCount(), 0)
 
-    const accepted = await client.callTool({ name: 'execute_graph_workflow', arguments: { workflow_id: graphId, input_values: {} } })
-    assert.notEqual(accepted.isError, true)
+    const accepted = await client.callTool({ name: 'execute_graph_workflow', arguments: details.invocation.arguments })
+    assert.notEqual(accepted.isError, true, (accepted.content![0] as { text: string }).text)
     assert.equal(execute.mock.callCount(), 1)
-    assert.deepEqual(execute.mock.calls[0].arguments[1]?.runtimeInputValues, { amount: 0, enabled: false })
+    const started = execute.mock.calls[0].arguments[1] as { executionId: number; runtimeInputValues: unknown; shouldCancel?: unknown }
+    assert.deepEqual(started.runtimeInputValues, template)
+    assert.equal(typeof started.shouldCancel, 'function', 'the queue started the run')
     const saved = JSON.parse((accepted.content![0] as { text: string }).text)
-    assert.equal(saved.execution.id, execution.id)
+    assert.equal(saved.execution.id, started.executionId)
+    assert.equal(saved.execution.status, 'completed')
+    assert.equal(saved.execution.trigger_type, 'manual')
     assert.deepEqual(saved.outputs, storedOutputs)
-    const fetched = await client.callTool({ name: 'get_graph_workflow_execution', arguments: { execution_id: execution.id } })
+    const fetched = await client.callTool({ name: 'get_graph_workflow_execution', arguments: { execution_id: saved.execution.id } })
     assert.notEqual(fetched.isError, true)
     assert.deepEqual(JSON.parse((fetched.content![0] as { text: string }).text), saved)
   })

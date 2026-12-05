@@ -2,7 +2,7 @@ import { ComfyUIServerModel } from '../../models/ComfyUIServer'
 import { GenerationQueueModel } from '../../models/GenerationQueue'
 import type { GraphWorkflowNode } from '../../types/moduleGraph'
 import { getComfyUIServerRuntimeStatuses } from '../comfyui/runtimeStatusService'
-import { normalizeGenerationQueueRoutingTag } from '../generationQueueRouting'
+import { createGenerationQueueRoutingContext, getGenerationQueueEligibleServerIds, normalizeGenerationQueueRoutingTag } from '../generationQueueRouting'
 import { buildRuntimeArtifact, completeSystemNode } from './system-module-artifacts'
 import type { ExecutionContext, ParsedModuleDefinition } from './shared'
 
@@ -20,11 +20,17 @@ export async function executeReadRuntimeStatusNode(
   const tag = typeof resolvedInputs.server_tag === 'string' && resolvedInputs.server_tag.trim()
     ? normalizeGenerationQueueRoutingTag(resolvedInputs.server_tag)
     : null
-  const servers = ComfyUIServerModel.findActiveServers()
+  const activeServers = ComfyUIServerModel.findActiveServers()
+  const servers = activeServers
     .filter((server) => !tag || (server.routing_tags ?? []).some((entry: string) => normalizeGenerationQueueRoutingTag(entry) === tag))
   const statuses = await getComfyUIServerRuntimeStatuses(servers)
-  const counts = GenerationQueueModel.getStatusCounts({ serviceType: 'comfyui' })
-  const queueWaiting = counts.queued + counts.dispatching
+  const routing = createGenerationQueueRoutingContext(activeServers)
+  const taggedIds = new Set(servers.map((server) => server.id))
+  // With a tag, only jobs that can run on the tagged servers hold them up.
+  const queueWaiting = tag
+    ? GenerationQueueModel.findAllListRecords({ statuses: ['queued', 'dispatching'], serviceType: 'comfyui' })
+      .filter((job) => getGenerationQueueEligibleServerIds(job, routing).some((id) => taggedIds.has(id))).length
+    : (({ queued, dispatching }) => queued + dispatching)(GenerationQueueModel.getStatusCounts({ serviceType: 'comfyui' }))
   const list = statuses.map((status) => ({
     id: status.server_id,
     name: status.server_name,

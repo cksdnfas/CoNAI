@@ -2,6 +2,7 @@ import crypto from 'crypto'
 import type { AuthAccountType } from '../../types/authAccount'
 import { hydrateMiniMaxDirectorModulePorts } from '../moduleDefinitions/minimaxDirectorPorts'
 import { type GraphAbortReason } from './execution-abort'
+import { isOptionalRunInputNode } from './validate'
 export { normalizeOptionalString, parsePositiveIntegerish } from '../../utils/valueNormalization'
 export { resolveSystemOperationKey } from './operation-key'
 // abort 타입은 leaf 모듈이 원본이다. 노드 엔진이 shared 하나만 import 해도 되도록 여기서 재노출한다.
@@ -69,6 +70,8 @@ export type ExecutionContext = {
   /** The account that started the run (a schedule: the one it runs as); null for MCP keys and while no accounts are configured. */
   requestedByAccountId?: number | null
   requestedByAccountType?: AuthAccountType | null
+  /** Ids of the workflows whose call nodes led to this run, outermost first; a run called no other way has none. */
+  workflowCallChain?: number[]
 }
 
 /** Queue jobs and history rows of a run belong to the account that started it. */
@@ -128,6 +131,22 @@ export function parseJson<T>(value: string | null | undefined, fallback: T): T {
   return JSON.parse(value) as T
 }
 
+/** A finite number from a node value; null, blank text and non-numbers read as no value (Number('') would be 0). */
+export function normalizeOptionalNumber(value: unknown) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value
+  }
+
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed)) {
+      return parsed
+    }
+  }
+
+  return null
+}
+
 /** Decode a stored module definition row into executable shapes. */
 export function parseModuleDefinition(record: ModuleDefinitionRecord): ParsedModuleDefinition {
   return hydrateMiniMaxDirectorModulePorts({
@@ -169,12 +188,14 @@ export function applyWorkflowRuntimeInputs(
     }
 
     const value = runtimeInputValues[exposedInput.id]
-    if (value === undefined || value === null || value === '') {
+    const node = graph.nodes.find((candidate) => candidate.id === exposedInput.node_id)
+    // An empty value keeps the saved one, unless the input is optional: then it clears it.
+    if (value === undefined || ((value === null || value === '') && !(node && isOptionalRunInputNode(node)))) {
       continue
     }
 
     const currentNodeOverrides = overridesByNode.get(exposedInput.node_id) ?? {}
-    currentNodeOverrides[exposedInput.port_key] = value
+    currentNodeOverrides[exposedInput.port_key] = value ?? ''
     overridesByNode.set(exposedInput.node_id, currentNodeOverrides)
   }
 

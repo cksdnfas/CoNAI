@@ -35,22 +35,13 @@ export function getConfigOnlyFieldKeys(uiSchema: any[], exposedInputs: any[]) {
   ]);
 }
 
-function inferPortDataType(key: string, fallbackValue?: unknown): ModulePortDataType {
-  if (key === 'image') return 'image';
-  if (key === 'mask') return 'mask';
-  if (key.includes('prompt')) return 'prompt';
-  if (typeof fallbackValue === 'number') return 'number';
-  if (typeof fallbackValue === 'boolean') return 'boolean';
-  if (typeof fallbackValue === 'object' && fallbackValue !== null) return 'json';
-  return 'text';
-}
-
 function mapComfyFieldTypeToPortType(type: unknown): ModulePortDataType {
   if (type === 'image') return 'image';
   if (type === 'number') return 'number';
   if (type === 'textarea') return 'prompt';
-  // An audio/video value is a file reference object (uploaded input or library hash).
-  if (type === 'node' || type === 'audio' || type === 'video') return 'json';
+  // An audio/video field takes a media link or a file reference object (uploaded input or library hash).
+  if (type === 'audio' || type === 'video') return type;
+  if (type === 'node') return 'json';
   return 'text';
 }
 
@@ -106,55 +97,9 @@ export function createDefaultOutputPorts(
   ];
 }
 
-export function buildUiSchemaFromPorts(ports: ModulePortDefinition[]): ModuleUiFieldDefinition[] {
-  return ports.map((port) => ({
-    key: port.key,
-    label: port.label,
-    data_type: port.data_type,
-    description: port.description,
-    default_value: port.default_value,
-    ui_hint: port.ui_hint,
-  })) as ModuleUiFieldDefinition[];
-}
-
 export function splitFixedValues(snapshot: Record<string, unknown>, exposedPorts: ModulePortDefinition[]) {
   const exposedKeys = new Set(exposedPorts.map((port) => port.key));
   return Object.fromEntries(Object.entries(snapshot).filter(([key]) => !exposedKeys.has(key)));
-}
-
-export function normalizeNaiExposedFields(fields: any[] | undefined, snapshot: Record<string, unknown>): ModulePortDefinition[] {
-  if (!fields || fields.length === 0) {
-    return [];
-  }
-
-  return fields.map((field): ModulePortDefinition => {
-    if (typeof field === 'string') {
-      return {
-        key: field,
-        label: inferPortLabel(field),
-        direction: 'input' as const,
-        data_type: inferPortDataType(field, snapshot[field]),
-        required: field === 'prompt',
-        multiple: false,
-        default_value: snapshot[field],
-        source_path: field,
-      };
-    }
-
-    const key = field.key as string;
-    return {
-      key,
-      label: field.label || inferPortLabel(key),
-      direction: 'input' as const,
-      data_type: (field.data_type as ModulePortDataType | undefined) || inferPortDataType(key, snapshot[key]),
-      description: field.description,
-      required: field.required ?? key === 'prompt',
-      multiple: field.multiple ?? false,
-      default_value: field.default_value ?? snapshot[key],
-      ui_hint: field.ui_hint,
-      source_path: field.source_path || key,
-    };
-  });
 }
 
 /** Hidden fields are fixed values: they get no port and keep their default as an internal fixed value. */

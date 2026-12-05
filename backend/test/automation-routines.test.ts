@@ -432,7 +432,7 @@ test('automation routines: run-as schedules, timing, chat wakes, routines and no
     assert.equal(roomOut.text, 'rui did it.')
 
     await withAuthConfigured(async () => {
-      await assert.rejects(runNode('system.wake_chat_room', { target: 'dedicated', profile_id: mina.id, message: 'Report.' }, null), /실행 계정이 없어서/)
+      await assert.rejects(runNode('system.wake_chat_room', { target: 'dedicated', profile_id: mina.id, message: 'Report.' }, null), /저장한 계정이 기록되지 않았어/)
     })
   })
 

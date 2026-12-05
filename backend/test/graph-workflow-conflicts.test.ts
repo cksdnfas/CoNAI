@@ -163,6 +163,38 @@ test('workflow and schedule revisions protect reviewed saves and preserve legacy
     assert.deepEqual(exported.body.data.module_definitions.map((row: { original_id: number }) => row.original_id), imported.body.data.placeholder_module_ids)
   })
 
+  await t.test('an import finds modules by name across instances and refuses a character the importer may not use', async () => {
+    const { ModuleDefinitionModel } = await import('../src/models/ModuleDefinition')
+    const { ChatProfileStore } = await import('../src/services/codex-chat/chatProfiles')
+    const db = user.getUserSettingsDb()
+    const moduleRow = { description: null, authoring_source: 'manual', category: null, template_defaults: {}, exposed_inputs: [], output_ports: [], internal_fixed_values: {}, ui_schema: [], version: 1, is_active: true }
+    const local = ModuleDefinitionModel.create({ ...moduleRow, name: 'Shared upscale', engine_type: 'system' } as any)
+    // Exported from another instance: its ids mean nothing here, so the name (with the engine) finds the module.
+    const exported = (original_id: number, engine_type: string) => ({ ...moduleRow, original_id, name: 'Shared upscale', engine_type, external_key: null })
+    const payload = { schema: 'conai.graph-workflow.export', schema_version: 1, module_definitions: [exported(990001, 'system'), exported(990002, 'comfyui')],
+      workflow: { name: 'from elsewhere', graph: { nodes: [{ id: 'a', module_id: 990001 }, { id: 'b', module_id: 990002 }], edges: [] } } }
+    const imported = await invoke(workflowRoutes, 'post', '/import', {}, { payload })
+    assert.equal(imported.status, 201)
+    assert.equal(imported.body.data.placeholder_module_count, 1, 'a same-named module of another engine is not the one meant')
+    const nodes = JSON.parse(GraphWorkflowModel.findById(imported.body.data.id)!.graph_json).nodes
+    assert.equal(nodes[0].module_id, local)
+    assert.deepEqual([nodes[1].module_id], imported.body.data.placeholder_module_ids)
+
+    const importer = Number(auth.getAuthDb().prepare("INSERT INTO auth_accounts (username, password_hash, account_type) VALUES ('importer', 'unused', 'guest')").run().lastInsertRowid)
+    const limited = ChatProfileStore.create({ name: 'Limited', engine: 'codex' })
+    db.prepare('UPDATE llm_chat_profiles SET allowed_group_keys = ? WHERE id = ?').run(JSON.stringify(['vip']), limited.id)
+    const route = workflowRoutes.stack.find((layer: any) => layer.route?.path === '/import' && layer.route.methods.post).route
+    const refused = await new Promise<{ status: number; body: any }>((resolve, reject) => {
+      let status = 200
+      const res = { status(code: number) { status = code; return this }, json(data: unknown) { resolve({ status, body: data }); return this } }
+      const body = { payload: { ...payload, module_definitions: [], workflow: { name: 'borrowed character', graph: { nodes: [{ id: 'a', module_id: local, input_values: { profile_id: limited.id } }], edges: [] } } } }
+      Promise.resolve(route.stack[route.stack.length - 1].handle({ params: {}, body, query: {}, session: { accountId: importer } }, res, reject)).catch(reject)
+    })
+    assert.equal(refused.status, 403)
+    assert.match(refused.body.error, /Limited/)
+    assert.equal(db.prepare("SELECT count(*) FROM graph_workflows WHERE name = 'borrowed character'").pluck().get(), 0)
+  })
+
   const same = await invoke(workflowRoutes, 'put', '/:id', workflowParams, {
     name: loaded.name, description: null, folder_id: folder, graph: { edges: [], nodes: [] }, is_active: true, expected_revision: loaded.revision,
   })

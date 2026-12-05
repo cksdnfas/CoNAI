@@ -8,7 +8,7 @@ import { parseImageApiGenerationRequest } from '../imageApi/imageApiRequest'
 import { graphRunOwner, normalizeOptionalString, type ExecutionContext, type ParsedModuleDefinition } from './shared'
 import { buildQueueImageSaveOptions } from './queue-image-save-options'
 import { resolveQueueBackedGenerationOutput } from './system-codex-operations'
-import { GRAPH_EXECUTION_CANCELLED_MESSAGE, waitForGraphQueueCompletion } from './queue-wait'
+import { waitForGraphQueueCompletion } from './queue-wait'
 import { throwIfExecutionAborted } from './execution-abort'
 
 const REQUEST_OPTION_KEYS = ['model', 'size', 'quality', 'background', 'output_format', 'aspect_ratio', 'image_size'] as const
@@ -47,45 +47,38 @@ export async function executeImageApiGenerationNode(
   })
   if (!hasImageApiKey(requestPayload.provider)) throw new Error(`No ${requestPayload.provider} API key is configured on this server`)
 
-  try {
-    throwIfExecutionAborted(context, node.id)
-    const [jobId] = enqueueGenerationJobs({
-      service_type: 'image_api',
-      workflow_name: moduleDefinition.name,
-      ...graphRunOwner(context),
-      request_payload: externalizeQueueInputDataUrls({
-        ...requestPayload,
-        _debug: { graph_execution_id: context.executionId },
-      }).value,
-      request_summary: `${context.workflow.name} · ${node.label || moduleDefinition.name}`,
-    }, {
-      withinTransaction: ({ jobIds }) => jobIds.forEach((id) => GenerationQueueModel.markGraphOrigin(id)),
-    }).jobIds
+  throwIfExecutionAborted(context, node.id)
+  const [jobId] = enqueueGenerationJobs({
+    service_type: 'image_api',
+    workflow_name: moduleDefinition.name,
+    ...graphRunOwner(context),
+    request_payload: externalizeQueueInputDataUrls({
+      ...requestPayload,
+      _debug: { graph_execution_id: context.executionId },
+    }).value,
+    request_summary: `${context.workflow.name} · ${node.label || moduleDefinition.name}`,
+  }, {
+    withinTransaction: ({ jobIds }) => jobIds.forEach((id) => GenerationQueueModel.markGraphOrigin(id)),
+  }).jobIds
 
-    const completedJob = await waitForGraphQueueCompletion({
-      context,
-      nodeId: node.id,
-      jobId,
-      cancellationMessage: `Queue cancellation requested for Image API node job ${jobId}`,
-    })
-    const size = /^(\d+)x(\d+)$/.exec(requestPayload.size ?? '')
-    await resolveQueueBackedGenerationOutput({
-      context,
-      node,
-      moduleDefinition,
-      completedJobId: completedJob.id,
-      requestedSize: {
-        width: size ? Number(size[1]) : null,
-        height: size ? Number(size[2]) : null,
-        aspectRatio: requestPayload.aspect_ratio ?? null,
-        resolution: requestPayload.image_size ?? null,
-      },
-      serviceType: 'image_api',
-    })
-  } catch (error) {
-    if (error instanceof Error && error.message === GRAPH_EXECUTION_CANCELLED_MESSAGE) {
-      throw new Error('__GRAPH_EXECUTION_CANCELLED__')
-    }
-    throw error
-  }
+  const completedJob = await waitForGraphQueueCompletion({
+    context,
+    nodeId: node.id,
+    jobId,
+    cancellationMessage: `Queue cancellation requested for Image API node job ${jobId}`,
+  })
+  const size = /^(\d+)x(\d+)$/.exec(requestPayload.size ?? '')
+  await resolveQueueBackedGenerationOutput({
+    context,
+    node,
+    moduleDefinition,
+    completedJobId: completedJob.id,
+    requestedSize: {
+      width: size ? Number(size[1]) : null,
+      height: size ? Number(size[2]) : null,
+      aspectRatio: requestPayload.aspect_ratio ?? null,
+      resolution: requestPayload.image_size ?? null,
+    },
+    serviceType: 'image_api',
+  })
 }

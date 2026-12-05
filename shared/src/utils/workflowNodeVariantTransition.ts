@@ -1,4 +1,5 @@
 import { getBuiltinNodeFamily, getWorkflowModuleBaseDisplayName, listBuiltinNodeVariants, type BuiltinNodeModule } from './workflowNodeVariants'
+import { getModulePortCompatibility } from './graphValidation'
 
 type VariantPort = { key: string; label?: string; data_type: string; multiple?: boolean }
 type VariantField = VariantPort & { options?: Array<string | { value: string }>; min?: number; max?: number }
@@ -16,8 +17,7 @@ export type VariantWorkflowGraph = {
 }
 
 function compatible(source: string, target: string) {
-  return source === target || source === 'any' || target === 'any'
-    || (source === 'text' && target === 'prompt') || (source === 'prompt' && target === 'text')
+  return getModulePortCompatibility(source, target) !== 'incompatible'
 }
 function hasValue(value: unknown) { return value !== undefined && value !== null && value !== '' }
 function inputPort(module: VariantWorkflowModule, key: string): VariantPort | undefined {

@@ -4,6 +4,7 @@ import { ChatProfileStore } from '../codex-chat/chatProfiles'
 import { LLM_CONNECTION_TYPES, MODEL_CONNECTION_TYPES, ModelSlotStore } from '../codex-chat/modelSlots'
 import { getCodexModelSuggestions } from '../codexGenerationOptions'
 import type { NodeOption, NodeOptionSource } from './node-option-sources'
+import { isProfileAllowedForRun } from './workflow-llm-runtime'
 
 /**
  * Representative models, a separator, then model rows on connections of `kinds` (`model · connection`); the part's own
@@ -57,7 +58,8 @@ async function codexReasoningEffortOptions(): Promise<NodeOption[]> {
 export const LLM_NODE_OPTION_SOURCES: Record<string, NodeOptionSource> = {
   llm_model_rows: () => modelRowOptions(LLM_CONNECTION_TYPES, 'chat'),
   judge_model_rows: () => modelRowOptions(MODEL_CONNECTION_TYPES, 'judge'),
-  chat_profiles: () => ChatProfileStore.list({ directory: true }).map((profile) => ({
+  // Only characters the account may use, the same rule a save checks.
+  chat_profiles: ({ accountId }) => ChatProfileStore.list({ directory: true }).filter((profile) => isProfileAllowedForRun(profile, accountId)).map((profile) => ({
     value: String(profile.id),
     label: profile.isEnabled ? profile.name : `${profile.name} (꺼짐)`,
     ...(profile.isEnabled ? {} : { disabled: true }),

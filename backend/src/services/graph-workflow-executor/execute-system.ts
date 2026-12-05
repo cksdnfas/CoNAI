@@ -5,12 +5,14 @@ import {
   type ParsedModuleDefinition,
 } from './shared'
 import {
+  executeConstantAudioNode,
   executeConstantBooleanNode,
   executeConstantImageNode,
   executeConstantJsonNode,
   executeConstantNumberNode,
   executeConstantPromptNode,
   executeConstantTextNode,
+  executeConstantVideoNode,
 } from './system-constant-operations'
 import { executeRandomTextChoiceNode, executeRegexTextTransformNode, executeTextMergeNode, executeWildcardTransformNode } from './system-text-operations'
 import { executeCallLlmNode } from './system-llm-operations'
@@ -38,9 +40,15 @@ import {
   executeBase64DecodeNode,
   executeBase64EncodeNode,
 } from './system-api-operations'
+import { executeLoadArtStyleNode, executeLoadCharacterSettingNode } from './system-asset-operations'
+import { executeAddToGroupNode, executeGroupImagesNode, executeLibrarySearchNode } from './system-library-operations'
 import { CHAT_NODE_HANDLERS } from './system-chat-node-handlers'
+import { executeCoalesceNode, executeJsonBuildNode, executeLogicSwitchNode, executeMathNode, executeTextTemplateNode } from './system-data-operations'
 import { LLM_NODE_HANDLERS } from './system-llm-node-handlers'
 import { executeReadRuntimeStatusNode } from './system-runtime-operations'
+import { executeWorkflowCallNode, executeWorkflowLoopNode } from './system-workflow-call-operations'
+import { executeAudioEditNode, executeAudioOrderNode } from './system-audio-operations'
+import { executeAiEraseNode, executeImageResizeNode, executeVideoConcatNode, executeVideoFrameNode, executeVideoTrimNode } from './system-media-edit-operations'
 import type { SystemOperationHandler } from './system-operation-handler'
 import {
   executeLogicAndNode,
@@ -59,6 +67,8 @@ const SYSTEM_OPERATION_HANDLERS: Record<string, SystemOperationHandler> = {
   'system.constant_prompt': executeConstantPromptNode,
   'system.constant_json': executeConstantJsonNode,
   'system.constant_image': executeConstantImageNode,
+  'system.constant_video': executeConstantVideoNode,
+  'system.constant_audio': executeConstantAudioNode,
   'system.constant_number': executeConstantNumberNode,
   'system.constant_boolean': executeConstantBooleanNode,
   'system.regex_text_transform': executeRegexTextTransformNode,
@@ -79,10 +89,13 @@ const SYSTEM_OPERATION_HANDLERS: Record<string, SystemOperationHandler> = {
   'system.find_similar_images': executeFindSimilarImages,
   'system.load_prompt_from_reference': executeLoadPromptFromReference,
   'system.load_image_from_reference': executeLoadImageFromReference,
-  'system.random_image_from_library': async (context, node, moduleDefinition) =>
-    executeRandomImageFromLibrary(context, node, moduleDefinition),
-  'system.random_video_from_library': async (context, node, moduleDefinition) =>
-    executeRandomVideoFromLibrary(context, node, moduleDefinition),
+  'system.random_image_from_library': executeRandomImageFromLibrary,
+  'system.random_video_from_library': executeRandomVideoFromLibrary,
+  'system.library_search': executeLibrarySearchNode,
+  'system.group_images': executeGroupImagesNode,
+  'system.add_to_group': executeAddToGroupNode,
+  'system.load_character_setting': executeLoadCharacterSettingNode,
+  'system.load_art_style': executeLoadArtStyleNode,
   'system.extract_tags_from_image': executeExtractTagsFromImage,
   'system.extract_artist_from_image': executeExtractArtistFromImage,
   'system.logic_and': executeLogicAndNode,
@@ -94,7 +107,21 @@ const SYSTEM_OPERATION_HANDLERS: Record<string, SystemOperationHandler> = {
   'system.logic_condition_select': executeLogicConditionSelectNode,
   'system.logic_if_branch': executeLogicIfBranchNode,
   'system.workflow_stop': executeWorkflowStopNode,
+  'system.logic_switch': executeLogicSwitchNode,
+  'system.coalesce': executeCoalesceNode,
+  'system.text_template': executeTextTemplateNode,
+  'system.json_build': executeJsonBuildNode,
+  'system.math': executeMathNode,
+  'system.workflow_call': executeWorkflowCallNode,
+  'system.workflow_loop': executeWorkflowLoopNode,
+  'system.audio_order': executeAudioOrderNode,
+  'system.audio_edit': executeAudioEditNode,
   'system.final_result': executeFinalResultNode,
+  'system.video_frame': executeVideoFrameNode,
+  'system.image_resize': executeImageResizeNode,
+  'system.video_trim': executeVideoTrimNode,
+  'system.video_concat': executeVideoConcatNode,
+  'system.ai_erase': executeAiEraseNode,
   ...LLM_NODE_HANDLERS,
   ...CHAT_NODE_HANDLERS,
   'system.read_runtime_status': executeReadRuntimeStatusNode,

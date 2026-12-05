@@ -3,6 +3,12 @@ import { BUILTIN_CHAT_NODE_DEFINITIONS } from './userSettingsBuiltinChatModuleDe
 import { BUILTIN_RUNTIME_NODE_DEFINITIONS } from './userSettingsBuiltinRuntimeModuleDefinitionData';
 import { BUILTIN_LLM_NODE_DEFINITIONS } from './userSettingsBuiltinLlmModuleDefinitionData';
 import { BUILTIN_GENERATION_NODE_DEFINITIONS } from './userSettingsBuiltinGenerationModuleDefinitionData';
+import { BUILTIN_ASSET_NODE_DEFINITIONS } from './userSettingsBuiltinAssetModuleDefinitionData';
+import { BUILTIN_DATA_NODE_DEFINITIONS } from './userSettingsBuiltinDataModuleDefinitionData';
+import { BUILTIN_WORKFLOW_CALL_NODE_DEFINITIONS } from './userSettingsBuiltinWorkflowCallModuleDefinitionData';
+import { BUILTIN_LIBRARY_NODE_DEFINITIONS, LIBRARY_FILTER_FIELDS, LIBRARY_FILTER_INPUTS } from './userSettingsBuiltinLibraryModuleDefinitionData';
+import { BUILTIN_AUDIO_NODE_DEFINITIONS } from './userSettingsBuiltinAudioModuleDefinitionData';
+import { BUILTIN_MEDIA_EDIT_NODE_DEFINITIONS } from './userSettingsBuiltinMediaEditModuleDefinitionData';
 
 export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] = [
   {
@@ -141,6 +147,62 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
     color: '#29b6f6',
   },
   {
+    name: '영상',
+    description: '노드 안에 넣어둔 영상을 그대로 꺼내서 다음 단계로 넘겨줘.',
+    category: 'input',
+    exposedInputs: [
+      {
+        key: 'video',
+        label: '영상',
+        direction: 'input',
+        data_type: 'video',
+        required: true,
+        multiple: false,
+      },
+    ],
+    outputPorts: [
+      {
+        key: 'video',
+        label: '영상',
+        direction: 'output',
+        data_type: 'video',
+        required: true,
+        multiple: false,
+      },
+    ],
+    internalFixedValues: { operation_key: 'system.constant_video' },
+    uiSchema: [],
+    color: '#5c6bc0',
+  },
+  {
+    name: '오디오',
+    description: '노드 안에 넣어둔 오디오를 그대로 꺼내서 다음 단계로 넘겨줘.',
+    category: 'input',
+    exposedInputs: [
+      {
+        key: 'audio',
+        label: '오디오',
+        direction: 'input',
+        data_type: 'audio',
+        required: true,
+        multiple: false,
+      },
+    ],
+    outputPorts: [
+      {
+        key: 'audio',
+        label: '오디오',
+        direction: 'output',
+        data_type: 'audio',
+        required: true,
+        multiple: false,
+      },
+    ],
+    internalFixedValues: { operation_key: 'system.constant_audio' },
+    uiSchema: [],
+    color: '#ab47bc',
+  },
+  {
     name: '숫자',
     description: '노드 안에 넣어둔 숫자 값을 그대로 꺼내서 다음 단계로 넘겨줘.',
     category: 'input',
@@ -186,6 +248,7 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         data_type: 'boolean',
         required: true,
         multiple: false,
+        default_value: false,
       },
     ],
     outputPorts: [
@@ -203,8 +266,8 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
       {
         key: 'boolean',
         label: '불리언',
-        data_type: 'select',
-        options: ['true', 'false'],
+        data_type: 'boolean',
+        default_value: false,
       },
     ],
     color: '#ef9a9a',
@@ -553,11 +616,17 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         key: 'temperature',
         label: '온도',
         data_type: 'number',
+        min: 0,
+        step: 0.1,
+        placeholder: '기본',
       },
       {
         key: 'max_tokens',
         label: '최대 토큰',
         data_type: 'number',
+        min: 128,
+        step: 128,
+        placeholder: '기본',
       },
       {
         key: 'reasoning_effort',
@@ -576,7 +645,7 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
   },
   {
     name: 'LLM 프리셋 불러오기',
-    description: '저장된 LLM 프리셋 종류와 항목을 선택해서 워크플로우 값으로 꺼내와.',
+    description: '저장된 LLM 프리셋 종류와 항목을 선택해서 워크플로 값으로 꺼내와.',
     category: 'llm',
     exposedInputs: [
       {
@@ -624,7 +693,11 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         label: '프리셋 종류',
         data_type: 'select',
         default_value: 'promptPresets',
-        options: ['systemPromptPresets', 'promptPresets', 'structuredOutputJsonPresets'],
+        options: [
+          { value: 'systemPromptPresets', label: '시스템 프롬프트' },
+          { value: 'promptPresets', label: '프롬프트' },
+          { value: 'structuredOutputJsonPresets', label: '구조화 출력 JSON' },
+        ],
       },
       {
         key: 'preset_name',
@@ -637,7 +710,7 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
   },
   {
     name: '그룹 랜덤 프롬프트',
-    description: '저장된 프롬프트 그룹에서 항목 하나를 뽑아 재사용 가능한 워크플로우 텍스트로 꺼내와.',
+    description: '저장된 프롬프트 그룹에서 항목 하나를 뽑아 재사용 가능한 워크플로 텍스트로 꺼내와.',
     category: 'prompt',
     exposedInputs: [
       {
@@ -706,7 +779,11 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         label: '컬렉션 종류',
         data_type: 'select',
         default_value: 'positive',
-        options: ['positive', 'negative', 'auto'],
+        options: [
+          { value: 'positive', label: '포지티브' },
+          { value: 'negative', label: '네거티브' },
+          { value: 'auto', label: '자동' },
+        ],
       },
       {
         key: 'seed',
@@ -926,7 +1003,7 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
     name: '라이브러리 랜덤 이미지',
     description: '현재 라이브러리에서 이미지 하나를 무작위로 골라 재사용 가능한 그래프 이미지로 꺼내와.',
     category: 'image',
-    exposedInputs: [],
+    exposedInputs: LIBRARY_FILTER_INPUTS,
     outputPorts: [
       {
         key: 'image',
@@ -954,26 +1031,26 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
       },
     ],
     internalFixedValues: { operation_key: 'system.random_image_from_library' },
-    uiSchema: [],
+    uiSchema: LIBRARY_FILTER_FIELDS,
     color: '#7e57c2',
   },
   {
-    name: '라이브러리 랜덤 비디오',
-    description: '현재 라이브러리에서 비디오 하나를 무작위로 골라 재사용 가능한 그래프 결과물로 꺼내와.',
+    name: '라이브러리 랜덤 영상',
+    description: '현재 라이브러리에서 영상 하나를 무작위로 골라 재사용 가능한 그래프 결과물로 꺼내와.',
     category: 'video',
-    exposedInputs: [],
+    exposedInputs: LIBRARY_FILTER_INPUTS,
     outputPorts: [
       {
         key: 'video',
-        label: '비디오',
+        label: '영상',
         direction: 'output',
-        data_type: 'any',
+        data_type: 'video',
         required: true,
         multiple: false,
       },
       {
         key: 'video_ref',
-        label: '비디오 참조',
+        label: '영상 참조',
         direction: 'output',
         data_type: 'json',
         required: false,
@@ -989,7 +1066,7 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
       },
     ],
     internalFixedValues: { operation_key: 'system.random_video_from_library' },
-    uiSchema: [],
+    uiSchema: LIBRARY_FILTER_FIELDS,
     color: '#5c6bc0',
   },
   {
@@ -1173,7 +1250,7 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
   },
   {
     name: '최종 결과',
-    description: '업스트림 결과물 하나를 복제 없이 워크플로우의 최종 결과로 확정해. 그룹 경로를 주면 결과 이미지를 그 그룹에 넣어.',
+    description: '업스트림 결과물 하나를 복제 없이 워크플로의 최종 결과로 확정해. 그룹 경로를 주면 결과 이미지를 그 그룹에 넣어.',
     category: 'output',
     exposedInputs: [
       {
@@ -1183,7 +1260,7 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         data_type: 'any',
         required: true,
         multiple: false,
-        description: '최종 워크플로우 결과로 기록할 업스트림 결과물 하나를 연결해.',
+        description: '최종 워크플로 결과로 기록할 업스트림 결과물 하나를 연결해.',
       },
       {
         key: 'group_path',
@@ -1210,8 +1287,8 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
   },
   {
     name: '중단',
-    description: '입력값이 도달하면 워크플로우 실행을 의도적으로 중단해.',
-    category: 'output',
+    description: '입력값이 도달하면 워크플로 실행을 의도적으로 중단해.',
+    category: 'logic',
     exposedInputs: [
       {
         key: 'condition',
@@ -1220,7 +1297,7 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         data_type: 'any',
         required: true,
         multiple: false,
-        description: '이 입력에 값이 도달하면 값 내용과 관계없이 워크플로우 실행을 중단해.',
+        description: '이 입력에 값이 도달하면 값 내용과 관계없이 워크플로 실행을 중단해.',
       },
       {
         key: 'reason',
@@ -1299,8 +1376,17 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         label: '연산자',
         data_type: 'select',
         default_value: 'equals',
-        options: ['equals', 'not_equals', 'greater_than', 'greater_than_or_equal', 'less_than', 'less_than_or_equal'],
+        options: [
+          { value: 'equals', label: '같음' },
+          { value: 'not_equals', label: '같지 않음' },
+          { value: 'greater_than', label: '초과' },
+          { value: 'greater_than_or_equal', label: '이상' },
+          { value: 'less_than', label: '미만' },
+          { value: 'less_than_or_equal', label: '이하' },
+        ],
       },
+      { key: 'left', label: '왼쪽 값', data_type: 'any', ui_hint: 'inline' },
+      { key: 'right', label: '오른쪽 값', data_type: 'any', ui_hint: 'inline' },
     ],
     color: '#42a5f5',
   },
@@ -1322,7 +1408,13 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         label: '매치 방식',
         data_type: 'select',
         default_value: 'contains',
-        options: ['contains', 'not_contains', 'starts_with', 'ends_with', 'regex'],
+        options: [
+          { value: 'contains', label: '텍스트 포함' },
+          { value: 'not_contains', label: '텍스트 미포함' },
+          { value: 'starts_with', label: '텍스트 시작 일치' },
+          { value: 'ends_with', label: '텍스트 끝 일치' },
+          { value: 'regex', label: '정규식 일치' },
+        ],
       },
     ],
     color: '#42a5f5',
@@ -1344,7 +1436,11 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         label: '검사 방식',
         data_type: 'select',
         default_value: 'exists',
-        options: ['exists', 'empty', 'not_empty'],
+        options: [
+          { value: 'exists', label: '값 존재' },
+          { value: 'empty', label: '비어 있음' },
+          { value: 'not_empty', label: '비어 있지 않음' },
+        ],
       },
     ],
     color: '#7e57c2',
@@ -1355,14 +1451,17 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
     category: 'logic',
     exposedInputs: [
       { key: 'condition', label: '조건', direction: 'input', data_type: 'boolean', required: true, multiple: false },
-      { key: 'true_value', label: '참 값', direction: 'input', data_type: 'any', required: true, multiple: false },
-      { key: 'false_value', label: '거짓 값', direction: 'input', data_type: 'any', required: true, multiple: false },
+      { key: 'true_value', label: '참 값', direction: 'input', data_type: 'any', required: false, multiple: false },
+      { key: 'false_value', label: '거짓 값', direction: 'input', data_type: 'any', required: false, multiple: false },
     ],
     outputPorts: [
       { key: 'value', label: '값', direction: 'output', data_type: 'any', required: true, multiple: false },
     ],
     internalFixedValues: { operation_key: 'system.logic_condition_select' },
-    uiSchema: [],
+    uiSchema: [
+      { key: 'true_value', label: '참 값', data_type: 'any', ui_hint: 'inline' },
+      { key: 'false_value', label: '거짓 값', data_type: 'any', ui_hint: 'inline' },
+    ],
     color: '#7e57c2',
   },
   {
@@ -1420,10 +1519,18 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         ],
       },
       {
+        key: 'compare_value',
+        label: '비교 값',
+        data_type: 'any',
+        ui_hint: 'inline',
+        visible_when: { key: 'mode', values: ['equals', 'not_equals', 'greater_than', 'greater_than_or_equal', 'less_than', 'less_than_or_equal', 'contains', 'not_contains', 'starts_with', 'ends_with', 'regex'] },
+      },
+      {
         key: 'expected_type',
         label: '기대 타입',
         data_type: 'select',
         default_value: 'string',
+        visible_when: { key: 'mode', values: ['type_is'] },
         options: [
           { value: 'string', label: '문자열' },
           { value: 'number', label: '숫자' },
@@ -1487,7 +1594,7 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         data_type: 'any',
         required: false,
         multiple: false,
-        description: '업스트림 JSON, 텍스트, 이미지, 비디오 data URL 같은 값을 본문에 추가해.',
+        description: '업스트림 JSON, 텍스트, 이미지, 영상 data URL 같은 값을 본문에 추가해.',
       },
       {
         key: 'body_mode',
@@ -1547,7 +1654,11 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         label: '본문 형식',
         data_type: 'select',
         default_value: 'auto',
-        options: ['auto', 'json', 'form'],
+        options: [
+          { value: 'auto', label: '자동' },
+          { value: 'json', label: 'JSON' },
+          { value: 'form', label: '폼' },
+        ],
       },
       {
         key: 'timeout_ms',
@@ -1556,6 +1667,7 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         default_value: 30000,
         min: 1000,
         max: 300000,
+        step: 1000,
       },
     ],
     color: '#26a69a',
@@ -1601,7 +1713,12 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         label: '입력 형식',
         data_type: 'select',
         default_value: 'auto',
-        options: ['auto', 'text', 'json', 'data_url'],
+        options: [
+          { value: 'auto', label: '자동' },
+          { value: 'text', label: '텍스트' },
+          { value: 'json', label: 'JSON' },
+          { value: 'data_url', label: 'data URL' },
+        ],
       },
     ],
     color: '#26a69a',
@@ -1656,7 +1773,11 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         label: '출력 형식',
         data_type: 'select',
         default_value: 'data_url',
-        options: ['data_url', 'text', 'json'],
+        options: [
+          { value: 'data_url', label: 'data URL' },
+          { value: 'text', label: '텍스트' },
+          { value: 'json', label: 'JSON' },
+        ],
       },
       {
         key: 'mime_type',
@@ -1756,7 +1877,10 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         label: '변환 방식',
         data_type: 'select',
         default_value: 'extract',
-        options: ['extract', 'replace'],
+        options: [
+          { value: 'extract', label: '추출' },
+          { value: 'replace', label: '바꾸기' },
+        ],
       },
       {
         key: 'pattern',
@@ -1775,11 +1899,13 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         label: '치환 문자열',
         data_type: 'text',
         placeholder: '예: @$1,',
+        visible_when: { key: 'mode', values: ['replace'] },
       },
       {
         key: 'group_index',
         label: '추출 그룹 번호',
         data_type: 'number',
+        visible_when: { key: 'mode', values: ['extract'] },
       },
       {
         key: 'prefix',
@@ -1836,4 +1962,10 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
   ...BUILTIN_LLM_NODE_DEFINITIONS,
   ...BUILTIN_CHAT_NODE_DEFINITIONS,
   ...BUILTIN_RUNTIME_NODE_DEFINITIONS,
+  ...BUILTIN_ASSET_NODE_DEFINITIONS,
+  ...BUILTIN_DATA_NODE_DEFINITIONS,
+  ...BUILTIN_WORKFLOW_CALL_NODE_DEFINITIONS,
+  ...BUILTIN_LIBRARY_NODE_DEFINITIONS,
+  ...BUILTIN_AUDIO_NODE_DEFINITIONS,
+  ...BUILTIN_MEDIA_EDIT_NODE_DEFINITIONS,
 ];

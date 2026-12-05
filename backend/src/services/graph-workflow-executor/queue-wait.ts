@@ -2,12 +2,11 @@ import { GenerationQueueModel } from '../../models/GenerationQueue'
 import type { GenerationQueueJobListRecord, GenerationQueueJobStatus } from '../../types/generationQueue'
 import { GenerationQueueService } from '../generationQueueService'
 import { isTerminalQueueStatus } from '../generation-queue/queueTerminalWaiters'
-import { abortableDelay } from './execution-abort'
+import { abortableDelay, GraphAbortError } from './execution-abort'
 import { type ExecutionContext } from './shared'
 
 // 취소 문구의 원본은 leaf 인 execution-abort.ts 다. 계약 스크립트와 기존 호출부가 쓰는 import 경로는 그대로 둔다.
 export { GRAPH_EXECUTION_CANCELLED_MESSAGE } from './execution-abort'
-import { GRAPH_EXECUTION_CANCELLED_MESSAGE } from './execution-abort'
 
 const QUEUE_POLL_INTERVAL_MS = 1500
 const QUEUE_TERMINAL_WAIT_TIMEOUT_MS = 15000
@@ -36,8 +35,9 @@ export function resolveGraphQueueTerminalJob(
     throw new Error(job.failure_message || `Queue job ${jobId} failed`)
   }
 
+  // A cancel is an abort, so the waiting node ends aborted instead of failed; the message stays the cancel marker.
   if (job.status === 'cancelled') {
-    throw new Error(GRAPH_EXECUTION_CANCELLED_MESSAGE)
+    throw new GraphAbortError({ kind: 'user_cancel' })
   }
 
   return null
@@ -66,7 +66,7 @@ export async function waitForGraphQueueCompletion(params: {
       // 버려지는 terminal waiter 가 나중에 reject 해도 unhandled 로 남지 않게 먼저 흡수한다.
       void terminalWait?.catch(() => undefined)
       await requestGraphQueueCancellation(params.jobId)
-      throw new Error(GRAPH_EXECUTION_CANCELLED_MESSAGE)
+      throw new GraphAbortError({ ...(params.context.getAbortReason() ?? { kind: 'user_cancel' }), nodeId: params.nodeId })
     }
 
     terminalWait ??= GenerationQueueService.waitForTerminalJob(params.jobId, { timeoutMs: QUEUE_TERMINAL_WAIT_TIMEOUT_MS })

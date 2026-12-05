@@ -3,6 +3,7 @@ import { PromptGroupModel } from '../../models/PromptGroup'
 import { type GraphWorkflowNode } from '../../types/moduleGraph'
 import { buildRuntimeArtifact } from './system-module-artifacts'
 import {
+  normalizeOptionalNumber,
   type ExecutionContext,
   type ParsedModuleDefinition,
 } from './shared'
@@ -51,8 +52,8 @@ function pickSeededIndex(length: number, seedValue: unknown) {
     return 0
   }
 
-  const numericSeed = Number(seedValue)
-  if (!Number.isFinite(numericSeed)) {
+  const numericSeed = normalizeOptionalNumber(seedValue)
+  if (numericSeed === null) {
     return Math.floor(Math.random() * length)
   }
 

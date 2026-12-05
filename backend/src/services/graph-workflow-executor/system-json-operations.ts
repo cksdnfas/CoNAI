@@ -55,7 +55,7 @@ function resolveJsonPath(source: unknown, pathParts: string[]) {
       continue
     }
 
-    if (currentValue && typeof currentValue === 'object' && part in currentValue) {
+    if (currentValue && typeof currentValue === 'object' && Object.prototype.hasOwnProperty.call(currentValue, part)) {
       currentValue = (currentValue as Record<string, unknown>)[part]
       continue
     }

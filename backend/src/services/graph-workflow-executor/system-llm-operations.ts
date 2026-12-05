@@ -3,26 +3,12 @@ import { throwIfExecutionAborted } from './execution-abort'
 import { buildRuntimeArtifact } from './system-module-artifacts'
 import { runWorkflowLlmText } from './workflow-llm-runtime'
 import {
+  normalizeOptionalNumber,
   normalizeOptionalString,
   type ExecutionContext,
   type ParsedModuleDefinition,
   type RuntimeArtifact,
 } from './shared'
-
-export function normalizeOptionalNumber(value: unknown) {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value
-  }
-
-  if (typeof value === 'string' && value.trim().length > 0) {
-    const parsed = Number(value)
-    if (Number.isFinite(parsed)) {
-      return parsed
-    }
-  }
-
-  return null
-}
 
 /** A positive integer id from a node value (selects store numbers; older values may be numeric strings). */
 export function normalizeOptionalId(value: unknown) {

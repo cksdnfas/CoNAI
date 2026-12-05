@@ -21,6 +21,9 @@ import { getTrustedGraphMedia } from './trustedGraphMedia'
 import { ImageUploadService } from '../imageUploadService'
 import { saveArtifactBuffer, saveCanonicalMediaArtifactReference, shouldMaterializeRuntimeArtifactValue } from './artifacts'
 import { resolveComfyGraphOutputDescriptor, resolveComfyOutputMimeType } from './comfyArtifactOutput'
+import { isMiniMaxDirectorPortKeyOf } from '../moduleDefinitions/minimaxDirectorPorts'
+import { audioCandidateFile } from '../audio/audioService'
+import { AUDIO_MIME_BY_EXTENSION, audioBlobPath } from '../audio/audioStore'
 import { createGraphCancelHooks, throwIfExecutionAborted } from './execution-abort'
 import {
   bufferToDataUrl,
@@ -125,11 +128,9 @@ function buildQueuePromptData(
 ) {
   const markedFields = workflow.marked_fields ? JSON.parse(workflow.marked_fields) as MarkedField[] : []
   const explicitInputs = node.input_values ?? {}
-  const connectedInputKeys = new Set(
-    context.workflow.graph.edges
-      .filter((edge) => edge.target_node_id === node.id)
-      .map((edge) => edge.target_port_key),
-  )
+  const connectedInputKeys = context.workflow.graph.edges
+    .filter((edge) => edge.target_node_id === node.id)
+    .map((edge) => edge.target_port_key)
   const promptData: Record<string, any> = {}
 
   for (const field of markedFields) {
@@ -138,7 +139,8 @@ function buildQueuePromptData(
     }
 
     const hasExplicitValue = Object.prototype.hasOwnProperty.call(explicitInputs, field.id)
-    const hasIncomingValue = connectedInputKeys.has(field.id)
+    // A linked Director virtual port is merged into its field's value, so the field counts as set.
+    const hasIncomingValue = connectedInputKeys.some((key) => key === field.id || isMiniMaxDirectorPortKeyOf(field.id, key))
     if ((hasExplicitValue || hasIncomingValue) && resolvedInputs[field.id] !== undefined) {
       promptData[field.id] = resolvedInputs[field.id]
     }
@@ -208,16 +210,47 @@ export async function resolveQueueBackedOutput(params: {
   const compositeHash = normalizeOptionalString(debug.result_composite_hash)
     ?? (historyId ? normalizeOptionalString(HistoryQueryRepository.findById(historyId)?.composite_hash) : null)
   const fallbackOriginalPath = normalizeOptionalString(debug.result_original_path)
+  // A sound-only run saves no picture; its first sound is the node's result.
+  const audioCandidateId = !fallbackOriginalPath && !compositeHash && Array.isArray(debug.audio_candidate_ids)
+    ? normalizeOptionalString(debug.audio_candidate_ids[0])
+    : null
+  const audioFile = audioCandidateId ? audioCandidateFile(audioCandidateId).file : null
   const originalPath = fallbackOriginalPath
     ?? (compositeHash ? ImageUploadService.getActiveFilePath(compositeHash) : null)
+    ?? (audioFile ? audioBlobPath(audioFile.hash, audioFile.ext) : null)
+
+  const jobMetadata = {
+    workflow_id: params.moduleDefinition.template_defaults?.workflow_id ?? params.moduleDefinition.source_workflow_id ?? null,
+    workflow_name: params.moduleDefinition.template_defaults?.workflow_name ?? params.moduleDefinition.name,
+    queue_job_id: completedJob.id,
+    history_id: historyId,
+    provider_job_id: completedJob.provider_job_id ?? null,
+    requested_server_id: completedJob.requested_server_id ?? null,
+    requested_server_tag: completedJob.requested_server_tag ?? null,
+    assigned_server_id: completedJob.assigned_server_id ?? null,
+    execution_target_mode: params.target.mode,
+    composite_hash: compositeHash,
+  }
 
   if (!originalPath) {
-    throw new Error(`Queue job ${completedJob.id} completed but graph output path could not be resolved`)
+    // Artifact-explorer and RefMod-export runs keep no library file: the saved folder or RefMod record is the result.
+    const recordValue = Object.fromEntries(Object.entries(debug)
+      .filter(([key]) => key === 'artifact_directory' || key === 'saved_artifact_count' || key.startsWith('refmod_')))
+    if (Object.keys(recordValue).length === 0) {
+      throw new Error(`Queue job ${completedJob.id} completed but graph output path could not be resolved`)
+    }
+
+    params.context.artifactsByNode.set(params.node.id, {
+      [params.outputPortKey]: { type: 'json', value: recordValue, metadata: { module: params.moduleDefinition.name, kind: 'comfyui-queue-record' } },
+      metadata: { type: 'json', value: jobMetadata, metadata: { kind: 'comfyui-queue-metadata' } },
+    })
+    return
   }
 
   const absoluteOriginalPath = path.isAbsolute(originalPath) ? originalPath : resolveUploadsPath(originalPath)
   const originalFileName = path.basename(absoluteOriginalPath)
   const resolvedMimeType = normalizeOptionalString(debug.result_mime_type)
+    ?? (audioFile ? AUDIO_MIME_BY_EXTENSION[audioFile.ext] : null)
     ?? FileDiscoveryService.getMimeType(absoluteOriginalPath)
   const outputDescriptor = resolveComfyGraphOutputDescriptor({
     mimeType: resolvedMimeType,
@@ -228,7 +261,6 @@ export async function resolveQueueBackedOutput(params: {
   const shouldMaterializeValue = shouldMaterializeRuntimeArtifactValue(params.context, params.node.id, params.outputPortKey, artifactType)
 
   let outputValue: unknown = {
-    storagePath: absoluteOriginalPath,
     mimeType: resolvedMimeType,
     fileName: originalFileName,
     compositeHash,
@@ -248,6 +280,8 @@ export async function resolveQueueBackedOutput(params: {
       metadata: {
         module: params.moduleDefinition.name,
         outputKind: outputDescriptor.outputKind,
+        // Already a candidate in the audio library: a final result points at it instead of storing it again.
+        ...(audioCandidateId ? { audioCandidateId } : {}),
       },
     },
   )
@@ -258,16 +292,7 @@ export async function resolveQueueBackedOutput(params: {
   }
 
   const metadataValue = {
-    workflow_id: params.moduleDefinition.template_defaults?.workflow_id ?? params.moduleDefinition.source_workflow_id ?? null,
-    workflow_name: params.moduleDefinition.template_defaults?.workflow_name ?? params.moduleDefinition.name,
-    queue_job_id: completedJob.id,
-    history_id: historyId,
-    provider_job_id: completedJob.provider_job_id ?? null,
-    requested_server_id: completedJob.requested_server_id ?? null,
-    requested_server_tag: completedJob.requested_server_tag ?? null,
-    assigned_server_id: completedJob.assigned_server_id ?? null,
-    execution_target_mode: params.target.mode,
-    composite_hash: compositeHash,
+    ...jobMetadata,
     output_mime_type: outputDescriptor.mimeType,
     output_file_name: originalFileName,
     output_kind: outputDescriptor.outputKind,
@@ -453,7 +478,6 @@ async function executeDirectComfyModule(context: ExecutionContext, node: GraphWo
   const outputValue = shouldMaterializeValue
     ? bufferToDataUrl(outputBuffer, mimeType)
     : {
-      storagePath,
       mimeType: FileDiscoveryService.getMimeType(storagePath),
       fileName: path.basename(storagePath),
       originalFileName,

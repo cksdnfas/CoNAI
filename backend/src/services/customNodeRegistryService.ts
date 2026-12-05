@@ -12,7 +12,7 @@ import {
   type ModuleUiFieldDefinition,
 } from '../types/moduleGraph';
 
-const CUSTOM_NODE_PORT_DATA_TYPES = ['image', 'mask', 'prompt', 'text', 'number', 'boolean', 'json', 'any'] as const;
+const CUSTOM_NODE_PORT_DATA_TYPES = ['image', 'mask', 'prompt', 'text', 'number', 'boolean', 'json', 'any', 'video', 'audio'] as const;
 const CUSTOM_NODE_UI_DATA_TYPES = [...CUSTOM_NODE_PORT_DATA_TYPES, 'select'] as const;
 
 const customNodePortSchema = z.object({
@@ -219,7 +219,8 @@ function resolveCustomNodeEntryPath(folderPath: string, entry: string): string {
   }
 
   const entryPath = path.resolve(folderPath, entry);
-  if (!entryPath.startsWith(path.resolve(folderPath))) {
+  const relativeEntry = path.relative(path.resolve(folderPath), entryPath);
+  if (relativeEntry.startsWith('..') || path.isAbsolute(relativeEntry)) {
     throw new Error('Manifest entry must stay inside the custom node folder');
   }
 

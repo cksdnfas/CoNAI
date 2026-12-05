@@ -9,6 +9,8 @@ import {
   type ComfyObjectInfoNode,
 } from '../src/services/comfyui/uiWorkflowConversion'
 import { substituteComfyPromptData } from '../src/services/comfyui/workflowSubstitution'
+import { validateGraphTypes } from '../src/services/graph-workflow-executor/validate'
+import { buildUiSchemaFromMarkedFields, convertMarkedFieldsToPorts } from '../src/services/moduleDefinitions/schemaBuilder'
 
 const OBJECT_INFO: Record<string, ComfyObjectInfoNode> = {
   CheckpointLoaderSimple: { input: { required: { ckpt_name: [['a.safetensors', 'b.safetensors']] } } },
@@ -295,4 +297,23 @@ test('comfy prompt substitution: literal seeds roll per run unless a field sets 
   assert.ok(new Set(runs.map((run) => run['3'].inputs.noise_seed)).size > 1)
   // An unfilled seed field with no default rolls too.
   assert.ok(isRolled(substituteComfyPromptData(workflowJson, fields, {})['2'].inputs.seed))
+})
+
+test('comfy module ports: audio and video fields take media links, and a json reference still connects to them', () => {
+  const fields = [{ id: 'clip', label: 'Clip', type: 'video' }, { id: 'voice', label: 'Voice', type: 'audio' }]
+  const ports = convertMarkedFieldsToPorts(fields)
+  assert.deepEqual(ports.map((port) => port.data_type), ['video', 'audio'])
+  assert.deepEqual(buildUiSchemaFromMarkedFields(fields).map((field) => field.data_type), ['video', 'audio'])
+  const modules = new Map<number, any>([
+    [1, { exposed_inputs: [], output_ports: [{ key: 'video_ref', data_type: 'json' }, { key: 'text', data_type: 'text' }] }],
+    [2, { exposed_inputs: ports, output_ports: [] }],
+  ])
+  const graph = (sourcePort: string, targetPort: string) => ({
+    nodes: [{ id: 'a', module_id: 1 }, { id: 'b', module_id: 2 }],
+    edges: [{ id: 'e', source_node_id: 'a', source_port_key: sourcePort, target_node_id: 'b', target_port_key: targetPort }],
+  }) as any
+  // A library video reference (json) went into these fields while they were json-typed; those saved links keep working.
+  validateGraphTypes(graph('video_ref', 'clip'), modules)
+  validateGraphTypes(graph('video_ref', 'voice'), modules)
+  assert.throws(() => validateGraphTypes(graph('text', 'clip'), modules), /port type mismatch/)
 })

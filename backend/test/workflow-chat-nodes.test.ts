@@ -305,12 +305,12 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
   assert.equal(CodexChatStore.listMessages(groupRoom).at(-1)!.speaker_profile_id, mina.id, 'group rooms name the speaking character')
   await run('system.post_to_chat_room', { room_id: bootstrapRoom, text: 'no accounts yet' })
   assert.equal(CodexChatStore.listMessages(bootstrapRoom).at(-1)!.content, 'no accounts yet')
-  await assert.rejects(run('system.post_to_chat_room', { room_id: otherRoom, text: 'x' }, { requester: 1 }), /저장한 계정의 채팅방이 아니거나/)
+  await assert.rejects(run('system.post_to_chat_room', { room_id: otherRoom, text: 'x' }, { requester: 1 }), /저장한 계정이나 실행한 계정의 채팅방이 아니거나/)
   await run('system.post_to_chat_room', { room_id: directRoom, text: 'from the maker' }, { requester: 2, maker: 1 })
   assert.equal(CodexChatStore.listMessages(directRoom).at(-1)!.content, 'from the maker', 'a workflow writes into its maker\'s room whoever runs it')
   await run('system.post_to_chat_room', { room_id: directRoom, text: 'own room' }, { requester: 1, maker: 2 })
   assert.equal(CodexChatStore.listMessages(directRoom).at(-1)!.content, 'own room', 'and into the runner\'s own room')
-  await assert.rejects(run('system.post_to_chat_room', { room_id: directRoom, text: 'x' }), /저장한 계정의 채팅방이 아니거나/, 'the bootstrap owner does not own account rooms')
+  await assert.rejects(run('system.post_to_chat_room', { room_id: directRoom, text: 'x' }), /저장한 계정이나 실행한 계정의 채팅방이 아니거나/, 'the bootstrap owner does not own account rooms')
   await assert.rejects(run('system.post_to_chat_room', { room_id: directRoom }, { requester: 1 }), /올릴 내용이나 이미지/)
   await assert.rejects(run('system.post_to_chat_room', { room_id: directRoom, text: 'x', image: 'not an image' }, { requester: 1 }), /이미지 입력을 읽지 못했어/)
   await withAuthConfigured(async () => {
@@ -451,7 +451,7 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
   const executionId = result?.executionId ?? (db.prepare('SELECT id FROM graph_executions WHERE graph_workflow_id = ? ORDER BY id DESC LIMIT 1').get(workflowId) as { id: number }).id
   assert.equal(GraphExecutionModel.findById(executionId)?.requested_by_account_id, 1)
   assert.equal(GraphExecutionModel.findById(executionId)?.status, 'completed')
-  await assert.rejects(GraphWorkflowExecutor.execute(workflowId, { requestedByAccountId: 2 }), /저장한 계정의 채팅방이 아니거나/, 'saved before makers were kept: the runner answers, as before')
+  await assert.rejects(GraphWorkflowExecutor.execute(workflowId, { requestedByAccountId: 2 }), /저장한 계정이나 실행한 계정의 채팅방이 아니거나/, 'saved before makers were kept: the runner answers, as before')
   const current = GraphWorkflowModel.findById(workflowId)!
   GraphWorkflowModel.update(workflowId, { name: 'renamed', saved_by_account_id: 1 })
   assert.equal(GraphWorkflowModel.findById(workflowId)!.saved_by_account_id, null, 'a rename does not make anyone the maker')
@@ -459,4 +459,37 @@ test('workflow chat nodes: run requester, characters, presets, lorebooks and cha
   assert.equal(GraphWorkflowModel.findById(workflowId)!.saved_by_account_id, 1, 'saving the graph does, even unchanged')
   await GraphWorkflowExecutor.execute(workflowId, { requestedByAccountId: 2 })
   assert.equal(CodexChatStore.listMessages(directRoom).at(-1)!.content, '안녕, 나는 Mina야.')
+
+  // ---- Chat graph edits: "token" in a description or a count name locks nothing; a secret field stays locked --------
+  const { chatWorkflowModules } = await import('../src/services/codex-chat/chatWorkflowContext')
+  const shared = await import('@conai/shared')
+  const chatModules = chatWorkflowModules()
+  const chatModule = (operation: string) => chatModules.find((module) => module.operation === operation)!
+  const draft = shared.normalizeChatWorkflowSnapshot({ revision: 'chat-edit-revision', name: 'Draft', description: '', nodes: [], edges: [] })
+  const edited = shared.applyChatWorkflowOperations(draft, chatModules, [
+    { type: 'add_node', nodeId: 'source', moduleId: chatModule('system.constant_text').id },
+    { type: 'add_node', nodeId: 'wild', moduleId: chatModule('system.apply_wildcards').id },
+    { type: 'add_node', nodeId: 'llm', moduleId: chatModule('system.call_llm').id },
+    { type: 'add_node', nodeId: 'codex', moduleId: chatModule('system.call_codex_message').id },
+    { type: 'set_input', nodeId: 'wild', key: 'text', value: '__hair__, 1girl' },
+    { type: 'connect', edgeId: 'source-wild', sourceNodeId: 'source', sourcePort: 'text', targetNodeId: 'wild', targetPort: 'text' },
+    { type: 'set_input', nodeId: 'llm', key: 'max_tokens', value: 512 },
+    // A live-list select's empty choice is its default (Codex reasoning '기본').
+    { type: 'set_input', nodeId: 'codex', key: 'reasoning_effort', value: '' },
+  ])
+  const valueOf = (nodeId: string, key: string) => edited.graph.nodes.find((entry) => entry.id === nodeId)!.input_values[key]
+  assert.equal(valueOf('wild', 'text'), '__hair__, 1girl')
+  assert.equal(valueOf('llm', 'max_tokens'), 512)
+  assert.equal(valueOf('codex', 'reasoning_effort'), '')
+  assert.deepEqual(edited.graph.edges.map((entry) => entry.id), ['source-wild'])
+  const secrets = shared.describeChatWorkflowModule({ id: 1, name: 'Secrets', engine_type: 'system', version: 1, template_defaults: {}, output_ports: [], exposed_inputs: [
+    { key: 'hf_token', label: 'Hugging Face', data_type: 'text' },
+    { key: 'access_token', label: 'Access', data_type: 'text' },
+    { key: 'value', label: '인증 토큰', data_type: 'text' },
+    { key: 'other', label: 'API 키', data_type: 'text' },
+    { key: 'prompt', label: 'Prompt', data_type: 'text', description: '랜덤 토큰과 api key 이야기' },
+  ] })
+  assert.deepEqual(secrets.fields.map((field) => [field.key, field.editable]), [['hf_token', false], ['access_token', false], ['value', false], ['other', false], ['prompt', true]])
+  assert.deepEqual(secrets.inputs.map((port) => port.connectable), [false, false, false, false, true])
+  assert.deepEqual(shared.sanitizeChatWorkflowInputs({ hf_token: 'hf_secret', prompt: 'hello' }, secrets), { prompt: 'hello' }, 'a locked value never reaches the chat')
 })

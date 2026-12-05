@@ -30,7 +30,7 @@ import {
   parseRequestedJson,
   type LlmResponseMode,
 } from '../llmProviderService'
-import { normalizeOptionalString } from '../../utils/valueNormalization'
+import { normalizeOptionalString, parsePositiveIntegerish } from '../../utils/valueNormalization'
 import type { LlmUsageTag } from '../llmUsage'
 
 /**
@@ -143,11 +143,16 @@ export function isProfileAllowedForRun(profile: ChatProfile, requesterAccountId:
   return access.isAdmin || profile.allowedGroupKeys.some((key) => access.groupKeys.includes(key))
 }
 
-/** A chat profile a node names: it has to exist, be on, and be usable by the account when one is given. */
-export function requireWorkflowProfile(profileId: number, requesterAccountId: number | null = null): ChatProfile {
+/**
+ * A chat character a node names: it has to exist, be on, and be usable by the account when one is given. Nodes pass
+ * none: the run rules checked the character when the workflow was saved or the runner picked it.
+ */
+export function requireWorkflowProfile(value: unknown, requesterAccountId: number | null = null): ChatProfile {
+  const profileId = parsePositiveIntegerish(value)
+  if (profileId === null) throw new Error('캐릭터를 골라줘.')
   const profile = ChatProfileStore.find(profileId)
-  if (!profile) throw new Error(`채팅 프로필을 찾을 수 없어: ${profileId}`)
-  if (!profile.isEnabled) throw new Error(`꺼진 프로필이야: ${profile.name}`)
+  if (!profile) throw new Error(`캐릭터를 찾을 수 없어: ${profileId}`)
+  if (!profile.isEnabled) throw new Error(`꺼진 캐릭터야: ${profile.name}`)
   if (!isProfileAllowedForRun(profile, requesterAccountId)) throw new Error(`이 프로필은 실행한 계정이 쓸 수 없어: ${profile.name}`)
   return profile
 }

@@ -120,12 +120,9 @@ function resolveExistingModule(exportedModule: ExportedModuleDefinition): Module
     }
   }
 
-  const byOriginalId = ModuleDefinitionModel.findById(exportedModule.original_id)
-  if (byOriginalId?.name === exportedModule.name) {
-    return byOriginalId
-  }
-
-  return null
+  // Names are unique, so this also finds a module exported from another instance, where ids differ.
+  const byName = getUserSettingsDb().prepare('SELECT * FROM module_definitions WHERE name = ?').get(exportedModule.name) as ModuleDefinitionRecord | undefined
+  return byName?.engine_type === exportedModule.engine_type ? byName : null
 }
 
 function createPlaceholderModule(exportedModule?: ExportedModuleDefinition, originalModuleId?: number) {
@@ -409,6 +406,7 @@ export function createGraphWorkflowCrudRoutes() {
       })
       return res.status(201).json({ success: true, data: result } as ModuleGraphResponse)
     } catch (error) {
+      if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error importing graph workflow:', error)
       return res.status(400).json({
         success: false,

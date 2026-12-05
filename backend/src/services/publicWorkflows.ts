@@ -57,14 +57,15 @@ export function graphRoleLimitInput(workflow: Pick<GraphWorkflowRecord, 'id' | '
   }
 }
 
-/** Whoever runs a published workflow must not be able to pick where the server goes. */
+const BLOCKED_PORT_NAMES: Record<string, string> = {
+  url: 'API 주소', room_id: '채팅방', profile_id: '캐릭터', lorebook_id: '로어북', character_setting_id: '캐릭터 외형 설정',
+  composite_hash: '라이브러리 이미지', reference: '라이브러리 이미지', category_id: '게시판 카테고리', group_path: '결과 그룹', style_id: '스타일',
+}
+
+/** Whoever runs a published workflow must not be able to pick where the server goes or whose things it uses. */
 export function assertGraphPublishable(graph: GraphWorkflowDocument | null) {
   const [blocker] = findGraphPublishBlockers(graph)
   if (!blocker) return
-  throw new PublicWorkflowSettingsError(
-    blocker.portKey === 'url'
-      ? `실행 입력 '${blocker.label}'이(가) API 주소로 이어져서 공용으로 열 수 없어.`
-      : `실행 입력 '${blocker.label}'이(가) 채팅방 선택으로 이어져서 공용으로 열 수 없어.`,
-    400,
-  )
+  const port = BLOCKED_PORT_NAMES[blocker.portKey] ?? blocker.portKey
+  throw new PublicWorkflowSettingsError(`실행 입력 '${blocker.label}'이(가) '${port}' 칸으로 이어져서 공용으로 열 수 없어.`, 400)
 }

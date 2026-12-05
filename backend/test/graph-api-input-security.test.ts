@@ -15,6 +15,10 @@ import { storeWorkflowInputAssetFile } from '../src/services/workflowInputAssetS
 import { createTrustedGraphMedia } from '../src/services/graph-workflow-executor/trustedGraphMedia'
 import { executeApiRequestNode, executeBase64EncodeNode } from '../src/services/graph-workflow-executor/system-api-operations'
 import { resolveFinalResultPromotionCandidate } from '../src/services/graph-workflow-executor/final-result-promotion'
+import { executeLoadImageFromReference } from '../src/services/graph-workflow-executor/system-reference-operations'
+import { executeFindSimilarImages } from '../src/services/graph-workflow-executor/system-image-analysis-operations'
+import { ImageSimilarityService } from '../src/services/imageSimilarity'
+import sharp from 'sharp'
 
 test('graph API inputs never read request paths and resolve only stored references', { timeout: 60000 }, async (t) => {
   initializeAuthDb()
@@ -101,4 +105,26 @@ test('graph API inputs never read request paths and resolve only stored referenc
   }
   await assert.rejects(runApi({ imagePath: expected }), /fetch reached/)
   assert.deepEqual(body, { imagePath: expected })
+
+  await t.test('library reference outputs carry no server path and wire into an API node', async () => {
+    const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#3366cc' } }).png().toBuffer()
+    const pngHash = 'c'.repeat(48)
+    const pngFile = path.join(runtimePaths.uploadsDir, 'similar.png')
+    await fs.promises.writeFile(pngFile, png)
+    const { perceptualHash } = await ImageSimilarityService.generateCompositeHash(pngFile)
+    db.prepare('INSERT INTO media_metadata (composite_hash, perceptual_hash) VALUES (?, ?)').run(pngHash, perceptualHash)
+    db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(pngHash, pngFile, folder, png.length)
+    const pngDataUrl = `data:image/png;base64,${png.toString('base64')}`
+    const graphContext = { ...context, artifactsByNode: new Map(), workflow: { id: 1, graph: { nodes: [], edges: [] } } }
+    await executeLoadImageFromReference(graphContext, { id: 'ref' } as any, module, { composite_hash: pngHash })
+    await executeFindSimilarImages(graphContext, { id: 'similar' } as any, module, { image: pngDataUrl })
+    const imageRef = graphContext.artifactsByNode.get('ref').image_ref.value
+    const matches = graphContext.artifactsByNode.get('similar').matches.value
+    for (const value of [imageRef, matches]) assert.ok(!JSON.stringify(value).includes('similar.png'), JSON.stringify(value))
+
+    await assert.rejects(runApi({ image: imageRef }), /fetch reached/)
+    assert.deepEqual(body, { image: pngDataUrl })
+    await assert.rejects(runApi({ matches }), /fetch reached/)
+    assert.deepEqual((body as any).matches.items, [pngDataUrl])
+  })
 })

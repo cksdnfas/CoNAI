@@ -1,12 +1,16 @@
 import { requireAuth, requireEdit, requireRunAccess } from '../../middleware/authMiddleware';
-import { Router, type Request, type Response } from 'express'
+import { Router, type NextFunction, type Request, type Response } from 'express'
 import { GraphWorkflowModel } from '../../models/GraphWorkflow'
 import { GraphExecutionModel, parseGraphExecutionOutputs } from '../../models/GraphExecution'
 import { GraphWorkflowExecutionQueue } from '../../services/graphWorkflowExecutionQueue'
 import { decorateGraphExecutionRecord, decorateGraphExecutionRecords } from '../../services/graphWorkflowViewService'
 import { asyncHandler } from '../../middleware/asyncHandler'
 import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel'
-import { getActiveFileOrBlock, serveThumbnailOrOriginal } from '../images/query-file-helpers'
+import { getActiveFileOrBlock, getExistingActiveFilePathOrBlock, serveThumbnailOrOriginal } from '../images/query-file-helpers'
+import { streamCacheableFile, streamRangeFile } from '../images/query-file-response-helpers'
+import { sendAudioCandidateFile } from '../audioCandidateFileResponse'
+import { audioResultsByCandidate } from '../../services/audio/audioJobCandidates'
+import { audioCandidateFile } from '../../services/audio/audioService'
 import { routeParam } from '../routeParam'
 import { sendRouteBadRequest } from '../routeValidation'
 import type { ModuleGraphResponse } from '../../types/moduleGraph'
@@ -132,8 +136,9 @@ export function createGraphWorkflowExecutionRoutes() {
     }
   }))
 
-  // A result that is a library image without its own history row: its runner sees it without reading the library.
-  router.get('/executions/:executionId/media/:compositeHash', asyncHandler(async (req: Request, res: Response) => {
+  // A result that is a library image or video without its own history row: its runner sees it without reading the
+  // library. The bare address answers with the picture or poster frame, `/file` with the file a video plays from.
+  const serveRunMedia = (asFile: boolean) => asyncHandler(async (req: Request, res: Response) => {
     const execution = findOwnExecution(req, parseGraphRouteInteger(routeParam(req.params.executionId)))
     const output = parseGraphExecutionOutputs(execution?.outputs).find((entry) => entry.composite_hash === req.params.compositeHash)
     const metadata = output?.composite_hash ? MediaMetadataModel.findByHash(output.composite_hash) : null
@@ -142,8 +147,25 @@ export function createGraphWorkflowExecutionRoutes() {
     }
     const file = await getActiveFileOrBlock(res, output.composite_hash, 'Execution result not found')
     if (!file) return undefined
-    return serveThumbnailOrOriginal(req, res, output.composite_hash, metadata, file)
-  }))
+    if (!asFile) return serveThumbnailOrOriginal(req, res, output.composite_hash, metadata, file)
+    const filePath = await getExistingActiveFilePathOrBlock(res, file, { missingError: 'Execution result not found' })
+    if (!filePath) return undefined
+    return file.mime_type.startsWith('video/') ? streamRangeFile(req, res, filePath, file.mime_type) : streamCacheableFile(req, res, filePath, file.mime_type)
+  })
+  router.get('/executions/:executionId/media/:compositeHash', serveRunMedia(false))
+  router.get('/executions/:executionId/media/:compositeHash/file', serveRunMedia(true))
+
+  // A sound result streams through its run, so its runner plays it without the audio workspace.
+  router.get('/executions/:executionId/audio/:candidateId', (req: Request, res: Response, next: NextFunction) => {
+    const execution = findOwnExecution(req, parseGraphRouteInteger(routeParam(req.params.executionId)))
+    const candidateId = routeParam(req.params.candidateId)
+    const listed = parseGraphExecutionOutputs(execution?.outputs).some((entry) => entry.audio_candidate_id === candidateId)
+    if (!listed || !audioResultsByCandidate([candidateId]).has(candidateId)) {
+      return res.status(404).json({ success: false, error: 'Execution result not found' } as ModuleGraphResponse)
+    }
+    const { candidate, file } = audioCandidateFile(candidateId)
+    return sendAudioCandidateFile(req, res, next, candidate, file)
+  })
 
   router.post('/:id/execute', requireRunAccess, asyncHandler(async (req: Request, res: Response) => {
     const id = parseGraphRouteInteger(req.params.id)

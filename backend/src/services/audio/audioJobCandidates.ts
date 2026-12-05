@@ -54,23 +54,36 @@ export interface GenerationAudioResult {
   group_id: string;
 }
 
-/** Live sounds per queue job with what a history row needs to play them. Empty when there is no audio workspace. */
-export function audioResultsByQueueJob(jobIds: number[]): Map<number, GenerationAudioResult[]> {
-  const result = new Map<number, GenerationAudioResult[]>();
-  if (jobIds.length === 0 || !hasAudioDb()) return result;
+/** Live candidates whose `column` is one of `keys`, with what a history row needs to play them. Empty without an audio workspace. */
+function liveAudioResults(column: 'job_id' | 'id', keys: string[]): Array<{ jobId: string | null; result: GenerationAudioResult }> {
+  if (keys.length === 0 || !hasAudioDb()) return [];
   const db = getAudioDb();
-  for (let start = 0; start < jobIds.length; start += 500) {
-    const chunk = jobIds.slice(start, start + 500).map(String);
+  const results: Array<{ jobId: string | null; result: GenerationAudioResult }> = [];
+  for (let start = 0; start < keys.length; start += 500) {
+    const chunk = keys.slice(start, start + 500);
     const rows = db.prepare(`
       SELECT c.id, c.job_id, c.name, c.group_id, c.file_hash, f.ext, f.duration
       FROM audio_candidates c JOIN audio_files f ON f.hash = c.file_hash
-      WHERE c.deleted_at IS NULL AND c.job_id IN (${chunk.map(() => '?').join(',')})
+      WHERE c.deleted_at IS NULL AND c.${column} IN (${chunk.map(() => '?').join(',')})
       ORDER BY c.created_at, c.id
-    `).all(...chunk) as Array<{ id: string; job_id: string; name: string; group_id: string; file_hash: string; ext: string; duration: number | null }>;
+    `).all(...chunk) as Array<{ id: string; job_id: string | null; name: string; group_id: string; file_hash: string; ext: string; duration: number | null }>;
     for (const row of rows) {
-      const entry = { id: row.id, name: row.name, file_hash: row.file_hash, mime_type: AUDIO_MIME_BY_EXTENSION[row.ext] ?? 'application/octet-stream', duration: row.duration, group_id: row.group_id };
-      result.set(Number(row.job_id), [...(result.get(Number(row.job_id)) ?? []), entry]);
+      results.push({ jobId: row.job_id, result: { id: row.id, name: row.name, file_hash: row.file_hash, mime_type: AUDIO_MIME_BY_EXTENSION[row.ext] ?? 'application/octet-stream', duration: row.duration, group_id: row.group_id } });
     }
   }
+  return results;
+}
+
+/** Live sounds per queue job. */
+export function audioResultsByQueueJob(jobIds: number[]): Map<number, GenerationAudioResult[]> {
+  const result = new Map<number, GenerationAudioResult[]>();
+  for (const { jobId, result: entry } of liveAudioResults('job_id', jobIds.map(String))) {
+    result.set(Number(jobId), [...(result.get(Number(jobId)) ?? []), entry]);
+  }
   return result;
+}
+
+/** Live sounds by candidate id: what a node workflow run's sound results show. */
+export function audioResultsByCandidate(ids: string[]): Map<string, GenerationAudioResult> {
+  return new Map(liveAudioResults('id', ids).map(({ result }) => [result.id, result]));
 }

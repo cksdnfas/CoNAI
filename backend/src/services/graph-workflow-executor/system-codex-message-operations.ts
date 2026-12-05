@@ -1,5 +1,9 @@
 import { type GraphWorkflowNode } from '../../types/moduleGraph'
+import { slotContentLimit } from '../codex-chat/chatContentRating'
+import { ModelSlotStore } from '../codex-chat/modelSlots'
 import { executeCodexMessageRequest } from '../codexMessageService'
+import { imageDataUrlAllowed } from '../contentRating'
+import { runNodeLlmRequest } from './system-llm-operations'
 import { buildRuntimeArtifact } from './system-module-artifacts'
 import {
   normalizeOptionalString,
@@ -31,18 +35,25 @@ export async function executeCallCodexMessageNode(
   const structuredOutputJson = resolveOptionalJsonText(resolvedInputs.structured_output_json)
   const responseMode = structuredOutputJson ? 'json' : 'text'
 
-  const result = await executeCodexMessageRequest({
+  // No profile or model row names a ceiling here, so the default chat model's applies, as for an LLM node left on default.
+  if (imageDataUrl && /^data:image\//i.test(imageDataUrl) && !await imageDataUrlAllowed(imageDataUrl, slotContentLimit(ModelSlotStore.routeId('chat')))) {
+    throw new Error('이미지가 이 모델의 허용 등급을 넘어서 보낼 수 없어')
+  }
+
+  // A cancel kills the Codex process, which the service reports as a plain error; this turns it into the run's abort.
+  const result = await runNodeLlmRequest(context, node, () => executeCodexMessageRequest({
     prompt: typeof resolvedInputs.prompt === 'string' ? resolvedInputs.prompt : '',
     systemPrompt: normalizeOptionalString(resolvedInputs.system_prompt),
     context: normalizeOptionalString(resolvedInputs.context),
     image: imageDataUrl,
     model,
     reasoningEffort: normalizeOptionalString(resolvedInputs.reasoning_effort),
+    cleanup: true,
     responseMode,
     structuredOutputJson,
     shouldCancel: () => context.signal.aborted || context.shouldCancel?.() === true,
     usage: { purpose: 'workflow' },
-  })
+  }))
 
   const metadataValue = {
     ...result.metadata,

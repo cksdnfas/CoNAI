@@ -14,15 +14,15 @@ import { asyncHandler } from '../middleware/asyncHandler'
 import { localizeDisplayLabel, localizeModuleName } from '../services/moduleDefinitions/labels'
 import {
   buildUiSchemaFromMarkedFields,
-  buildUiSchemaFromPorts,
   convertMarkedFieldsToPorts,
   createDefaultOutputPorts,
   getConfigOnlyFieldKeys,
-  normalizeNaiExposedFields,
   splitFixedValues,
 } from '../services/moduleDefinitions/schemaBuilder'
 import { parseOptionalTargetModuleId, persistModuleDefinitionUpsert, resolveTargetModule } from '../services/moduleDefinitions/upsert'
 import { hydrateMiniMaxDirectorModulePorts } from '../services/moduleDefinitions/minimaxDirectorPorts'
+import { resolveSystemOperationKey } from '../services/graph-workflow-executor/operation-key'
+import { parseJsonRecord } from '../utils/json'
 
 const router = Router()
 
@@ -133,6 +133,14 @@ function parseModuleRecord(record: any, dropdownListMap = buildCustomDropdownLis
   }
 }
 
+// Built-in nodes are re-seeded by operation key at start-up, so an edit is lost and a delete strands every workflow using them.
+function isBuiltinModule(record: ModuleDefinitionRecord) {
+  return record.engine_type === 'system' && resolveSystemOperationKey({
+    internal_fixed_values: parseJsonRecord(record.internal_fixed_values),
+    template_defaults: parseJsonRecord(record.template_defaults),
+  }) !== null
+}
+
 function sendModuleGraphError(res: Response, status: number, error: string) {
   return res.status(status).json({ success: false, error } as ModuleGraphResponse)
 }
@@ -150,83 +158,6 @@ function sendModuleDefinitionUpsert(
 
   return res.status(result.status).json(result.body)
 }
-
-function saveSnapshotModule(req: Request, res: Response, engineType: 'nai' | 'codex') {
-  const label = engineType === 'nai' ? 'NAI' : 'Codex'
-  const authoringSource = engineType === 'nai' ? 'nai_form_snapshot' : 'codex_form_snapshot'
-  const {
-    name,
-    description,
-    category,
-    color,
-    snapshot,
-    exposed_fields,
-    output_ports,
-    ui_schema,
-    is_active,
-    target_module_id,
-  } = req.body
-
-  if (!name || !snapshot || typeof snapshot !== 'object') {
-    return res.status(400).json({
-      success: false,
-      error: 'name and snapshot are required',
-    } as ModuleGraphResponse)
-  }
-
-  try {
-    const targetModuleId = parseOptionalTargetModuleId(target_module_id)
-    const targetResult = resolveTargetModule(targetModuleId, {
-      engineType,
-      authoringSource,
-      invalidTypeError: `Target module is not a ${label} snapshot module`,
-    })
-    if ('error' in targetResult) {
-      return sendModuleGraphError(res, targetResult.status, targetResult.error)
-    }
-    const { targetModule } = targetResult
-
-    const exists = ModuleDefinitionModel.existsByName(name, targetModuleId ?? undefined)
-    if (exists) {
-      return res.status(409).json({ success: false, error: 'Module definition name already exists' } as ModuleGraphResponse)
-    }
-
-    const snapshotRecord = engineType === 'codex'
-      ? { references: [], preserve: '', ...snapshot } as Record<string, unknown>
-      : snapshot as Record<string, unknown>
-    const exposedInputs = normalizeNaiExposedFields(exposed_fields, snapshotRecord)
-    const createData: ModuleDefinitionCreateData = {
-      name,
-      description,
-      engine_type: engineType,
-      authoring_source: authoringSource,
-      category: category || 'generation',
-      template_defaults: snapshotRecord,
-      exposed_inputs: exposedInputs,
-      output_ports: Array.isArray(output_ports) && output_ports.length > 0 ? output_ports : createDefaultOutputPorts(engineType),
-      internal_fixed_values: splitFixedValues(snapshotRecord, exposedInputs),
-      ui_schema: Array.isArray(ui_schema) && ui_schema.length > 0 ? ui_schema : buildUiSchemaFromPorts(exposedInputs),
-      is_active,
-      color,
-    }
-
-    return sendModuleDefinitionUpsert(res, targetModule, createData, {
-      created: `${label} snapshot module created successfully`,
-      updated: `${label} snapshot module updated successfully`,
-    })
-  } catch (error) {
-    console.error(`Error creating ${label} snapshot module:`, error)
-    return res.status(500).json({ success: false, error: `Failed to create ${label} snapshot module` } as ModuleGraphResponse)
-  }
-}
-
-router.post('/from-nai-snapshot', requireEdit, asyncHandler(async (req: Request, res: Response) => {
-  return saveSnapshotModule(req, res, 'nai')
-}))
-
-router.post('/from-codex-snapshot', requireEdit, asyncHandler(async (req: Request, res: Response) => {
-  return saveSnapshotModule(req, res, 'codex')
-}))
 
 router.post('/from-comfy-workflow/:workflowId', requireEdit, asyncHandler(async (req: Request, res: Response) => {
   const workflowId = parseInt(routeParam(req.params.workflowId))
@@ -411,6 +342,10 @@ router.put('/:id', requireEdit, asyncHandler(async (req: Request, res: Response)
       return res.status(404).json({ success: false, error: 'Module definition not found' } as ModuleGraphResponse)
     }
 
+    if (isBuiltinModule(existing)) {
+      return sendModuleGraphError(res, 403, '내장 노드는 고칠 수 없어.')
+    }
+
     if (req.body.name && ModuleDefinitionModel.existsByName(req.body.name, id)) {
       return res.status(409).json({ success: false, error: 'Module definition name already exists' } as ModuleGraphResponse)
     }
@@ -444,6 +379,16 @@ router.delete('/:id', requireDelete, asyncHandler(async (req: Request, res: Resp
   }
 
   try {
+    const existing = ModuleDefinitionModel.findById(id)
+    if (existing && isBuiltinModule(existing)) {
+      return sendModuleGraphError(res, 403, '내장 노드는 지울 수 없어.')
+    }
+
+    const usingWorkflowNames = ModuleDefinitionModel.findUsingWorkflowNames(id)
+    if (usingWorkflowNames.length > 0) {
+      return sendModuleGraphError(res, 409, `이 노드를 쓰는 워크플로가 있어서 지울 수 없어: ${usingWorkflowNames.join(', ')}`)
+    }
+
     const deleted = ModuleDefinitionModel.delete(id)
     if (!deleted) {
       return res.status(404).json({ success: false, error: 'Module definition not found' } as ModuleGraphResponse)

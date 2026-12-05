@@ -1,9 +1,11 @@
 import type { ChatWorkflowDataType, ChatWorkflowField, ChatWorkflowModule, ChatWorkflowNode, ChatWorkflowOperation, ChatWorkflowPort, ChatWorkflowSnapshot, ChatWorkflowValue, ChatWorkflowChange } from '../types/chatWorkflow'
 import { getBuiltinNodeFamily } from './workflowNodeVariants'
 import { applyBuiltinNodeVariant } from './workflowNodeVariantTransition'
+import { findGraphInputPort, getModulePortCompatibility, GRAPH_ROW_PORT_FIELDS, listGraphRowInputPorts } from './graphValidation'
 
 export const CHAT_WORKFLOW_LIMITS = { nodes: 128, edges: 512, operations: 80, text: 8000, snapshot: 120000, jsonDepth: 6 } as const
-const PRIVATE_KEY = /password|secret|credential|api[ _-]?key|authorization|bearer|token|headers|(?:file|source|output|save)[ _-]?path|(?:^|[_.-])(?:code|script|url|endpoint)(?:$|[_.-])|비밀번호|암호|인증키|토큰|저장.?경로/i
+// A bare token/토큰 also names counts (max_tokens, 최대 토큰), so only a whole token segment or a secret kind of token is protected.
+const PRIVATE_KEY = /password|secret|credential|api[ _-]?key|authorization|bearer|(?:access|refresh|auth|api|session)[ _-]?token|headers|(?:file|source|output|save)[ _-]?path|(?:^|[_.-])(?:code|script|url|endpoint|token)(?:$|[_.-])|비밀번호|암호|인증 ?키|인증 ?토큰|api ?키|저장.?경로/i
 export function isProtectedWorkflowKey(key: string) { return PRIVATE_KEY.test(key) || key.split(/[.:]/).some((part) => ['__proto__', 'prototype', 'constructor'].includes(part)) }
 function object(value: unknown): Record<string, unknown> { if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('워크플로 항목이 올바르지 않아.'); return value as Record<string, unknown> }
 function text(value: unknown, max: number = CHAT_WORKFLOW_LIMITS.text): string { if (typeof value !== 'string' || value.length > max) throw new Error('워크플로 텍스트가 올바르지 않거나 너무 길어.'); return value }
@@ -38,10 +40,12 @@ type EditorModule = {
 export function describeChatWorkflowModule(module: EditorModule): ChatWorkflowModule {
   const operation = module.internal_fixed_values?.operation_key ?? module.template_defaults.operation_key
   const family = getBuiltinNodeFamily(module)
-  const protectedField = (field: { key: string; label: string; description?: string }) => [field.key, field.label, field.description ?? ''].some(isProtectedWorkflowKey)
+  // Descriptions are prose for people ('랜덤 토큰'), so only the key and label decide.
+  const protectedField = (field: { key: string; label: string }) => [field.key, field.label].some(isProtectedWorkflowKey)
   const port = (entry: EditorModule['exposed_inputs'][number]): ChatWorkflowPort => ({ key: entry.key, label: entry.label.slice(0, 160), dataType: entry.data_type, required: entry.required === true, multiple: entry.multiple === true, connectable: !protectedField(entry) })
   const schemas = new Map((module.ui_schema ?? []).map((field) => [field.key, field]))
   const keys = [...new Set([...module.exposed_inputs.map((field) => field.key), ...schemas.keys()])]
+  const defaultRowPorts = listGraphRowInputPorts({ ...module, exposed_inputs: module.exposed_inputs.map((port) => ({ ...port, direction: 'input' as const })), output_ports: [] }, {})
   const fields: ChatWorkflowField[] = keys.map((key) => {
     const input = module.exposed_inputs.find((entry) => entry.key === key)
     const schema = schemas.get(key)
@@ -51,6 +55,7 @@ export function describeChatWorkflowModule(module: EditorModule): ChatWorkflowMo
     const optionLabels = schema?.options?.map((option) => typeof option === 'string' ? option : String(option.label ?? option.value).slice(0, 160))
     const optionsSource = typeof schema?.options_source === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(schema.options_source) ? schema.options_source : undefined
     const staticOptions = type === 'select' && !!options?.length && options.length <= 100
+    const defaultRows = defaultRowPorts.filter((port) => port.key.startsWith(`${key}.`)).map((port) => port.label)
     return { key, label: source.label.slice(0, 160), type,
       // Images and masks are set as library refs; video and audio stay with the native picker.
       editable: !protectedField(source) && !schema?.node_editor && !['video', 'audio'].includes(type) && (type !== 'select' || staticOptions || !!optionsSource),
@@ -59,6 +64,7 @@ export function describeChatWorkflowModule(module: EditorModule): ChatWorkflowMo
       ...(staticOptions ? { options } : {}),
       ...(staticOptions && optionLabels!.some((entry, index) => entry !== options![index]) ? { optionLabels } : {}),
       ...(optionsSource ? { optionsSource } : {}),
+      ...(defaultRows.length ? { defaultRows } : {}),
     }
   })
   return { id: module.id, name: module.name.slice(0, 160), description: (module.description ?? '').slice(0, 500), engine: module.engine_type, version: module.version,
@@ -126,24 +132,28 @@ function fieldValue(field: ChatWorkflowField, input: unknown): ChatWorkflowValue
     return value
   }
   if (field.type === 'boolean') { if (typeof input !== 'boolean') throw new Error(`${field.label}: 불리언 값이 필요해.`); return input }
-  if (field.type === 'select') { const value = text(input); if (field.options ? !field.options.includes(value) : !value.trim()) throw new Error(`${field.label}: 선택 목록에 없는 값이야.`); return value }
+  if (field.type === 'select') { const value = text(input); if (field.options ? !field.options.includes(value) : !field.optionsSource && !value.trim()) throw new Error(`${field.label}: 선택 목록에 없는 값이야.`); return value }
   if (field.type === 'image' || field.type === 'mask') return libraryImageRef(field, input)
   if (field.type === 'text' || field.type === 'prompt') return text(input)
   if (typeof input === 'string' && (field.type === 'json' || field.type === 'any' && /^\s*[\[{]/.test(input))) { try { return copyChatWorkflowValue(JSON.parse(input)) } catch { throw new Error(`${field.label}: 안전한 JSON 값이 필요해.`) } }
   return copyChatWorkflowValue(input)
 }
 
-function compatible(source: ChatWorkflowDataType, target: ChatWorkflowDataType) { return source === target || source === 'any' || target === 'any' || (source === 'text' && target === 'prompt') || (source === 'prompt' && target === 'text') }
+function compatible(source: ChatWorkflowDataType, target: ChatWorkflowDataType) { return getModulePortCompatibility(source, target) !== 'incompatible' }
+/** A declared input, or a row port (`values.prompt`) of a key-value field the node kind has; whether the row is there is checked on connect. */
 function inputPort(module: ChatWorkflowModule, key: string): ChatWorkflowPort | undefined {
   const direct = module.inputs.find((port) => port.key === key)
   if (direct) return direct
-  if (module.operation === 'system.random_text_choice' && key.startsWith('options.') && key.length > 8) { const parent = module.inputs.find((port) => port.key === 'options'); if (parent) return { ...parent, key, dataType: 'any', multiple: false, required: false } }
-  if (module.operation === 'system.api_request') {
-    const prefix = key.startsWith('values.') ? 'values' : key.startsWith('headers.') ? 'headers' : null
-    const parent = module.inputs.find((port) => port.key === prefix)
-    if (prefix && parent && key.length > prefix.length + 1) return { ...parent, key, dataType: prefix === 'headers' ? 'text' : 'any', multiple: false, required: false, connectable: parent.connectable && !isProtectedWorkflowKey(key) }
-  }
-  return undefined
+  const rowFields = GRAPH_ROW_PORT_FIELDS[module.operation ?? ''] ?? {}
+  const fieldKey = Object.keys(rowFields).find((field) => key.startsWith(`${field}.`) && key.length > field.length + 1)
+  const parent = fieldKey ? module.inputs.find((port) => port.key === fieldKey) : undefined
+  return fieldKey && parent ? { ...parent, key, dataType: rowFields[fieldKey], multiple: false, required: false, connectable: parent.connectable && !isProtectedWorkflowKey(key) } : undefined
+}
+/** The editor's port lookup on this node: a row port counts only while the node has that row (its default rows until the field is set). */
+function hasLivePort(module: ChatWorkflowModule, node: ChatWorkflowNode, key: string) {
+  const exposed_inputs = module.inputs.map((port) => ({ key: port.key, label: port.label, direction: 'input' as const, data_type: port.dataType,
+    default_value: module.fields.find((field) => field.key === port.key)?.defaultRows?.map((row) => ({ key: row })) }))
+  return findGraphInputPort({ exposed_inputs, output_ports: [], internal_fixed_values: { operation_key: module.operation } }, node.input_values, key) !== null
 }
 const shown = (value: unknown) => value === undefined ? '(모듈 기본값)' : typeof value === 'string' ? value : JSON.stringify(value)
 
@@ -206,7 +216,7 @@ export function applyChatWorkflowOperations(snapshot: ChatWorkflowSnapshot, modu
     } else if (raw.type === 'connect') {
       const key = nodeId(raw.edgeId), source = findNode(raw.sourceNodeId), target = findNode(raw.targetNodeId), sourceKey = id(raw.sourcePort), targetKey = id(raw.targetPort)
       const output = findModule(source.module_id).outputs.find((port) => port.key === sourceKey), port = inputPort(findModule(target.module_id), targetKey)
-      if (source.id === target.id || !output || !port || !output.connectable || !port.connectable || !compatible(output.dataType, port.dataType)) throw new Error('없는 포트, 보호된 포트 또는 맞지 않는 타입은 연결할 수 없어.')
+      if (source.id === target.id || !output || !port || !output.connectable || !port.connectable || !hasLivePort(findModule(target.module_id), target, targetKey) || !compatible(output.dataType, port.dataType)) throw new Error('없는 포트, 보호된 포트 또는 맞지 않는 타입은 연결할 수 없어.')
       if (seenEdges.has(key) || graph.edges.some((edge) => edge.source_node_id === source.id && edge.source_port_key === sourceKey && edge.target_node_id === target.id && edge.target_port_key === targetKey)) throw new Error('중복 연결이야.')
       if (!port.multiple && graph.edges.some((edge) => edge.target_node_id === target.id && edge.target_port_key === targetKey)) throw new Error('단일 입력에 이미 연결이 있어. 기존 연결 삭제를 먼저 제안해줘.')
       seenEdges.add(key); graph.edges.push({ id: key, source_node_id: source.id, source_port_key: sourceKey, target_node_id: target.id, target_port_key: targetKey })

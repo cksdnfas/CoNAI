@@ -1,5 +1,11 @@
+import fs from 'fs'
+import multer from 'multer'
 import { requireAttachOrLibrary } from '../../middleware/authMiddleware';
-import { resolveUploadsPath } from '../../config/runtimePaths'
+import { resolveUploadsPath, runtimePaths } from '../../config/runtimePaths'
+import { createUploadStorage, wrapUploadMiddleware } from '../../middleware/upload'
+import { storeWorkflowInputAudio } from '../../services/audio/audioGenerationOutputs'
+import { AudioServiceError } from '../../services/audio/audioService'
+import { AudioStoreError } from '../../services/audio/audioStore'
 import { requesterHasRight } from '../../middleware/featureAccess'
 import { orPublicWorkflow } from '../../middleware/publicWorkflowScope'
 import { ImageUploadService } from '../../services/imageUploadService'
@@ -8,11 +14,47 @@ import { Router, type Request, type Response } from 'express'
 import { asyncHandler } from '../../middleware/asyncHandler'
 import { sendRouteBadRequest } from '../routeValidation'
 import type { ModuleGraphResponse } from '../../types/moduleGraph'
-import { WorkflowInputImageError, ingestWorkflowInputImage, isOwnInputImage, withInputImageGrant } from '../../services/workflowInputImages'
+import { WorkflowInputImageError, ingestWorkflowInputImage, ingestWorkflowInputMedia, isOwnInputImage, withInputImageGrant } from '../../services/workflowInputImages'
+
+// shortcut: a video is read whole into memory to sniff and hash it; stream it if uploads near this cap become common.
+const MAX_INPUT_MEDIA_BYTES = 500 * 1024 * 1024
+const parseInputMedia = wrapUploadMiddleware(multer({
+  // Browsers send multipart file names as UTF-8; multer's latin1 default turns Korean names into mojibake.
+  defParamCharset: 'utf8',
+  storage: createUploadStorage(MAX_INPUT_MEDIA_BYTES, runtimePaths.tempDir),
+  limits: { fileSize: MAX_INPUT_MEDIA_BYTES, files: 1, fields: 4, parts: 5 },
+}).single('file'))
 
 /** Images for node values and run inputs: put into the library ("워크플로 입력"), answered with `{ composite_hash }`. */
 export function createGraphWorkflowInputImageRoutes() {
   const router = Router()
+
+  // A video file (multipart `file`) joins the library like an image; a sound (`kind=audio`) joins the audio library.
+  router.post('/input-media', orPublicWorkflow(requireAttachOrLibrary), (_req, _res, next) => {
+    fs.mkdirSync(runtimePaths.tempDir, { recursive: true })
+    next()
+  }, parseInputMedia, asyncHandler(async (req: Request, res: Response) => {
+    const upload = req.file
+    if (!upload) {
+      return sendRouteBadRequest(res, 'file is required')
+    }
+
+    try {
+      const ref = req.body?.kind === 'audio'
+        ? { audio_candidate_id: (await storeWorkflowInputAudio(upload.path, upload.originalname, getRequesterAccountId(req))).id }
+        : await ingestWorkflowInputMedia(await fs.promises.readFile(upload.path), 'video')
+      const data = requesterHasRight(getRequester(req), 'read') ? ref : withInputImageGrant(ref, getRequesterAccountId(req))
+      return res.status(201).json({ success: true, data } as ModuleGraphResponse)
+    } catch (error) {
+      if (error instanceof WorkflowInputImageError || error instanceof AudioStoreError || error instanceof AudioServiceError) {
+        return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
+      }
+      console.error('Error saving workflow input media:', error)
+      return res.status(500).json({ success: false, error: 'Failed to save the file' } as ModuleGraphResponse)
+    } finally {
+      await fs.promises.rm(upload.path, { force: true }).catch(() => undefined)
+    }
+  }))
 
   router.post('/input-images', orPublicWorkflow(requireAttachOrLibrary), asyncHandler(async (req: Request, res: Response) => {
     const dataUrl = typeof req.body?.data_url === 'string' ? req.body.data_url : ''

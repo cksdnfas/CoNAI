@@ -11,7 +11,7 @@ import { externalizeQueueInputDataUrls } from '../generation-queue/queueInputSto
 import { saveCanonicalMediaArtifactReference, shouldMaterializeRuntimeArtifactValue } from './artifacts'
 import { throwIfExecutionAborted } from './execution-abort'
 import { buildQueueImageSaveOptions } from './queue-image-save-options'
-import { GRAPH_EXECUTION_CANCELLED_MESSAGE, waitForGraphQueueCompletion } from './queue-wait'
+import { waitForGraphQueueCompletion } from './queue-wait'
 import {
   bufferToDataUrl,
   graphRunOwner,
@@ -78,9 +78,7 @@ async function resolveQueueBackedNaiOutput(params: {
   const imageValue = shouldMaterializeValue
     ? bufferToDataUrl(await fs.promises.readFile(originalPath), resolvedMimeType)
     : {
-      storagePath: originalPath,
       composite_hash: compositeHash,
-      original_path: originalPath,
       mime_type: resolvedMimeType,
       output_file_name: originalFileName,
       queue_job_id: completedJob.id,
@@ -106,7 +104,6 @@ async function resolveQueueBackedNaiOutput(params: {
     queue_job_id: completedJob.id,
     history_id: firstHistory.id,
     composite_hash: compositeHash,
-    original_path: originalPath,
   }
 
   const nodeArtifacts: Record<string, RuntimeArtifact> = {
@@ -119,9 +116,7 @@ async function resolveQueueBackedNaiOutput(params: {
     image_ref: {
       type: 'json',
       value: {
-        storagePath: originalPath,
         composite_hash: compositeHash,
-        original_path: originalPath,
         mime_type: resolvedMimeType,
         queue_job_id: completedJob.id,
         history_id: firstHistory.id,
@@ -149,45 +144,38 @@ export async function executeNaiModule(context: ExecutionContext, node: GraphWor
   const requestInput = resolvedInputs as NAIMetadataInputParams
   const imageSaveOptions = buildQueueImageSaveOptions(context)
 
-  try {
-    // Checked before the inputs are stored: externalizing and enqueueing below are synchronous.
-    throwIfExecutionAborted(context, node.id)
-    const [jobId] = enqueueGenerationJobs({
-      service_type: 'novelai',
-      workflow_name: moduleDefinition.name,
-      ...graphRunOwner(context),
-      // Upstream images arrive as base64 data URLs; the NovelAI executor hydrates the stored references back.
-      request_payload: externalizeQueueInputDataUrls({
-        ...requestInput,
-        imageSaveOptions,
-        _debug: {
-          graph_execution_id: context.executionId,
-        },
-      }).value,
-      request_summary: `${context.workflow.name} · ${node.label || moduleDefinition.name}`,
-    }, {
-      withinTransaction: ({ jobIds }) => jobIds.forEach((id) => GenerationQueueModel.markGraphOrigin(id)),
-    }).jobIds
+  // Checked before the inputs are stored: externalizing and enqueueing below are synchronous.
+  throwIfExecutionAborted(context, node.id)
+  const [jobId] = enqueueGenerationJobs({
+    service_type: 'novelai',
+    workflow_name: moduleDefinition.name,
+    ...graphRunOwner(context),
+    // Upstream images arrive as base64 data URLs; the NovelAI executor hydrates the stored references back.
+    request_payload: externalizeQueueInputDataUrls({
+      ...requestInput,
+      imageSaveOptions,
+      _debug: {
+        graph_execution_id: context.executionId,
+      },
+    }).value,
+    request_summary: `${context.workflow.name} · ${node.label || moduleDefinition.name}`,
+  }, {
+    withinTransaction: ({ jobIds }) => jobIds.forEach((id) => GenerationQueueModel.markGraphOrigin(id)),
+  }).jobIds
 
-    const completedJob = await waitForGraphQueueCompletion({
-      context,
-      nodeId: node.id,
-      jobId,
-      cancellationMessage: `Queue cancellation requested for NAI node job ${jobId}`,
-    })
-    await resolveQueueBackedNaiOutput({
-      context,
-      node,
-      moduleDefinition,
-      completedJobId: completedJob.id,
-      requestInput,
-    })
-  } catch (error) {
-    if (error instanceof Error && error.message === GRAPH_EXECUTION_CANCELLED_MESSAGE) {
-      throw new Error('__GRAPH_EXECUTION_CANCELLED__')
-    }
-    throw error
-  }
+  const completedJob = await waitForGraphQueueCompletion({
+    context,
+    nodeId: node.id,
+    jobId,
+    cancellationMessage: `Queue cancellation requested for NAI node job ${jobId}`,
+  })
+  await resolveQueueBackedNaiOutput({
+    context,
+    node,
+    moduleDefinition,
+    completedJobId: completedJob.id,
+    requestInput,
+  })
 }
 
 /** Execute the fixed built-in NovelAI image-generation system node. */

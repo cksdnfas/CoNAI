@@ -18,7 +18,7 @@ type InpaintReply = { width: number; height: number; device: string }
  * Fill the white part of `mask` in `image` with the anime/manga LaMa model (image editor AI erase).
  * Both inputs are encoded images of the same size; the result is a PNG of that size.
  */
-export async function inpaintImage(image: Buffer, mask: Buffer): Promise<Buffer> {
+export async function inpaintImage(image: Buffer, mask: Buffer, signal?: AbortSignal): Promise<Buffer> {
   const dependencies = await checkAiDependencies(INPAINT_PACKAGES)
   if (!dependencies.available) {
     throw new AiWorkerError(dependencies.message, 'MissingDependency')
@@ -40,7 +40,7 @@ export async function inpaintImage(image: Buffer, mask: Buffer): Promise<Buffer>
       sharp(mask).greyscale().png().toFile(files.mask),
     ])
     const device = (await aiGpuReady()) ? 'cuda' : 'cpu'
-    const reply = await visionWorker.request<InpaintReply>('inpaint', { ...files, device }, { priority: 'high' })
+    const reply = await visionWorker.request<InpaintReply>('inpaint', { ...files, device }, { priority: 'high', signal })
     visionWorker.touch('lama', reply.device)
     return await fs.promises.readFile(files.output)
   } finally {

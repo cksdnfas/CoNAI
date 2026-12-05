@@ -239,7 +239,7 @@ export class GraphWorkflowScheduleModel {
     const ids = getUserSettingsDb().prepare(`UPDATE graph_workflow_schedules
       SET status = 'paused', stop_reason_code = 'workflow_changed', stop_reason_message = ?,
         updated_date = CURRENT_TIMESTAMP WHERE graph_workflow_id = ? RETURNING id`)
-      .pluck().all('워크플로우가 바뀌어서 다시 시작 전에 검토가 필요해.', workflowId) as number[]
+      .pluck().all('워크플로가 바뀌어서 다시 시작 전에 검토가 필요해.', workflowId) as number[]
     return ids
   }
 

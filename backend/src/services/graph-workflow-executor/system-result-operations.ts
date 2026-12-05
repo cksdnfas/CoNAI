@@ -42,11 +42,8 @@ export async function executeFinalResultNode(
     throw new Error('최종 결과 노드는 값 포트에 연결된 업스트림 결과물 1개가 필요해')
   }
 
-  if (incomingEdges.length > 1) {
-    throw new Error('최종 결과 노드는 값 포트에 업스트림 결과물 1개만 연결할 수 있어')
-  }
-
-  const sourceEdge = incomingEdges[0]
+  // Only both branches of one IF may meet here (validateGraphTypes); the taken one carries the result.
+  const sourceEdge = incomingEdges.find((edge) => context.artifactsByNode.get(edge.source_node_id)?.[edge.source_port_key]) ?? incomingEdges[0]
   const sourceArtifact = context.artifactsByNode.get(sourceEdge.source_node_id)?.[sourceEdge.source_port_key]
   if (!sourceArtifact) {
     context.artifactsByNode.set(node.id, {})
@@ -71,12 +68,10 @@ export async function executeFinalResultNode(
   // 승격을 기다리는 동안 취소됐다면 결과 기록도 그룹 배정도 남기지 않는다. 이 검사부터 쓰기까지는 await 가 없다.
   throwIfExecutionAborted(context, node.id)
 
-  // 그룹 배정은 위 취소 검사를 통과한 뒤 여기서만 한다. 승격된 history 행은 그룹 없이 만들어지므로 그룹도 여기서 기록한다.
-  const promotedHistoryId = promotionResult.reason === 'promoted' && 'historyId' in promotionResult && typeof promotionResult.historyId === 'number'
-    ? promotionResult.historyId
-    : null
-  if (targetGroup.groupId && promotedHistoryId) {
-    HistoryCommandService.update(promotedHistoryId, { assigned_group_id: targetGroup.groupId })
+  // 그룹 배정은 위 취소 검사를 통과한 뒤 여기서만 한다. 승격된 행도 큐가 올린 행도 그룹 없이 만들어지므로 그룹도 여기서 기록한다.
+  const historyId = 'historyId' in promotionResult && typeof promotionResult.historyId === 'number' ? promotionResult.historyId : null
+  if (targetGroup.groupId && historyId) {
+    HistoryCommandService.update(historyId, { assigned_group_id: targetGroup.groupId })
   }
   if (targetGroup.groupId && promotionResult.compositeHash) {
     assignGeneratedMediaToGroup(targetGroup.groupId, [promotionResult.compositeHash])
@@ -88,14 +83,18 @@ export async function executeFinalResultNode(
     source_port_key: sourceEdge.source_port_key,
     type: sourceArtifact.type,
   }
+  const audioCandidateId = 'audioCandidateId' in promotionResult && typeof promotionResult.audioCandidateId === 'string' ? promotionResult.audioCandidateId : null
   if (promotionResult.compositeHash) {
     output.composite_hash = promotionResult.compositeHash
     output.history_id = 'historyId' in promotionResult && typeof promotionResult.historyId === 'number' ? promotionResult.historyId : null
     output.mime_type = promotionResult.mimeType
+  } else if (audioCandidateId) {
+    output.audio_candidate_id = audioCandidateId
+    output.mime_type = promotionResult.mimeType
   } else if (promotionResult.reason === 'promotion_failed') {
     output.error = ('errorMessage' in promotionResult ? promotionResult.errorMessage : null) || 'Could not save the result to the library'
   } else if (sourceArtifact.storagePath) {
-    // Only images and videos have a library to go to; other files end with the run.
+    // Only images, videos and sounds have a library to go to; other files end with the run.
     output.error = 'This kind of file is not kept after the run'
   } else {
     output.value = sourceArtifact.value

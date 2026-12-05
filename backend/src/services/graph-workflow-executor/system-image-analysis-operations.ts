@@ -9,8 +9,10 @@ import { KALOSCOPE_MODEL } from '../autoTagsComposeService'
 import { settingsService } from '../settingsService'
 import { SIMILARITY_THRESHOLDS } from '../../types/similarity'
 import { type GraphWorkflowNode } from '../../types/moduleGraph'
+import { throwIfExecutionAborted } from './execution-abort'
 import {
   normalizeBase64ImageData,
+  normalizeOptionalNumber,
   sanitizeFileSegment,
   type ExecutionContext,
   type ParsedModuleDefinition,
@@ -20,12 +22,10 @@ import { buildRuntimeArtifact } from './system-module-artifacts'
 type SimilarImageCandidate = {
   composite_hash: string
   perceptual_hash: string
-  thumbnail_path: string | null
   prompt: string | null
   negative_prompt: string | null
   auto_tags: string | null
   first_seen_date: string
-  original_file_path: string | null
   file_size: number | null
   mime_type: string | null
 }
@@ -47,8 +47,7 @@ function normalizeBooleanInput(value: unknown, fallback = false) {
 
 /** Normalize number-ish workflow inputs. */
 function normalizeNumberInput(value: unknown, fallback: number) {
-  const numericValue = Number(value)
-  return Number.isFinite(numericValue) ? numericValue : fallback
+  return normalizeOptionalNumber(value) ?? fallback
 }
 
 /** Resolve a file extension from a data URL mime type. */
@@ -86,12 +85,10 @@ function listSimilarImageCandidates(): SimilarImageCandidate[] {
     SELECT
       mm.composite_hash,
       mm.perceptual_hash,
-      mm.thumbnail_path,
       mm.prompt,
       mm.negative_prompt,
       mm.auto_tags,
       mm.first_seen_date,
-      if.original_file_path,
       if.file_size,
       if.mime_type
     FROM media_metadata mm
@@ -117,10 +114,12 @@ export async function executeFindSimilarImages(
   const limit = Math.max(1, Math.min(100, Math.trunc(normalizeNumberInput(resolvedInputs.limit, 12))))
   const threshold = Math.max(0, Math.min(64, Math.trunc(normalizeNumberInput(resolvedInputs.threshold, SIMILARITY_THRESHOLDS.SIMILAR))))
   const includePrompt = normalizeBooleanInput(resolvedInputs.include_prompt, true)
+  throwIfExecutionAborted(context, node.id)
   const tempFilePath = await writeTempImageInput(context.executionId, node.id, resolvedInputs.image)
 
   try {
-    const { compositeHash, perceptualHash, dHash, aHash } = await ImageSimilarityService.generateCompositeHash(tempFilePath)
+    const { perceptualHash, dHash, aHash } = await ImageSimilarityService.generateCompositeHash(tempFilePath)
+    throwIfExecutionAborted(context, node.id)
     const matchedItems = listSimilarImageCandidates()
       .map((candidate) => {
         const hammingDistance = ImageSimilarityService.calculateHammingDistance(perceptualHash, candidate.perceptual_hash)
@@ -132,8 +131,6 @@ export async function executeFindSimilarImages(
           similarity,
           hamming_distance: hammingDistance,
           match_type: matchType,
-          original_file_path: candidate.original_file_path,
-          thumbnail_path: candidate.thumbnail_path,
           file_size: candidate.file_size,
           mime_type: candidate.mime_type,
           first_seen_date: candidate.first_seen_date,
@@ -152,7 +149,6 @@ export async function executeFindSimilarImages(
 
     const matchesValue = {
       target: {
-        composite_hash: compositeHash,
         perceptual_hash: perceptualHash,
         dhash: dHash,
         ahash: aHash,
@@ -196,10 +192,12 @@ export async function executeExtractTagsFromImage(
     throw new Error('Extract Tags From Image requires the tagger feature to be enabled')
   }
 
+  throwIfExecutionAborted(context, node.id)
   const tempFilePath = await writeTempImageInput(context.executionId, node.id, resolvedInputs.image)
 
   try {
     const taggerResult = await imageTaggerService.tagImage(tempFilePath)
+    throwIfExecutionAborted(context, node.id)
     if (!taggerResult.success) {
       throw new Error(taggerResult.error || 'Tagger extraction failed')
     }
@@ -258,10 +256,12 @@ export async function executeExtractArtistFromImage(
     throw new Error('Extract Artist From Image requires the kaloscope feature to be enabled')
   }
 
+  throwIfExecutionAborted(context, node.id)
   const tempFilePath = await writeTempImageInput(context.executionId, node.id, resolvedInputs.image)
 
   try {
     const kaloscopeResult = await kaloscopeTaggerService.tagImage(tempFilePath)
+    throwIfExecutionAborted(context, node.id)
     if (!kaloscopeResult.success) {
       throw new Error(kaloscopeResult.error || 'Kaloscope extraction failed')
     }

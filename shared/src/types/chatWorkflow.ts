@@ -7,9 +7,10 @@ export type ChatWorkflowPort = { key: string; label: string; dataType: ChatWorkf
 /**
  * `optionLabels` lines up with `options` when a static select shows other words than its values. `optionsSource` names
  * a live list (chat profiles, rooms, model rows…): the field holds one of its ids, read with list_workflow_modules.
- * Image and mask fields hold a library image ref `{ composite_hash }`.
+ * Image and mask fields hold a library image ref `{ composite_hash }`. `defaultRows` names the rows a key-value field has
+ * until it is set; each row is an input port (`options.text_1`).
  */
-export type ChatWorkflowField = { key: string; label: string; type: ChatWorkflowDataType | 'select'; editable: boolean; hasDefault: boolean; min?: number; max?: number; options?: string[]; optionLabels?: string[]; optionsSource?: string }
+export type ChatWorkflowField = { key: string; label: string; type: ChatWorkflowDataType | 'select'; editable: boolean; hasDefault: boolean; min?: number; max?: number; options?: string[]; optionLabels?: string[]; optionsSource?: string; defaultRows?: string[] }
 /** Public editor interface only: module templates, code, paths and credentials are never included. */
 export type ChatWorkflowModule = { id: number; name: string; description: string; engine: string; version: number; operation: string | null; inputs: ChatWorkflowPort[]; outputs: ChatWorkflowPort[]; fields: ChatWorkflowField[]; runInputCapable: boolean; family?: { id: string; label: { ko: string; en: string } }; variants?: BuiltinNodeVariant[] }
 export type ChatWorkflowNode = {

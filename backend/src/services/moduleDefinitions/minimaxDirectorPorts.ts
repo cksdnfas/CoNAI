@@ -83,6 +83,11 @@ function buildPortKey(fieldKey: string, inputKey: string) {
   return `${fieldKey}.__minimax__.${inputKey}`
 }
 
+/** Whether a graph input key is one of this composite field's virtual Director ports. */
+export function isMiniMaxDirectorPortKeyOf(fieldKey: string, portKey: string) {
+  return portKey.startsWith(buildPortKey(fieldKey, ''))
+}
+
 export function isMiniMaxDirectorField(field: { node_editor?: unknown }) {
   return field?.node_editor === MINIMAX_DIRECTOR_NODE_EDITOR
 }

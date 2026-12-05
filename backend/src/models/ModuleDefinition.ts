@@ -51,6 +51,16 @@ function createPortKeySet(ports: ModulePortDefinition[] | undefined) {
   return ports ? new Set(ports.map((port) => port.key)) : null
 }
 
+// Node settings the editor keeps beside the port values (ComfyUI server routing); no port declares them.
+const NODE_SETTING_KEYS = ['execution_target_mode', 'execution_target_tag', 'execution_target_server_id']
+// Row ports (`values.image`, `headers.x`, `options.a`) exist while their key-value parent port does.
+const ROW_PARENT_PORT_KEYS = new Set(['values', 'headers', 'options'])
+
+function hasPortKey(portKeys: Set<string>, portKey: string) {
+  const [parentKey, rowKey] = portKey.split('.', 2)
+  return portKeys.has(portKey) || Boolean(rowKey && ROW_PARENT_PORT_KEYS.has(parentKey) && portKeys.has(parentKey))
+}
+
 /** Preserve node-local UI values while pruning values for removed input ports. */
 function createPersistedInputValueKeySet(ports: ModuleDefinitionGraphReconcilePorts) {
   const inputPortKeys = createPortKeySet(ports.exposed_inputs)
@@ -61,6 +71,7 @@ function createPersistedInputValueKeySet(ports: ModuleDefinitionGraphReconcilePo
   return new Set([
     ...inputPortKeys,
     ...(ports.ui_schema ?? []).map((field) => field.key),
+    ...NODE_SETTING_KEYS,
   ])
 }
 
@@ -117,7 +128,7 @@ export function reconcileGraphForModuleDefinitionUpdate(
       && !outputKeys.has(edge.source_port_key)
     const targetPortRemoved = inputPortKeys
       && affectedNodeIds.has(edge.target_node_id)
-      && !inputPortKeys.has(edge.target_port_key)
+      && !hasPortKey(inputPortKeys, edge.target_port_key)
 
     if (sourcePortRemoved || targetPortRemoved) {
       removedEdgeIds.push(edge.id)
@@ -131,7 +142,7 @@ export function reconcileGraphForModuleDefinitionUpdate(
   if (inputPortKeys && graph.metadata?.exposed_inputs) {
     const exposedInputs = graph.metadata.exposed_inputs.filter((input) => {
       const belongsToUpdatedModule = input.module_id === moduleId || affectedNodeIds.has(input.node_id)
-      const removed = belongsToUpdatedModule && !inputPortKeys.has(input.port_key)
+      const removed = belongsToUpdatedModule && !hasPortKey(inputPortKeys, input.port_key)
       if (removed) {
         removedExposedInputIds.push(input.id)
         return false
@@ -290,6 +301,17 @@ export class ModuleDefinitionModel {
       bumpModuleDefinitionRevision()
     }
     return deleted
+  }
+
+  /** Names of saved graph workflows that have a node of this module. */
+  static findUsingWorkflowNames(id: number): string[] {
+    const rows = getUserSettingsDb().prepare(`
+      SELECT DISTINCT w.name FROM graph_workflows w,
+        json_each(CASE WHEN json_valid(w.graph_json) THEN w.graph_json ELSE '{}' END, '$.nodes') node
+      WHERE CAST(json_extract(node.value, '$.module_id') AS INTEGER) = ?
+      ORDER BY w.name
+    `).all(id) as Array<{ name: string }>
+    return rows.map((row) => row.name)
   }
 
   static existsByName(name: string, excludeId?: number): boolean {

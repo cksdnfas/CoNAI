@@ -22,7 +22,7 @@ import { externalizeQueueInputDataUrls } from '../generation-queue/queueInputSto
 import { assertCodexAvailable } from '../codexGenerationExecutor'
 import { parseCodexGenerationRequest } from '../codexGenerationOptions'
 import { buildQueueImageSaveOptions } from './queue-image-save-options'
-import { GRAPH_EXECUTION_CANCELLED_MESSAGE, waitForGraphQueueCompletion } from './queue-wait'
+import { waitForGraphQueueCompletion } from './queue-wait'
 import { throwIfExecutionAborted } from './execution-abort'
 
 const CODEX_RANDOM_ASPECT_CHOICES = [
@@ -201,10 +201,7 @@ export async function resolveQueueBackedGenerationOutput(params: {
     ?? { key: 'image', data_type: 'image' as const }
 
   const referenceValue = {
-    storagePath: absoluteOriginalPath,
     composite_hash: compositeHash,
-    original_path: originalPath,
-    original_file_path: absoluteOriginalPath,
     mime_type: resolvedMimeType,
     output_file_name: originalFileName,
     queue_job_id: completedJob.id,
@@ -273,6 +270,12 @@ export async function resolveQueueBackedGenerationOutput(params: {
       },
     },
   }
+  if (params.serviceType === 'image_api') {
+    // The provider's reply text (Gemini) or revised prompt (OpenAI) and token usage, as the queue saved them on the history row.
+    const historyMetadata = parseHistoryMetadata(historyRecords[0])
+    nodeArtifacts.text = { type: 'text', value: normalizeOptionalString(historyMetadata.image_api_text) ?? '', metadata: { kind: 'image_api-queue-text', queueJobId: completedJob.id } }
+    nodeArtifacts.usage = { type: 'json', value: historyMetadata.image_api_usage ?? null, metadata: { kind: 'image_api-queue-usage', queueJobId: completedJob.id } }
+  }
   params.context.artifactsByNode.set(params.node.id, nodeArtifacts)
 }
 
@@ -315,47 +318,43 @@ export async function executeCodexImageGenerationNode(
     mask: maskImage ?? undefined,
     references: parseJsonishInput(resolvedInputs.references, undefined) ?? undefined,
     preserve: resolvedInputs.preserve === '' ? undefined : resolvedInputs.preserve,
+    quality: normalizeOptionalString(resolvedInputs.quality) ?? undefined,
+    background: normalizeOptionalString(resolvedInputs.background) ?? undefined,
+    output_format: normalizeOptionalString(resolvedInputs.output_format) ?? undefined,
     imageSaveOptions,
   })
 
   await assertCodexAvailable('Codex 이미지 생성')
 
-  try {
-    // Checked before the inputs are stored: externalizing and enqueueing below are synchronous.
-    throwIfExecutionAborted(context, node.id)
-    const [jobId] = enqueueGenerationJobs({
-      service_type: 'codex',
-      workflow_name: moduleDefinition.name,
-      ...graphRunOwner(context),
-      request_payload: externalizeQueueInputDataUrls({
-        ...requestPayload,
-        _debug: {
-          graph_execution_id: context.executionId,
-        },
-      }).value,
-      request_summary: `${context.workflow.name} · ${node.label || moduleDefinition.name}`,
-    }, {
-      withinTransaction: ({ jobIds }) => jobIds.forEach((id) => GenerationQueueModel.markGraphOrigin(id)),
-    }).jobIds
+  // Checked before the inputs are stored: externalizing and enqueueing below are synchronous.
+  throwIfExecutionAborted(context, node.id)
+  const [jobId] = enqueueGenerationJobs({
+    service_type: 'codex',
+    workflow_name: moduleDefinition.name,
+    ...graphRunOwner(context),
+    request_payload: externalizeQueueInputDataUrls({
+      ...requestPayload,
+      _debug: {
+        graph_execution_id: context.executionId,
+      },
+    }).value,
+    request_summary: `${context.workflow.name} · ${node.label || moduleDefinition.name}`,
+  }, {
+    withinTransaction: ({ jobIds }) => jobIds.forEach((id) => GenerationQueueModel.markGraphOrigin(id)),
+  }).jobIds
 
-    const completedJob = await waitForGraphQueueCompletion({
-      context,
-      nodeId: node.id,
-      jobId,
-      cancellationMessage: `Queue cancellation requested for Codex node job ${jobId}`,
-    })
-    await resolveQueueBackedGenerationOutput({
-      context,
-      node,
-      moduleDefinition,
-      completedJobId: completedJob.id,
-      requestedSize,
-      serviceType: 'codex',
-    })
-  } catch (error) {
-    if (error instanceof Error && error.message === GRAPH_EXECUTION_CANCELLED_MESSAGE) {
-      throw new Error('__GRAPH_EXECUTION_CANCELLED__')
-    }
-    throw error
-  }
+  const completedJob = await waitForGraphQueueCompletion({
+    context,
+    nodeId: node.id,
+    jobId,
+    cancellationMessage: `Queue cancellation requested for Codex node job ${jobId}`,
+  })
+  await resolveQueueBackedGenerationOutput({
+    context,
+    node,
+    moduleDefinition,
+    completedJobId: completedJob.id,
+    requestedSize,
+    serviceType: 'codex',
+  })
 }

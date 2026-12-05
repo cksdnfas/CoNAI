@@ -4,6 +4,7 @@ import { ImageFileModel } from '../../models/Image/ImageFileModel'
 import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel'
 import { type GraphWorkflowNode } from '../../types/moduleGraph'
 import { saveArtifactBuffer } from './artifacts'
+import { findLibraryItems, libraryFilterOf } from './system-library-operations'
 import { buildRuntimeArtifact } from './system-module-artifacts'
 import {
   bufferToDataUrl,
@@ -13,6 +14,15 @@ import {
 
 function hasConnectedOutput(context: ExecutionContext, node: GraphWorkflowNode, outputPortKey: string) {
   return context.workflow.graph.edges.some((edge) => edge.source_node_id === node.id && edge.source_port_key === outputPortKey)
+}
+
+/** A random library row of the kind; with no group, tag or rating set, the same whole-library pick as always. */
+async function pickRandomLibraryRow(kind: 'image' | 'video', resolvedInputs: Record<string, any>) {
+  const filter = libraryFilterOf(resolvedInputs)
+  if (!filter) return kind === 'image' ? MediaMetadataModel.getRandomImage() : MediaMetadataModel.getRandomVideo()
+  const [item] = await findLibraryItems(kind, filter, 'random', 1)
+  if (!item) throw new Error(kind === 'image' ? '조건에 맞는 라이브러리 이미지가 없어.' : '조건에 맞는 라이브러리 영상이 없어.')
+  return MediaMetadataModel.findByHash(item.composite_hash)
 }
 
 /** Resolve one composite hash from direct input or a structured reference payload. */
@@ -139,10 +149,8 @@ export async function executeLoadImageFromReference(
 
   const referenceValue = {
     composite_hash: metadata.composite_hash,
-    original_file_path: activeFile.original_file_path,
     mime_type: activeFile.mime_type,
     file_size: activeFile.file_size,
-    thumbnail_path: metadata.thumbnail_path,
     prompt: metadata.prompt,
     negative_prompt: metadata.negative_prompt,
     auto_tags: metadata.auto_tags,
@@ -174,8 +182,9 @@ export async function executeRandomImageFromLibrary(
   context: ExecutionContext,
   node: GraphWorkflowNode,
   moduleDefinition: ParsedModuleDefinition,
+  resolvedInputs: Record<string, any>,
 ) {
-  const metadata = MediaMetadataModel.getRandomImage()
+  const metadata = await pickRandomLibraryRow('image', resolvedInputs)
   if (!metadata || typeof metadata.composite_hash !== 'string' || !metadata.composite_hash.trim()) {
     throw new Error('Random Image From Library requires at least one indexed image in the library')
   }
@@ -197,10 +206,8 @@ export async function executeRandomImageFromLibrary(
 
   const referenceValue = {
     composite_hash: metadata.composite_hash,
-    original_file_path: activeFile.original_file_path,
     mime_type: activeFile.mime_type,
     file_size: activeFile.file_size,
-    thumbnail_path: metadata.thumbnail_path,
     prompt: metadata.prompt,
     negative_prompt: metadata.negative_prompt,
     auto_tags: metadata.auto_tags,
@@ -251,8 +258,9 @@ export async function executeRandomVideoFromLibrary(
   context: ExecutionContext,
   node: GraphWorkflowNode,
   moduleDefinition: ParsedModuleDefinition,
+  resolvedInputs: Record<string, any>,
 ) {
-  const metadata = MediaMetadataModel.getRandomVideo()
+  const metadata = await pickRandomLibraryRow('video', resolvedInputs)
   if (!metadata || typeof metadata.composite_hash !== 'string' || !metadata.composite_hash.trim()) {
     throw new Error('Random Video From Library requires at least one indexed video in the library')
   }
@@ -266,7 +274,7 @@ export async function executeRandomVideoFromLibrary(
   const videoBuffer = await fs.promises.readFile(activeFile.original_file_path)
   const mimeType = activeFile.mime_type || 'video/mp4'
   const videoDataUrl = bufferToDataUrl(videoBuffer, mimeType)
-  const { storagePath } = await saveArtifactBuffer(context.executionId, node.id, 'video', 'file', videoBuffer, {
+  const { storagePath } = await saveArtifactBuffer(context.executionId, node.id, 'video', 'video', videoBuffer, {
     mimeType,
     sourcePathForMetadata: activeFile.original_file_path,
     originalFileName: path.basename(activeFile.original_file_path),
@@ -274,10 +282,8 @@ export async function executeRandomVideoFromLibrary(
 
   const referenceValue = {
     composite_hash: metadata.composite_hash,
-    original_file_path: activeFile.original_file_path,
     mime_type: activeFile.mime_type,
     file_size: activeFile.file_size,
-    thumbnail_path: metadata.thumbnail_path,
     duration: metadata.duration,
     fps: metadata.fps,
     video_codec: metadata.video_codec,
@@ -306,7 +312,7 @@ export async function executeRandomVideoFromLibrary(
 
   const nodeArtifacts = {
     video: {
-      type: 'file' as const,
+      type: 'video' as const,
       value: videoDataUrl,
       storagePath,
       metadata: {

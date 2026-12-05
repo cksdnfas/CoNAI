@@ -207,7 +207,8 @@ test('chat proposals: configure scope, setup tools, storage, read-time attachmen
     } finally { unregister(); await bridge.close() }
   })
 
-  await t.test('workflow variants: legacy graphs, atomic compatible switching and loss protection', () => {
+  await t.test('workflow variants: legacy graphs, atomic compatible switching and loss protection', async () => {
+    const { BUILTIN_SYSTEM_MODULE_DEFINITIONS } = await import('../src/database/userSettingsBuiltinModuleDefinitionData')
     const and = workflowModules.find((module) => module.operation === 'system.logic_and')!
     const or = workflowModules.find((module) => module.operation === 'system.logic_or')!
     const regex = workflowModules.find((module) => module.operation === 'system.regex_text_transform')!
@@ -215,8 +216,8 @@ test('chat proposals: configure scope, setup tools, storage, read-time attachmen
     assert.equal(textModule.family?.id, 'value')
     assert.equal(legacy.family?.id, 'value')
     const visible = workflowModules.filter((module) => module.engine === 'system' && module.operation !== 'system.constant_prompt')
-    assert.equal(visible.length, 47)
-    assert.equal(new Set(visible.map((module) => module.family?.id ?? module.operation)).size, 24)
+    assert.equal(visible.length, BUILTIN_SYSTEM_MODULE_DEFINITIONS.length - 1, 'every built-in node but the legacy prompt is offered')
+    assert.equal(new Set(visible.map((module) => module.family?.id ?? module.operation)).size, 43)
     const created = applyChatWorkflowOperations(emptyWorkflow, workflowModules, [
       { type: 'add_node', nodeId: 'logic', moduleId: and.id },
       { type: 'set_input', nodeId: 'logic', key: 'left', value: true },

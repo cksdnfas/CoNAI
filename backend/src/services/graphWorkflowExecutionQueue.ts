@@ -1,3 +1,4 @@
+import { findGraphNodeMeta, type GraphNodeLane } from '@conai/shared'
 import { getUserSettingsDb } from '../database/userSettingsDb'
 import { ComfyUIServerModel } from '../models/ComfyUIServer'
 import { GenerationQueueModel } from '../models/GenerationQueue'
@@ -7,7 +8,10 @@ import { ModuleDefinitionModel, getModuleDefinitionRevision } from '../models/Mo
 import { GraphWorkflowExecutor, recordFailedGraphRun } from './graphWorkflowExecutor'
 import { settingsService } from './settingsService'
 import { getGenerationQueueServerCapacity } from './generationQueueRouting'
-import { parseGraphWorkflowRecord, parseModuleDefinition, resolveSystemOperationKey, type ParsedModuleDefinition } from './graph-workflow-executor/shared'
+import { parseGraphWorkflowRecord, parseModuleDefinition } from './graph-workflow-executor/shared'
+import { ChatGenerationPresetStore, presetGenerationService } from './codex-chat/chatGenerationPresets'
+import { parsePositiveIntegerish } from '../utils/valueNormalization'
+import type { GraphWorkflowDocument, GraphWorkflowNode } from '../types/moduleGraph'
 import { clearGraphExecutionTempFiles } from './graph-workflow-executor/reuse-cache'
 import { requestGraphExecutionAbort } from './graph-workflow-executor/execution-abort'
 import { encodeQueuedExecutionMetadata, parseQueuedExecutionMetadata } from './graphWorkflowExecutionQueueMetadata'
@@ -52,7 +56,7 @@ type StartupRecoverySnapshot = InterruptedExecutionRecoverySummary & {
   recoveredAt: string
 }
 
-type ReservationLane = 'novelai' | 'codex' | 'image_api' | 'comfyui' | 'other'
+type ReservationLane = GraphNodeLane | 'other'
 
 export const RUNNING_EXECUTION_RESTART_MESSAGE = 'Backend restarted while this graph execution was running. Re-run is required.'
 const STRANDED_RUNNING_EXECUTION_MESSAGE = 'Execution process is no longer active. Re-run is required.'
@@ -82,34 +86,15 @@ function buildQueuedJobFromExecution(execution: NonNullable<ReturnType<typeof Gr
   }
 }
 
-function addReservationLaneForModule(lanes: Set<ReservationLane>, moduleDefinition: ParsedModuleDefinition) {
-  if (moduleDefinition.engine_type === 'nai') {
-    lanes.add('novelai')
-    return
-  }
-
-  if (moduleDefinition.engine_type === 'codex') {
-    lanes.add('codex')
-    return
-  }
-
-  if (moduleDefinition.engine_type === 'comfyui') {
-    lanes.add('comfyui')
-    return
-  }
-
-  if (moduleDefinition.engine_type !== 'system') {
-    return
-  }
-
-  const operationKey = resolveSystemOperationKey(moduleDefinition)
-  if (operationKey === 'system.generate_image_nai') {
-    lanes.add('novelai')
-  } else if (operationKey === 'system.generate_image_codex') {
-    lanes.add('codex')
-  } else if (operationKey === 'system.generate_image_api') {
-    lanes.add('image_api')
-  }
+/** A chat preset node's lanes: its preset's, or every one when an edge or run input picks the preset. */
+function resolvePresetNodeLanes(node: GraphWorkflowNode, graph: GraphWorkflowDocument): GraphNodeLane[] {
+  const pickedAtRun = graph.edges.some((edge) => edge.target_node_id === node.id && edge.target_port_key === 'preset_id')
+    || (graph.metadata?.exposed_inputs ?? []).some((input) => input.node_id === node.id && input.port_key === 'preset_id')
+  const presetId = parsePositiveIntegerish(node.input_values?.preset_id)
+  const preset = pickedAtRun || presetId === null ? null : ChatGenerationPresetStore.find(presetId)
+  if (!preset) return ['novelai', 'codex', 'image_api', 'comfyui']
+  // The node cannot run a node-workflow preset, so it holds no lane.
+  return preset.kind === 'graph' ? [] : [presetGenerationService(preset)]
 }
 
 function collectExecutionNodeIds(graph: ReturnType<typeof parseGraphWorkflowRecord>['graph'], targetNodeId?: string) {
@@ -641,16 +626,25 @@ export class GraphWorkflowExecutionQueue {
       return lanes
     }
 
-    let resolvedCleanly = true
+    let cacheable = true
     try {
       const workflow = parseGraphWorkflowRecord(workflowRecord)
       const executableNodeIds = collectExecutionNodeIds(workflow.graph, job.targetNodeId)
-      const moduleIds = new Set(workflow.graph.nodes.filter(node => executableNodeIds.has(node.id)).map(node => node.module_id))
-      for (const moduleRecord of ModuleDefinitionModel.findByIds([...moduleIds])) {
-        addReservationLaneForModule(lanes, parseModuleDefinition(moduleRecord))
+      const nodes = workflow.graph.nodes.filter(node => executableNodeIds.has(node.id))
+      const modulesById = new Map(ModuleDefinitionModel.findByIds([...new Set(nodes.map(node => node.module_id))]).map(record => [record.id, parseModuleDefinition(record)]))
+      for (const node of nodes) {
+        const moduleDefinition = modulesById.get(node.module_id)
+        const lane = moduleDefinition ? findGraphNodeMeta(moduleDefinition)?.lane : undefined
+        if (lane === 'preset') {
+          // A preset changes kind without a graph or module edit, so this set is read again each time.
+          cacheable = false
+          resolvePresetNodeLanes(node, workflow.graph).forEach(each => lanes.add(each))
+        } else if (lane) {
+          lanes.add(lane)
+        }
       }
     } catch (error) {
-      resolvedCleanly = false
+      cacheable = false
       console.warn(`Could not resolve reservation generation lanes for workflow ${job.workflowId}:`, formatExecutionError(error))
     }
 
@@ -658,7 +652,7 @@ export class GraphWorkflowExecutionQueue {
       lanes.add('other')
     }
 
-    if (resolvedCleanly) {
+    if (cacheable) {
       if (this.reservationLaneCache.size >= RESERVATION_LANE_CACHE_MAX_ENTRIES) {
         const oldestKey = this.reservationLaneCache.keys().next().value
         if (oldestKey !== undefined) {

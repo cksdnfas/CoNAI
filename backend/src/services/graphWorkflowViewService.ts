@@ -11,9 +11,11 @@ import type {
   GraphWorkflowScheduleRecord,
 } from '../types/moduleGraph'
 import { GraphWorkflowExecutionQueue } from './graphWorkflowExecutionQueue'
+import { audioResultsByCandidate } from './audio/audioJobCandidates'
 import { AuthAccount } from '../models/AuthAccount'
 import { parseWorkflowRoleQueueLimits } from '../models/Workflow'
 import { isLibraryImageRef, type LibraryImageRef } from './workflowInputImages'
+import { parseJsonishInput } from '../utils/jsonishInput'
 
 /**
  * Execution columns used by browse/reservation surfaces.
@@ -107,22 +109,31 @@ export function parseStoredGraphWorkflow(record: any) {
 export function parseGraphWorkflowForRun(record: any, imageGrant: (ref: LibraryImageRef) => LibraryImageRef) {
   const { graph, public_queue_role_limits: _limits, saved_by_account_id: _maker, ...rest } = parseStoredGraphWorkflow(record)
   const nodes = new Map((graph.nodes as GraphWorkflowNode[]).map((node) => [node.id, node]))
-  const withGrant = (value: unknown) => isLibraryImageRef(value) ? imageGrant({ composite_hash: value.composite_hash }) : value
+  // Refs sit anywhere in a value, e.g. a references list (often JSON text) of { data_url: { composite_hash } }.
+  const withGrant = (value: unknown): unknown => {
+    if (isLibraryImageRef(value)) return imageGrant({ composite_hash: value.composite_hash })
+    if (Array.isArray(value)) return value.map(withGrant)
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, withGrant(entry)]))
+    if (typeof value !== 'string' || !/^\s*[[{]/.test(value)) return value
+    const parsed = parseJsonishInput(value, undefined)
+    if (!parsed || typeof parsed !== 'object') return value
+    const granted = JSON.stringify(withGrant(parsed))
+    return granted === JSON.stringify(parsed) ? value : granted
+  }
   const exposed_inputs = ((graph.metadata as GraphWorkflowMetadata | undefined)?.exposed_inputs ?? [])
     .filter((input) => nodes.has(input.node_id))
-    .map((input) => {
-      const value = nodes.get(input.node_id)?.input_values?.[input.port_key] ?? input.default_value
-      return { ...input, default_value: Array.isArray(value) ? value.map(withGrant) : withGrant(value) }
-    })
+    .map((input) => ({ ...input, default_value: withGrant(nodes.get(input.node_id)?.input_values?.[input.port_key] ?? input.default_value) }))
   return { ...rest, run_only: true, graph: { nodes: [], edges: [], metadata: { exposed_inputs } } }
 }
 
-/** Decorate execution rows with runtime queue state in one queue pass, and hand out `outputs` parsed. */
+/** Decorate execution rows with runtime queue state in one queue pass, and hand out `outputs` parsed, sounds named. */
 export function decorateGraphExecutionRecords(records: any[]) {
   const runtimeStateById = GraphWorkflowExecutionQueue.getExecutionRuntimeStateMap(records.map((record) => record.id))
-  return records.map((record) => ({
+  const outputLists = records.map((record) => parseGraphExecutionOutputs(record.outputs))
+  const sounds = audioResultsByCandidate(outputLists.flat().flatMap((output) => output.audio_candidate_id ? [output.audio_candidate_id] : []))
+  return records.map((record, index) => ({
     ...record,
-    outputs: parseGraphExecutionOutputs(record.outputs),
+    outputs: outputLists[index].map((output) => output.audio_candidate_id ? { ...output, audio: sounds.get(output.audio_candidate_id) ?? null } : output),
     ...(runtimeStateById.get(record.id) ?? { queue_position: null, cancel_requested: false }),
   }))
 }

@@ -11,6 +11,7 @@ import { AuthAccessControlService, getResolvedAuthAccessEpoch, isActiveAdminAcco
 import { isDirectLoopbackRequest } from '../utils/bootstrapAccess';
 import { wallpaperRuntimeSessionGrantsImageView } from '../services/wallpaperRuntimeAccess';
 import { ATTACH_PERMISSION, CONTENT_PERMISSIONS, LIBRARY_PERMISSION } from '@conai/shared';
+import { RUN_ACCESS_PERMISSIONS } from './featureAccess';
 
 /** Keep trusted bootstrap mode on the local console only. */
 function allowLocalBootstrapOrReject(req: Request, res: Response, next: NextFunction): void {
@@ -267,7 +268,7 @@ export const allowAnonymousPermission = (permissionKey: string) => (req: Request
 /** The three basic rights. Signed-out visitors can only be given reading (it opens the image routes using allowRead). */
 export const requireRead = requirePermission(CONTENT_PERMISSIONS.read);
 /** Saved workflows are there to be run: the generation page opens their list, inputs and runs, as reading does. */
-export const requireRunAccess = requirePermission(CONTENT_PERMISSIONS.read, 'page.generation.view');
+export const requireRunAccess = requirePermission(...RUN_ACCESS_PERMISSIONS);
 export const requireEdit = requirePermission(CONTENT_PERMISSIONS.edit);
 export const requireDelete = requirePermission(CONTENT_PERMISSIONS.delete);
 export const allowRead = allowAnonymousPermission(CONTENT_PERMISSIONS.read);

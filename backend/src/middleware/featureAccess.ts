@@ -4,6 +4,9 @@ import { AuthAccessControlService, isActiveAdminAccount } from '../services/auth
 import { hasConfiguredAuth } from '../services/auth/sessionAccess';
 import type { McpRequester } from '../mcp/context';
 
+/** Either key opens saved workflows to run (requireRunAccess); a workflow call node asks the same of its runner. */
+export const RUN_ACCESS_PERMISSIONS: readonly string[] = [CONTENT_PERMISSIONS.read, 'page.generation.view'];
+
 const requesterGrants = new WeakMap<McpRequester, () => readonly string[]>();
 
 /** Server-only authority: JSON, browser parameters and copies of a requester cannot carry this grant. */

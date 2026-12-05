@@ -3,9 +3,13 @@ import { spawn } from 'child_process';
 import { Router, type Request, type Response } from 'express';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { ModuleDefinitionModel } from '../models/ModuleDefinition';
+import type { GraphWorkflowNode } from '../types/moduleGraph';
 import { CustomNodeRegistryService } from '../services/customNodeRegistryService';
 import { runCustomJsModuleOnce } from '../services/graph-workflow-executor/execute-custom-js';
 import { parseModuleDefinition } from '../services/graph-workflow-executor/shared';
+import { resolveNodeInputs } from '../services/graph-workflow-executor/artifacts';
+import { validateRequiredInputs } from '../services/graph-workflow-executor/validate';
+import { materializeLibraryImageInputs } from '../services/workflowInputImages';
 
 const router = Router();
 
@@ -29,8 +33,10 @@ function openFolderInHostExplorer(folderPath: string): Promise<void> {
 async function runCustomNodeNpmInstall(folderPath: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return await new Promise((resolve, reject) => {
     const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    // npm.cmd needs a shell on Windows (Node 20.12+ refuses to spawn .cmd directly); the arguments are fixed.
     const child = spawn(npmCommand, ['install'], {
       cwd: folderPath,
+      shell: process.platform === 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -236,13 +242,22 @@ router.post('/:key/test', requireAdmin, asyncHandler(async (req: Request, res: R
   }
 
   const parsedModule = parseModuleDefinition(moduleRecord);
-  const inputs = req.body && typeof req.body === 'object' && !Array.isArray(req.body) && req.body.inputs && typeof req.body.inputs === 'object' && !Array.isArray(req.body.inputs)
+  const rawInputs = req.body && typeof req.body === 'object' && !Array.isArray(req.body) && req.body.inputs && typeof req.body.inputs === 'object' && !Array.isArray(req.body.inputs)
     ? req.body.inputs as Record<string, unknown>
     : {};
 
+  // Same input handling as a graph run: defaults, library image refs, required check.
+  const testNode = { id: '__custom-node-test__', module_id: parsedModule.id, input_values: rawInputs } as GraphWorkflowNode;
+  const resolvedInputs = await materializeLibraryImageInputs(
+    parsedModule.engine_type,
+    parsedModule.exposed_inputs,
+    resolveNodeInputs(testNode, parsedModule, {}),
+  );
+  validateRequiredInputs(testNode, parsedModule, resolvedInputs);
+
   const { executionResult, entry, folderPath } = await runCustomJsModuleOnce({
     moduleDefinition: parsedModule,
-    resolvedInputs: inputs,
+    resolvedInputs,
     node: {
       id: '__custom-node-test__',
       moduleId: parsedModule.id,

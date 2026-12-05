@@ -95,6 +95,8 @@ export interface ModuleUiFieldDefinition {
   dropdown_list_name?: string
   min?: number
   max?: number
+  /** Amount one ◀ ▶ press, arrow key or scrub notch moves a number (default 1). */
+  step?: number
   placeholder?: string
   ui_hint?: string
   node_editor?: 'power_lora_loader_rgthree' | 'minimax_h3_director_dasiwa' | 'snapref_simple'
@@ -110,6 +112,8 @@ export interface ModuleUiFieldDefinition {
   options_source?: string
   /** A new node starts on this entry of `options_source`: `first` (lists put the newest first) or the list's `default`. */
   initial_option?: 'first' | 'default'
+  /** The editor shows the field only while field `key` (its default while unset) holds one of `values`, or a link feeds either; runs ignore it. */
+  visible_when?: { key: string; values: string[] }
 }
 
 export interface GraphWorkflowNode {
@@ -144,6 +148,11 @@ export interface GraphWorkflowExposedInput {
   placeholder?: string
   default_value?: unknown
   options?: string[]
+  /** The picker of the port the input feeds (a character list for `profile_id`), copied when the workflow is saved. */
+  options_source?: string
+  min?: number
+  max?: number
+  step?: number
   module_id?: number
   module_name?: string
 }
@@ -235,6 +244,10 @@ export interface GraphExecutionOutput {
   type: ModulePortDataType | 'file'
   composite_hash?: string | null
   history_id?: number | null
+  /** A sound result: its candidate in the audio library. */
+  audio_candidate_id?: string | null
+  /** That sound as the history's audio rows show it, added when the run is read; null once it is deleted. */
+  audio?: { name: string; file_hash: string; duration: number | null; group_id: string } | null
   mime_type?: string | null
   value?: unknown
   error?: string | null

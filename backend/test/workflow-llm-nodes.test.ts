@@ -160,8 +160,8 @@ test('workflow LLM nodes: model resolution, chat-path requests, usage, new nodes
       assert.equal(workflowCodexRequest({ target: { profileId: codex.id }, prompt: 'hi' }, viaCodex).timeoutMs, undefined)
     }
 
-    assert.throws(() => resolveWorkflowLlm({ profileId: off.id }), /꺼진 프로필/)
-    assert.throws(() => resolveWorkflowLlm({ profileId: 99999 }), /채팅 프로필을 찾을 수 없어/)
+    assert.throws(() => resolveWorkflowLlm({ profileId: off.id }), /꺼진 캐릭터/)
+    assert.throws(() => resolveWorkflowLlm({ profileId: 99999 }), /캐릭터를 찾을 수 없어/)
     const legacy = resolveWorkflowLlm({ legacy: { providerName: 'olla', model: 'other-model' } })
     assert.deepEqual(legacy.engine === 'api' && [legacy.providerName, legacy.model, legacy.via], ['olla', 'other-model', 'legacy'])
     const legacyPrimary = resolveWorkflowLlm({ legacy: { providerName: 'olla', model: null } })

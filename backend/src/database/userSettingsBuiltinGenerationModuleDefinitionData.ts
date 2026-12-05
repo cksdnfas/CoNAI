@@ -2,28 +2,30 @@ import {
   GEMINI_IMAGE_ASPECT_RATIOS,
   GEMINI_IMAGE_SIZES,
   IMAGE_API_PROVIDERS,
+  NAI_ACTION_IDS,
+  NAI_MODEL_IDS,
+  NAI_NOISE_SCHEDULE_IDS,
+  NAI_SAMPLER_IDS,
   OPENAI_IMAGE_BACKGROUNDS,
   OPENAI_IMAGE_OUTPUT_FORMATS,
   OPENAI_IMAGE_PRESET_SIZES,
   OPENAI_IMAGE_QUALITIES,
+  OPENAI_IMAGE_RATIOS,
+  OPENAI_IMAGE_TIERS,
+  resolveOpenAiImageSize,
 } from '@conai/shared';
 import type { BuiltinSystemModuleDefinition } from './userSettingsBuiltinModuleDefinitions';
 
-const NAI_IMAGE_MODEL_OPTIONS = [
-  'nai-diffusion-5-curated',
-  'nai-diffusion-5-full',
-  'nai-diffusion-5-full-medium',
-  'nai-diffusion-4-5-curated',
-  'nai-diffusion-4-5-full',
-  'nai-diffusion-4-curated-preview',
-  'nai-diffusion-3',
-] as const;
-
-const NAI_IMAGE_ACTION_OPTIONS = ['generate', 'img2img', 'infill'] as const;
-const NAI_IMAGE_SAMPLER_OPTIONS = ['k_euler', 'k_euler_ancestral', 'k_dpmpp_2s_ancestral', 'k_dpmpp_2m'] as const;
-const NAI_IMAGE_SCHEDULER_OPTIONS = ['karras', 'native', 'exponential', 'polyexponential'] as const;
+// The generation screen's ratio × tier sizes, after the presets older nodes saved.
+const OPENAI_IMAGE_SIZE_OPTIONS = [...new Set([
+  ...OPENAI_IMAGE_PRESET_SIZES,
+  ...OPENAI_IMAGE_RATIOS.flatMap((ratio) => OPENAI_IMAGE_TIERS.map((tier) => resolveOpenAiImageSize(ratio, tier))),
+])];
 const IMAGE_GENERATION_ASPECT_RATIO_OPTIONS = ['random', '1:1', '4:3', '3:4', '16:9', '9:16'] as const;
 const IMAGE_GENERATION_RESOLUTION_OPTIONS = ['1024', '1536', '2048'] as const;
+// The image API node shows a provider's own options only while that provider is picked.
+const OPENAI_ONLY = { key: 'provider', values: ['openai'] };
+const GEMINI_ONLY = { key: 'provider', values: ['gemini'] };
 
 /** Built-in nodes that generate images with an external engine (NovelAI and Codex). */
 export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[] = [
@@ -224,7 +226,7 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         data_type: 'number',
         required: false,
         multiple: false,
-        default_value: 0.3,
+        description: '비워두면 img2img는 0.3, 인페인트는 1을 써.',
       },
       {
         key: 'noise',
@@ -252,6 +254,14 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         direction: 'output',
         data_type: 'image',
         required: true,
+        multiple: false,
+      },
+      {
+        key: 'image_ref',
+        label: '이미지 참조',
+        direction: 'output',
+        data_type: 'json',
+        required: false,
         multiple: false,
       },
       {
@@ -283,28 +293,28 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         label: '모델',
         data_type: 'select',
         default_value: 'nai-diffusion-4-5-curated',
-        options: [...NAI_IMAGE_MODEL_OPTIONS],
+        options: [...NAI_MODEL_IDS],
       },
       {
         key: 'action',
         label: '작업',
         data_type: 'select',
         default_value: 'generate',
-        options: [...NAI_IMAGE_ACTION_OPTIONS],
+        options: [...NAI_ACTION_IDS],
       },
       {
         key: 'sampler',
         label: '샘플러',
         data_type: 'select',
         default_value: 'k_euler',
-        options: [...NAI_IMAGE_SAMPLER_OPTIONS],
+        options: [...NAI_SAMPLER_IDS],
       },
       {
         key: 'noise_schedule',
         label: '스케줄러',
         data_type: 'select',
         default_value: 'karras',
-        options: [...NAI_IMAGE_SCHEDULER_OPTIONS],
+        options: [...NAI_NOISE_SCHEDULE_IDS],
       },
       {
         key: 'width',
@@ -313,6 +323,7 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         default_value: 1024,
         min: 64,
         max: 4096,
+        step: 64,
       },
       {
         key: 'height',
@@ -321,6 +332,7 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         default_value: 1024,
         min: 64,
         max: 4096,
+        step: 64,
       },
       {
         key: 'steps',
@@ -336,7 +348,7 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         data_type: 'number',
         default_value: 6,
         min: 0,
-        max: 20,
+        max: 30,
       },
       {
         key: 'n_samples',
@@ -403,9 +415,10 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         key: 'strength',
         label: '강도',
         data_type: 'number',
-        default_value: 0.3,
+        placeholder: '비워두면 작업별 기본값',
         min: 0,
         max: 1,
+        step: 0.05,
       },
       {
         key: 'noise',
@@ -414,6 +427,7 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         default_value: 0,
         min: 0,
         max: 1,
+        step: 0.05,
       },
       {
         key: 'add_original_image',
@@ -489,6 +503,17 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         description: '큐에 요청할 이미지 수야. 그래프 출력은 첫 번째 결과 이미지를 대표값으로 사용해.',
       },
       {
+        key: 'width', label: '너비', direction: 'input', data_type: 'number', required: false, multiple: false,
+        description: '너비와 높이를 둘 다 넣으면 비율·해상도 대신 이 크기를 요청해.',
+      },
+      {
+        key: 'height', label: '높이', direction: 'input', data_type: 'number', required: false, multiple: false,
+        description: '너비와 높이를 둘 다 넣으면 비율·해상도 대신 이 크기를 요청해.',
+      },
+      { key: 'quality', label: '품질', direction: 'input', data_type: 'text', required: false, multiple: false, default_value: '' },
+      { key: 'background', label: '배경', direction: 'input', data_type: 'text', required: false, multiple: false, default_value: '' },
+      { key: 'output_format', label: '형식', direction: 'input', data_type: 'text', required: false, multiple: false, default_value: '' },
+      {
         key: 'image',
         label: '참조 이미지',
         direction: 'input',
@@ -545,13 +570,15 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
     ],
     internalFixedValues: { operation_key: 'system.generate_image_codex' },
     uiSchema: [
-      {
-        key: 'model', label: 'Codex 실행 모델', data_type: 'text', default_value: '',
-        placeholder: '서버 CLI 기본값 (모델 ID 직접 입력 가능)',
-      },
+      { key: 'model', label: 'Codex 실행 모델', data_type: 'select', default_value: '', options_source: 'codex_models' },
       {
         key: 'operation', label: '이미지 사용 방식', data_type: 'select', default_value: 'auto',
-        options: ['auto', 'generate', 'edit', 'infill'],
+        options: [
+          { value: 'auto', label: '자동' },
+          { value: 'generate', label: '생성' },
+          { value: 'edit', label: '편집' },
+          { value: 'infill', label: '인페인트' },
+        ],
       },
       {
         key: 'prompt',
@@ -587,6 +614,11 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         min: 1,
         max: 4,
       },
+      { key: 'width', label: '너비', data_type: 'number', min: 64, max: 4096, step: 64 },
+      { key: 'height', label: '높이', data_type: 'number', min: 64, max: 4096, step: 64 },
+      { key: 'quality', label: '품질', data_type: 'select', default_value: '', options: [{ value: '', label: '기본' }, ...OPENAI_IMAGE_QUALITIES] },
+      { key: 'background', label: '배경', data_type: 'select', default_value: '', options: [{ value: '', label: '기본' }, ...OPENAI_IMAGE_BACKGROUNDS] },
+      { key: 'output_format', label: '형식', data_type: 'select', default_value: '', options: [{ value: '', label: '기본' }, ...OPENAI_IMAGE_OUTPUT_FORMATS] },
       {
         key: 'image',
         label: '참조 이미지',
@@ -598,11 +630,14 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         data_type: 'mask',
       },
       {
-        key: 'references', label: '역할별 참조', data_type: 'json', default_value: [],
+        key: 'references', label: '역할별 참조', data_type: 'json', default_value: [], placeholder: '역할별 참조 이미지 목록',
       },
       {
         key: 'preserve', label: '엄격 마스크 보존', data_type: 'select', default_value: '',
-        options: ['', 'strict'],
+        options: [
+          { value: '', label: '기본' },
+          { value: 'strict', label: '엄격' },
+        ],
       },
     ],
     color: '#26a69a',
@@ -628,29 +663,29 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         description: '자연어 이미지 프롬프트야.',
       },
       {
-        key: 'size', label: '크기 (OpenAI)', direction: 'input', data_type: 'text',
+        key: 'size', label: '크기', direction: 'input', data_type: 'text',
         required: false, multiple: false, default_value: 'auto',
         description: 'auto 또는 WIDTHxHEIGHT (16의 배수, 최대 3840x2160, 비율 1:3~3:1).',
       },
       {
-        key: 'quality', label: '품질 (OpenAI)', direction: 'input', data_type: 'text',
+        key: 'quality', label: '품질', direction: 'input', data_type: 'text',
         required: false, multiple: false, default_value: 'auto',
       },
       {
-        key: 'background', label: '배경 (OpenAI)', direction: 'input', data_type: 'text',
+        key: 'background', label: '배경', direction: 'input', data_type: 'text',
         required: false, multiple: false, default_value: 'auto',
         description: 'transparent는 png/webp 형식에서만 돼.',
       },
       {
-        key: 'output_format', label: '형식 (OpenAI)', direction: 'input', data_type: 'text',
+        key: 'output_format', label: '형식', direction: 'input', data_type: 'text',
         required: false, multiple: false, default_value: 'png',
       },
       {
-        key: 'aspect_ratio', label: '비율 (나노바나나)', direction: 'input', data_type: 'text',
+        key: 'aspect_ratio', label: '비율', direction: 'input', data_type: 'text',
         required: false, multiple: false, default_value: '1:1',
       },
       {
-        key: 'image_size', label: '해상도 (나노바나나)', direction: 'input', data_type: 'text',
+        key: 'image_size', label: '해상도', direction: 'input', data_type: 'text',
         required: false, multiple: false, default_value: '1K',
         description: '0.5K는 gemini-3.1-flash-image에서만 돼.',
       },
@@ -669,20 +704,22 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
       { key: 'image', label: '이미지', direction: 'output', data_type: 'image', required: true, multiple: false },
       { key: 'image_ref', label: '이미지 참조', direction: 'output', data_type: 'json', required: false, multiple: false },
       { key: 'metadata', label: '메타데이터', direction: 'output', data_type: 'json', required: false, multiple: false },
+      { key: 'text', label: '응답 텍스트', direction: 'output', data_type: 'text', required: false, multiple: false },
+      { key: 'usage', label: '사용량', direction: 'output', data_type: 'json', required: false, multiple: false },
     ],
     internalFixedValues: { operation_key: 'system.generate_image_api' },
     uiSchema: [
       { key: 'provider', label: '공급자', data_type: 'select', default_value: 'openai', options: [...IMAGE_API_PROVIDERS] },
-      { key: 'model', label: '모델', data_type: 'text', default_value: '', placeholder: '공급자 기본 모델' },
+      { key: 'model', label: '모델', data_type: 'select', default_value: '', options_source: 'image_api_models' },
       { key: 'prompt', label: '프롬프트', data_type: 'text', placeholder: '예: a watercolor fox reading under a lamp' },
-      { key: 'size', label: '크기 (OpenAI)', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_PRESET_SIZES] },
-      { key: 'quality', label: '품질 (OpenAI)', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_QUALITIES] },
-      { key: 'background', label: '배경 (OpenAI)', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_BACKGROUNDS] },
-      { key: 'output_format', label: '형식 (OpenAI)', data_type: 'select', default_value: 'png', options: [...OPENAI_IMAGE_OUTPUT_FORMATS] },
-      { key: 'aspect_ratio', label: '비율 (나노바나나)', data_type: 'select', default_value: '1:1', options: [...GEMINI_IMAGE_ASPECT_RATIOS] },
-      { key: 'image_size', label: '해상도 (나노바나나)', data_type: 'select', default_value: '1K', options: [...GEMINI_IMAGE_SIZES] },
+      { key: 'size', label: '크기', data_type: 'select', default_value: 'auto', options: OPENAI_IMAGE_SIZE_OPTIONS, visible_when: OPENAI_ONLY },
+      { key: 'quality', label: '품질', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_QUALITIES], visible_when: OPENAI_ONLY },
+      { key: 'background', label: '배경', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_BACKGROUNDS], visible_when: OPENAI_ONLY },
+      { key: 'output_format', label: '형식', data_type: 'select', default_value: 'png', options: [...OPENAI_IMAGE_OUTPUT_FORMATS], visible_when: OPENAI_ONLY },
+      { key: 'aspect_ratio', label: '비율', data_type: 'select', default_value: '1:1', options: [...GEMINI_IMAGE_ASPECT_RATIOS], visible_when: GEMINI_ONLY },
+      { key: 'image_size', label: '해상도', data_type: 'select', default_value: '1K', options: [...GEMINI_IMAGE_SIZES], visible_when: GEMINI_ONLY },
       { key: 'image', label: '참조 이미지', data_type: 'image' },
-      { key: 'references', label: '추가 참조', data_type: 'json', default_value: [] },
+      { key: 'references', label: '추가 참조', data_type: 'json', default_value: [], placeholder: '참조 이미지 목록' },
     ],
     color: '#00897b',
   },

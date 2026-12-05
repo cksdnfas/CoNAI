@@ -44,7 +44,8 @@ export const BUILTIN_NODE_FAMILIES: BuiltinNodeFamily[] = [
   family('value', '값', 'Value', 'input', [
     ['text', 'constant_text', '텍스트', 'Text'], ['number', 'constant_number', '숫자', 'Number'],
     ['boolean', 'constant_boolean', '불리언', 'Boolean'], ['json', 'constant_json', 'JSON', 'JSON'],
-    ['image', 'constant_image', '이미지', 'Image'], ['prompt', 'constant_prompt', '상수 프롬프트', 'Legacy prompt', {}, true],
+    ['image', 'constant_image', '이미지', 'Image'], ['video', 'constant_video', '영상', 'Video'], ['audio', 'constant_audio', '오디오', 'Audio'],
+    ['prompt', 'constant_prompt', '상수 프롬프트', 'Legacy prompt', {}, true],
   ]),
   family('text', '텍스트 처리', 'Text processing', 'utility', [
     ['merge', 'merge_text', '합치기', 'Merge'], ['extract', 'regex_text_transform', '정규식 추출', 'Regex extract', { mode: 'extract' }],
@@ -74,7 +75,8 @@ export const BUILTIN_NODE_FAMILIES: BuiltinNodeFamily[] = [
     ['translate', 'translate_text', '번역', 'Translate'], ['character', 'chat_profile_reply', '캐릭터 답변', 'Character reply'], ['appearance', 'draft_appearance_tags', '외형 태그', 'Appearance tags'],
   ]),
   family('generate', '이미지 생성', 'Image generation', 'generation', [
-    ['nai', 'generate_image_nai', 'NovelAI', 'NovelAI'], ['codex', 'generate_image_codex', 'Codex', 'Codex'], ['preset', 'generate_with_chat_preset', '저장된 생성 프리셋', 'Saved generation preset'],
+    ['nai', 'generate_image_nai', 'NovelAI', 'NovelAI'], ['codex', 'generate_image_codex', 'Codex', 'Codex'], ['api', 'generate_image_api', '이미지 API', 'Image API'],
+    ['preset', 'generate_with_chat_preset', '저장된 생성 프리셋', 'Saved generation preset'],
   ]),
   family('publish', '메시지 게시', 'Publish message', 'output', [
     ['chat', 'post_to_chat_room', '채팅방', 'Chat room'], ['board', 'post_to_board', '게시판', 'Board'],

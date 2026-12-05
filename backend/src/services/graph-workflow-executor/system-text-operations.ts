@@ -2,6 +2,7 @@ import { WildcardService } from '../wildcardService'
 import { type GraphWorkflowNode } from '../../types/moduleGraph'
 import { buildRuntimeArtifact, completeSystemNode } from './system-module-artifacts'
 import {
+  normalizeOptionalNumber,
   type ExecutionContext,
   type ParsedModuleDefinition,
 } from './shared'
@@ -176,8 +177,7 @@ function normalizeRandomChoiceCandidateValue(value: unknown, outputType: RandomC
   }
 
   if (outputType === 'number') {
-    const numericValue = Number(value)
-    return Number.isFinite(numericValue) ? numericValue : undefined
+    return normalizeOptionalNumber(value) ?? undefined
   }
 
   if (outputType === 'boolean') {
@@ -318,6 +318,28 @@ export function executeRandomTextChoiceNode(
   completeSystemNode(context, node, nodeArtifacts)
 }
 
+/**
+ * Run each parse on the first parse's Math.random draws, so every tool output makes the same picks.
+ * shortcut: `__my:` groups draw in SQL (ORDER BY RANDOM()) and can still differ per output; give WildcardService a random source if that matters.
+ */
+function withSharedRandomDraws<T>(runs: Array<() => T>): T[] {
+  const random = Math.random
+  const draws: number[] = []
+  let next = 0
+  try {
+    return runs.map((run, index) => {
+      next = 0
+      // The parses are synchronous, so no other code sees the swapped Math.random.
+      Math.random = index === 0
+        ? () => { const value = random(); draws.push(value); return value }
+        : () => (next < draws.length ? draws[next++] : random())
+      return run()
+    })
+  } finally {
+    Math.random = random
+  }
+}
+
 /** Execute a prompt wildcard transform node and emit tool-specific prompt outputs. */
 export function executeWildcardTransformNode(
   context: ExecutionContext,
@@ -327,9 +349,9 @@ export function executeWildcardTransformNode(
 ) {
   const sourceText = normalizeRequiredTextInput(resolvedInputs.text, '와일드카드 적용')
   const resolver = WildcardService.createResolver()
-  const generalText = WildcardService.parseWildcards(sourceText, 'general', 'positive', resolver)
-  const naiText = WildcardService.parseWildcards(sourceText, 'nai', 'positive', resolver)
-  const comfyuiText = WildcardService.parseWildcards(sourceText, 'comfyui', 'positive', resolver)
+  const [generalText, naiText, comfyuiText] = withSharedRandomDraws((['general', 'nai', 'comfyui'] as const).map((tool) => (
+    () => WildcardService.parseWildcards(sourceText, tool, 'positive', resolver)
+  )))
 
   const nodeArtifacts = {
     general: buildRuntimeArtifact('prompt', generalText, {
