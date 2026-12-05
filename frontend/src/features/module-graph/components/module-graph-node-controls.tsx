@@ -162,6 +162,8 @@ export function NodeNumberControl({
   useEffect(() => setDraft(external), [external])
 
   const precision = String(step).split('.')[1]?.length ?? 0
+  // A widget box keeps one width while its value changes, so the ◀ before it stays put.
+  const widgetWidthCh = Math.max(4, draft.length, (placeholder ?? '').length, ...[min, max].filter((bound): bound is number => Number.isFinite(bound)).map((bound) => bound.toFixed(precision).length))
   const clamp = (next: number) => Math.min(max ?? Number.POSITIVE_INFINITY, Math.max(min ?? Number.NEGATIVE_INFINITY, next))
   const currentNumber = () => {
     const base = Number(draft || placeholder || 0)
@@ -268,7 +270,8 @@ export function NodeNumberControl({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={() => { scrubRef.current = null }}
-        className={cn(NODE_WIDGET_CONTROL_CLASS, 'max-w-full min-w-[2ch] cursor-ew-resize tabular-nums focus:cursor-text')}
+        style={{ width: `${widgetWidthCh + 0.5}ch` }}
+        className={cn(NODE_WIDGET_CONTROL_CLASS, 'max-w-full cursor-ew-resize tabular-nums [field-sizing:fixed] focus:cursor-text')}
       />
       <WidgetStepButton direction={1} label={ariaLabel} onStep={() => stepBy(1)} />
     </span>
