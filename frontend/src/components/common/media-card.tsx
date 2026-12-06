@@ -27,7 +27,8 @@ interface MediaCardSlots {
 
 type MediaCardProps = MediaCardSlots & (
   | (Omit<ComponentProps<'button'>, 'title'> & { href?: undefined })
-  | (Omit<ComponentProps<'a'>, 'title'> & { href: string })
+  // `media` is also an <a> attribute; the slot wins.
+  | (Omit<ComponentProps<'a'>, 'title' | 'media'> & { href: string })
 )
 
 /**

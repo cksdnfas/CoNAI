@@ -26,7 +26,7 @@ export type ImageApiFormDraft = {
   openaiOutputFormat: string
   geminiAspectRatio: string
   geminiImageSize: string
-  /** `null` = a slot whose image must be attached again (images are not kept in the saved draft). */
+  /** `null` = a slot whose image must be attached again, or is still loading back from the library (images are not kept in the saved draft). */
   references: Array<SelectedImageDraft | null>
 }
 
@@ -102,7 +102,33 @@ export function buildImageApiPayload(form: ImageApiFormDraft, prompt: string) {
   return { ...common, aspect_ratio: form.geminiAspectRatio, image_size: form.geminiImageSize }
 }
 
-/** A stored request (history "load settings") back into the form; images must be attached again. */
+/** A library image to load back into a reference slot (saved drafts and history requests keep no image bytes). */
+export type ImageApiReferenceStub = { sourceCompositeHash: string; fileName: string }
+
+const toReferenceStub = (hash: unknown, name: unknown): ImageApiReferenceStub | null => (
+  typeof hash === 'string' && hash ? { sourceCompositeHash: hash, fileName: typeof name === 'string' && name ? name : 'reference' } : null
+)
+const asRecord = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' ? value as Record<string, unknown> : {})
+
+/** What the saved draft keeps of each slot: its library image (a local upload or an empty slot keeps nothing). */
+export function imageApiReferenceStubs(references: ImageApiFormDraft['references']) {
+  return references.map((reference) => toReferenceStub(reference?.compositeHash ?? reference?.sourceCompositeHash, reference?.fileName))
+}
+
+/** The slots of a saved draft, read before normalizing (which empties every slot without an image). */
+export function readImageApiReferenceStubs(saved: unknown) {
+  const references = asRecord(saved).references
+  return Array.isArray(references) ? references.map((reference) => toReferenceStub(asRecord(reference).sourceCompositeHash, asRecord(reference).fileName)) : []
+}
+
+/** The library image each reference of a stored request (history "load settings") came from, in slot order. */
+export function imageApiReferenceSources(payload: Record<string, unknown>) {
+  return Array.isArray(payload.references)
+    ? payload.references.map((reference) => toReferenceStub(asRecord(reference).source_composite_hash, asRecord(reference).label))
+    : []
+}
+
+/** A stored request (history "load settings") back into the form; its references come back as empty slots to fill again. */
 export function imageApiFormFromPayload(payload: Record<string, unknown>, current: ImageApiFormDraft): ImageApiFormDraft {
   const provider = pick(payload.provider, IMAGE_API_PROVIDERS, current.provider)
   const size = typeof payload.size === 'string' ? payload.size : ''

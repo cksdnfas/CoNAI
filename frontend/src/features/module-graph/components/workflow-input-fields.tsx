@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Copy, Pencil } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { Input } from '@/components/ui/input'
@@ -73,6 +73,20 @@ export function WorkflowInputFields({
   const [typedRows, setTypedRows] = useState<Record<string, WorkflowTextRows>>({})
   // Selects that also take a typed value, switched to typing (unset: typing while the value is off the list).
   const [typingChoices, setTypingChoices] = useState<Record<string, boolean>>({})
+  // Optional inputs with a default start folded; one that has held another value (a schedule, a restored draft, an
+  // edit) stays open, even after it goes back to the default.
+  const nonDefaultKey = inputDefinitions
+    .filter((definition) => hasMeaningfulValue(inputValues[definition.id]) && JSON.stringify(inputValues[definition.id]) !== JSON.stringify(definition.default_value))
+    .map((definition) => definition.id)
+    .join('\n')
+  const [seenNonDefaultIds, setSeenNonDefaultIds] = useState<ReadonlySet<string>>(() => new Set(nonDefaultKey ? nonDefaultKey.split('\n') : []))
+  useEffect(() => {
+    if (!nonDefaultKey) return
+    setSeenNonDefaultIds((current) => {
+      const added = nonDefaultKey.split('\n').filter((id) => !current.has(id))
+      return added.length > 0 ? new Set([...current, ...added]) : current
+    })
+  }, [nonDefaultKey])
 
   /** Model of the node behind an input, known here only when that node's model is exposed as well. */
   const getExposedNodeModel = (nodeId: string) => {
@@ -224,6 +238,8 @@ export function WorkflowInputFields({
       )
     }
 
+    // The editor dock keeps every field open so its key stays in view.
+    const schemaCollapsible = !showKeys && !inputDefinition.required && hasMeaningfulValue(inputDefinition.default_value)
     return (
       <WorkflowFieldDisclosure
         key={inputDefinition.id}
@@ -231,6 +247,7 @@ export function WorkflowInputFields({
         label={formatWorkflowInputLabel(inputDefinition.label)}
         required={inputDefinition.required}
         description={normalizeModulePortDescription(inputDefinition.description)}
+        defaultCollapsed={schemaCollapsible && !seenNonDefaultIds.has(inputDefinition.id)}
         issueMessage={fieldIssues?.[inputDefinition.id]}
       >
         {(state) => showKeys ? (

@@ -3,7 +3,16 @@ import test from 'node:test'
 import { SNAPREF_SIMPLE_UNUSED, snapRefSimpleReferenceKey } from '@conai/shared'
 import { appendSnapRefSimplePictures } from '../src/features/image-generation/components/snapref-simple-utils'
 import { placeNaiCharacterReference } from '../src/features/image-generation/components/use-nai-form-controller'
-import { DEFAULT_IMAGE_API_FORM, buildImageApiPayload } from '../src/features/image-generation/image-api-draft'
+import { canLoadHistorySettings, mapHistoryRecordToImageRecord } from '../src/features/image-generation/components/generation-history-panel-helpers'
+import {
+  DEFAULT_IMAGE_API_FORM,
+  buildImageApiPayload,
+  imageApiReferenceSources,
+  imageApiReferenceStubs,
+  normalizeImageApiForm,
+  readImageApiReferenceStubs,
+} from '../src/features/image-generation/image-api-draft'
+import type { GenerationHistoryRecord } from '../src/lib/api-image-generation-types'
 
 const image = (fileName: string) => ({ dataUrl: `data:image/png;base64,${fileName}`, fileName, mimeType: 'image/png' })
 
@@ -32,4 +41,24 @@ test('Image API: a reference from the library sends where it came from, even aft
   const resized = 'b'.repeat(48)
   const payload = buildImageApiPayload({ ...DEFAULT_IMAGE_API_FORM, references: [{ ...image('kept.png'), compositeHash: kept }, { ...image('resized.webp'), sourceCompositeHash: resized }, image('upload.png')] }, 'a fox')
   assert.deepEqual(payload.references?.map((reference) => reference.source_composite_hash), [kept, resized, undefined])
+})
+
+test('Image API: the saved draft keeps only library hashes, so a reload can load those slots back; uploads come back empty', () => {
+  const kept = 'a'.repeat(48)
+  const resized = 'b'.repeat(48)
+  const references = [{ ...image('kept.png'), compositeHash: kept }, { ...image('resized.webp'), sourceCompositeHash: resized }, image('upload.png'), null]
+  const saved = JSON.parse(JSON.stringify({ ...DEFAULT_IMAGE_API_FORM, references: imageApiReferenceStubs(references) }))
+  assert.equal(JSON.stringify(saved).includes('data:'), false, 'no image bytes in storage')
+  const stubs = [{ sourceCompositeHash: kept, fileName: 'kept.png' }, { sourceCompositeHash: resized, fileName: 'resized.webp' }, null, null]
+  assert.deepEqual(readImageApiReferenceStubs(saved), stubs)
+  assert.deepEqual(normalizeImageApiForm(saved).references, [null, null, null, null], 'slots stay in place, empty until loaded')
+  assert.deepEqual(imageApiReferenceSources({ references: [{ label: 'kept.png', source_composite_hash: kept, sha256: 'x', data_url: null }, { sha256: 'y' }] }), [stubs[0], null])
+})
+
+test('a module-graph result offers copy prompt but not load settings', () => {
+  const record = { id: 7, service_type: 'comfyui', generation_status: 'completed', graph_execution_id: 3 } as GenerationHistoryRecord
+  assert.equal(mapHistoryRecordToImageRecord(record).graph_execution_id, 3)
+  assert.equal(canLoadHistorySettings(mapHistoryRecordToImageRecord(record)), false)
+  assert.equal(canLoadHistorySettings(mapHistoryRecordToImageRecord({ ...record, graph_execution_id: null })), true)
+  assert.equal(canLoadHistorySettings({}), true, 'an image detail without the field is a provider result')
 })

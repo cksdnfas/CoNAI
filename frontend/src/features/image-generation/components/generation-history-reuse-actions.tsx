@@ -13,6 +13,8 @@ import { requestHistorySettingsLoad } from '../history-settings-load-store'
 
 type GenerationHistoryReuseActionsProps = {
   historyId: number | null
+  /** False drops "load these settings" (a module-graph result); copy prompt stays. */
+  allowLoadSettings?: boolean
   between?: ReactNode
 }
 
@@ -22,15 +24,17 @@ function readPayloadText(payload: Record<string, unknown> | null, key: string) {
 }
 
 /** Copy the prompt of, or reload the settings from, one generation history record (generation result stage). */
-export function GenerationHistoryReuseActions({ historyId, between }: GenerationHistoryReuseActionsProps) {
-  const { busyAction, copy, load } = useGenerationHistoryReuseMenuActions(historyId)
-  if (!copy || !load) return between ?? null
+export function GenerationHistoryReuseActions({ historyId, allowLoadSettings = true, between }: GenerationHistoryReuseActionsProps) {
+  const { busyAction, copy, load } = useGenerationHistoryReuseMenuActions(historyId, allowLoadSettings)
+  if (!copy) return between ?? null
 
   return (
     <>
-      <IconButton size="icon-sm" variant="secondary" onClick={load.onSelect} disabled={load.disabled} label={load.label}>
-        {busyAction === 'load' ? <Loader2 className="animate-spin" /> : <SlidersHorizontal />}
-      </IconButton>
+      {load ? (
+        <IconButton size="icon-sm" variant="secondary" onClick={load.onSelect} disabled={load.disabled} label={load.label}>
+          {busyAction === 'load' ? <Loader2 className="animate-spin" /> : <SlidersHorizontal />}
+        </IconButton>
+      ) : null}
       {between}
       <IconButton size="icon-sm" variant="secondary" onClick={copy.onSelect} disabled={copy.disabled} label={copy.label}>
         {busyAction === 'copy' ? <Loader2 className="animate-spin" /> : <ClipboardCopy />}
@@ -40,15 +44,17 @@ export function GenerationHistoryReuseActions({ historyId, between }: Generation
 }
 
 /** Hover actions on a history list card. Touch has no hover: the card's ⋯ menu carries the same two actions there. */
-export function GenerationHistoryCardReuseActions({ historyId, reuse }: { historyId: number; reuse: GenerationHistoryReuse }) {
-  const { copy, load } = reuse.getMenuActions(historyId)
+export function GenerationHistoryCardReuseActions({ historyId, reuse, allowLoadSettings = true }: { historyId: number; reuse: GenerationHistoryReuse; allowLoadSettings?: boolean }) {
+  const { copy, load } = reuse.getMenuActions(historyId, allowLoadSettings)
   const busyAction = reuse.busy?.historyId === historyId ? reuse.busy.action : null
 
   return (
     <div className="contents pointer-coarse:hidden">
-      <IconButton size="icon-sm" variant="overlay" onClick={load.onSelect} disabled={load.disabled} label={load.label}>
-        {busyAction === 'load' ? <Loader2 className="animate-spin" /> : <SlidersHorizontal />}
-      </IconButton>
+      {load ? (
+        <IconButton size="icon-sm" variant="overlay" onClick={load.onSelect} disabled={load.disabled} label={load.label}>
+          {busyAction === 'load' ? <Loader2 className="animate-spin" /> : <SlidersHorizontal />}
+        </IconButton>
+      ) : null}
       <IconButton size="icon-sm" variant="overlay" onClick={copy.onSelect} disabled={copy.disabled} label={copy.label}>
         {busyAction === 'copy' ? <Loader2 className="animate-spin" /> : <ClipboardCopy />}
       </IconButton>
@@ -56,14 +62,14 @@ export function GenerationHistoryCardReuseActions({ historyId, reuse }: { histor
   )
 }
 
-/** The same two actions as ⋯ menu entries (image modal header); both null without a history record. */
-export function useGenerationHistoryReuseMenuActions(historyId: number | null) {
+/** The same two actions as ⋯ menu entries (image modal header); both null without a history record, `load` null when not allowed. */
+export function useGenerationHistoryReuseMenuActions(historyId: number | null, allowLoadSettings = true) {
   const { busy, getMenuActions } = useGenerationHistoryReuse()
   const busyAction = busy?.action ?? null
   if (historyId === null) {
     return { busyAction, copy: null, load: null }
   }
-  return { busyAction, ...getMenuActions(historyId) }
+  return { busyAction, ...getMenuActions(historyId, allowLoadSettings) }
 }
 
 export type GenerationHistoryReuse = ReturnType<typeof useGenerationHistoryReuse>
@@ -153,7 +159,7 @@ export function useGenerationHistoryReuse() {
     }
   }
 
-  const getMenuActions = (historyId: number) => {
+  const getMenuActions = (historyId: number, allowLoadSettings = true) => {
     const copy: ActionMenuAction & { label: string } = {
       key: 'copy-prompt',
       icon: ClipboardCopy,
@@ -168,7 +174,7 @@ export function useGenerationHistoryReuse() {
       disabled: busy !== null,
       onSelect: () => void handleLoadSettings(historyId),
     }
-    return { copy, load }
+    return { copy, load: allowLoadSettings ? load : null }
   }
 
   return { busy, getMenuActions }

@@ -19,7 +19,7 @@ import { parseServerDate } from '@/lib/server-time'
 import { cn } from '@/lib/utils'
 import type { ImageRecord } from '@/types/image'
 import { canRetryHistoryQueueJob, getErrorMessage, getRetryableHistoryQueueJobId, resolveHistoryDisplayStatus } from '../image-generation-shared'
-import { getHistoryRecordStatusSummary, mapHistoryRecordToImageRecord } from './generation-history-panel-helpers'
+import { canLoadHistorySettings, getHistoryRecordStatusSummary, mapHistoryRecordToImageRecord } from './generation-history-panel-helpers'
 import { GenerationHistoryHeader } from './generation-history-header'
 import { useGenerationHistoryReuse } from './generation-history-reuse-actions'
 import { useGenerationHistoryActions } from './use-generation-history-actions'
@@ -318,7 +318,7 @@ export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkfl
           const subLine = isProblem
             ? (status === 'cancelled' ? t({ ko: '취소됨', en: 'Cancelled' }) : error?.split('\n')[0]) ?? null
             : [time, duration !== null ? formatSeconds(duration) : status === 'running' ? t({ ko: '생성 중', en: 'Generating' }) : null].filter(Boolean).join(' · ')
-          const load = reuse.getMenuActions(record.id).load
+          const load = reuse.getMenuActions(record.id, canLoadHistorySettings(record)).load
 
           const lead = rowLead(status, image.thumbnail_url, Boolean(image.thumbnail_url && shouldBlur?.(image)))
           const main = (
@@ -380,7 +380,7 @@ export function GenerationLogPanel({ feed, serviceType, workflowId, publicWorkfl
                         <RotateCcw className={cn(isRetrying && 'animate-spin')} />
                       </IconButton>
                     ) : null}
-                    {isPublicView || record.graph_execution_id != null ? null : (
+                    {isPublicView || !load ? null : (
                       <IconButton size="icon-sm" variant="ghost" onClick={load.onSelect} disabled={load.disabled} label={load.label}>
                         <SlidersHorizontal />
                       </IconButton>

@@ -1,6 +1,16 @@
+import type { ModuleGraphNodeData } from './module-graph-types'
+
 /** Check whether one inline value should count as user-provided content. */
 export function hasMeaningfulValue(value: unknown) {
   return value !== undefined && value !== null && value !== ''
+}
+
+/** The value a node input runs with when no link feeds it: the stored value, else the port's (then the ui field's) default. */
+export function resolveNodeInputValue(data: Pick<ModuleGraphNodeData, 'module' | 'inputValues'>, key: string) {
+  const stored = data.inputValues?.[key]
+  return hasMeaningfulValue(stored)
+    ? stored
+    : data.module.exposed_inputs?.find((port) => port.key === key)?.default_value ?? data.module.ui_schema?.find((field) => field.key === key)?.default_value
 }
 
 /** A value typed into an "anything" input: exactly true/false is a boolean, a plain number a number, the rest text. */

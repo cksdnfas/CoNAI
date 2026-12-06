@@ -7,6 +7,7 @@ import { useI18n } from '@/i18n'
 import { formatCountDisplay } from '@/lib/count-display'
 import { type ImageDetailViewHeaderControls } from '@/features/images/image-detail-view'
 import { prepareImageSourceState } from '@/features/images/image-source-navigation'
+import { canLoadHistorySettings } from '@/features/image-generation/components/generation-history-panel-helpers'
 import { useGenerationHistoryReuseMenuActions } from '@/features/image-generation/components/generation-history-reuse-actions'
 import { isChatResultImage } from '@/features/codex-chat/chat-image-record'
 import { ChatDockReferenceButton } from '@/features/codex-chat/chat-reference'
@@ -96,7 +97,7 @@ export function ImageViewModalActions({
     </>
   )
 
-  const historyReuse = useGenerationHistoryReuseMenuActions(historyReuseId)
+  const historyReuse = useGenerationHistoryReuseMenuActions(historyReuseId, canLoadHistorySettings(controls.image))
   const metadataEditAction = useImageMetadataEditMenuAction(controls.image)
   const pluginActions = useImagePluginActions(controls.image, onClose)
   const deleteAction = useImageDeleteMenuAction(

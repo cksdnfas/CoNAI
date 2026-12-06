@@ -273,6 +273,18 @@ export class HistoryQueryRepository {
     return record || null;
   }
 
+  /** Metadata of the newest image API row that saved this result (one `idx_api_gen_composite_hash` lookup). */
+  static findLatestImageApiMetadata(compositeHash: string): string | null {
+    const row = apiGenDb.prepare(`
+      SELECT metadata
+      FROM api_generation_history
+      WHERE composite_hash = ? AND service_type = 'image_api'
+      ORDER BY id DESC
+      LIMIT 1
+    `).get(compositeHash) as { metadata: string | null } | undefined;
+    return row?.metadata ?? null;
+  }
+
   static findAllWithMetadata(filters: GenerationHistoryFilterOptions = {}): GenerationHistoryListRecord[] {
     let sql = `
       SELECT

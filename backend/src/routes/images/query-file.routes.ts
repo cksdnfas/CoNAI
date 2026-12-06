@@ -10,6 +10,8 @@ import { findGroupMembershipsForImageQuery } from '../../models/GroupImageQuerie
 import { resolveUploadsPath } from '../../config/runtimePaths';
 import { ImageSafetyService } from '../../services/imageSafetyService';
 import { MediaPostprocessVisibilityService } from '../../services/mediaPostprocessVisibilityService';
+import { listVisibleImageApiReferenceHashes } from '../../services/imageApi/imageApiReferenceHashes';
+import { HistoryQueryRepository } from '../../repositories/history/HistoryQueryRepository';
 import { enrichImageWithFileView } from './utils';
 import {
   BatchDownloadLimitError,
@@ -113,9 +115,13 @@ router.get('/:compositeHash', asyncHandler(async (req: Request, res: Response) =
       return;
     }
 
+    const referenceHashes = listVisibleImageApiReferenceHashes(HistoryQueryRepository.findLatestImageApiMetadata(compositeHash));
     res.json({
       success: true,
-      data: enrichImageWithFileView({ ...image, groups: findGroupMembershipsForImageQuery(compositeHash) })
+      data: {
+        ...enrichImageWithFileView({ ...image, groups: findGroupMembershipsForImageQuery(compositeHash) }),
+        ...(referenceHashes.length > 0 ? { reference_hashes: referenceHashes } : {}),
+      }
     });
     return;
   } catch (error) {

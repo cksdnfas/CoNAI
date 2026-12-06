@@ -112,12 +112,12 @@ function libraryImageSources(hash: string) {
   return ['file', 'thumbnail'].map((part) => `/api/images/${encodeURIComponent(hash)}/${part}`)
 }
 
-/** The first of `sources` that loads. */
+/** The first of `sources` that loads, and its place in the list. */
 async function fetchFirstImageBlob(sources: string[]) {
   let lastError: Error | null = null
-  for (const sourceUrl of sources) {
+  for (const [index, sourceUrl] of sources.entries()) {
     const response = await fetch(sourceUrl, { credentials: 'include' })
-    if (response.ok) return response.blob()
+    if (response.ok) return { blob: await response.blob(), index }
     lastError = new Error(`Failed to fetch image: ${response.status}`)
   }
   throw lastError ?? new Error('Failed to fetch image')
@@ -126,6 +126,40 @@ async function fetchFirstImageBlob(sources: string[]) {
 /** A converted copy of a library image keeps where it came from, for tracing only. */
 function withSourceHash(draft: SelectedImageDraft, libraryHash?: string): SelectedImageDraft {
   return libraryHash ? { ...draft, sourceCompositeHash: libraryHash } : draft
+}
+
+/** A picked library image; `original` is false when its thumbnail stood in for an unreadable file. */
+type LibraryImageSource = { hash: string; original: boolean }
+
+/**
+ * One picked image as the caller gets it, without the save dialog: unchanged, or converted by the save settings.
+ * Only a library file passed on unchanged keeps its id (`compositeHash`) so callers can point at it instead of copying it;
+ * a converted copy or a thumbnail only traces it (`sourceCompositeHash`).
+ */
+async function buildAttachmentDraft(fileName: string, input: ImageSaveOutputInput, library: LibraryImageSource | undefined, saveSettings: ImageSaveSettings, preserveOriginal: boolean): Promise<SelectedImageDraft> {
+  if (preserveOriginal || !saveSettings.applyToGenerationAttachments) {
+    const sourceBlob = typeof input.source === 'string'
+      ? await fetch(input.source, {
+          credentials: 'include',
+        }).then(async (response) => {
+          if (!response.ok) {
+            throw new Error(`Failed to fetch image: ${response.status}`)
+          }
+          return response.blob()
+        })
+      : input.source
+    const draft = buildSelectedImageDraftFromDataUrl(await readFileAsDataUrl(sourceBlob), fileName)
+    return library?.original ? { ...draft, compositeHash: library.hash } : withSourceHash(draft, library?.hash)
+  }
+
+  const output = await buildImageSaveOutput(input, saveSettings)
+  return withSourceHash(buildSelectedImageDraftFromDataUrl(output.dataUrl, buildImageSaveOutputFileName(fileName, output.format)), library?.hash)
+}
+
+/** The picker's library load and conversion without the attach window (restoring saved references); fails when neither file nor thumbnail loads. */
+export async function loadLibraryImageDraft(hash: string, fileName: string, { saveSettings = DEFAULT_IMAGE_SAVE_SETTINGS, preserveOriginal = false }: { saveSettings?: ImageSaveSettings; preserveOriginal?: boolean } = {}) {
+  const { blob, index } = await fetchFirstImageBlob(libraryImageSources(hash))
+  return buildAttachmentDraft(fileName, { source: blob, sourceMimeType: blob.type || undefined }, { hash, original: index === 0 }, saveSettings, preserveOriginal)
 }
 
 /** Render one compact empty state using shared alert styling. */
@@ -291,43 +325,22 @@ export function ImageAttachmentPickerButton({
     setImageSaveOptions(effectiveImageSaveSettings)
   }, [effectiveImageSaveSettings, pendingImageSave])
 
-  /** Build one raw selected-image draft without applying save output conversion. */
-  const buildRawSelectedImageDraft = async (blob: Blob, fileName: string) => {
-    return buildSelectedImageDraftFromDataUrl(await readFileAsDataUrl(blob), fileName)
-  }
-
   /** One picked source as the caller gets it: unchanged, or converted by the save settings; null when the save dialog takes it over. */
-  const prepareSelectedImage = async (fileName: string, input: ImageSaveOutputInput, libraryHash: string | undefined, allowDialog: boolean): Promise<SelectedImageDraft | null> => {
-    if (preserveOriginal || !effectiveImageSaveSettings.applyToGenerationAttachments) {
-      const sourceBlob = typeof input.source === 'string'
-        ? await fetch(input.source, {
-            credentials: 'include',
-          }).then(async (response) => {
-            if (!response.ok) {
-              throw new Error(`Failed to fetch image: ${response.status}`)
-            }
-            return response.blob()
-          })
-        : input.source
-      const draft = await buildRawSelectedImageDraft(sourceBlob, fileName)
-      // Passed on unchanged, a library image keeps its id so callers can point at it instead of copying it.
-      return libraryHash ? { ...draft, compositeHash: libraryHash } : draft
-    }
-
-    if (effectiveImageSaveSettings.alwaysShowDialog && allowDialog) {
+  const prepareSelectedImage = async (fileName: string, input: ImageSaveOutputInput, library: LibraryImageSource | undefined, allowDialog: boolean): Promise<SelectedImageDraft | null> => {
+    const converts = !preserveOriginal && effectiveImageSaveSettings.applyToGenerationAttachments
+    if (converts && effectiveImageSaveSettings.alwaysShowDialog && allowDialog) {
       const sourceInfo = await loadImageSaveSourceInfo(input)
       setIsOpen(false)
-      setPendingImageSave({ fileName, input, sourceInfo, libraryHash })
+      setPendingImageSave({ fileName, input, sourceInfo, libraryHash: library?.hash })
       return null
     }
 
-    const output = await buildImageSaveOutput(input, effectiveImageSaveSettings)
-    return withSourceHash(buildSelectedImageDraftFromDataUrl(output.dataUrl, buildImageSaveOutputFileName(fileName, output.format)), libraryHash)
+    return buildAttachmentDraft(fileName, input, library, effectiveImageSaveSettings, preserveOriginal)
   }
 
   /** Finalize one selected image source using the current image-save settings. */
-  const finalizeSelectedImage = async (fileName: string, input: ImageSaveOutputInput, libraryHash?: string) => {
-    const draft = await prepareSelectedImage(fileName, input, libraryHash, allowSaveDialog)
+  const finalizeSelectedImage = async (fileName: string, input: ImageSaveOutputInput, library?: LibraryImageSource) => {
+    const draft = await prepareSelectedImage(fileName, input, library, allowSaveDialog)
     if (!draft) return
     select(draft)
     setIsOpen(false)
@@ -427,11 +440,12 @@ export function ImageAttachmentPickerButton({
     try {
       setIsImporting(true)
       originRef.current = undefined
-      const blob = await fetchFirstImageBlob(sourceCandidates)
+      const { blob, index } = await fetchFirstImageBlob(sourceCandidates)
+      // A library pick lists its file first, then its thumbnail.
       await finalizeSelectedImage(image.name, {
         source: blob,
         sourceMimeType: blob.type || image.mimeType || undefined,
-      }, image.libraryHash)
+      }, image.libraryHash ? { hash: image.libraryHash, original: index === 0 } : undefined)
     } catch (error) {
       showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '이미지를 가져오지 못했어.', en: 'Could not import the image.' }), tone: 'error' })
     } finally {
@@ -449,7 +463,7 @@ export function ImageAttachmentPickerButton({
       const blob = await response.blob()
       const extension = blob.type.split('/')[1]?.split(/[;+]/)[0]
       const baseName = image.name.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'reference'
-      await finalizeSelectedImage(extension ? `${baseName}.${extension}` : baseName, { source: blob, sourceMimeType: blob.type || undefined }, image.libraryHash)
+      await finalizeSelectedImage(extension ? `${baseName}.${extension}` : baseName, { source: blob, sourceMimeType: blob.type || undefined }, image.libraryHash ? { hash: image.libraryHash, original: true } : undefined)
     } catch (error) {
       showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '이미지를 가져오지 못했어.', en: 'Could not import the image.' }), tone: 'error' })
     } finally {
@@ -601,8 +615,8 @@ export function ImageAttachmentPickerButton({
                 return
               }
               void importMany(images.map((image) => async () => {
-                const blob = await fetchFirstImageBlob(libraryImageSources(image.compositeHash))
-                return prepareSelectedImage(image.name, { source: blob, sourceMimeType: blob.type || image.mimeType || undefined }, image.compositeHash, false)
+                const { blob, index } = await fetchFirstImageBlob(libraryImageSources(image.compositeHash))
+                return prepareSelectedImage(image.name, { source: blob, sourceMimeType: blob.type || image.mimeType || undefined }, { hash: image.compositeHash, original: index === 0 }, false)
               }))
             },
           }}

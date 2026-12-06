@@ -2,6 +2,7 @@ import type { GraphWorkflowExposedInput, ModuleDefinitionRecord } from '@/lib/ap
 import { normalizeOptionalString } from '@/lib/primitive-normalizers'
 import { buildWorkflowExposedInputId } from './module-graph-workflow-input-ids'
 import { getModuleBaseDisplayName, getModuleNodeDisplayLabel, getModuleOperationKey, normalizeModulePortDescription } from './module-graph-module-helpers'
+import { resolveNodeOptionSource } from './module-graph-node-option-values'
 import { parseHandleId } from './module-graph-ports'
 import type { ModuleGraphEdge, ModuleGraphNode } from './module-graph-types'
 import { hasMeaningfulValue } from './module-graph-value-utils'
@@ -71,15 +72,27 @@ function normalizeWorkflowSelectOptions(options: unknown) {
     : undefined
 }
 
-/** The ui field of a port this node feeds, preferring one with a live list (a character list for `profile_id`) or a special picker hint (`group_path`). */
+/**
+ * The ui field of a port this node feeds, preferring one with a live list (a character list for `profile_id`) or a
+ * special picker hint (`group_path`). The list is the one the fed node picks from (an image API node's provider models);
+ * fed nodes that pick from different narrowings of one list share the whole list.
+ */
 function findFedUiField(node: ModuleGraphNode, nodes: ModuleGraphNode[], edges: ModuleGraphEdge[]) {
-  const fedFields = edges.flatMap((edge) => {
+  const fed = edges.flatMap((edge) => {
     if (edge.source !== node.id) return []
     const portKey = parseHandleId(edge.targetHandle)?.portKey
-    const field = nodes.find((candidate) => candidate.id === edge.target)?.data.module.ui_schema?.find((entry) => entry.key === portKey)
-    return field ? [field] : []
+    const targetNode = nodes.find((candidate) => candidate.id === edge.target)
+    const field = targetNode?.data.module.ui_schema?.find((entry) => entry.key === portKey)
+    if (!targetNode || !field) return []
+    const linkedKeys = edges.flatMap((link) => (link.target === targetNode.id ? [parseHandleId(link.targetHandle)?.portKey ?? ''] : []))
+    return [{ field, source: field.options_source ? resolveNodeOptionSource(targetNode.data, field.options_source, linkedKeys) : undefined }]
   })
-  return fedFields.find((field) => field.options_source) ?? fedFields.find((field) => field.ui_hint === 'group_path') ?? fedFields[0]
+  const listed = fed.find(({ field }) => field.options_source)
+  if (listed) {
+    const agreed = fed.every(({ field, source }) => field.options_source !== listed.field.options_source || source === listed.source)
+    return { ...listed.field, options_source: agreed ? listed.source : listed.field.options_source }
+  }
+  return (fed.find(({ field }) => field.ui_hint === 'group_path') ?? fed[0])?.field
 }
 
 /** Build one runtime-exposed input definition from one configured node; the run form picks it as the port it feeds does. */

@@ -94,6 +94,12 @@ test('generation nodes offer what the generation screens offer', { timeout: 6000
     const models = await NODE_OPTION_SOURCES.image_api_models({ accountId: null })
     assert.deepEqual(models[0], { value: '', label: '공급자 기본' })
     for (const provider of ['openai', 'gemini'] as const) assert.ok(models.some((option) => option.value === IMAGE_API_DEFAULT_MODELS[provider][0].id))
+    // A node whose provider is set picks from that provider's list: no empty row, so the empty choice names the real default.
+    for (const provider of ['openai', 'gemini'] as const) {
+      const own = await NODE_OPTION_SOURCES[`image_api_models_${provider}`]({ accountId: null })
+      assert.ok(own.length > 0 && own.every((option) => option.value !== ''), provider)
+      assert.deepEqual(own.filter((option) => option.is_default).map((option) => option.value), [IMAGE_API_DEFAULT_MODELS[provider][0].id])
+    }
     const sizes = field('system.generate_image_api', 'size').options as string[]
     for (const size of ['auto', '1536x1024', '2048x1152', '3840x2160', '2160x3840']) assert.ok(sizes.includes(size), size)
     assert.ok(sizes.every(isValidOpenAiImageSize))

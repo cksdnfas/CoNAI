@@ -1,14 +1,19 @@
 import { useRef, useState } from 'react'
-import { Pause, Play } from 'lucide-react'
+import { Download, Pause, Play } from 'lucide-react'
 import { graphRunAudioUrl, graphRunMediaFileUrl, graphRunMediaUrl, type GraphExecutionOutput } from '@/lib/api-module-graph'
 import { audioCandidateFileUrl } from '@/lib/api-audio'
 import { libraryMediaFileUrl, libraryThumbnailUrl } from '@/lib/api-sprite'
+import { MediaCard } from '@/components/common/media-card'
 import { Button } from '@/components/ui/button'
 import { CodeBlock } from '@/components/ui/code-block'
 import { IconButton } from '@/components/ui/icon-button'
 import { Modal } from '@/components/ui/modal'
 import { formatSeconds } from '@/features/audio/audio-candidate-list'
 import { HISTORY_FLOATING_BAR_CLASS, HistoryAudioRow, HistorySoundBar } from '@/features/audio/history-audio-result'
+import { useImagePermissions } from '@/features/auth/use-image-permissions'
+import { formatImageFileFormat } from '@/features/images/components/detail/image-detail-utils'
+import { useImageViewModal } from '@/features/images/components/detail/image-view-modal-context'
+import { ImageDownloadTriggerButton } from '@/features/images/components/image-download-trigger-button'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { isVideoOutput, outputSound, outputText } from '../graph-execution-panel-helpers'
@@ -48,6 +53,66 @@ function NodeResultVideo({ src, poster }: { src: string; poster: string }) {
   )
 }
 
+/** A picture on a node card: the thumbnail opens the viewer; a bar over its corner names the format and downloads it. */
+function NodeResultImage({ compositeHash, mimeType, title }: { compositeHash: string; mimeType?: string | null; title: string }) {
+  const { t } = useI18n()
+  const imageViewModal = useImageViewModal()
+  const format = formatImageFileFormat(mimeType)
+  return (
+    <div className="relative">
+      <MediaCard
+        className="nodrag w-full"
+        aria-label={t({ ko: '크게 보기', en: 'View larger' })}
+        onMouseDown={stopNodeEvent}
+        onClick={(event) => {
+          event.stopPropagation()
+          imageViewModal?.openImageView({ compositeHash })
+        }}
+        media={<img src={libraryThumbnailUrl(compositeHash)} alt={title} loading="lazy" className="block max-h-24 w-full object-contain" />}
+      />
+      <div className={cn('nodrag absolute right-1 bottom-1 flex items-center gap-1', HISTORY_FLOATING_BAR_CLASS)} onMouseDown={stopNodeEvent}>
+        {format ? <span className="pl-1 font-mono text-2xs opacity-80">{format}</span> : null}
+        <ImageDownloadTriggerButton image={{ id: compositeHash, composite_hash: compositeHash, mime_type: mimeType }} size="icon-xs" variant="ghost">
+          <Download />
+        </ImageDownloadTriggerButton>
+      </div>
+    </div>
+  )
+}
+
+/** A picture in a run's log: opens in the viewer (a new tab without gallery access), with its format and a download of the run's file. */
+function RunOutputImage({ executionId, compositeHash, mimeType, label }: { executionId: number; compositeHash: string; mimeType?: string | null; label: string | null }) {
+  const { t } = useI18n()
+  const imageViewModal = useImageViewModal()
+  const { canViewImages } = useImagePermissions()
+  const fileUrl = graphRunMediaFileUrl(executionId, compositeHash)
+  const format = formatImageFileFormat(mimeType)
+  return (
+    <div className="relative w-fit">
+      <MediaCard
+        href={fileUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={t({ ko: '크게 보기', en: 'View larger' })}
+        onClick={(event) => {
+          if (!canViewImages || !imageViewModal) return
+          event.preventDefault()
+          imageViewModal.openImageView({ compositeHash })
+        }}
+        media={<img src={graphRunMediaUrl(executionId, compositeHash)} alt={label ?? ''} loading="lazy" className="block max-h-40" />}
+      />
+      <div className={cn('absolute right-1 bottom-1 flex items-center gap-1', HISTORY_FLOATING_BAR_CLASS)}>
+        {format ? <span className="pl-1 font-mono text-2xs opacity-80">{format}</span> : null}
+        <IconButton asChild size="icon-xs" variant="ghost" label={t({ ko: '원본 다운로드', en: 'Download original' })}>
+          <a href={fileUrl} download={format ? `${compositeHash}.${format.toLowerCase()}` : compositeHash}>
+            <Download />
+          </a>
+        </IconButton>
+      </div>
+    </div>
+  )
+}
+
 /** What a final-result node got in the newest finished run: the library thumbnail, a video or sound to play, the value, or why nothing was kept. */
 export function NodeResultPreview({ outputs, title }: { outputs: GraphExecutionOutput[]; title: string }) {
   const { t } = useI18n()
@@ -62,7 +127,7 @@ export function NodeResultPreview({ outputs, title }: { outputs: GraphExecutionO
         if (output.composite_hash) {
           return isVideoOutput(output)
             ? <NodeResultVideo key={index} src={libraryMediaFileUrl(output.composite_hash)} poster={libraryThumbnailUrl(output.composite_hash)} />
-            : <img key={index} src={libraryThumbnailUrl(output.composite_hash)} alt={title} loading="lazy" className="max-h-24 w-full object-contain" />
+            : <NodeResultImage key={index} compositeHash={output.composite_hash} mimeType={output.mime_type} title={title} />
         }
         const sound = outputSound(output, audioCandidateFileUrl)
         if (sound) return <div key={index} className="nodrag"><HistorySoundBar sounds={[sound]} nameless /></div>
@@ -99,7 +164,7 @@ export function RunOutputList({ executionId, outputs, labels }: { executionId: n
             ) : output.composite_hash && isVideoOutput(output) ? (
               <video src={graphRunMediaFileUrl(executionId, output.composite_hash)} poster={graphRunMediaUrl(executionId, output.composite_hash)} controls preload="metadata" aria-label={label ?? undefined} className="max-h-40 rounded-sm" />
             ) : output.composite_hash ? (
-              <img src={graphRunMediaUrl(executionId, output.composite_hash)} alt={label ?? ''} loading="lazy" className="max-h-40 rounded-sm" />
+              <RunOutputImage executionId={executionId} compositeHash={output.composite_hash} mimeType={output.mime_type} label={label ?? null} />
             ) : sound ? (
               <HistoryAudioRow sound={sound} stage={false} />
             ) : (

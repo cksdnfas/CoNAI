@@ -11,7 +11,7 @@ import { WorkflowActiveRunCard, isActiveGraphExecution } from './components/work
 import { useGraphRunStageProgress } from './use-graph-run-progress'
 
 /** One workflow's runs as the ComfyUI form's result area (viewer and log), with the run in progress. */
-export function useGraphRunResults({ graphId, graph, executions, nodeLabels, cancellingExecutionId, onCancel, isWideLayout }: {
+export function useGraphRunResults({ graphId, graph, executions, nodeLabels, cancellingExecutionId, onCancel, isWideLayout, publicView = false }: {
   graphId: number | null
   /** Null while it loads. */
   graph: GraphWorkflowRecord | null
@@ -21,13 +21,15 @@ export function useGraphRunResults({ graphId, graph, executions, nodeLabels, can
   cancellingExecutionId: number | null
   onCancel: (execution: GraphExecutionRecord) => void
   isWideLayout: boolean
+  /** Shared link page: the results take the public viewer's limits (no reuse, group or delete actions). */
+  publicView?: boolean
 }) {
   const { presetOf } = useGenerationLayout()
   const activeExecutions = useMemo(() => executions.filter((execution) => isActiveGraphExecution(execution.status)), [executions])
   // The running one, else the next in line (the list is newest first).
   const activeExecution = activeExecutions.find((execution) => execution.status === 'running') ?? activeExecutions.at(-1) ?? null
   const runProgress = useGraphRunStageProgress(activeExecution, graph, nodeLabels, activeExecutions.length)
-  const feed = useGenerationHistoryFeed({ refreshNonce: 0, serviceType: 'comfyui', graphWorkflowId: graphId, enabled: graphId !== null })
+  const feed = useGenerationHistoryFeed({ refreshNonce: 0, serviceType: 'comfyui', graphWorkflowId: graphId, publicView, enabled: graphId !== null })
 
   // The feed has a row per failed run and per new media file; every other finished run gets its row here.
   const title = graph?.name ?? null

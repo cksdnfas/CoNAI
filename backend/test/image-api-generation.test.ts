@@ -195,4 +195,49 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
     const pruned = snapshot()
     assert.deepEqual([pruned.payload_status, pruned.request_payload], ['pruned', { references: sources }], 'the history row still names the references')
   })
+
+  await t.test('image details name only references the viewer may see, as bare composite hashes', async (st) => {
+    const { RatingScoreModel } = await import('../src/models/RatingScore')
+    const { listVisibleImageApiReferenceHashes } = await import('../src/services/imageApi/imageApiReferenceHashes')
+    const { queryFileRoutes } = await import('../src/routes/images/query-file.routes')
+    const express = (await import('express')).default
+    const http = await import('node:http')
+    const made: string[] = []
+    for (const shade of [1, 2, 3, 4]) {
+      const image = await sharp({ create: { width: 24, height: 24, channels: 3, background: { r: 230, g: 50 * shade, b: 10 } } }).png().toBuffer()
+      respond = () => Response.json({ data: [{ b64_json: image.toString('base64') }], output_format: 'png' })
+      const references = made.length === 3
+        ? [...made, made[0], 'f'.repeat(48)].map((hash, index) => ({ label: `private-${index}.png`, data_url: dataUrl, source_composite_hash: hash }))
+        : undefined
+      const result = await run({ provider: 'openai', prompt: `reference ${shade}`, references })
+      assert.equal(result.error, null, String(result.error))
+      made.push(result.history!.composite_hash!)
+    }
+    const [ready, pending, hidden, traced] = made
+    main.db.prepare("UPDATE media_metadata SET postprocess_status = 'ready'").run()
+    // Both turn unviewable after the run: the history still names them.
+    main.db.prepare("UPDATE media_metadata SET postprocess_status = 'pending' WHERE composite_hash = ?").run(pending)
+    RatingScoreModel.createTier({ tier_name: '테스트 숨김', min_score: 10000, max_score: null, tier_order: -100, color: '#000000', feed_visibility: 'hide' })
+    main.db.prepare('UPDATE media_metadata SET rating_score = 20000 WHERE composite_hash = ?').run(hidden)
+
+    const metadata = HistoryQueryRepository.findLatestImageApiMetadata(traced)
+    const kept = JSON.parse(String(metadata)).image_api_references.map((reference: { source_composite_hash?: string }) => reference.source_composite_hash)
+    assert.deepEqual(kept, [ready, pending, hidden, ready, undefined], 'the run kept every library reference')
+    assert.deepEqual(listVisibleImageApiReferenceHashes(metadata), [ready])
+    assert.deepEqual(listVisibleImageApiReferenceHashes(JSON.stringify({ image_api_references: [{ source_composite_hash: 'e'.repeat(48) }, { sha256: 'x' }] })), [], 'a hash the library lacks is dropped')
+    assert.deepEqual(listVisibleImageApiReferenceHashes('{broken'), [])
+
+    const server = express().use('/api/images', queryFileRoutes).listen(0)
+    st.after(() => { server.close() })
+    await new Promise((resolve) => server.once('listening', resolve))
+    const { port } = server.address() as import('node:net').AddressInfo
+    const body = await new Promise<string>((resolve, reject) => http.get(`http://127.0.0.1:${port}/api/images/${traced}`, (response) => {
+      let text = ''
+      response.on('data', (chunk) => { text += chunk })
+      response.on('end', () => resolve(text))
+    }).on('error', reject))
+    assert.deepEqual(JSON.parse(body).data.reference_hashes, [ready])
+    const sha256 = crypto.createHash('sha256').update(png).digest('hex')
+    assert.equal(body.includes('private-') || body.includes(sha256), false, 'labels and byte hashes stay on the server')
+  })
 })

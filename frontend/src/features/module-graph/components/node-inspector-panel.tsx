@@ -47,6 +47,7 @@ import { useIsCoarsePointer } from '@/lib/use-is-coarse-pointer'
 import { isEditedOnNodeCard, isNodeFieldShown, isSettingEditedOnNodeCard } from '../module-graph-node-field-placement'
 import { resolveModuleGraphNodeLayout } from './module-graph-node-card-operation-registry'
 import { OptionSourceFieldInput } from './module-graph-node-option-source'
+import { resolveNodeOptionSource } from '../module-graph-node-option-values'
 import { CharacterSettingIdInput, isCharacterSettingInput } from './module-graph-character-setting-input'
 import { GroupPathInput, isGroupPathUiField } from './module-graph-group-path-input'
 import { useTypedAnyInput } from './module-graph-node-controls'
@@ -236,7 +237,7 @@ export function NodeInspectorPanel({
     if (uiField?.options_source) {
       return renderPortCard(
         <OptionSourceFieldInput
-          source={uiField.options_source}
+          source={resolveNodeOptionSource(node.data, uiField.options_source)}
           value={rawValue}
           onChange={changePortValue}
           numeric={port.data_type === 'number' || uiField.data_type === 'number'}
@@ -347,7 +348,7 @@ export function NodeInspectorPanel({
       if (field.options_source) {
         return (
           <OptionSourceFieldInput
-            source={field.options_source}
+            source={resolveNodeOptionSource(node.data, field.options_source)}
             value={rawValue}
             onChange={(value) => onNodeValueChange(node.id, field.key, value)}
             numeric={field.data_type === 'number'}

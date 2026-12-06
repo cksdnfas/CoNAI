@@ -91,6 +91,10 @@ export interface ImageRecord {
   detail_url?: string | null
   detail_scope_key?: string | null
   generation_history_id?: number | null
+  /** Module-graph run behind a generation history result: its request is a graph run, not a provider form to load. */
+  graph_execution_id?: number | null
+  /** Library images an image API result was made from; only the ones the server still lets this viewer see. */
+  reference_hashes?: string[] | null
   width?: number | null
   height?: number | null
   mime_type?: string | null

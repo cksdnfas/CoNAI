@@ -127,6 +127,16 @@ test('picking a chat profile or dropping the appearance setting drops the outfit
   assert.deepEqual(setExclusiveNodeInputValue(node, 'character_outfit', undefined), { character_setting_id: 7 })
 })
 
+test('an image API node drops its model when the provider it runs with changes, and keeps it otherwise', () => {
+  const imageApi = builtinModule('system.generate_image_api')
+  const unset = moduleNode(imageApi, { model: 'gpt-image-2.6-flare' })
+  assert.deepEqual(setExclusiveNodeInputValue(unset, 'provider', 'openai'), { provider: 'openai', model: 'gpt-image-2.6-flare' }, 'unset already runs on openai')
+  assert.deepEqual(setExclusiveNodeInputValue(unset, 'provider', 'gemini'), { provider: 'gemini' })
+  const gemini = moduleNode(imageApi, { provider: 'gemini', model: 'gemini-3-pro-image' })
+  assert.deepEqual(setExclusiveNodeInputValue(gemini, 'provider', 'gemini'), { provider: 'gemini', model: 'gemini-3-pro-image' })
+  assert.deepEqual(setExclusiveNodeInputValue(gemini, 'provider', undefined), {}, 'a cleared provider runs on openai again')
+})
+
 test('the LLM node shows its JSON output with the advanced outputs even without a JSON form', () => {
   const keys = (includeAdvanced: boolean) => getVisibleModuleOutputPorts(builtinModule('system.call_llm'), {}, { includeAdvanced }).map((port) => port.key)
   assert.deepEqual(keys(false), ['text'])

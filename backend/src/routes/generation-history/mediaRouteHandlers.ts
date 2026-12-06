@@ -5,6 +5,7 @@ import { GenerationHistoryService } from '../../services/generationHistoryServic
 import { audioResultsByQueueJob } from '../../services/audio/audioJobCandidates';
 import { sendAudioCandidateFile } from '../audioCandidateFileResponse';
 import { MediaMetadataFileQueries } from '../../models/Image/MediaMetadataFileQueries';
+import { listVisibleImageApiReferenceHashes } from '../../services/imageApi/imageApiReferenceHashes';
 import {
   getExistingActiveFilePathOrBlock,
   serveThumbnailOrOriginal,
@@ -138,11 +139,16 @@ export async function handleHistoryImageDetail(req: Request, res: Response, id: 
   }
 
   const historyMediaBaseUrl = `/api/generation-history/${media.record.id}`;
+  const referenceHashes = media.record.service_type === 'image_api' && media.record.id
+    ? listVisibleImageApiReferenceHashes(HistoryQueryRepository.findById(media.record.id)?.metadata)
+    : [];
   res.json({
     success: true,
     data: {
       ...enrichImageWithFileView(image),
       generation_history_id: media.record.id,
+      graph_execution_id: media.record.graph_execution_id ?? null,
+      ...(referenceHashes.length > 0 ? { reference_hashes: referenceHashes } : {}),
       detail_scope_key: `generation-history:${media.record.id}`,
       detail_url: `${historyMediaBaseUrl}/image`,
       thumbnail_url: `${historyMediaBaseUrl}/thumbnail`,

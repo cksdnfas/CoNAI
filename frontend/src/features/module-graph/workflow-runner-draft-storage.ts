@@ -1,4 +1,5 @@
 import type { GraphWorkflowExposedInput } from '@/lib/api-module-graph'
+import { isLibraryImageRef } from '@/lib/library-image-ref'
 
 const WORKFLOW_RUNNER_DRAFT_STORAGE_KEY_PREFIX = 'conai:module-graph:workflow-runner-draft:v1:'
 
@@ -47,6 +48,16 @@ function sanitizeStructuredValue(value: unknown, depth = 0): unknown {
   return undefined
 }
 
+function isImageInput(inputDefinition: GraphWorkflowExposedInput) {
+  return inputDefinition.data_type === 'image' || inputDefinition.data_type === 'mask'
+}
+
+/** An image input keeps only a library pick (its id and the viewer's own upload grant); pasted pictures (data: URLs) never. */
+function sanitizeImageValue(value: unknown) {
+  if (!isLibraryImageRef(value)) return undefined
+  return { composite_hash: value.composite_hash, ...(typeof value.grant === 'string' && /^[0-9a-f]{64}$/i.test(value.grant) ? { grant: value.grant } : {}) }
+}
+
 function readLocalStorageJson<T>(key: string): T | null {
   if (typeof window === 'undefined') {
     return null
@@ -93,11 +104,11 @@ export function loadPersistedWorkflowRunnerDraft(
       .filter(([inputId]) => allowedInputs.has(inputId))
       .map(([inputId, value]) => {
         const inputDefinition = allowedInputs.get(inputId)
-        if (!inputDefinition || inputDefinition.data_type === 'image' || inputDefinition.data_type === 'mask') {
+        if (!inputDefinition) {
           return [inputId, undefined] as const
         }
 
-        return [inputId, sanitizeStructuredValue(value)] as const
+        return [inputId, isImageInput(inputDefinition) ? sanitizeImageValue(value) : sanitizeStructuredValue(value)] as const
       })
       .filter(([, value]) => value !== undefined),
   )
@@ -110,14 +121,13 @@ export function persistWorkflowRunnerDraft(
   inputValues: Record<string, unknown>,
 ) {
   const persistableEntries = inputDefinitions
-    .filter((inputDefinition) => inputDefinition.data_type !== 'image' && inputDefinition.data_type !== 'mask')
     .map((inputDefinition) => {
       const rawValue = inputValues[inputDefinition.id]
       if (rawValue === undefined || rawValue === '') {
         return [inputDefinition.id, undefined] as const
       }
 
-      return [inputDefinition.id, sanitizeStructuredValue(rawValue)] as const
+      return [inputDefinition.id, isImageInput(inputDefinition) ? sanitizeImageValue(rawValue) : sanitizeStructuredValue(rawValue)] as const
     })
     .filter(([, value]) => value !== undefined)
 

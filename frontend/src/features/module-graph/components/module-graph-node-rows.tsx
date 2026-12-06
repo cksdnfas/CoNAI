@@ -18,6 +18,7 @@ import { CharacterSettingIdInput, isCharacterSettingInput } from './module-graph
 import { GroupPathInput, isGroupPathUiField } from './module-graph-group-path-input'
 import { normalizeModulePortDescription, type ModuleGraphNode } from '../module-graph-shared'
 import { isNodeFieldShown } from '../module-graph-node-field-placement'
+import { resolveNodeOptionSource } from '../module-graph-node-option-values'
 
 type Translate = ReturnType<typeof useI18n>['t']
 
@@ -333,7 +334,7 @@ export function useNodeValueEditor({
     return inline(
       <NodeOptionSourceSelect
         ariaLabel={label}
-        source={uiField.options_source}
+        source={resolveNodeOptionSource(data, uiField.options_source)}
         value={rawValue}
         onChange={change}
         numeric={dataType === 'number' || uiField.data_type === 'number'}

@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom'
-import { Fragment, useCallback, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, BookmarkPlus, KeyRound, X } from 'lucide-react'
 import {
@@ -19,11 +19,25 @@ import { IMAGE_GENERATION_TARGET_GROUP_KEY, useGenerationTargetGroupPath } from 
 import { useI18n } from '@/i18n'
 import { getImageApiModels, getImageApiStatus } from '@/lib/api-image-api'
 import { createGenerationQueueJob } from '@/lib/api-image-generation-queue'
+import { getImageViewerSettings } from '@/lib/api-settings'
 import type { GenerationHistoryRecord } from '@/lib/api-image-generation-types'
 import { cn } from '@/lib/utils'
 import { useDebouncedPersist } from '@/lib/use-debounced-persist'
 import { getErrorMessage } from '../image-generation-shared'
-import { DEFAULT_IMAGE_API_FORM, IMAGE_API_COUNT_MAX, buildImageApiPayload, imageApiFormFromPayload, imageApiPresetOptions, imageApiReferenceCapacity, normalizeImageApiForm, type ImageApiFormDraft } from '../image-api-draft'
+import {
+  DEFAULT_IMAGE_API_FORM,
+  IMAGE_API_COUNT_MAX,
+  buildImageApiPayload,
+  imageApiFormFromPayload,
+  imageApiPresetOptions,
+  imageApiReferenceCapacity,
+  imageApiReferenceSources,
+  imageApiReferenceStubs,
+  normalizeImageApiForm,
+  readImageApiReferenceStubs,
+  type ImageApiFormDraft,
+  type ImageApiReferenceStub,
+} from '../image-api-draft'
 import { confirmHistorySettingsOverwrite, getHistorySettingsLoadedMessage } from '../history-settings-mapping'
 import { GenerationBlockLayout, StackedPluginBlocks } from '../layout/generation-block-layout'
 import { useGenerationLayoutSurface } from '../layout/generation-layout-context'
@@ -37,7 +51,7 @@ import { useToolbarStatusTarget } from './generation-phone-menu'
 import { ImageApiKeyModal } from './image-api-key-modal'
 import { ImageApiOutputFields } from './image-api-output-fields'
 import { ChatGenerationPresetSaveModal } from '@/features/settings/components/chat-generation-preset-save-modal'
-import { ImageAttachmentPickerButton } from './image-attachment-picker'
+import { ImageAttachmentPickerButton, loadLibraryImageDraft } from './image-attachment-picker'
 import { LibraryLoadRow } from './library-load-row'
 import { NaiSelectedImageCard } from './nai-selected-image-card'
 import { appendPromptText } from './prompt-text-segment-helpers'
@@ -59,19 +73,23 @@ type ImageApiEditorBlock = 'filename' | 'model' | 'prompt' | 'output' | 'images'
 
 const DRAFT_STORAGE_KEY = 'conai:image-generation:image-api-form-draft:v1'
 
-function loadDraft(owner: string): ImageApiFormDraft {
+const EMPTY_SAVED_DRAFT = { form: DEFAULT_IMAGE_API_FORM, referenceStubs: [] as Array<ImageApiReferenceStub | null> }
+
+/** The saved form (reference slots empty) and the library images to load back into those slots. */
+function loadDraft(owner: string) {
   try {
     const raw = typeof window === 'undefined' ? null : window.localStorage.getItem(`${DRAFT_STORAGE_KEY}:${owner}`)
-    return raw ? normalizeImageApiForm(JSON.parse(raw)) : DEFAULT_IMAGE_API_FORM
+    const saved = raw ? JSON.parse(raw) : null
+    return saved ? { form: normalizeImageApiForm(saved), referenceStubs: readImageApiReferenceStubs(saved) } : EMPTY_SAVED_DRAFT
   } catch {
-    return DEFAULT_IMAGE_API_FORM
+    return EMPTY_SAVED_DRAFT
   }
 }
 
 function persistDraft(owner: string, form: ImageApiFormDraft) {
   try {
-    // Images stay out of storage; their slots come back empty to be attached again.
-    window.localStorage.setItem(`${DRAFT_STORAGE_KEY}:${owner}`, JSON.stringify({ ...form, references: form.references.map(() => null) }))
+    // Images stay out of storage: a library image keeps its hash to load back, an upload comes back empty to attach again.
+    window.localStorage.setItem(`${DRAFT_STORAGE_KEY}:${owner}`, JSON.stringify({ ...form, references: imageApiReferenceStubs(form.references) }))
   } catch {
     // Ignore quota/private-mode persistence failures.
   }
@@ -87,7 +105,8 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
   const authStatusQuery = useAuthStatusQuery()
   const isAdmin = authStatusQuery.data?.isAdmin === true
   const draftOwner = resolveAccountDraftOwner(authStatusQuery.data)
-  const [form, setForm] = useState<ImageApiFormDraft>(() => loadDraft(draftOwner))
+  const [savedDraft] = useState(() => loadDraft(draftOwner))
+  const [form, setForm] = useState<ImageApiFormDraft>(savedDraft.form)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [keyModalOpen, setKeyModalOpen] = useState(false)
   const [isChatPresetModalOpen, setIsChatPresetModalOpen] = useState(false)
@@ -111,12 +130,30 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
   const attachedReferences = form.references.filter(Boolean).length
   const referencesOverCapacity = form.references.length > capacity
 
+  /** Loads library images back into the empty `slots` (all at once); a slot that fails stays empty to attach again. */
+  const restoreReferences = useCallback(async (slots: ImageApiFormDraft['references'], stubs: Array<ImageApiReferenceStub | null>) => {
+    if (!stubs.some(Boolean)) return slots
+    const saveSettings = await queryClient.ensureQueryData({ queryKey: ['image-viewer-settings'], queryFn: getImageViewerSettings })
+      .then((settings) => settings.imageSave, () => undefined)
+    const restored = await Promise.all(stubs.map((stub) => (
+      stub ? loadLibraryImageDraft(stub.sourceCompositeHash, stub.fileName, { saveSettings }).catch(() => null) : null
+    )))
+    // Only into untouched slots: any reference edit during the load replaced the array, and that edit wins.
+    setForm((current) => (current.references === slots ? { ...current, references: restored } : current))
+    return restored
+  }, [queryClient])
+
+  useEffect(() => {
+    void restoreReferences(savedDraft.form.references, savedDraft.referenceStubs)
+  }, [restoreReferences, savedDraft])
+
   useHistorySettingsLoad('image_api', (request) => {
     const next = imageApiFormFromPayload(request.payload, form)
     void (async () => {
       if ((form.prompt.trim() || attachedReferences > 0) && !(await confirmHistorySettingsOverwrite(confirm, t))) return
       setForm(next)
-      showSnackbar({ message: getHistorySettingsLoadedMessage(t, request.historyId, next.references.length > 0), tone: 'info' })
+      const restored = await restoreReferences(next.references, imageApiReferenceSources(request.payload))
+      showSnackbar({ message: getHistorySettingsLoadedMessage(t, request.historyId, restored.some((reference) => !reference)), tone: 'info' })
     })()
   })
 

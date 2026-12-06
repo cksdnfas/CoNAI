@@ -18,6 +18,7 @@ import { countStateFromQuery, formatCountDisplay } from '@/lib/count-display'
 import { cn } from '@/lib/utils'
 import { getErrorMessage, resolveHistoryDisplayStatus } from '../image-generation-shared'
 import {
+  canLoadHistorySettings,
   collectRetryableHistoryRecords,
   getGenerationHistorySelectionId,
   getHistoryRecordStatusSummary,
@@ -179,12 +180,12 @@ export function GenerationHistoryPanelView({ feed, serviceType, workflowId, publ
   const historyReuse = useGenerationHistoryReuse()
   const renderHistoryReuseActions = (image: ImageRecord) => (
     typeof image.generation_history_id === 'number'
-      ? <GenerationHistoryCardReuseActions historyId={image.generation_history_id} reuse={historyReuse} />
+      ? <GenerationHistoryCardReuseActions historyId={image.generation_history_id} reuse={historyReuse} allowLoadSettings={canLoadHistorySettings(image)} />
       : null
   )
   const getHistoryItemMenu = (image: ImageRecord) => {
     if (typeof image.generation_history_id !== 'number') return []
-    const { load, copy } = historyReuse.getMenuActions(image.generation_history_id)
+    const { load, copy } = historyReuse.getMenuActions(image.generation_history_id, canLoadHistorySettings(image))
     return [load, copy]
   }
   const handleClearSelectedHistory = useCallback(() => {

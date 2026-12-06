@@ -68,6 +68,7 @@ export function PublicGraphWorkflowPage({ slug, workflow, refetch }: { slug: str
     cancellingExecutionId,
     onCancel: (execution) => void cancelRun(execution),
     isWideLayout,
+    publicView: true,
   })
 
   const setValue = (inputId: string, value: unknown) => setValues((current) => ({ ...current, [inputId]: value }))

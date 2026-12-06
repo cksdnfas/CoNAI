@@ -31,6 +31,8 @@ export type GenerationHistoryFeedOptions = {
   /** Final results of this graph workflow (the workflows tab); takes precedence over the service type. */
   graphWorkflowId?: number | null
   publicWorkflowSlug?: string | null
+  /** A shared page's viewer that is not a ComfyUI public workflow (a node workflow link): public actions only; the routes stay the feed's own. */
+  publicView?: boolean
   /** False keeps the query idle (e.g. while the page shows a view without results). */
   enabled?: boolean
 }
@@ -40,7 +42,7 @@ export type GenerationHistoryFeedOptions = {
  * refresh cadence (with the watchdog poll for rows stuck in progress) and the parent refresh nonce.
  * Mount it once per surface so only one observer drives the refetch interval.
  */
-export function useGenerationHistoryFeed({ refreshNonce, serviceType, workflowId, graphWorkflowId, publicWorkflowSlug, enabled = true }: GenerationHistoryFeedOptions) {
+export function useGenerationHistoryFeed({ refreshNonce, serviceType, workflowId, graphWorkflowId, publicWorkflowSlug, publicView = false, enabled = true }: GenerationHistoryFeedOptions) {
   const queryClient = useQueryClient()
   // A workflow's runner gets its results without the gallery permission; the server answers with their own only.
   const canViewResults = useImagePermissions().canViewImages || Boolean(publicWorkflowSlug || workflowId || graphWorkflowId)
@@ -51,7 +53,7 @@ export function useGenerationHistoryFeed({ refreshNonce, serviceType, workflowId
   const isAdmin = authStatusQuery.data?.isAdmin === true
   const requesterAccountId = authStatusQuery.data?.accountId ?? null
   const requesterAccountType = authStatusQuery.data?.accountType ?? null
-  const isPublicView = Boolean(publicWorkflowSlug)
+  const isPublicView = Boolean(publicWorkflowSlug) || publicView
   const historyScope = isPublicView
     ? (isAdmin ? 'public-workflow-all-users' : 'public-workflow-mine-only')
     : (isAdmin ? 'all-users' : 'mine-only')
@@ -69,7 +71,8 @@ export function useGenerationHistoryFeed({ refreshNonce, serviceType, workflowId
   // 첫 페이지 경계가 밀린 리프레시는(신규 행 유입) 뒤 페이지 캐시를 재사용할 수 없다.
   const hasHistoryPageBoundaryShiftRef = useRef(false)
   const fetchHistoryPage = useCallback((offset: number) => (
-    isPublicView && publicWorkflowSlug
+    // The public history route serves ComfyUI public workflows only: a graph slug there is a 404.
+    publicWorkflowSlug
       ? getPublicGenerationWorkflowHistory(publicWorkflowSlug, {
           limit: GENERATION_HISTORY_PAGE_SIZE,
           offset,
@@ -91,7 +94,7 @@ export function useGenerationHistoryFeed({ refreshNonce, serviceType, workflowId
             offset,
             ...(isAdmin ? {} : { mine: true }),
           })
-  ), [graphWorkflowId, isAdmin, isPublicView, publicWorkflowSlug, serviceType, workflowId])
+  ), [graphWorkflowId, isAdmin, publicWorkflowSlug, serviceType, workflowId])
   const historyQuery = useInfiniteQuery({
     queryKey: historyQueryKey,
     initialPageParam: 0,

@@ -280,6 +280,7 @@ export function GenerationResultArea({
           activeJobCount={activeJobCount}
           runProgress={runProgress}
           compact={compact}
+          allowReuse={!feed.isPublicView}
           shouldBlur={shouldBlurItemPreview}
           onDeleted={() => void feed.refreshHistory()}
           onShowHistory={compact ? undefined : () => setMode('grid')}

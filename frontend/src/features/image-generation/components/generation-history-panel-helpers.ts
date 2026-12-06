@@ -169,6 +169,7 @@ function buildHistoryImageRecord(record: GenerationHistoryResponse['records'][nu
     detail_url: hasLinkedImage ? `${historyMediaBaseUrl}/image` : null,
     detail_scope_key: `generation-history:${record.id}`,
     generation_history_id: record.id,
+    graph_execution_id: record.graph_execution_id ?? null,
     postprocess_status: record.postprocess_status,
     mime_type: record.actual_mime_type ?? (!hasLinkedImage && audio.length ? record.audio_results?.[0]?.mime_type ?? 'audio/*' : null),
     audio: audio.length ? audio : null,
@@ -183,6 +184,11 @@ function buildHistoryImageRecord(record: GenerationHistoryResponse['records'][nu
         ? 'processing'
         : undefined,
   }
+}
+
+/** "Load these settings" fills a provider form; a module-graph result has none (copying its prompt still works). */
+export function canLoadHistorySettings(record: { graph_execution_id?: number | null } | null | undefined) {
+  return record?.graph_execution_id == null
 }
 
 export function isHistoryRecordDownloadReady(record: GenerationHistoryResponse['records'][number]) {

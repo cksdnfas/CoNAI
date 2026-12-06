@@ -1,5 +1,20 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { getGraphNodeOptions, type ModuleDefinitionRecord } from '@/lib/api-module-graph'
+import type { ModuleGraphNodeData } from './module-graph-types'
+import { resolveNodeInputValue } from './module-graph-value-utils'
+
+/** Both image API providers' models (each label names its provider). */
+export const IMAGE_API_MODELS_SOURCE = 'image_api_models'
+const IMAGE_API_PROVIDER_MODEL_SOURCES = new Map([['openai', 'image_api_models_openai'], ['gemini', 'image_api_models_gemini']])
+
+/**
+ * The list a node field picks from: the image API models narrow to the provider the node runs with, unless a link sets
+ * the provider (known only at run time) or it is not one the list knows.
+ */
+export function resolveNodeOptionSource(data: Pick<ModuleGraphNodeData, 'module' | 'inputValues' | 'connectedInputKeys'>, source: string, linkedKeys: readonly string[] = data.connectedInputKeys ?? []) {
+  if (source !== IMAGE_API_MODELS_SOURCE || linkedKeys.includes('provider')) return source
+  return IMAGE_API_PROVIDER_MODEL_SOURCES.get(String(resolveNodeInputValue(data, 'provider'))) ?? source
+}
 
 /** The query behind every select over one option source, shared so a new node and its card read the same cache. */
 export function graphNodeOptionsQuery(source: string) {

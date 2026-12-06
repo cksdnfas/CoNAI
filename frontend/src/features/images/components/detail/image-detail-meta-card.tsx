@@ -3,6 +3,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, Search, Settings2, SlidersHorizontal } from 'lucide-react'
 import { ExtractedPromptSections } from '@/components/common/extracted-prompt-sections'
+import { MediaCard } from '@/components/common/media-card'
 import { SegmentedControl } from '@/components/common/segmented-control'
 import {
   ArtistPromptSection,
@@ -21,6 +22,7 @@ import { useHomeSearch, type TextSearchScope } from '@/features/home/home-search
 import { useImageViewModal } from '@/features/images/components/detail/image-view-modal-context'
 import { useI18n } from '@/i18n'
 import { resolvePromptGroups } from '@/lib/api-prompts'
+import { libraryThumbnailUrl } from '@/lib/api-sprite'
 import { getImageViewerSettings } from '@/lib/api-settings'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { updateKaloscopeSettings } from '@/lib/api-settings-kaloscope'
@@ -232,6 +234,7 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
   ].filter((item): item is { id: string; label: string; value: string } => item !== null)
   const modelSearchValue = getImageModelSearchValue(image)
   const groups = image.groups ?? []
+  const referenceHashes = image.reference_hashes ?? []
   const canTogglePromptGrouping = positivePromptTermItems.length > 0 || negativePromptTermItems.length > 0
 
   const settingsQuery = useQuery({
@@ -524,6 +527,24 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
                   <span className="size-2 shrink-0 rounded-full bg-primary" style={group.color ? { backgroundColor: group.color } : undefined} aria-hidden />
                   {group.name}
                 </Chip>
+              </li>
+            ))}
+          </ul>
+        </MetaSection>
+      ) : null}
+
+      {canViewImages && referenceHashes.length > 0 ? (
+        <MetaSection title={t({ ko: '참조 이미지', en: 'Reference images' })}>
+          <ul className="flex flex-wrap gap-2">
+            {referenceHashes.map((hash, index) => (
+              <li key={hash}>
+                <MediaCard
+                  type="button"
+                  aria-label={t({ ko: '참조 이미지 {index} 열기', en: 'Open reference image {index}' }, { index: index + 1 })}
+                  onClick={() => imageViewModal?.openImageView({ compositeHash: hash, compositeHashes: referenceHashes })}
+                  mediaClassName="size-16"
+                  media={<img src={libraryThumbnailUrl(hash)} alt="" loading="lazy" draggable={false} className="size-full object-cover" />}
+                />
               </li>
             ))}
           </ul>

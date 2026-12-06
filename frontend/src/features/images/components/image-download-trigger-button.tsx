@@ -16,7 +16,7 @@ import { ImageDownloadOptionMenu } from './image-download-option-menu'
 
 interface ImageDownloadTriggerButtonProps {
   image?: ImageRecord | null
-  size?: 'default' | 'sm' | 'lg' | 'icon' | 'icon-sm'
+  size?: 'default' | 'sm' | 'lg' | 'icon' | 'icon-xs' | 'icon-sm'
   variant?: 'default' | 'destructive' | 'secondary' | 'subtle' | 'ghost' | 'nav' | 'link' | 'overlay'
   className?: string
   ariaLabel?: string

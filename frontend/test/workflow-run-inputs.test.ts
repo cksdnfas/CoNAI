@@ -165,6 +165,24 @@ test('a run input keeps its fixed key, and a saved workflow hands the key back t
   assert.equal(buildWorkflowInputDefinitionFromNode(reloadedPlain, [reloadedPlain], [])?.id, plainInput.id)
 })
 
+test('a run input fed into an image API model picks from that node\'s provider models, or both providers\' when that is open', () => {
+  const nodes = ['plain', 'fixed', 'linked', 'mixed', 'provider'].map((id) => runInput(id, textModule))
+  nodes.push(node('openai', imageApiModule), node('gemini', imageApiModule, { provider: 'gemini' }), node('open', imageApiModule), node('openai-2', imageApiModule))
+  const edges = [
+    edge('plain', 'text', 'openai', 'model'),
+    edge('fixed', 'text', 'gemini', 'model'),
+    edge('linked', 'text', 'open', 'model'),
+    edge('provider', 'text', 'open', 'provider'),
+    edge('mixed', 'text', 'openai-2', 'model'),
+    edge('mixed', 'text', 'gemini', 'model'),
+  ]
+  const source = (id: string) => buildWorkflowInputDefinitionFromNode(nodes.find((entry) => entry.id === id)!, nodes, edges)?.options_source
+  assert.equal(source('plain'), 'image_api_models_openai', 'an unset provider runs on openai')
+  assert.equal(source('fixed'), 'image_api_models_gemini')
+  assert.equal(source('linked'), 'image_api_models', 'a linked provider is known only at run time')
+  assert.equal(source('mixed'), 'image_api_models', 'one value fed to both providers')
+})
+
 test('a text run input fed into a fixed-choice port is picked from its list, typed values only where the port takes them', () => {
   const size = runInput('size', textModule)
   const quality = runInput('quality', textModule)

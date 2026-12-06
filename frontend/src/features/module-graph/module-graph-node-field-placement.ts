@@ -2,7 +2,7 @@ import type { ModuleUiFieldDefinition } from '@/lib/api-module-graph'
 import { resolveModuleGraphNodeLayout } from './components/module-graph-node-card-operation-registry'
 import { getModuleOperationKey } from './module-graph-module-helpers'
 import type { ModuleGraphNode, ModuleGraphNodeData } from './module-graph-types'
-import { hasMeaningfulValue } from './module-graph-value-utils'
+import { resolveNodeInputValue } from './module-graph-value-utils'
 
 /** Inputs a node card edits with its own controls (preset pickers) instead of a plain row. */
 const NODE_CONTROL_KEYS: Readonly<Record<string, readonly string[]>> = {
@@ -18,11 +18,7 @@ export function isNodeFieldShown(data: ModuleGraphNodeData, key: string) {
   const rule = data.module.ui_schema?.find((field) => field.key === key)?.visible_when
   const linked = data.connectedInputKeys ?? []
   if (!rule || linked.includes(key) || linked.includes(rule.key)) return true
-  const stored = data.inputValues?.[rule.key]
-  const value = hasMeaningfulValue(stored)
-    ? stored
-    : data.module.exposed_inputs?.find((port) => port.key === rule.key)?.default_value ?? data.module.ui_schema?.find((field) => field.key === rule.key)?.default_value
-  return rule.values.includes(String(value))
+  return rule.values.includes(String(resolveNodeInputValue(data, rule.key)))
 }
 
 /**

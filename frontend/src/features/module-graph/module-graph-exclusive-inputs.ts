@@ -1,4 +1,6 @@
+import { IMAGE_API_MODELS_SOURCE } from './module-graph-node-option-values'
 import type { ModuleGraphNode } from './module-graph-types'
+import { resolveNodeInputValue } from './module-graph-value-utils'
 
 /** The input key that names a character library setting by id (picked from the library, not typed). */
 export const CHARACTER_SETTING_INPUT_KEY = 'character_setting_id'
@@ -25,5 +27,9 @@ export function setExclusiveNodeInputValue(node: ModuleGraphNode, portKey: strin
   if (hasValue && takesBoth) delete values[partner]
   // An outfit names one of the setting's outfits, so it leaves with the setting (a profile wears its own outfit).
   if (portKey === CHARACTER_SETTING_INPUT_KEY ? !hasValue : portKey === 'profile_id' && hasValue) delete values.character_outfit
+  // An image API model names one provider's model, so it leaves when the provider the node runs with changes.
+  const picksImageApiModel = node.data.module.ui_schema?.some((field) => field.key === 'model' && field.options_source === IMAGE_API_MODELS_SOURCE)
+  if (portKey === 'provider' && picksImageApiModel
+    && resolveNodeInputValue(node.data, 'provider') !== resolveNodeInputValue({ module: node.data.module, inputValues: values }, 'provider')) delete values.model
   return values
 }

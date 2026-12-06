@@ -22,6 +22,7 @@ import type { GenerationQueueJobRecord } from '@/lib/api-image-generation-types'
 import { cn } from '@/lib/utils'
 import { useNow } from '@/lib/use-now'
 import type { ImageRecord } from '@/types/image'
+import { canLoadHistorySettings } from './generation-history-panel-helpers'
 import { GenerationHistoryReuseActions } from './generation-history-reuse-actions'
 import {
   getGenerationQueueLaneLabel,
@@ -253,14 +254,14 @@ export function GenerationResultStage({
   // A sound-only run has no picture: the image actions (group, viewer, delete) do not apply.
   const actions = selected && sounds ? (
     <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-      {allowReuse && historyId !== null ? <GenerationHistoryReuseActions key={historyId} historyId={historyId} /> : null}
+      {allowReuse && historyId !== null ? <GenerationHistoryReuseActions key={historyId} historyId={historyId} allowLoadSettings={canLoadHistorySettings(selected)} /> : null}
       <DownloadSoundButton sound={sounds[0]} />
       <OpenSoundsInAudioTab sounds={sounds} />
     </div>
   ) : selected ? (
     <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
       {allowReuse ? (
-        <GenerationHistoryReuseActions key={historyId ?? selectedId} historyId={historyId} between={<ImageGroupAssignAction key={`group-${selectedId}`} image={selected} />} />
+        <GenerationHistoryReuseActions key={historyId ?? selectedId} historyId={historyId} allowLoadSettings={canLoadHistorySettings(selected)} between={<ImageGroupAssignAction key={`group-${selectedId}`} image={selected} />} />
       ) : null}
       <ImageDownloadTriggerButton image={selected} size="icon-sm" variant="secondary" />
       <IconButton size="icon-sm" variant="secondary" onClick={handleOpenDetail} label={t({ ko: '크게 보기', en: 'Open viewer' })}>
