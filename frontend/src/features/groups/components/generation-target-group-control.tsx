@@ -100,7 +100,7 @@ export function GenerationTargetGroupControl({
   )
 }
 
-function GenerationTargetGroupModal({
+export function GenerationTargetGroupModal({
   initialPath,
   onClose,
   onApply,
@@ -133,8 +133,9 @@ function GenerationTargetGroupModal({
     return null
   }, [normalizedDraft, pathById])
 
-  const handleSubmit = (event: { preventDefault: () => void }) => {
+  const handleSubmit = (event: { preventDefault: () => void; stopPropagation: () => void }) => {
     event.preventDefault()
+    event.stopPropagation()
     if (tooDeep) return
     onApply(normalizedDraft)
   }

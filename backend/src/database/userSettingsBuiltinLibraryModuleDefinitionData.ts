@@ -78,12 +78,15 @@ export const BUILTIN_LIBRARY_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[] =
   },
   {
     name: '그룹에 넣기',
-    description: '라이브러리 이미지·영상이나 그 목록을 라이브러리 그룹에 넣어. 이미 있으면 그대로 둬.',
+    description: '라이브러리 이미지·영상이나 그 목록을 라이브러리 그룹에 넣어. 이미 있으면 그대로 두고, 그룹 경로를 비우면 실행 기본 그룹을 써.',
     category: 'output',
-    exposedInputs: [input('image', '이미지', 'any', { required: true }), input('library_group_id', '그룹', 'number', { required: true })],
+    exposedInputs: [
+      input('image', '이미지', 'any', { required: true }),
+      input('group_path', '그룹 경로', 'text', { description: '이미지를 넣을 그룹 경로(예: 프로젝트/이펙트). 없는 그룹은 만들고, 비우면 실행 기본 그룹을 써.' }),
+    ],
     outputPorts: [output('images', '넣은 목록', 'json'), output('count', '새로 넣은 수', 'number')],
     internalFixedValues: { operation_key: 'system.add_to_group' },
-    uiSchema: [groupField],
+    uiSchema: [{ key: 'group_path', label: '그룹 경로', data_type: 'text', ui_hint: 'group_path', placeholder: '프로젝트/이펙트 (비우면 실행 기본 그룹)' }],
     color: '#ffa726',
   },
 ];

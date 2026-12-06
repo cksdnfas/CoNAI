@@ -15,6 +15,7 @@ import { ModuleGraphPortHandle } from './module-graph-port-handle'
 import { NodeNumberControl, NodeSelectControl, NodeSwitchControl, NodeTextControl, NodeTypedValueControl, NodeWidgetContext, stopNodeEvent } from './module-graph-node-controls'
 import { NodeOptionSourceSelect } from './module-graph-node-option-source'
 import { CharacterSettingIdInput, isCharacterSettingInput } from './module-graph-character-setting-input'
+import { GroupPathInput, isGroupPathUiField } from './module-graph-group-path-input'
 import { normalizeModulePortDescription, type ModuleGraphNode } from '../module-graph-shared'
 import { isNodeFieldShown } from '../module-graph-node-field-placement'
 
@@ -314,6 +315,18 @@ export function useNodeValueEditor({
 
   if (isCharacterSettingInput(valueKey)) {
     return inline(<CharacterSettingIdInput compact value={rawValue} onChange={change} onClear={() => actions.clearValue(nodeId, valueKey)} />)
+  }
+
+  if (isGroupPathUiField(uiField)) {
+    return inline(
+      <GroupPathInput
+        variant="node"
+        ariaLabel={label}
+        value={rawValue}
+        onChange={change}
+        placeholder={getShortPlaceholder(uiField?.placeholder) || (typeof defaultValue === 'string' ? defaultValue : undefined)}
+      />,
+    )
   }
 
   if (uiField?.options_source) {

@@ -509,3 +509,27 @@ test('the character list of a node shows only characters the account may use', a
   const listed = async (as: number) => (await call(as, 'GET', '/node-options/chat_profiles')).body.data.some((option: any) => option.value === String(members.id))
   assert.deepEqual([await listed(reader), await listed(admin)], [false, true])
 })
+
+test('a run input reaching group_path requires content.edit, while the maker\'s stored value stays allowed', () => {
+  const groupEditor = createAccount('rules-group-editor', ['content.edit'])
+  invalidateConfiguredAuthCache()
+  const text = module('group path text', 'system.constant_text', [port('text')], ['text'])
+  const addToGroup = module('group path add', 'system.add_to_group', [port('group_path')], ['images'])
+  const finalResult = module('group path final', 'system.final_result', [port('group_path')], [])
+  const as = (accountId: number) => ({ requester: { accountId, accountType: null } })
+
+  for (const targetModule of [addToGroup, finalResult]) {
+    const graph = {
+      nodes: [nodeOf('path', text, { text: 'Maker/Default' }), nodeOf('target', targetModule)],
+      edges: [edgeOf('path', 'text', 'target', 'group_path')],
+      metadata: { exposed_inputs: [exposedOf('path', 'path', 'text')] },
+    } as never
+
+    assert.throws(() => assertRunnerInputsAllowed(graph, { path: 'Runner/New' }, as(guest)), { name: 'GraphRunInputError' })
+    assert.throws(() => assertRunnerInputsAllowed(graph, { path: 'Runner/New' }, as(reader)), { name: 'GraphRunInputError' })
+    assert.doesNotThrow(() => assertRunnerInputsAllowed(graph, { path: 'Runner/New' }, as(groupEditor)))
+    assert.doesNotThrow(() => assertRunnerInputsAllowed(graph, { path: 'Runner/New' }, as(admin)))
+    assert.doesNotThrow(() => assertRunnerInputsAllowed(graph, { path: 'Maker/Default' }, as(guest)), 'the maker\'s stored group path stays allowed')
+    assert.doesNotThrow(() => assertRunnerInputsAllowed(graph, { path: 'Maker/Default' }, as(reader)))
+  }
+})

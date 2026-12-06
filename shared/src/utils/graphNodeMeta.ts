@@ -51,7 +51,7 @@ export const GRAPH_NODE_META: Readonly<Record<string, GraphNodeMeta>> = {
   'system.random_video_from_library': { volatile: true, effect: 'library', guestBlockedPorts: ['library_group_id', 'search_tags', 'max_rating'] },
   'system.library_search': { volatile: true, effect: 'library', guestBlockedPorts: ['search_tags', 'search_filter', 'max_rating'] },
   'system.group_images': { volatile: true, effect: 'library', guestBlockedPorts: ['library_group_id'] },
-  'system.add_to_group': { effect: 'library_group', guestBlockedPorts: ['library_group_id'] },
+  'system.add_to_group': { effect: 'library_group', guestBlockedPorts: ['group_path'] },
   'system.call_codex_message': { effect: 'llm' },
   'system.generate_image_nai': { lane: 'novelai', effect: 'nai' },
   'system.generate_image_codex': { lane: 'codex', effect: 'codex' },

@@ -48,6 +48,7 @@ import { isEditedOnNodeCard, isNodeFieldShown, isSettingEditedOnNodeCard } from 
 import { resolveModuleGraphNodeLayout } from './module-graph-node-card-operation-registry'
 import { OptionSourceFieldInput } from './module-graph-node-option-source'
 import { CharacterSettingIdInput, isCharacterSettingInput } from './module-graph-character-setting-input'
+import { GroupPathInput, isGroupPathUiField } from './module-graph-group-path-input'
 import { useTypedAnyInput } from './module-graph-node-controls'
 
 const MODULE_ENGINE_LABELS: Record<ModuleEngineType, TranslationInput> = {
@@ -220,6 +221,18 @@ export function NodeInspectorPanel({
       return renderPortCard(<CharacterSettingIdInput value={rawValue} onChange={changePortValue} onClear={clearPortValue} />)
     }
 
+    if (isGroupPathUiField(uiField)) {
+      return renderPortCard(
+        <GroupPathInput
+          variant="field"
+          ariaLabel={port.label}
+          value={rawValue}
+          onChange={changePortValue}
+          placeholder={uiField?.placeholder || port.label}
+        />,
+      )
+    }
+
     if (uiField?.options_source) {
       return renderPortCard(
         <OptionSourceFieldInput
@@ -339,6 +352,18 @@ export function NodeInspectorPanel({
             onChange={(value) => onNodeValueChange(node.id, field.key, value)}
             numeric={field.data_type === 'number'}
             defaultValue={field.default_value}
+          />
+        )
+      }
+
+      if (isGroupPathUiField(field)) {
+        return (
+          <GroupPathInput
+            variant="field"
+            ariaLabel={field.label}
+            value={rawValue}
+            onChange={(value) => onNodeValueChange(node.id, field.key, value)}
+            placeholder={field.placeholder || field.label}
           />
         )
       }

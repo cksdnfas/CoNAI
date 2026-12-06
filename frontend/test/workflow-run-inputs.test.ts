@@ -43,6 +43,10 @@ const numberModule = builtinModule('system.constant_number', 1)
 const booleanModule = builtinModule('system.constant_boolean', 2)
 const translateModule = builtinModule('system.translate_text', 3)
 const judgeModule = builtinModule('system.judge_text', 4)
+const textModule = builtinModule('system.constant_text', 5)
+const finalResultModule = builtinModule('system.final_result', 6)
+const addToGroupModule = builtinModule('system.add_to_group', 7)
+const mergeTextModule = builtinModule('system.merge_text', 8)
 
 test('a run input fed into a picker port picks its value the way that port does', () => {
   const character = runInput('character', numberModule, { number: 3 })
@@ -102,4 +106,44 @@ test('an on/off value left untouched is off, a real boolean, and counts as fille
   const values = buildWorkflowRunInputDefaults([definition])
   assert.equal(values[definition.id], false)
   assert.deepEqual(findMissingWorkflowRunInputs([definition], values), [])
+})
+
+test('a text run input wired into group_path inherits the group_path ui_hint and placeholder', () => {
+  const finalGroup = runInput('final-group', textModule, { text: '프로젝트/최종' })
+  const addGroup = runInput('add-group', textModule)
+  const fannedGroup = runInput('fanned-group', textModule)
+  const plainText = runInput('plain-text', textModule)
+  const nodes = [
+    finalGroup,
+    addGroup,
+    fannedGroup,
+    plainText,
+    node('final', finalResultModule),
+    node('add', addToGroupModule),
+    node('merge', mergeTextModule),
+  ]
+  const edges = [
+    edge('final-group', 'text', 'final', 'group_path'),
+    edge('add-group', 'text', 'add', 'group_path'),
+    edge('fanned-group', 'text', 'merge', 'text_a'),
+    edge('fanned-group', 'text', 'add', 'group_path'),
+    edge('plain-text', 'text', 'merge', 'text_b'),
+  ]
+
+  const finalInput = buildWorkflowInputDefinitionFromNode(finalGroup, nodes, edges)
+  assert.equal(finalInput?.ui_hint, 'group_path')
+  assert.equal(finalInput?.placeholder, '프로젝트/이펙트 (비우면 실행 기본 그룹)')
+  assert.equal(finalInput?.default_value, '프로젝트/최종')
+
+  const addInput = buildWorkflowInputDefinitionFromNode(addGroup, nodes, edges)
+  assert.equal(addInput?.ui_hint, 'group_path')
+  assert.equal(addInput?.placeholder, '프로젝트/이펙트 (비우면 실행 기본 그룹)')
+
+  const fannedInput = buildWorkflowInputDefinitionFromNode(fannedGroup, nodes, edges)
+  assert.equal(fannedInput?.ui_hint, 'group_path', 'prefers group_path over plain text fields')
+  assert.equal(fannedInput?.placeholder, '프로젝트/이펙트 (비우면 실행 기본 그룹)')
+
+  const plainInput = buildWorkflowInputDefinitionFromNode(plainText, nodes, edges)
+  assert.equal(plainInput?.ui_hint, undefined)
+  assert.equal(plainInput?.placeholder, '텍스트 입력')
 })

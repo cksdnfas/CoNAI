@@ -31,8 +31,10 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }) {
     value: (media: string) => ({ matches: pointer.coarse, media, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }),
   })
   const globals = {
-    window: dom.window, document: dom.window.document, navigator: dom.window.navigator, HTMLElement: dom.window.HTMLElement,
+    window: dom.window, document: dom.window.document, navigator: dom.window.navigator, HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, Node: dom.window.Node,
     HTMLTextAreaElement: dom.window.HTMLTextAreaElement, HTMLInputElement: dom.window.HTMLInputElement, HTMLButtonElement: dom.window.HTMLButtonElement,
+    Event: dom.window.Event, CustomEvent: dom.window.CustomEvent, KeyboardEvent: dom.window.KeyboardEvent, MouseEvent: dom.window.MouseEvent, MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IS_REACT_ACT_ENVIRONMENT: true,
   }
   const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
@@ -97,7 +99,7 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }) {
   const press = (element: Element) => React.act(async () => {
     for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) element.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0 }))
   })
-  return { h, render, renderCard, renderPanel, typeAndCommit, press, calls }
+  return { h, dom, client, render, renderCard, renderPanel, typeAndCommit, press, calls }
 }
 
 const shown = (root: Element, labels: string[]) => labels.filter((label) => root.querySelector(`[aria-label="${label}"]`))
@@ -208,4 +210,89 @@ test('a JSON field typed in the panel shows its plain placeholder, not its forma
   const panel = await renderPanel(moduleNode(builtinModule('system.generate_image_api')), false)
   const references = panel.querySelector('[data-field-key="references"] textarea')
   assert.equal(references?.getAttribute('placeholder'), '참조 이미지 목록')
+})
+
+test('final_result and add_to_group render the hybrid group_path input on cards and mobile panels without desktop duplication', async (t) => {
+  const { client, renderCard, renderPanel } = await mount(t)
+  client.setQueryData(['auth-status'], { authenticated: true, hasCredentials: true, accountId: 1, permissionKeys: ['content.read'] })
+
+  for (const operationKey of ['system.final_result', 'system.add_to_group']) {
+    const node = moduleNode(builtinModule(operationKey), { group_path: '프로젝트/이펙트' })
+
+    const card = await renderCard(node)
+    const cardInput = card.querySelector<HTMLInputElement>('input[aria-label="그룹 경로"]')
+    const cardPicker = card.querySelector<HTMLButtonElement>('button[aria-label="기존 그룹에서 고르기"]')
+    assert.ok(cardInput, `${operationKey}: card has group_path text input`)
+    assert.equal(cardInput.value, '프로젝트/이펙트')
+    assert.ok(cardPicker, `${operationKey}: card has existing group picker button`)
+    assert.equal(cardPicker.disabled, false)
+
+    const desktopPanel = await renderPanel(node, false)
+    assert.equal(desktopPanel.querySelector('[data-field-key="group_path"]'), null, `${operationKey}: desktop panel avoids duplicating card control`)
+
+    const mobilePanel = await renderPanel(node, true)
+    const mobileInput = mobilePanel.querySelector<HTMLInputElement>('[data-field-key="group_path"] input[aria-label="그룹 경로"]')
+    const mobilePicker = mobilePanel.querySelector<HTMLButtonElement>('[data-field-key="group_path"] button[aria-label="기존 그룹에서 고르기"]')
+    assert.ok(mobileInput, `${operationKey}: mobile panel renders group_path text input`)
+    assert.equal(mobileInput.value, '프로젝트/이펙트')
+    assert.ok(mobilePicker, `${operationKey}: mobile panel renders existing group picker button`)
+    assert.equal(mobilePicker.disabled, false)
+  }
+})
+
+test('WorkflowInputFields renders the hybrid GroupPathInput and applies a picked nested group path', async (t) => {
+  const { h, dom, client, render, press } = await mount(t)
+  const { GROUPS_HIERARCHY_ALL_QUERY_KEY } = await import('../src/lib/api-groups')
+  const { WorkflowInputFields } = await import('../src/features/module-graph/components/workflow-input-fields')
+  client.setQueryData(['auth-status'], { authenticated: true, hasCredentials: true, accountId: 1, permissionKeys: ['content.read'] })
+  client.setQueryData(GROUPS_HIERARCHY_ALL_QUERY_KEY, [
+    { id: 1, name: '프로젝트', parent_id: null, auto_collect_enabled: false, image_count: 0, auto_collected_count: 0, manual_added_count: 0, child_count: 1, has_children: true },
+    { id: 2, name: '이펙트', parent_id: 1, auto_collect_enabled: false, image_count: 0, auto_collected_count: 0, manual_added_count: 0, child_count: 0, has_children: false },
+  ])
+
+  const groupInput: GraphWorkflowExposedInput = {
+    id: 'group-1.text',
+    node_id: 'group-1',
+    port_key: 'text',
+    label: '대상 그룹',
+    data_type: 'text',
+    ui_data_type: 'text',
+    ui_hint: 'group_path',
+    placeholder: '프로젝트/이펙트 (비우면 실행 기본 그룹)',
+    required: false,
+  }
+  const changes: Array<[string, unknown]> = []
+  const root = await render(h(WorkflowInputFields, {
+    inputDefinitions: [groupInput],
+    inputValues: { 'group-1.text': '' },
+    onInputValueChange: (id: string, value: unknown) => changes.push([id, value]),
+    onInputImageChange: () => {},
+  }))
+
+  const textInput = root.querySelector<HTMLInputElement>('input[aria-label="대상 그룹"]')
+  const pickerButton = root.querySelector<HTMLButtonElement>('button[aria-label="기존 그룹에서 고르기"]')
+  assert.ok(textInput, 'renders hybrid text input')
+  assert.equal(textInput.getAttribute('placeholder'), '프로젝트/이펙트 (비우면 실행 기본 그룹)')
+  assert.ok(pickerButton, 'renders existing group picker button')
+  assert.equal(pickerButton.disabled, false)
+
+  await press(pickerButton)
+  const dialog = dom.window.document.querySelector('[role="dialog"]')
+  assert.ok(dialog, 'opens group picker modal')
+
+  const findButtonByText = (text: string) => [...dialog.querySelectorAll('button')].find((button) => button.textContent?.trim() === text)
+  const parentButton = findButtonByText('프로젝트')
+  assert.ok(parentButton, 'lists root group')
+  await press(parentButton)
+
+  const childButton = findButtonByText('이펙트')
+  assert.ok(childButton, 'expands and lists nested child group')
+  await press(childButton)
+
+  const applyButton = findButtonByText('적용')
+  assert.ok(applyButton, 'renders apply button')
+  await press(applyButton)
+
+  assert.deepEqual(changes, [['group-1.text', '프로젝트/이펙트']])
+  assert.equal(dom.window.document.querySelector('[role="dialog"]'), null, 'closes modal after apply')
 })

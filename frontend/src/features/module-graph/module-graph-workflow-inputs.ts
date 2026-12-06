@@ -69,7 +69,7 @@ function normalizeWorkflowSelectOptions(options: unknown) {
     : undefined
 }
 
-/** The ui field of a port this node feeds, preferring one with a live list (a character list for `profile_id`). */
+/** The ui field of a port this node feeds, preferring one with a live list (a character list for `profile_id`) or a special picker hint (`group_path`). */
 function findFedUiField(node: ModuleGraphNode, nodes: ModuleGraphNode[], edges: ModuleGraphEdge[]) {
   const fedFields = edges.flatMap((edge) => {
     if (edge.source !== node.id) return []
@@ -77,7 +77,7 @@ function findFedUiField(node: ModuleGraphNode, nodes: ModuleGraphNode[], edges: 
     const field = nodes.find((candidate) => candidate.id === edge.target)?.data.module.ui_schema?.find((entry) => entry.key === portKey)
     return field ? [field] : []
   })
-  return fedFields.find((field) => field.options_source) ?? fedFields[0]
+  return fedFields.find((field) => field.options_source) ?? fedFields.find((field) => field.ui_hint === 'group_path') ?? fedFields[0]
 }
 
 /** Build one runtime-exposed input definition from one configured node; the run form picks it as the port it feeds does. */
@@ -106,11 +106,12 @@ export function buildWorkflowInputDefinitionFromNode(node: ModuleGraphNode, node
     ui_data_type: uiField?.data_type,
     description,
     required: isWorkflowInputRequiredForNode(node),
-    placeholder: uiField?.placeholder || sourcePort.label,
+    placeholder: fedField?.ui_hint === 'group_path' && fedField.placeholder ? fedField.placeholder : (uiField?.placeholder || sourcePort.label),
     // An untouched node runs with its module default, as the server resolves it.
     default_value: node.data.inputValues?.[sourcePort.key] ?? sourcePort.default_value ?? uiField?.default_value,
     options: normalizeWorkflowSelectOptions(uiField?.options),
     options_source: fedField?.options_source,
+    ui_hint: uiField?.ui_hint ?? (fedField?.ui_hint === 'group_path' ? 'group_path' : undefined),
     min: fedField?.min,
     max: fedField?.max,
     step: fedField?.step,

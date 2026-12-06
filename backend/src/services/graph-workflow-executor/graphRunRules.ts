@@ -149,6 +149,13 @@ export function assertRunnerInputsAllowed(graph: GraphWorkflowDocument, inputVal
         case 'max_rating':
           requireLibraryRead()
           break
+        case 'group_path':
+          try {
+            requireContextRight(runner, 'edit')
+          } catch {
+            throw new GraphRunInputError('그룹을 만들거나 넣을 권한이 없어서 그룹 경로는 바꿀 수 없어.')
+          }
+          break
         case 'profile_id': {
           const profile = numericId === null ? null : ChatProfileStore.find(numericId)
           if (profile && !isProfileAllowedForRun(profile, accountId)) throw new GraphRunInputError(`이 캐릭터는 쓸 수 없어: ${profile.name}`)

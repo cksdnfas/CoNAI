@@ -150,6 +150,8 @@ export interface GraphWorkflowExposedInput {
   options?: string[]
   /** The picker of the port the input feeds (a character list for `profile_id`), copied when the workflow is saved. */
   options_source?: string
+  /** Special input hint of the port the input feeds (e.g. 'group_path'), copied when saved. */
+  ui_hint?: string
   min?: number
   max?: number
   step?: number

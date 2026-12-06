@@ -35,6 +35,7 @@ export function isEditedOnNodeCard(node: ModuleGraphNode, port: Pick<ModuleUiFie
   const operationKey = getModuleOperationKey(node.data.module)
   if (operationKey && NODE_CONTROL_KEYS[operationKey]?.includes(port.key)) return true
   if (uiField?.options_source) return true
+  if (uiField?.ui_hint === 'group_path') return true
   if (node.data.module.engine_type === 'nai' && port.key === 'model') return true
   if (uiField?.data_type === 'select' && Array.isArray(uiField.options) && uiField.options.length > 0) return true
   if (port.data_type === 'number' || port.data_type === 'boolean') return true

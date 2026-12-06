@@ -51,9 +51,9 @@ function graphOf(nodes: Record<string, [operationKey: string, inputValues?: Reco
 }
 
 /** Run one handler; `wired` lists the output ports with an edge, as only those become media. */
-async function run(operation: (...args: any[]) => unknown, inputs: Record<string, unknown>, wired: string[] = []) {
+async function run(operation: (...args: any[]) => unknown, inputs: Record<string, unknown>, wired: string[] = [], extraContext: Record<string, unknown> = {}) {
   const edges = wired.map((port) => ({ id: port, source_node_id: 'n', source_port_key: port, target_node_id: 'x', target_port_key: 'in' }))
-  const context = { executionId: 7, workflow: { id: 1, graph: { nodes: [], edges } }, artifactsByNode: new Map(), signal: new AbortController().signal, getAbortReason: () => null }
+  const context = { executionId: 7, workflow: { id: 1, graph: { nodes: [], edges } }, artifactsByNode: new Map(), signal: new AbortController().signal, getAbortReason: () => null, ...extraContext }
   await operation(context, { id: 'n' }, { name: 'node' }, inputs)
   return context.artifactsByNode.get('n') as Record<string, { type: string; value: any; storagePath?: string; metadata?: any }>
 }
@@ -135,13 +135,41 @@ test('group images: the list and the random pick come only from that group', asy
   await assert.rejects(run(executeGroupImagesNode, { library_group_id: GroupModel.create({ name: 'Library node empty' }) }), /그룹에 이미지가 없어/)
 })
 
-test('add to group: adds each item once, so a rerun changes nothing', async () => {
+test('add to group: supports group_path (existing and nested), legacy library_group_id, and execution default group fallback', async () => {
   const target = GroupModel.create({ name: 'Library node target' })
   const items = [{ composite_hash: hashes.b }, { composite_hash: hashes.d }, { composite_hash: hashes.b }]
-  assert.equal((await run(executeAddToGroupNode, { image: items, library_group_id: target })).count.value, 2)
-  assert.equal((await run(executeAddToGroupNode, { image: JSON.stringify(items), library_group_id: target })).count.value, 0)
+  assert.equal((await run(executeAddToGroupNode, { image: items, group_path: 'Library node target' })).count.value, 2)
+  assert.equal((await run(executeAddToGroupNode, { image: JSON.stringify(items), group_path: 'Library node target' })).count.value, 0)
   assert.deepEqual(membersOf(target), sorted('b', 'd').map((composite_hash) => ({ composite_hash, collection_type: 'manual' })))
-  await assert.rejects(run(executeAddToGroupNode, { image: 'data:image/png;base64,AAAA', library_group_id: target }), /라이브러리 이미지가 없어/)
+
+  // Nested path auto-creates missing parent and child groups.
+  assert.equal((await run(executeAddToGroupNode, { image: [{ composite_hash: hashes.a }], group_path: 'Auto Created/Nested Target' })).count.value, 1)
+  const parent = db.prepare('SELECT id FROM groups WHERE name = ? AND parent_id IS NULL').get('Auto Created') as { id: number } | undefined
+  assert.ok(parent)
+  const child = db.prepare('SELECT id FROM groups WHERE name = ? AND parent_id = ?').get('Nested Target', parent.id) as { id: number } | undefined
+  assert.ok(child)
+  assert.deepEqual(membersOf(child.id), [{ composite_hash: hashes.a, collection_type: 'manual' }])
+
+  // Legacy saved graphs with library_group_id (and no group_path) keep working.
+  const legacyTarget = GroupModel.create({ name: 'Library node legacy target' })
+  assert.equal((await run(executeAddToGroupNode, { image: [{ composite_hash: hashes.c }], library_group_id: legacyTarget })).count.value, 1)
+  assert.deepEqual(membersOf(legacyTarget), [{ composite_hash: hashes.c, collection_type: 'manual' }])
+
+  // Empty group_path falls back to execution outputGroupId (and takes precedence over legacy id when group_path is explicitly empty).
+  const defaultTarget = GroupModel.create({ name: 'Library node default target' })
+  assert.equal((await run(executeAddToGroupNode, { image: [{ composite_hash: hashes.d }], group_path: '' }, [], { outputGroupId: defaultTarget })).count.value, 1)
+  assert.deepEqual(membersOf(defaultTarget), [{ composite_hash: hashes.d, collection_type: 'manual' }])
+
+  // Missing execution default group or neither path nor default group errors cleanly.
+  await assert.rejects(run(executeAddToGroupNode, { image: items }, [], { outputGroupId: 999_999 }), /그룹을 찾을 수 없어: 999999/)
+  await assert.rejects(run(executeAddToGroupNode, { image: items }), /그룹 경로를 적거나 실행 결과 그룹을 지정해줘/)
+  await assert.rejects(run(executeAddToGroupNode, { image: 'data:image/png;base64,AAAA', group_path: 'Library node target' }), /라이브러리 이미지가 없어/)
+
+  // Cancelled run aborts before creating any group path.
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(run(executeAddToGroupNode, { image: [{ composite_hash: hashes.a }], group_path: 'Cancelled/Never Created' }, [], { signal: controller.signal }))
+  assert.equal(db.prepare('SELECT id FROM groups WHERE name = ?').get('Cancelled'), undefined)
 })
 
 test('random library image: a group, tag or rating filter picks only matching items; empty filters keep the old pick', async () => {
@@ -168,11 +196,11 @@ test('random library image: a group, tag or rating filter picks only matching it
   }
 })
 
-test('a run: group random image goes to the final result and into another group', async () => {
+test('a run: group random image goes to the final result and into another group by path or execution default', async () => {
   const target = GroupModel.create({ name: 'Library node run target' })
   const graph = graphOf({
     pick: ['system.group_images', { library_group_id: groupG, mode: 'random' }],
-    add: ['system.add_to_group', { library_group_id: target }],
+    add: ['system.add_to_group', { group_path: 'Library node run target' }],
     final: ['system.final_result'],
   }, [['pick', 'image', 'add', 'image'], ['pick', 'image', 'final', 'value']])
   const result = await GraphWorkflowExecutor.execute(GraphWorkflowModel.create({ name: 'library nodes', graph }), {})
@@ -181,22 +209,36 @@ test('a run: group random image goes to the final result and into another group'
   const [output] = JSON.parse(row.outputs) as Array<{ composite_hash: string }>
   assert.ok([hashes.a, hashes.c].includes(output.composite_hash))
   assert.deepEqual(membersOf(target).map((member) => member.composite_hash), [output.composite_hash])
+
+  // When add_to_group leaves group_path empty, the run's outputGroupId receives the item.
+  const fallbackTarget = GroupModel.create({ name: 'Library node run fallback target' })
+  const fallbackGraph = graphOf({
+    pick: ['system.group_images', { library_group_id: groupG, mode: 'random' }],
+    add: ['system.add_to_group'],
+    final: ['system.final_result'],
+  }, [['pick', 'image', 'add', 'image'], ['pick', 'image', 'final', 'value']])
+  const fallbackResult = await GraphWorkflowExecutor.execute(GraphWorkflowModel.create({ name: 'library nodes fallback', graph: fallbackGraph }), { outputGroupId: fallbackTarget })
+  const fallbackRow = getUserSettingsDb().prepare('SELECT status, error_message, outputs FROM graph_executions WHERE id = ?').get(fallbackResult.executionId) as { status: string; error_message: string | null; outputs: string }
+  assert.equal(fallbackRow.status, 'completed', fallbackRow.error_message ?? '')
+  const [fallbackOutput] = JSON.parse(fallbackRow.outputs) as Array<{ composite_hash: string }>
+  assert.ok([hashes.a, hashes.c].includes(fallbackOutput.composite_hash))
+  assert.deepEqual(membersOf(fallbackTarget).map((member) => member.composite_hash), [fallbackOutput.composite_hash])
 })
 
 test('guests cannot set the ports that browse the library or pick the group written to', () => {
   assert.deepEqual(GRAPH_NODE_META['system.library_search'].guestBlockedPorts, ['search_tags', 'search_filter', 'max_rating'])
   assert.deepEqual(GRAPH_NODE_META['system.group_images'].guestBlockedPorts, ['library_group_id'])
-  assert.deepEqual(GRAPH_NODE_META['system.add_to_group'].guestBlockedPorts, ['library_group_id'])
+  assert.deepEqual(GRAPH_NODE_META['system.add_to_group'].guestBlockedPorts, ['group_path'])
   for (const key of ['system.random_image_from_library', 'system.random_video_from_library']) {
     assert.deepEqual(GRAPH_NODE_META[key].guestBlockedPorts, ['library_group_id', 'search_tags', 'max_rating'])
   }
 
   const reached = graphOf({
-    id: ['system.constant_number', { number: groupG }],
+    path: ['system.constant_text', { text: 'Library node target' }],
     add: ['system.add_to_group'],
     search: ['system.library_search'],
-  }, [['id', 'number', 'add', 'library_group_id']], ['id.number', 'search.limit'])
-  assert.deepEqual(findGraphPublishBlockers(reached), [{ inputNodeId: 'id', label: 'number', nodeId: 'add', portKey: 'library_group_id' }])
+  }, [['path', 'text', 'add', 'group_path']], ['path.text', 'search.limit'])
+  assert.deepEqual(findGraphPublishBlockers(reached), [{ inputNodeId: 'path', label: 'text', nodeId: 'add', portKey: 'group_path' }])
 
   // A signed-in runner who cannot read the library may not pick tags either.
   getAuthDb().prepare("INSERT INTO auth_accounts (username, password_hash, account_type) VALUES ('library-admin', 'unused', 'admin')").run()

@@ -7,6 +7,7 @@ import { type GraphWorkflowNode } from '../../types/moduleGraph'
 import { parseJsonishInput } from '../../utils/jsonishInput'
 import { MEDIA_HASH_PATTERN } from '../codex-chat/chatMediaLinks'
 import { ComplexFilterService } from '../complexFilterService'
+import { GroupPathService } from '../groupPathService'
 import { ImageSafetyService } from '../imageSafetyService'
 import { ImageUploadService } from '../imageUploadService'
 import { MediaPostprocessVisibilityService } from '../mediaPostprocessVisibilityService'
@@ -160,6 +161,30 @@ function libraryHashesIn(value: unknown): string[] {
   return isMediaHash(hash) ? [hash] : Object.values(record).flatMap(libraryHashesIn)
 }
 
+/** Target group for add-to-group: explicit path (auto-creating), legacy id when path is unset, else run's default group. */
+function resolveAddToGroupTargetId(context: ExecutionContext, resolvedInputs: Record<string, any>): number {
+  const rawPath = resolvedInputs.group_path
+  if (typeof rawPath === 'string' && rawPath.trim().length > 0) {
+    return GroupPathService.resolveOrCreate(rawPath).groupId
+  }
+
+  if (
+    rawPath === undefined
+    && resolvedInputs.library_group_id !== undefined
+    && resolvedInputs.library_group_id !== null
+    && resolvedInputs.library_group_id !== ''
+  ) {
+    return requireGroupId(resolvedInputs.library_group_id)
+  }
+
+  if (context.outputGroupId) {
+    if (!GroupModel.findById(context.outputGroupId)) throw new Error(`그룹을 찾을 수 없어: ${context.outputGroupId}`)
+    return context.outputGroupId
+  }
+
+  throw new Error('그룹 경로를 적거나 실행 결과 그룹을 지정해줘.')
+}
+
 /** Put library items into a group the way the library does (manual members); items already there stay as they are. */
 export async function executeAddToGroupNode(
   context: ExecutionContext,
@@ -172,8 +197,8 @@ export async function executeAddToGroupNode(
   const own = [metadata.actualCompositeHash, metadata.compositeHash, metadata.composite_hash].find(isMediaHash)
   const hashes = [...new Set(own ? [own] : libraryHashesIn(resolvedInputs.image))]
   if (hashes.length === 0) throw new Error('그룹에 넣을 라이브러리 이미지가 없어.')
-  const groupId = requireGroupId(resolvedInputs.library_group_id)
   throwIfExecutionAborted(context, node.id)
+  const groupId = resolveAddToGroupTargetId(context, resolvedInputs)
   const result = await ImageGroupModel.addImagesManuallyInPages(groupId, hashes)
   if (result.errors.length > 0) throw new Error(`그룹에 못 넣은 항목이 있어: ${result.errors.join(', ')}`)
   completeSystemNode(context, node, {

@@ -1279,7 +1279,7 @@ export const BUILTIN_SYSTEM_MODULE_DEFINITIONS: BuiltinSystemModuleDefinition[] 
         key: 'group_path',
         label: '그룹 경로',
         data_type: 'text',
-        ui_hint: 'inline',
+        ui_hint: 'group_path',
         placeholder: '프로젝트/이펙트 (비우면 실행 기본 그룹)',
       },
     ],

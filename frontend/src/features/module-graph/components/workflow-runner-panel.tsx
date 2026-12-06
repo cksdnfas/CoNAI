@@ -19,6 +19,7 @@ import type { WorkflowValidationIssue } from '../module-graph-types'
 import { findMissingWorkflowRunInputs, formatWorkflowInputLabel } from '../module-graph-workflow-inputs'
 import { useWorkflowRunnerChatPage } from '../use-workflow-runner-chat-page'
 import { WorkflowInputFields } from './workflow-input-fields'
+import { isGroupPathUiField } from './module-graph-group-path-input'
 import { WorkflowListPanel } from './workflow-list-panel'
 
 /** How many runs one click can queue, as on the ComfyUI form. */
@@ -136,7 +137,9 @@ export function WorkflowRunnerPanel({
   }
 
   const target = (definition: GraphWorkflowExposedInput) => ({ id: definition.id, label: formatWorkflowInputLabel(definition.label) })
-  const textTargets = inputDefinitions.filter((definition) => definition.data_type === 'text' || definition.data_type === 'prompt').map(target)
+  const textTargets = inputDefinitions
+    .filter((definition) => (definition.data_type === 'text' || definition.data_type === 'prompt') && !isGroupPathUiField(definition))
+    .map(target)
   const imageTargets = inputDefinitions.filter((definition) => definition.data_type === 'image').map(target)
 
   const workflowPicker = picker ? (

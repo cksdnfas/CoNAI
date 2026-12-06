@@ -12,6 +12,7 @@ import { formatWorkflowInputLabel } from '../module-graph-workflow-inputs'
 import type { WorkflowTextRows } from '../workflow-text-rows'
 import { hasMeaningfulValue } from './module-graph-field-shared'
 import { OptionSourceFieldInput } from './module-graph-node-option-source'
+import { GroupPathInput, isGroupPathUiField } from './module-graph-group-path-input'
 import { formatModuleGraphDefaultOptionLabel } from './module-graph-simple-value-input'
 import { NaiCharacterPromptsInput, isNaiCharacterPromptPort } from './nai-character-prompts-input'
 import { NaiReusableAssetInput, isNaiCharacterReferencePort, isNaiVibePort } from './nai-reusable-assets-input'
@@ -73,6 +74,19 @@ export function WorkflowInputFields({
           numeric={dataType === 'number'}
           required={inputDefinition.required}
           defaultValue={inputDefinition.default_value}
+          {...state}
+        />
+      )
+    }
+
+    if (isGroupPathUiField(inputDefinition)) {
+      return (
+        <GroupPathInput
+          variant="field"
+          ariaLabel={formatWorkflowInputLabel(inputDefinition.label)}
+          value={rawValue}
+          onChange={onChange}
+          placeholder={inputDefinition.placeholder || inputDefinition.label}
           {...state}
         />
       )
