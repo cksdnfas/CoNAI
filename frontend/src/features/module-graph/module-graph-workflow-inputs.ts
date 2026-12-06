@@ -10,6 +10,8 @@ export const WORKFLOW_INPUT_ENABLED_KEY = '__workflow_input_enabled'
 export const WORKFLOW_INPUT_LABEL_KEY = '__workflow_input_label'
 export const WORKFLOW_INPUT_DESCRIPTION_KEY = '__workflow_input_description'
 export const WORKFLOW_INPUT_REQUIRED_KEY = '__workflow_input_required'
+/** Fixed run-input key (MCP, chat presets and run values name the input by it); empty keeps `node:port`. */
+export const WORKFLOW_INPUT_KEY_KEY = '__workflow_input_key'
 
 const CONSTANT_INPUT_OPERATION_KEYS = new Set([
   'system.constant_text',
@@ -96,21 +98,26 @@ export function buildWorkflowInputDefinitionFromNode(node: ModuleGraphNode, node
   const description = normalizeOptionalString(node.data.inputValues?.[WORKFLOW_INPUT_DESCRIPTION_KEY])
     ?? normalizeModulePortDescription(sourcePort.description)
     ?? undefined
+  // A text value fed into a port with fixed choices (an image size, a quality) is picked from the same list.
+  const fedOptions = (sourcePort.data_type === 'text' || sourcePort.data_type === 'prompt') && !fedField?.options_source
+    ? normalizeWorkflowSelectOptions(fedField?.options)
+    : undefined
 
   return {
-    id: buildWorkflowExposedInputId(node.id, sourcePort.key),
+    id: normalizeOptionalString(node.data.inputValues?.[WORKFLOW_INPUT_KEY_KEY]) ?? buildWorkflowExposedInputId(node.id, sourcePort.key),
     node_id: node.id,
     port_key: sourcePort.key,
     label,
     data_type: sourcePort.data_type,
-    ui_data_type: uiField?.data_type,
+    ui_data_type: fedOptions?.length ? 'select' : uiField?.data_type,
     description,
     required: isWorkflowInputRequiredForNode(node),
     placeholder: fedField?.ui_hint === 'group_path' && fedField.placeholder ? fedField.placeholder : (uiField?.placeholder || sourcePort.label),
     // An untouched node runs with its module default, as the server resolves it.
     default_value: node.data.inputValues?.[sourcePort.key] ?? sourcePort.default_value ?? uiField?.default_value,
-    options: normalizeWorkflowSelectOptions(uiField?.options),
+    options: fedOptions?.length ? fedOptions : normalizeWorkflowSelectOptions(uiField?.options),
     options_source: fedField?.options_source,
+    allow_custom_value: fedOptions?.length && fedField?.allow_custom_value === true ? true : undefined,
     ui_hint: uiField?.ui_hint ?? (fedField?.ui_hint === 'group_path' ? 'group_path' : undefined),
     min: fedField?.min,
     max: fedField?.max,
@@ -158,7 +165,8 @@ export function applySavedWorkflowInputMetadataToNodes(
     return nodes
   }
 
-  const exposedInputMap = new Map(exposedInputs.map((inputDefinition) => [inputDefinition.id, inputDefinition]))
+  // Matched by node and port, so an input saved under a fixed key finds its node too.
+  const exposedInputMap = new Map(exposedInputs.map((inputDefinition) => [buildWorkflowExposedInputId(inputDefinition.node_id, inputDefinition.port_key), inputDefinition]))
 
   return nodes.map((node) => {
     const sourcePort = getWorkflowInputSourcePort(node)
@@ -166,7 +174,8 @@ export function applySavedWorkflowInputMetadataToNodes(
       return node
     }
 
-    const inputDefinition = exposedInputMap.get(buildWorkflowExposedInputId(node.id, sourcePort.key))
+    const defaultId = buildWorkflowExposedInputId(node.id, sourcePort.key)
+    const inputDefinition = exposedInputMap.get(defaultId)
     if (!inputDefinition) {
       return node
     }
@@ -180,6 +189,7 @@ export function applySavedWorkflowInputMetadataToNodes(
       [WORKFLOW_INPUT_LABEL_KEY]: followsNodeName ? '' : inputDefinition.label,
       [WORKFLOW_INPUT_DESCRIPTION_KEY]: normalizeModulePortDescription(inputDefinition.description) ?? '',
       [WORKFLOW_INPUT_REQUIRED_KEY]: inputDefinition.required !== false,
+      [WORKFLOW_INPUT_KEY_KEY]: inputDefinition.id === defaultId ? '' : inputDefinition.id,
     }
 
     if (nextInputValues[sourcePort.key] === undefined && inputDefinition.default_value !== undefined) {

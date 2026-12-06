@@ -9,7 +9,7 @@ import type { RuntimeWorkflowSettings } from '@/lib/api-settings'
 import type { WorkflowValidationIssue } from './module-graph-types'
 import { hasMeaningfulValue } from './module-graph-value-utils'
 import { MISSING_MODULE_TITLE, getModuleNodeTitle, isFinalResultModule } from './module-graph-module-helpers'
-import { buildWorkflowExposedInputId } from './module-graph-workflow-input-ids'
+import { WORKFLOW_INPUT_KEY_PATTERN, buildWorkflowExposedInputId } from './module-graph-workflow-input-ids'
 import { findMissingWorkflowRunInputs } from './module-graph-workflow-inputs'
 
 type ValidationTranslator = (input: TranslationInput, params?: TranslationParams) => string
@@ -64,6 +64,18 @@ const INPUT_RULE_COPY: Record<GraphInputRule, { title: TranslationInput; detail:
   },
 }
 
+/** A node's name the way its card shows it (family name, or the label it was given). */
+function graphNodeLabel(
+  graph: Pick<GraphWorkflowDocument, 'nodes' | 'edges'>,
+  modulesById: ReadonlyMap<number, ModuleDefinitionRecord>,
+  translate: ValidationTranslator,
+  nodeId: string,
+) {
+  const node = graph.nodes.find((candidate) => candidate.id === nodeId)
+  const module = node && modulesById.get(node.module_id)
+  return module ? getModuleNodeTitle(module, node?.label, translate) : translate(MISSING_MODULE_TITLE)
+}
+
 /** Word one shared graph issue (the same list the server refuses a run with) for the editor. */
 function describeGraphIssue(
   issue: GraphValidationIssue,
@@ -73,11 +85,7 @@ function describeGraphIssue(
 ): WorkflowValidationIssue {
   const workflowLabel = translate({ ko: '워크플로', en: 'Workflow' })
   const unknownLabel = translate(MISSING_MODULE_TITLE)
-  const labelOf = (nodeId: string) => {
-    const node = graph.nodes.find((candidate) => candidate.id === nodeId)
-    const module = node && modulesById.get(node.module_id)
-    return module ? getModuleNodeTitle(module, node?.label, translate) : unknownLabel
-  }
+  const labelOf = (nodeId: string) => graphNodeLabel(graph, modulesById, translate, nodeId)
 
   switch (issue.code) {
     case 'missing-module':
@@ -150,6 +158,36 @@ function describeGraphIssue(
   }
 }
 
+/** Run-input keys the server refuses to save (graphRunInputKeys): a key another input also uses, another input's `node:port`, or a malformed fixed key. */
+function describeInputKeyIssues(
+  exposedInputs: GraphWorkflowExposedInput[],
+  labelOf: (nodeId: string) => string,
+  translate: ValidationTranslator,
+): WorkflowValidationIssue[] {
+  const defaultIds = new Map(exposedInputs.map((input) => [buildWorkflowExposedInputId(input.node_id, input.port_key), input]))
+  const uses = new Map<string, number>()
+  for (const input of exposedInputs) uses.set(input.id, (uses.get(input.id) ?? 0) + 1)
+  return exposedInputs.flatMap((input) => {
+    const owner = defaultIds.get(input.id)
+    const problem = owner && owner !== input
+      ? translate({ ko: '{key}는 다른 입력의 노드:포트 키와 겹쳐.', en: '{key} is another input\'s node:port key.' }, { key: input.id })
+      : uses.get(input.id)! > 1
+        ? translate({ ko: '{key}를 다른 입력도 쓰고 있어. 키는 입력마다 달라야 해.', en: 'Another input also uses {key}. Each input needs its own key.' }, { key: input.id })
+        : !owner && !WORKFLOW_INPUT_KEY_PATTERN.test(input.id)
+          ? translate({ ko: '{key}는 쓸 수 없어. 영문·숫자로 시작하고 영문·숫자·. _ -만 128자까지 돼(: 불가).', en: '{key} is not allowed: start with a letter or digit, then letters, digits, . _ - up to 128 characters (no :).' }, { key: input.id })
+          : null
+    return problem ? [{
+      id: `input-key:${input.node_id}:${input.port_key}`,
+      nodeId: input.node_id,
+      portKey: input.port_key,
+      nodeLabel: labelOf(input.node_id),
+      severity: 'error' as const,
+      title: translate({ ko: '실행 입력 키를 고쳐줘', en: 'Fix the run input key' }),
+      detail: problem,
+    }] : []
+  })
+}
+
 /** Build validation issues for one workflow graph: what the server refuses a run for, then the editor's own input checks. */
 export function buildWorkflowValidationIssues(params: {
   graph: Pick<GraphWorkflowDocument, 'nodes' | 'edges'>
@@ -161,6 +199,7 @@ export function buildWorkflowValidationIssues(params: {
 }) {
   const { graph, modulesById, exposedInputs, runtimeInputValues = {}, settings, translate } = params
   const issues = validateGraphWorkflow(graph, modulesById).map((issue) => describeGraphIssue(issue, graph, modulesById, translate))
+  issues.push(...describeInputKeyIssues(exposedInputs, (nodeId) => graphNodeLabel(graph, modulesById, translate, nodeId), translate))
   const connectedInputMap = new Map<string, Set<string>>()
   const exposedInputMap = new Map(exposedInputs.map((inputDefinition) => [buildWorkflowExposedInputId(inputDefinition.node_id, inputDefinition.port_key), inputDefinition]))
 

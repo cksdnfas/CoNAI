@@ -15,6 +15,7 @@ import { ImageGroupAssignAction } from '@/features/images/components/detail/imag
 import { useImageViewModal } from '@/features/images/components/detail/image-view-modal-context'
 import { ImageDownloadTriggerButton } from '@/features/images/components/image-download-trigger-button'
 import { getImageListMediaKind } from '@/features/images/components/image-list/image-list-utils'
+import { formatImageAiTool, formatImageFileFormat } from '@/features/images/components/detail/image-detail-utils'
 import { useI18n } from '@/i18n'
 import { getImage, getImageDetailQueryKey } from '@/lib/api-images'
 import type { GenerationQueueJobRecord } from '@/lib/api-image-generation-types'
@@ -108,7 +109,7 @@ function StageProgress({ progress: { title, detail, percent, count }, inline = f
   )
 }
 
-/** Info icon whose tooltip lists the selected result's size and sampling settings, read from its image metadata. */
+/** Info icon whose tooltip lists the selected result's tool, model, size, format and sampling settings, read from its image metadata. */
 function StageMetaInfo({ image }: { image: ImageRecord }) {
   const { t, formatNumber } = useI18n()
   const compositeHash = image.composite_hash
@@ -122,8 +123,12 @@ function StageMetaInfo({ image }: { image: ImageRecord }) {
   const params = detail?.ai_metadata?.generation_params
   const width = detail?.width ?? image.width
   const height = detail?.height ?? image.height
+  const fileFormat = formatImageFileFormat(detail?.mime_type ?? image.mime_type, detail?.original_file_path ?? image.original_file_path)
   const parts = [
+    formatImageAiTool(detail?.ai_metadata?.ai_tool),
+    detail?.ai_metadata?.model_name?.trim() || null,
     width && height ? `${t({ ko: '실제 크기', en: 'Measured size' })}: ${formatNumber(width)}×${formatNumber(height)}` : null,
+    fileFormat ? `${t({ ko: '형식', en: 'Format' })}: ${fileFormat}` : null,
     params?.steps != null ? `${formatNumber(params.steps)} steps` : null,
     params?.sampler || null,
     params?.seed != null ? `seed ${params.seed}` : null,

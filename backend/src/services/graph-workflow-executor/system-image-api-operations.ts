@@ -5,13 +5,38 @@ import { enqueueGenerationJobs } from '../generation-queue/queueEnqueue'
 import { externalizeQueueInputDataUrls } from '../generation-queue/queueInputStore'
 import { hasImageApiKey } from '../imageApi/imageApiKeys'
 import { parseImageApiGenerationRequest } from '../imageApi/imageApiRequest'
-import { graphRunOwner, normalizeOptionalString, type ExecutionContext, type ParsedModuleDefinition } from './shared'
+import { isLibraryImageRef } from '../workflowInputImages'
+import { getSourceArtifact } from './artifacts'
+import { getExecutionGraphIndex, graphRunOwner, normalizeOptionalString, type ExecutionContext, type ParsedModuleDefinition, type RuntimeArtifact } from './shared'
 import { buildQueueImageSaveOptions } from './queue-image-save-options'
 import { resolveQueueBackedGenerationOutput } from './system-codex-operations'
 import { waitForGraphQueueCompletion } from './queue-wait'
 import { throwIfExecutionAborted } from './execution-abort'
 
 const REQUEST_OPTION_KEYS = ['model', 'size', 'quality', 'background', 'output_format', 'aspect_ratio', 'image_size'] as const
+
+function artifactCompositeHash(artifact: RuntimeArtifact) {
+  const metadata = artifact.metadata && typeof artifact.metadata === 'object' ? artifact.metadata as Record<string, unknown> : {}
+  return normalizeOptionalString(metadata.actualCompositeHash) ?? normalizeOptionalString(metadata.compositeHash)
+}
+
+/**
+ * The `image` port's pictures in order (one value or a list), each with the library image it came from when known:
+ * the edges' artifacts when edges fed the port, else the node's own `{ composite_hash }` values.
+ */
+function collectImageInputs(context: ExecutionContext, node: GraphWorkflowNode, value: unknown) {
+  const edgeArtifacts = (getExecutionGraphIndex(context).edgesByTarget.get(node.id) ?? [])
+    .filter((edge) => edge.target_port_key === 'image')
+    .flatMap((edge) => getSourceArtifact(context, edge) ?? [])
+  const ownValue = node.input_values?.image
+  const sources = edgeArtifacts.length > 0
+    ? edgeArtifacts.map(artifactCompositeHash)
+    : (Array.isArray(ownValue) ? ownValue : [ownValue]).map((item) => (isLibraryImageRef(item) ? item.composite_hash : null))
+  return (Array.isArray(value) ? value : [value]).flatMap((item, index) => {
+    const dataUrl = normalizeOptionalString(item)
+    return dataUrl ? [{ data_url: dataUrl, source_composite_hash: sources[index] ?? null }] : []
+  })
+}
 
 /**
  * One OpenAI / Gemini image through the generation queue (one paid image per run). Takes the node's inputs or a chat
@@ -27,9 +52,13 @@ export async function executeImageApiGenerationNode(
   const prompt = normalizeOptionalString(resolvedInputs.prompt)
   if (!prompt) throw new Error('Image API generation requires a prompt input')
   const references = parseJsonishInput(resolvedInputs.references, undefined)
-  const image = normalizeOptionalString(resolvedInputs.image)
+  const images = collectImageInputs(context, node, resolvedInputs.image)
   const allReferences = [
-    ...(image ? [{ label: 'Reference', data_url: image }] : []),
+    ...images.map((image, index) => ({
+      label: images.length === 1 ? 'Reference' : `Reference ${index + 1}`,
+      data_url: image.data_url,
+      ...(image.source_composite_hash ? { source_composite_hash: image.source_composite_hash } : {}),
+    })),
     ...(Array.isArray(references) ? references : []),
   ]
   // Empty node fields mean "provider default", not an invalid value.
@@ -37,7 +66,10 @@ export async function executeImageApiGenerationNode(
     const value = normalizeOptionalString(resolvedInputs[key])
     return value ? [[key, value]] : []
   }))
-  const imageSaveOptions = buildQueueImageSaveOptions(context)
+  // Lossless PNG at full size (chroma key cut-outs), as Codex's strict preserve keeps its result.
+  const imageSaveOptions = resolvedInputs.preserve_png === true
+    ? { ...buildQueueImageSaveOptions(context), format: 'png' as const, resizeEnabled: false }
+    : buildQueueImageSaveOptions(context)
   const requestPayload = parseImageApiGenerationRequest({
     provider: normalizeOptionalString(resolvedInputs.provider) ?? 'openai',
     prompt,

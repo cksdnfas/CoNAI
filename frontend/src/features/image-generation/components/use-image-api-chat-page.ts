@@ -25,6 +25,7 @@ import { useChatArtStyleInsertion } from './use-chat-art-style-insertion'
 import { useChatCharacterSettingInsertion } from './use-chat-character-setting-insertion'
 import { useChatPresetInsertion } from './use-chat-preset-insertion'
 import { useGenerationChatRuns } from './use-generation-chat-runs'
+import { useLosslessPngChatField } from './use-generation-image-save-options'
 
 /** Page link for the image API tab: the chat sees and fills the same fields the screen shows for the chosen provider. */
 export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<SetStateAction<ImageApiFormDraft>>, models: Array<{ id: string }>, records: GenerationHistoryRecord[], generate: () => Promise<boolean>, historyForm: (payload: Record<string, unknown>) => ImageApiFormDraft) {
@@ -37,6 +38,7 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
   const characterSettings = useChatCharacterSettingInsertion()
   const artStyles = useChatArtStyleInsertion()
   const commit = useChatDraftTransaction(form, setForm)
+  const lossless = useLosslessPngChatField()
   const openai = form.provider === 'openai'
   const providerFields: ChatPageField[] = openai ? [
     { id: 'openaiRatio', label: t({ ko: '비율 (auto = 모델이 고름)', en: 'Aspect ratio (auto = model picks)' }), type: 'select', value: form.openaiRatio, options: [...OPENAI_IMAGE_RATIOS] },
@@ -58,6 +60,7 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
       { id: 'count', label: t({ ko: '생성 개수 (장마다 과금)', en: 'Image count (each image is billed)' }), type: 'number', value: form.count, min: 1, max: IMAGE_API_COUNT_MAX, integer: true },
       ...providerFields,
       { id: 'referenceCount', label: t({ ko: '참조 칸 수 (빈 칸은 다시 첨부)', en: 'Reference slots (reattach empty slots)' }), type: 'number', value: form.references.length, min: 0, max: capacity, integer: true },
+      ...lossless.fields,
     ],
     actions: [...runs.actions, ...media.actions, ...presets.actions, ...characterSettings.actions({
       target: pageChoice(['prompt']),
@@ -68,7 +71,11 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
       limits: `${capacity} reference images (${form.provider}); 10 MiB each. One job makes one billed image; count queues that many jobs.`,
       selected: { targetGroup: targetGroup ?? '', provider: form.provider, model: form.models[form.provider] || 'default', prompt: pageFreeText(form.prompt.slice(0, 240)), size: openai ? resolveOpenAiImageSize(form.openaiRatio, form.openaiTier) : `${form.geminiAspectRatio} ${form.geminiImageSize}`, count: form.count, references: form.references.map((reference) => reference?.fileName ?? '') },
     },
-    apply: (patch) => setForm(applyImageApiPatch(form, patch, t)),
+    apply: (patch) => {
+      const { rest, commit: commitLossless } = lossless.take(patch)
+      setForm(applyImageApiPatch(form, rest, t))
+      commitLossless()
+    },
     applyAction: async (id, args, assertCurrent) => {
       if (id === 'generation.history_load') return commit(historyForm(await runs.loadHistory(args, assertCurrent)))
       if (await runs.apply(id, args, assertCurrent)) return

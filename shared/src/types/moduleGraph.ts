@@ -110,6 +110,8 @@ export interface ModuleUiFieldDefinition {
   }>
   /** Pick the value from a live list (model rows, chat profiles, presets…) served by GET /api/graph-workflows/node-options/:source. */
   options_source?: string
+  /** A select that also takes a typed value outside `options` (an image size as WIDTHxHEIGHT); the node checks it when it runs. */
+  allow_custom_value?: boolean
   /** A new node starts on this entry of `options_source`: `first` (lists put the newest first) or the list's `default`. */
   initial_option?: 'first' | 'default'
   /** The editor shows the field only while field `key` (its default while unset) holds one of `values`, or a link feeds either; runs ignore it. */
@@ -150,6 +152,8 @@ export interface GraphWorkflowExposedInput {
   options?: string[]
   /** The picker of the port the input feeds (a character list for `profile_id`), copied when the workflow is saved. */
   options_source?: string
+  /** The field's `allow_custom_value`, copied when saved: the run accepts values outside `options`. */
+  allow_custom_value?: boolean
   /** Special input hint of the port the input feeds (e.g. 'group_path'), copied when saved. */
   ui_hint?: string
   min?: number

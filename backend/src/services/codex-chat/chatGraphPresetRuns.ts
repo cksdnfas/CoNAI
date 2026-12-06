@@ -2,7 +2,7 @@ import type { McpRequestContext } from '../../mcp/context'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
 import { parseGraphExecutionOutputs } from '../../models/GraphExecution'
 import { GraphWorkflowExecutionQueue } from '../graphWorkflowExecutionQueue'
-import { assertRunnerInputsAllowed, validateGraphRunInputs } from '../graph-workflow-executor/graphRunRules'
+import { assertRunnerInputsAllowed, graphInputKeyIn, normalizeGraphRunInputValues, validateGraphRunInputs } from '../graph-workflow-executor/graphRunRules'
 import { QueueRoleLimitError } from '../generation-queue/queueEnqueue'
 import { checkWorkflowRoleQueueLimit } from '../generation-queue/queueRoleLimitPolicy'
 import { graphRoleLimitInput } from '../publicWorkflows'
@@ -23,10 +23,11 @@ export function queueChatGraphPresetRun(context: McpRequestContext, preset: Chat
   const config = preset.graph
   const resolved = config ? resolvePresetGraphWorkflow(config) : null
   if (!config || !resolved?.workflow) throw new Error(resolved?.problem ?? '워크플로가 없어.')
-  const exposed = new Set(resolved.inputs.filter((input) => config.exposedInputIds.includes(input.id) && isModelFillableGraphInput(input)).map((input) => input.id))
+  // A preset saved before an input got its own key names it by node_id:port_key.
+  const exposed = new Set(resolved.inputs.filter((input) => graphInputKeyIn(config.exposedInputIds, input) && isModelFillableGraphInput(input)).map((input) => input.id))
   const known = new Set(resolved.inputs.map((input) => input.id))
   const written = Object.fromEntries(Object.entries(args).filter(([id, value]) => exposed.has(id) && value !== undefined))
-  const fixed = Object.fromEntries(Object.entries(config.fixedInputs).filter(([id]) => known.has(id) && !exposed.has(id)))
+  const fixed = Object.fromEntries(Object.entries(normalizeGraphRunInputValues(resolved.inputs, config.fixedInputs)).filter(([id]) => known.has(id) && !exposed.has(id)))
   const inputValues = validateGraphRunInputs(resolved.inputs, { ...fixed, ...written })
   assertRunnerInputsAllowed(resolved.graph, written, context)
   const accountId = context.requester?.accountId ?? null

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { COMPACTED_TERMINAL_REQUEST_PAYLOAD, GenerationQueueModel } from '../models/GenerationQueue';
 import { MediaMetadataModel } from '../models/Image/MediaMetadataModel';
 import { HistoryQueryRepository } from '../repositories/history/HistoryQueryRepository';
@@ -57,6 +58,10 @@ export function sanitizeSnapshotValue(value: unknown, depth = 0): unknown {
       if (depth === 0 && OMITTED_TOP_LEVEL_PAYLOAD_KEYS.has(key)) {
         continue;
       }
+      if (depth === 0 && key === 'references' && Array.isArray(entry)) {
+        sanitized[key] = entry.map(sanitizeSnapshotReference);
+        continue;
+      }
       // Pre-upgrade Codex/NAI jobs can contain small raw base64 strings without a data URL prefix.
       if (depth === 0 && (key === 'image' || key === 'mask') && typeof entry === 'string') {
         sanitized[key] = null;
@@ -68,6 +73,31 @@ export function sanitizeSnapshotValue(value: unknown, depth = 0): unknown {
   }
 
   return value;
+}
+
+/** SHA-256 of a reference's bytes: a stored input names it; a small one kept inline is hashed here. */
+function referenceSha256(dataUrl: unknown) {
+  if (isQueueInputRef(dataUrl)) return dataUrl.sha256;
+  const match = typeof dataUrl === 'string' ? /^data:[^,]*;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl) : null;
+  return match ? crypto.createHash('sha256').update(Buffer.from(match[1], 'base64')).digest('hex') : null;
+}
+
+/** A reference keeps its label and library source (`source_composite_hash`); its bytes leave only their SHA-256. */
+function sanitizeSnapshotReference(reference: unknown) {
+  const sanitized = sanitizeSnapshotValue(reference, 2);
+  const sha256 = reference && typeof reference === 'object' ? referenceSha256((reference as { data_url?: unknown }).data_url) : null;
+  return sha256 && sanitized && typeof sanitized === 'object' ? { ...sanitized, sha256 } : sanitized;
+}
+
+/** A pruned image API request still names its references: the history row kept them (`image_api_references`). */
+function readPrunedReferenceTrace(historyId: number): Record<string, unknown> | null {
+  try {
+    const metadata = JSON.parse(HistoryQueryRepository.findById(historyId)?.metadata ?? 'null') as { image_api_references?: unknown } | null;
+    const references = metadata?.image_api_references;
+    return Array.isArray(references) && references.length > 0 ? { references: sanitizeSnapshotValue(references, 1) } : null;
+  } catch {
+    return null;
+  }
 }
 
 function readQueueRequestPayload(queueJobId: number | null | undefined): {
@@ -121,7 +151,7 @@ export function buildGenerationHistoryRequestSnapshot(record: GenerationHistoryD
     workflow_name: record.workflow_name ?? null,
     queue_job_id: record.queue_job_id ?? null,
     payload_status: status,
-    request_payload: payload,
+    request_payload: payload ?? (status === 'pruned' ? readPrunedReferenceTrace(historyId) : null),
     result_prompt: toTrimmedText(metadata?.prompt) ?? toTrimmedText(legacyRow?.positive_prompt),
     result_negative_prompt: metadata?.prompt
       ? toTrimmedText(metadata.negative_prompt)

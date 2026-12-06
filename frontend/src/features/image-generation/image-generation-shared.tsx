@@ -27,6 +27,8 @@ export type SelectedImageDraft = {
   mimeType?: string
   /** Set when a library image was picked and passed on unchanged, so callers can reference it instead of copying. */
   compositeHash?: string
+  /** Library image a resized or re-encoded pick was made from: trace metadata only, never a stand-in for the pixels. */
+  sourceCompositeHash?: string
 }
 
 const imageDraftRevisions = new WeakMap<object, { dataUrl: string; id: number }>()

@@ -490,7 +490,7 @@ export function NaiGenerationPanel({
       actionSection={actionSection}
       showActionSection={!useInlineActionBar}
       renderBlocks={renderEditorBlocks}
-      fileNameField={layoutPreset.hidden.includes('filename') ? undefined : <GenerationFileNameField />}
+      fileNameField={layoutPreset.hidden.includes('filename') ? undefined : <GenerationFileNameField losslessToggle />}
     />
   )
 

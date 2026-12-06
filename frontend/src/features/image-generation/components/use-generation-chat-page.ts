@@ -32,6 +32,7 @@ import { useChatDraftTransaction } from '@/features/codex-chat/use-chat-draft-tr
 import { pageAction, pageArray, pageChoice, pageFreeText, pageNumber, pageObject, pageText } from '@/features/codex-chat/page-action-helpers'
 import { useChatPresetInsertion } from './use-chat-preset-insertion'
 import { useGenerationChatRuns, type GenerationSubmitResult } from './use-generation-chat-runs'
+import { useLosslessPngChatField } from './use-generation-image-save-options'
 import { IMAGE_GENERATION_TARGET_GROUP_KEY, useGenerationTargetGroupPath } from '@/features/groups/generation-target-group-store'
 import type { GenerationHistoryRecord } from '@/lib/api-image-generation-types'
 import { EMPTY_NAI_CHARACTER_REFERENCE, EMPTY_NAI_VIBE, supportsNaiCharacterPrompts, supportsNaiCharacterReferences } from '../image-generation-shared'
@@ -65,6 +66,7 @@ export function useNaiChatPage(form: NAIFormDraft, setForm: Dispatch<SetStateAct
   const styleImages = artStyles.canImages && supportsReferences
   const artStyleActions = artStyles.actions({}, [], (fixedSettings ? 'Positive goes to prompt; this model fixes the negative, so it is left out.' : 'Positive goes to prompt, negative to negativePrompt.') + (styleImages ? ' Images become new character reference rows.' : ''), styleImages)
   const commit = useChatDraftTransaction(form, setForm)
+  const lossless = useLosslessPngChatField()
   const promptPresets = resolveNaiPromptPresets(form)
   const sampling = resolveNaiSamplingSettings(form)
   const needsEncoding = form.vibes.map((vibe) => Boolean(vibe.image && !vibe.encoded.trim()))
@@ -102,12 +104,14 @@ export function useNaiChatPage(form: NAIFormDraft, setForm: Dispatch<SetStateAct
     { id: 'characterPositionAiChoice', label: t({ ko: '캐릭터 위치 자동', en: 'Automatic character positions' }), type: 'boolean', value: form.characterPositionAiChoice },
   ]
   if (supportsNaiTransparentBackground(form.model)) fields.push({ id: 'transparentBackground', label: t({ ko: '투명 배경', en: 'Transparent background' }), type: 'boolean', value: form.transparentBackground })
+  fields.push(...lossless.fields)
   useChatPageRegistration({
     kind: 'nai', title: t({ ko: 'NovelAI 생성', en: 'NovelAI generation' }), resourceId: 'novelai', fields, localRevision: getImageDraftRevision(form),
     data: { recentRuns: runs.recentRuns, generating: runs.generating, media: media.candidates, presets: presets.candidates, characters: form.characters.map((item) => ({ ...item })), enhance: { sourceSize: sourceImageSize ? `${sourceImageSize.width}x${sourceImageSize.height}` : '', amounts: Object.fromEntries(NAI_ENHANCE_AMOUNTS.map((amount) => [amount, planNaiFormEnhance(form, sourceImageSize, amount).issue ?? 'available'])) }, selected: { targetGroup: targetGroup ?? '', prompt: pageFreeText(form.prompt.slice(0, 240)), model: form.model, size: `${cost.width}x${cost.height}`, samples: clampNaiSampleCount(form.samples), queueCount: clampNaiQueueCount(form.queueCount), anlasEstimate: cost.estimate === null ? null : cost.estimate + extraAnlas, free: extraAnlas > 0 ? false : cost.free, vibeEncodingAnlas: encodingAnlas, extraVibeAnlas, referenceAnlas, extraUpscaleCost: cost.extraUpscale, sourceImage: form.sourceImage?.fileName ?? '', maskImage: form.maskImage?.fileName ?? '', vibes: form.vibes.map((item, index) => ({ image: item.image?.fileName ?? '', strength: item.strength, informationExtracted: item.informationExtracted, needsEncoding: needsEncoding[index] })), characterReferences: form.characterReferences.map((item) => ({ image: item.image?.fileName ?? '', type: item.type, strength: item.strength, ...(v5 ? { preferSameOutfit: item.preferSameOutfit === true } : { fidelity: item.fidelity }) })) } },
     actions: [...runs.actions, ...media.actions, ...presets.actions, ...characterSettingActions, ...artStyleActions, ...(form.vibes.length || form.characterReferences.length ? [pageAction('nai.references', t({ ko: '참조 설정 변경', en: 'Edit reference settings' }), t({ ko: '바이브 또는 캐릭터 참조의 0부터 시작하는 index와 변경할 설정을 지정해.', en: 'Set a vibe or character reference by its zero-based index.' }), pageObject({ kind: pageChoice(['vibe', 'characterReference']), index: pageNumber(0, Math.max(form.vibes.length, form.characterReferences.length) - 1, true), strength: pageNumber(0, v5 && form.characterReferences.length ? 5 : 1), informationExtracted: pageNumber(0.01, 1), ...referenceOptions }, ['kind', 'index']))] : []), ...(supportsNaiCharacterPrompts(form.model) ? [pageAction('nai.characters', t({ ko: '캐릭터 프롬프트 편집', en: 'Edit character prompts' }), t({ ko: '캐릭터별 프롬프트·네거티브 프롬프트·위치의 전체 목록을 입력해. 캐릭터마다 외모·옷·표정·동작 태그를 한 항목씩 넣고, 메인 prompt에는 인원수(2girls)·장면·배경·구도·화풍 같은 공통 태그만 둬. 기존 캐릭터를 유지하려면 data.characters 항목도 함께 보내. center 0.5가 가운데야.', en: 'Set the complete list of character prompts, negative prompts and positions. Give each character one entry with its own tags (hair, eyes, outfit, expression, pose) and keep only shared tags (character count such as 2girls, scene, background, composition, style) in the main prompt. Include the existing data.characters entries to keep them. center 0.5 is the middle.' }), pageObject({ characters: pageArray(pageObject({ prompt: pageText(), uc: pageText(), centerX: pageChoice(['0.1', '0.3', '0.5', '0.7', '0.9']), centerY: pageChoice(['0.1', '0.3', '0.5', '0.7', '0.9']) }, ['prompt', 'uc', 'centerX', 'centerY']), 6) }, ['characters']))] : [])],
     apply: (values) => {
-      const patch = values as Partial<NAIFormDraft>
+      const { rest, commit: commitLossless } = lossless.take(values)
+      const patch = rest as Partial<NAIFormDraft>
       const model = patch.model ?? form.model
       if (patch.transparentBackground === true && !supportsNaiTransparentBackground(model)) throw new Error(t({ ko: '선택한 모델은 투명 배경을 지원하지 않아.', en: 'The selected model does not support transparent backgrounds.' }))
       if (patch.qualityToggle === true && getNaiQualityTags(model) === null) throw new Error(t({ ko: '선택한 모델은 품질 태그가 없어.', en: 'The selected model has no quality tags.' }))
@@ -120,6 +124,7 @@ export function useNaiChatPage(form: NAIFormDraft, setForm: Dispatch<SetStateAct
         if (issue) throw new Error(t({ ko: 'Enhance를 쓸 수 없어: {reason}', en: 'Enhance is unavailable: {reason}' }, { reason: getNaiEnhanceIssueLabel(t, issue) }))
       }
       setForm((current) => applyNaiFormPatch(current, patch))
+      commitLossless()
     },
     applyAction: async (id, args, assertCurrent) => {
       if (id === 'generation.history_load') {

@@ -16,6 +16,21 @@ export function getDownloadName(path?: string | null, compositeHash?: string | n
   return compositeHash ? `${compositeHash}.png` : 'image'
 }
 
+const AI_TOOL_LABELS: Record<string, string> = { openai: 'OpenAI Image API', gemini: 'Gemini Image API', codex: 'Codex' }
+
+/** The tool that made an image, readable (`openai` → OpenAI Image API, others as stored); null when unknown. */
+export function formatImageAiTool(tool?: string | null) {
+  const value = tool?.trim()
+  if (!value || value.toLowerCase() === 'unknown') return null
+  return AI_TOOL_LABELS[value.toLowerCase()] ?? value
+}
+
+/** File format from the MIME type (`image/png` → PNG), else from the file extension. */
+export function formatImageFileFormat(mimeType?: string | null, path?: string | null) {
+  const format = mimeType?.split('/')[1]?.split(/[;+]/)[0] || (path ? /\.([a-z0-9]+)$/i.exec(path)?.[1] : undefined)
+  return format ? format.toUpperCase() : null
+}
+
 /** Parse a server timestamp; SQLite `YYYY-MM-DD HH:MM:SS` values are UTC without a zone suffix. */
 export function parseImageTimestamp(value?: string | null) {
   if (!value) return null

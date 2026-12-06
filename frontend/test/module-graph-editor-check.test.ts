@@ -120,12 +120,12 @@ test('nodes added at the view center stay on screen: the cascade goes on a colum
   }
 })
 
-test('the run input pencil opens its name and description, and they are saved on the node', async (t) => {
+test('the run input pencil opens its name, description and key, and they are saved on the node', async (t) => {
   const { h, render, press } = await mount(t)
   const { ReactFlowProvider } = await import('@xyflow/react')
   const { WorkflowInputSourceBody } = await import('../src/features/module-graph/components/module-graph-node-card-layouts/inline-workflow-input-editor')
   const { ModuleGraphNodeActionsContext } = await import('../src/features/module-graph/components/module-graph-canvas-context')
-  const { WORKFLOW_INPUT_DESCRIPTION_KEY, WORKFLOW_INPUT_ENABLED_KEY, WORKFLOW_INPUT_LABEL_KEY } = await import('../src/features/module-graph/module-graph-workflow-inputs')
+  const { WORKFLOW_INPUT_DESCRIPTION_KEY, WORKFLOW_INPUT_ENABLED_KEY, WORKFLOW_INPUT_KEY_KEY, WORKFLOW_INPUT_LABEL_KEY } = await import('../src/features/module-graph/module-graph-workflow-inputs')
   const changes: unknown[][] = []
   const noop = () => {}
   const actions = { changeValue: (...args: unknown[]) => changes.push(args), clearValue: noop, changeLabel: noop, changeVariant: noop, changeImage: noop, execute: noop, editInPanel: noop, duplicate: noop, toggleDisabled: noop, remove: noop, openMenu: noop }
@@ -133,10 +133,11 @@ test('the run input pencil opens its name and description, and they are saved on
   await render(h(ReactFlowProvider, null, h(ModuleGraphNodeActionsContext.Provider, { value: actions as never },
     h(WorkflowInputSourceBody, { id: 'n1', data, connectedInputKeys: new Set<string>(), connectedOutputKeys: new Set<string>(), visibleOutputPorts: constantText.output_ports, uiFieldByKey: new Map() }))))
   assert.equal(document.querySelector('input[aria-label="입력 이름"]'), null)
-  await press(document.querySelector('button[aria-label="이름·설명"]')!)
+  await press(document.querySelector('button[aria-label="이름·설명·키"]')!)
   const name = document.querySelector<HTMLInputElement>('input[aria-label="입력 이름"]')
   const description = document.querySelector<HTMLInputElement>('input[aria-label="입력 설명"]')
-  assert.ok(name && description, 'the pencil opens both fields')
+  const key = document.querySelector<HTMLInputElement>('input[aria-label="입력 키"]')
+  assert.ok(name && description && key, 'the pencil opens all three fields')
   const { act } = await import('react')
   const type = (input: HTMLInputElement, value: string) => act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, value)
@@ -144,7 +145,8 @@ test('the run input pencil opens its name and description, and they are saved on
   })
   await type(name, '주제')
   await type(description, '그릴 것')
-  assert.deepEqual(changes, [['n1', WORKFLOW_INPUT_LABEL_KEY, '주제'], ['n1', WORKFLOW_INPUT_DESCRIPTION_KEY, '그릴 것']])
+  await type(key, 'prompt')
+  assert.deepEqual(changes, [['n1', WORKFLOW_INPUT_LABEL_KEY, '주제'], ['n1', WORKFLOW_INPUT_DESCRIPTION_KEY, '그릴 것'], ['n1', WORKFLOW_INPUT_KEY_KEY, 'prompt']])
 })
 
 test('with a node selected, the panel input tab shows the run inputs', async (t) => {

@@ -33,7 +33,7 @@ import { useActivePromptRegion, useSetActivePromptRegion } from './prompt-region
 import { PromptRegionMap } from './prompt-region-map'
 import { ArtistPromptLinkSettingsModal } from './artist-prompt-link-settings-modal'
 import { DetailSettingsFlyout } from './detail-settings-flyout'
-import { getDownloadName, getImageArtistPromptSection, getImageAutoPromptContent, getImageAutoPromptCopyText, getImageGenerationParamItems, parseImageTimestamp } from './image-detail-utils'
+import { formatImageAiTool, formatImageFileFormat, getDownloadName, getImageArtistPromptSection, getImageAutoPromptContent, getImageAutoPromptCopyText, getImageGenerationParamItems, parseImageTimestamp } from './image-detail-utils'
 import { formatFileSize } from '@/lib/format-size'
 import { NumberStepperInput } from '@/components/ui/number-stepper-input'
 
@@ -355,9 +355,10 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
     addScopedTextChip('model', modelName, { apply: true })
   }
 
-  const sizeLabel = [image.width && image.height ? `${image.width} × ${image.height}` : null, image.file_size ? formatFileSize(image.file_size) : null]
+  const sizeLabel = [image.width && image.height ? `${image.width} × ${image.height}` : null, image.file_size ? formatFileSize(image.file_size) : null, formatImageFileFormat(image.mime_type, image.original_file_path)]
     .filter(Boolean)
     .join(' · ')
+  const aiToolLabel = formatImageAiTool(image.ai_metadata?.ai_tool)
 
   return (
     <div className="space-y-7 text-sm text-muted-foreground">
@@ -377,7 +378,13 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
             </>
           ) : null}
           <dt>{t({ ko: '크기', en: 'Size' })}</dt>
-          <dd className="text-foreground tabular-nums">{sizeLabel || '—'}</dd>
+          <dd className="text-foreground tabular-nums" title={image.mime_type ?? undefined}>{sizeLabel || '—'}</dd>
+          {aiToolLabel ? (
+            <>
+              <dt>{t({ ko: '생성 도구', en: 'Tool' })}</dt>
+              <dd className="break-words text-foreground">{aiToolLabel}</dd>
+            </>
+          ) : null}
           {modelSearchValue ? (
             <>
               <dt>{t({ ko: '모델', en: 'Model' })}</dt>

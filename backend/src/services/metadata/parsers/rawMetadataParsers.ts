@@ -3,6 +3,7 @@ import { NovelAIParser } from './novelaiParser';
 import { WebUIParser } from './webuiParser';
 import { ComfyUIParser } from './comfyuiParser';
 import { logger } from '../../../utils/logger';
+import { CONAI_AI_TOOL_KEY } from '../webpMetadata';
 
 /**
  * Parse a single structured raw metadata payload with ordered parser priority.
@@ -41,6 +42,13 @@ function parseStructuredRawMetadata(rawData: any): AIMetadata | null {
  * Parse raw metadata with support for nested stealth payloads.
  */
 export function parseRawMetadata(rawData: any): AIMetadata {
+  const parsed = parseRawMetadataFormats(rawData);
+  // A parser that recognised its format names the tool itself; otherwise keep the tool CoNAI's XMP payload recorded.
+  const recordedTool = rawData?.[CONAI_AI_TOOL_KEY];
+  return !parsed.ai_tool && typeof recordedTool === 'string' ? { ...parsed, ai_tool: recordedTool } : parsed;
+}
+
+function parseRawMetadataFormats(rawData: any): AIMetadata {
   logger.debug('🔍 [parseRawData] Input type:', typeof rawData, {
     hasStealthData: !!rawData?.stealthData,
     stealthDataLength: rawData?.stealthData?.length || 0,

@@ -3,6 +3,7 @@ import test from 'node:test'
 import { SNAPREF_SIMPLE_UNUSED, snapRefSimpleReferenceKey } from '@conai/shared'
 import { appendSnapRefSimplePictures } from '../src/features/image-generation/components/snapref-simple-utils'
 import { placeNaiCharacterReference } from '../src/features/image-generation/components/use-nai-form-controller'
+import { DEFAULT_IMAGE_API_FORM, buildImageApiPayload } from '../src/features/image-generation/image-api-draft'
 
 const image = (fileName: string) => ({ dataUrl: `data:image/png;base64,${fileName}`, fileName, mimeType: 'image/png' })
 
@@ -24,4 +25,11 @@ test('NAI: a style image goes in as a style reference; a character image keeps t
   const replaced = placeNaiCharacterReference([{ type: 'character', strength: '0.6', fidelity: '1' }], 0, image('char.png'))
   assert.equal(replaced[0].type, 'character')
   assert.equal(replaced[0].image?.fileName, 'char.png')
+})
+
+test('Image API: a reference from the library sends where it came from, even after resizing; an upload does not', () => {
+  const kept = 'a'.repeat(48)
+  const resized = 'b'.repeat(48)
+  const payload = buildImageApiPayload({ ...DEFAULT_IMAGE_API_FORM, references: [{ ...image('kept.png'), compositeHash: kept }, { ...image('resized.webp'), sourceCompositeHash: resized }, image('upload.png')] }, 'a fox')
+  assert.deepEqual(payload.references?.map((reference) => reference.source_composite_hash), [kept, resized, undefined])
 })

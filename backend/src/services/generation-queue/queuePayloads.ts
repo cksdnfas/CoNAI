@@ -7,7 +7,9 @@ import type { GenerationQueueJobRecord } from '../../types/generationQueue'
 import type { CodexGenerationPayload } from '../codexGenerationExecutor'
 import { hydrateQueueInputDataUrls } from './queueInputStore'
 import { codexGenerationRequestSchema } from '../codexGenerationOptions'
+import crypto from 'crypto'
 import { parseImageApiGenerationRequest, type ImageApiGenerationRequest } from '../imageApi/imageApiRequest'
+import { decodeCodexImage } from '../codexImageInputs'
 
 export function parseStoredRequestPayload(record: GenerationQueueJobRecord) {
   try {
@@ -140,6 +142,18 @@ export function parseImageApiQueuePayload(record: GenerationQueueJobRecord) {
     throw new Error(`Queue job ${record.id} is missing string request_payload.prompt for image API execution`)
   }
   return parseImageApiGenerationRequest({ ...payload, prompt }) as ImageApiGenerationRequest & { imageSaveOptions?: GeneratedImageSaveOptions }
+}
+
+/**
+ * The sent references for the history row (`image_api_references`), so they stay traceable once the request payload is
+ * pruned: label, the library image each came from (already checked to exist) and the SHA-256 of the bytes sent.
+ */
+export function describeImageApiReferences(request: ImageApiGenerationRequest) {
+  return (request.references ?? []).map((reference) => ({
+    ...(reference.label ? { label: reference.label } : {}),
+    ...(reference.source_composite_hash ? { source_composite_hash: reference.source_composite_hash } : {}),
+    sha256: crypto.createHash('sha256').update(decodeCodexImage(reference.data_url).buffer).digest('hex'),
+  }))
 }
 
 export function buildImageApiMetadataPatch(request: ImageApiGenerationRequest, result: { model: string; text?: string }, actual: { width?: number; height?: number }): Partial<AIMetadata> {

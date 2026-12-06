@@ -573,7 +573,7 @@ export function CodexGenerationPanel({
   )
 
   const editorBlocks: Record<CodexEditorBlock, ReactNode> = {
-    filename: fileNameShown ? loadRow(<GenerationFileNameField />) : null,
+    filename: fileNameShown ? loadRow(<GenerationFileNameField losslessToggle />) : null,
     model: (
       <Tip content={t({ ko: '프롬프트를 해석하고 이미지를 만들 모델 고르기', en: 'Choose the model that reads the prompt and makes the image' })}>
         <div>

@@ -7,6 +7,7 @@ import { useChatCharacterSettingInsertion } from './use-chat-character-setting-i
 import { useChatArtStyleInsertion } from './use-chat-art-style-insertion'
 import { pageChoice, pageFreeText } from '@/features/codex-chat/page-action-helpers'
 import { useGenerationChatRuns } from './use-generation-chat-runs'
+import { useLosslessPngChatField } from './use-generation-image-save-options'
 import { IMAGE_GENERATION_TARGET_GROUP_KEY, useGenerationTargetGroupPath } from '@/features/groups/generation-target-group-store'
 import type { GenerationHistoryRecord } from '@/lib/api-image-generation-types'
 import { useI18n } from '@/i18n'
@@ -28,6 +29,7 @@ export function useCodexChatPage(form: CodexFormDraft, setForm: Dispatch<SetStat
   const artStyles = useChatArtStyleInsertion()
   const styleImage = artStyles.canImages && form.imageMode === 'reference'
   const commit = useChatDraftTransaction(form, setForm)
+  const lossless = useLosslessPngChatField()
   useChatPageRegistration({
     kind: 'codex', title: t({ ko: 'Codex 이미지 생성', en: 'Codex image generation' }), resourceId: 'codex', localRevision: getImageDraftRevision(form),
     fields: [
@@ -40,6 +42,7 @@ export function useCodexChatPage(form: CodexFormDraft, setForm: Dispatch<SetStat
       { id: 'imageMode', label: t({ ko: '이미지 모드', en: 'Image mode' }), type: 'select', value: form.imageMode, options: ['reference', 'edit'] },
       { id: 'strictPreservation', label: t({ ko: '엄격 마스크 보존 (원본과 마스크 필요)', en: 'Strict masked preservation (source and mask required)' }), type: 'boolean', value: form.strictPreservation, ...(!canEnableCodexStrict(form) && !form.strictPreservation ? { editable: false as const } : {}) },
       { id: 'referenceCount', label: t({ ko: '참조 칸 수 (빈 칸은 다시 첨부)', en: 'Reference slots (reattach empty slots)' }), type: 'number', value: form.references.length, min: 0, max: capacity, integer: true },
+      ...lossless.fields,
       ...form.references.flatMap((reference, index): ChatPageField[] => [
         { id: `reference${index}Role`, label: t({ ko: '참조 {index} 역할', en: 'Reference {index} role' }, { index: index + 1 }), type: 'select', value: reference.role, options: [...CODEX_REFERENCE_ROLES] },
         { id: `reference${index}Label`, label: t({ ko: '참조 {index} 설명 (최대 128자)', en: 'Reference {index} label (max 128)' }, { index: index + 1 }), type: 'text', value: reference.label },
@@ -50,7 +53,7 @@ export function useCodexChatPage(form: CodexFormDraft, setForm: Dispatch<SetStat
       target: pageChoice(['prompt']),
       ...(characterReference ? { includeReference: { type: 'boolean' as const } } : {}),
     }, ['target'], 'target prompt = the positive prompt. includeReference (default: when the setting has one) sets its reference image as referenceImage (reference image mode only).'), ...artStyles.actions({}, [], 'Positive goes to prompt, negative to negativePrompt.' + (styleImage ? ' One image becomes referenceImage.' : ''), styleImage)], data: { recentRuns: runs.recentRuns, generating: runs.generating, media: media.candidates, presets: presets.candidates, limits: '5 attachments including source/mask; 10 MiB each, 32 MiB total, 4096px per side. Size is requested, not guaranteed.', selected: { targetGroup: targetGroup ?? '', prompt: pageFreeText(form.prompt.slice(0, 240)), model: form.model || 'default', size: size ?? 'random', samples, queueCount: 1, referenceImage: form.referenceImage?.fileName ?? '', maskImage: form.maskImage?.fileName ?? '', references: form.references.map((reference) => ({ role: reference.role, label: reference.label, fileName: reference.image?.fileName ?? '' })) } },
-    apply: (patch) => { const next = applyCodexDraftPatch(form, patch, t); setForm(next) },
+    apply: (patch) => { const { rest, commit: commitLossless } = lossless.take(patch); setForm(applyCodexDraftPatch(form, rest, t)); commitLossless() },
     applyAction: async (id, args, assertCurrent) => {
       if (id === 'generation.history_load') return commit(historyForm(await runs.loadHistory(args, assertCurrent)))
       if (await runs.apply(id, args, assertCurrent)) return

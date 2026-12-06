@@ -5,6 +5,7 @@ import type { ModuleDefinitionRecord, ModuleUiFieldDefinition } from '../src/lib
 import type { ModuleGraphEdge, ModuleGraphNode } from '../src/features/module-graph/module-graph-types'
 import {
   WORKFLOW_INPUT_ENABLED_KEY,
+  WORKFLOW_INPUT_KEY_KEY,
   WORKFLOW_INPUT_LABEL_KEY,
   WORKFLOW_INPUT_REQUIRED_KEY,
   applySavedWorkflowInputMetadataToNodes,
@@ -47,6 +48,7 @@ const textModule = builtinModule('system.constant_text', 5)
 const finalResultModule = builtinModule('system.final_result', 6)
 const addToGroupModule = builtinModule('system.add_to_group', 7)
 const mergeTextModule = builtinModule('system.merge_text', 8)
+const imageApiModule = builtinModule('system.generate_image_api', 9)
 
 test('a run input fed into a picker port picks its value the way that port does', () => {
   const character = runInput('character', numberModule, { number: 3 })
@@ -146,4 +148,35 @@ test('a text run input wired into group_path inherits the group_path ui_hint and
   const plainInput = buildWorkflowInputDefinitionFromNode(plainText, nodes, edges)
   assert.equal(plainInput?.ui_hint, undefined)
   assert.equal(plainInput?.placeholder, '텍스트 입력')
+})
+
+test('a run input keeps its fixed key, and a saved workflow hands the key back to its node', () => {
+  const fixed = runInput('subject', textModule, { [WORKFLOW_INPUT_KEY_KEY]: ' prompt ' })
+  const plain = runInput('plain', textModule)
+  const [fixedInput, plainInput] = deriveWorkflowExposedInputsFromNodes([fixed, plain], [])
+  assert.equal(fixedInput.id, 'prompt')
+  assert.equal(plainInput.id, `plain:${plainInput.port_key}`, 'an empty key keeps node:port')
+
+  // Matched by node and port, so the input saved under "prompt" still finds its node.
+  const [reloaded, reloadedPlain] = applySavedWorkflowInputMetadataToNodes([node('subject', textModule), node('plain', textModule)], [fixedInput, plainInput])
+  assert.equal(reloaded.data.inputValues?.[WORKFLOW_INPUT_ENABLED_KEY], true)
+  assert.equal(reloaded.data.inputValues?.[WORKFLOW_INPUT_KEY_KEY], 'prompt')
+  assert.equal(buildWorkflowInputDefinitionFromNode(reloaded, [reloaded], [])?.id, 'prompt')
+  assert.equal(buildWorkflowInputDefinitionFromNode(reloadedPlain, [reloadedPlain], [])?.id, plainInput.id)
+})
+
+test('a text run input fed into a fixed-choice port is picked from its list, typed values only where the port takes them', () => {
+  const size = runInput('size', textModule)
+  const quality = runInput('quality', textModule)
+  const nodes = [size, quality, node('image', imageApiModule)]
+  const edges = [edge('size', 'text', 'image', 'size'), edge('quality', 'text', 'image', 'quality')]
+
+  const sizeInput = buildWorkflowInputDefinitionFromNode(size, nodes, edges)
+  assert.equal(sizeInput?.ui_data_type, 'select')
+  assert.ok(sizeInput?.options?.includes('1024x1024'))
+  assert.equal(sizeInput?.allow_custom_value, true, 'an image size may be typed as WIDTHxHEIGHT')
+
+  const qualityInput = buildWorkflowInputDefinitionFromNode(quality, nodes, edges)
+  assert.deepEqual(qualityInput?.options, ['auto', 'low', 'medium', 'high'])
+  assert.equal(qualityInput?.allow_custom_value, undefined)
 })

@@ -4,7 +4,7 @@ import { GraphExecutionModel, parseGraphExecutionOutputs } from '../../models/Gr
 import { GraphWorkflowModel } from '../../models/GraphWorkflow'
 import { GraphWorkflowExecutionQueue } from '../../services/graphWorkflowExecutionQueue'
 import { decorateGraphExecutionRecord } from '../../services/graphWorkflowViewService'
-import type { GraphWorkflowDocument, GraphWorkflowExposedInput } from '../../types/moduleGraph'
+import type { GraphWorkflowDocument, GraphWorkflowExposedInput, ModuleSelectOption } from '../../types/moduleGraph'
 import { isChatMcpSource, resolveMcpInlineWaitMs, type McpRequestContext } from '../context'
 import { buildIdempotencyRequestHash, resolveIdempotencyScope } from './generationJobTools'
 import { ModuleDefinitionModel } from '../../models/ModuleDefinition'
@@ -15,7 +15,8 @@ import { ImageSafetyService } from '../../services/imageSafetyService'
 import { mediaWithinContextRating } from '../../services/codex-chat/chatContentRating'
 import { mcpGroupPathSchema, resolveMcpTargetGroup } from './mcpTargetGroup'
 import { errorResult, textResult } from '../toolResults'
-import { assertRunnerInputsAllowed, validateGraphRunInputs } from '../../services/graph-workflow-executor/graphRunRules'
+import { assertRunnerInputsAllowed, normalizeGraphRunInputValues, validateGraphRunInputs } from '../../services/graph-workflow-executor/graphRunRules'
+import { NODE_OPTION_SOURCES } from '../../services/graph-workflow-executor/node-option-sources'
 import { isRequesterAdmin } from '../../middleware/featureAccess'
 import { QueueRoleLimitError } from '../../services/generation-queue/queueEnqueue'
 import { checkWorkflowRoleQueueLimit } from '../../services/generation-queue/queueRoleLimitPolicy'
@@ -30,7 +31,27 @@ function parseGraphDocument(graphJson: string): GraphWorkflowDocument {
   return parsed as GraphWorkflowDocument
 }
 
-function describeGraphInput(input: GraphWorkflowExposedInput) {
+/** Live choices shown per input with an `options_source` (model rows, characters…); the full list can be longer. */
+const LIVE_OPTIONS_SHOWN = 40
+type LiveOptions = { options: ModuleSelectOption[]; truncated: boolean; defaultOption: string | null }
+
+/** The live choices of the inputs that pick from a list, read once per list as the node editor reads them. */
+async function resolveLiveInputOptions(inputs: GraphWorkflowExposedInput[], accountId: number | null) {
+  const sources = [...new Set(inputs.flatMap((input) => input.options_source ? [input.options_source] : []))]
+  return new Map(await Promise.all(sources.map(async (source): Promise<[string, LiveOptions]> => {
+    const read = NODE_OPTION_SOURCES[source]
+    const all = (read ? await Promise.resolve(read({ accountId })).catch(() => []) : []).filter((option) => !option.disabled)
+    return [source, {
+      options: all.slice(0, LIVE_OPTIONS_SHOWN).map((option) => (option.label === option.value ? option.value : { value: option.value, label: option.label.slice(0, 80) })),
+      truncated: all.length > LIVE_OPTIONS_SHOWN,
+      defaultOption: all.find((option) => option.is_default)?.value ?? null,
+    }]
+  })))
+}
+
+const REFERENCES_VALUE_FORMAT = '[{ "label"?: "...", "data_url": "<PNG/JPEG/WebP data URL>" | { "composite_hash": "<library image hash>" } }]'
+
+function describeGraphInput(input: GraphWorkflowExposedInput, live?: LiveOptions) {
   return {
     id: input.id,
     label: input.label,
@@ -41,9 +62,14 @@ function describeGraphInput(input: GraphWorkflowExposedInput) {
     placeholder: input.placeholder,
     has_default: input.default_value !== undefined,
     default_value: input.default_value,
-    options: input.options,
+    options: live?.options.length ? live.options : input.options,
+    ...(live?.truncated ? { options_truncated: true } : {}),
+    // Empty picks the list's default (a provider's default model, the ★ row).
+    ...(typeof live?.defaultOption === 'string' ? { default_option: live.defaultOption } : {}),
+    ...(input.allow_custom_value ? { allow_custom_value: true } : {}),
     // Run inputs keep library images by reference; the executor loads the bytes.
     ...(input.data_type === 'image' || input.data_type === 'mask' ? { value_format: '{ "composite_hash": "<library image hash from search_images>" }' } : {}),
+    ...(input.data_type === 'json' && input.port_key === 'references' ? { value_format: REFERENCES_VALUE_FORMAT } : {}),
     source: {
       node_id: input.node_id,
       port_key: input.port_key,
@@ -120,8 +146,11 @@ async function compactGraphExecution(executionId: number, context: McpRequestCon
       const metadata = hash ? MediaMetadataModel.findByHash(hash) : null
       const canDownload = hash && context.baseUrl && metadata && !ImageSafetyService.isHidden(metadata.rating_score)
         && await mediaWithinContextRating(context, hash)
+      // A history-backed result is served through its history row, which does not wait for library postprocessing.
       const download = canDownload
-        ? await McpArtifactService.createMediaDescriptor(hash, context.baseUrl as string, context.requester).catch(() => null)
+        ? await (output.history_id
+          ? McpArtifactService.createHistoryDescriptor(output.history_id, context.baseUrl as string, context.requester)
+          : McpArtifactService.createMediaDescriptor(hash, context.baseUrl as string, context.requester)).catch(() => null)
         : null
       return download ? { ...output, download } : output
     })),
@@ -156,7 +185,8 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
         if (!workflow) throw new Error(`Graph workflow ${workflow_id} not found`)
         const graph = parseGraphDocument(workflow.graph_json)
         const exposedInputs = (graph.metadata?.exposed_inputs ?? []).map((input) => withStoredDefault(graph, input))
-        const inputSchema = exposedInputs.map(describeGraphInput)
+        const liveOptions = await resolveLiveInputOptions(exposedInputs, context.requester?.accountId ?? null)
+        const inputSchema = exposedInputs.map((input) => describeGraphInput(input, input.options_source ? liveOptions.get(input.options_source) : undefined))
         const inputTemplate = createGraphInputTemplate(exposedInputs)
         return textResult({
           id: workflow.id,
@@ -202,9 +232,11 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
         if (!workflow) throw new Error(`Graph workflow ${workflow_id} not found`)
         if (!workflow.is_active) throw new Error(`Graph workflow ${workflow_id} is inactive`)
         const graph = parseGraphDocument(workflow.graph_json)
-        const runtimeInputs = validateGraphRunInputs(graph.metadata?.exposed_inputs ?? [], input_values as Record<string, unknown>)
-        validateGraphMediaInputs(graph, input_values as Record<string, unknown>)
-        assertRunnerInputsAllowed(graph, input_values as Record<string, unknown>, context)
+        // A value keyed by an input's older node_id:port_key counts as its own key for every check below.
+        const inputValues = normalizeGraphRunInputValues(graph.metadata?.exposed_inputs ?? [], input_values as Record<string, unknown>)
+        const runtimeInputs = validateGraphRunInputs(graph.metadata?.exposed_inputs ?? [], inputValues)
+        validateGraphMediaInputs(graph, inputValues)
+        assertRunnerInputsAllowed(graph, inputValues, context)
         const idempotencyScope = idempotency_key ? resolveIdempotencyScope(context) : undefined
         // A retry of a run already queued is not another run: the role limit counted it the first time.
         if (!(idempotencyScope && idempotency_key && GraphExecutionModel.findByIdempotencyKey(idempotencyScope, idempotency_key))) {

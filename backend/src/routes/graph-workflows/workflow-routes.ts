@@ -32,7 +32,7 @@ import {
   parseOptionalGraphFolderId,
 } from './route-helpers'
 import { parseJsonOr } from '../../utils/json'
-import { assertSaverMayUseProfiles, GraphRunInputError } from '../../services/graph-workflow-executor/graphRunRules'
+import { assertSaverMayUseProfiles, GraphRunInputError, validateGraphExposedInputIds } from '../../services/graph-workflow-executor/graphRunRules'
 import { requesterHasRight } from '../../middleware/featureAccess'
 import { withInputImageGrant } from '../../services/workflowInputImages'
 import { assertGraphPublishable, PublicWorkflowSettingsError, readGraphPublicPage } from '../../services/publicWorkflows'
@@ -204,6 +204,7 @@ function writeWorkflowImport(workflow: GraphWorkflowExportPayload['workflow'], m
       : undefined,
   }
 
+  validateGraphExposedInputIds(graph.metadata?.exposed_inputs ?? [])
   assertSaverMayUseProfiles(graph, null, options.savedByAccountId)
   const workflowId = GraphWorkflowModel.create({
     name: options.name?.trim() || workflow.name || 'Imported workflow',
@@ -406,7 +407,7 @@ export function createGraphWorkflowCrudRoutes() {
       })
       return res.status(201).json({ success: true, data: result } as ModuleGraphResponse)
     } catch (error) {
-      if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
+      if (error instanceof GraphRunInputError) return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error importing graph workflow:', error)
       return res.status(400).json({
         success: false,
@@ -457,11 +458,12 @@ export function createGraphWorkflowCrudRoutes() {
       }
 
       if (createData.public_page?.is_public_page) assertGraphPublishable(graph)
+      validateGraphExposedInputIds(graph.metadata?.exposed_inputs ?? [])
       assertSaverMayUseProfiles(graph, null, getRequesterAccountId(req))
       const id = GraphWorkflowModel.create(createData)
       return res.status(201).json({ success: true, data: { id, message: 'Graph workflow created successfully' } } as ModuleGraphResponse)
     } catch (error) {
-      if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
+      if (error instanceof GraphRunInputError) return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
       if (error instanceof PublicWorkflowSettingsError) return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error creating graph workflow:', error)
       return res.status(500).json({ success: false, error: 'Failed to create graph workflow' } as ModuleGraphResponse)
@@ -494,6 +496,7 @@ export function createGraphWorkflowCrudRoutes() {
         assertGraphPublishable(updateData.graph ?? parseWorkflowGraph(current.graph_json))
       }
       if (updateData.graph) {
+        validateGraphExposedInputIds(updateData.graph.metadata?.exposed_inputs ?? [])
         assertSaverMayUseProfiles(updateData.graph, current ? parseWorkflowGraph(current.graph_json) : null, getRequesterAccountId(req))
       }
 
@@ -512,7 +515,7 @@ export function createGraphWorkflowCrudRoutes() {
         },
       } as ModuleGraphResponse)
     } catch (error) {
-      if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
+      if (error instanceof GraphRunInputError) return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
       if (error instanceof PublicWorkflowSettingsError) return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error updating graph workflow:', error)
       return res.status(500).json({ success: false, error: 'Failed to update graph workflow' } as ModuleGraphResponse)

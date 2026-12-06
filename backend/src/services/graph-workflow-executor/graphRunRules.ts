@@ -15,6 +15,7 @@ import { isLibraryAudioRef, isLibraryImageRef, isOwnInputImage, type LibraryAudi
 import { resolveSystemOperationKey } from './operation-key'
 import { parseModuleDefinition, parsePositiveIntegerish, type ExecutionContext } from './shared'
 import { isProfileAllowedForRun } from './workflow-llm-runtime'
+import { GraphRunInputError, normalizeGraphRunInputValues } from './graphRunInputKeys'
 
 /**
  * The run rules. What a workflow does inside is its maker's responsibility: nodes do not check the account that runs
@@ -24,12 +25,7 @@ import { isProfileAllowedForRun } from './workflow-llm-runtime'
 /** Who starts a run: an account, an MCP key's permission group, or neither (a local caller, which is not checked). */
 export type GraphRunner = { requester?: McpRequester; keyGroup?: string | null }
 
-export class GraphRunInputError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'GraphRunInputError'
-  }
-}
+export { GraphRunInputError, graphInputKeyIn, legacyGraphInputKey, normalizeGraphRunInputValues, validateGraphExposedInputIds } from './graphRunInputKeys'
 
 /** The library images, videos and sounds a value points at, also inside JSON text; each grant is checked for its own id. */
 function libraryRefs(value: unknown): Array<(LibraryImageRef | LibraryAudioRef) & { grant?: unknown }> {
@@ -90,7 +86,8 @@ export function validateGraphRunInputs(exposedInputs: GraphWorkflowExposedInput[
     }
     // On/off inputs used to be a 'true' / 'false' select, and older clients still send that text.
     if (input.data_type === 'boolean' && typeof value === 'string' && /^(true|false)$/i.test(value.trim())) value = value.trim().toLowerCase() === 'true'
-    if (input.options?.length && typeof value === 'string' && !input.options.includes(value)) {
+    // A select that also takes typed values (an image size) leaves them to the node's own request checks.
+    if (input.options?.length && input.allow_custom_value !== true && typeof value === 'string' && !input.options.includes(value)) {
       throw new Error(`${input.label || input.id} must be one of: ${input.options.join(', ')}`)
     }
     if (input.data_type === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) {
@@ -227,8 +224,9 @@ export function resolveWorkflowCallInputs(
   nodeId: string,
   called: GraphWorkflowRecord,
   calledGraph: GraphWorkflowDocument,
-  supplied: Record<string, unknown>,
+  rawSupplied: Record<string, unknown>,
 ) {
+  const supplied = normalizeGraphRunInputValues(calledGraph.metadata?.exposed_inputs ?? [], rawSupplied)
   const requester = { accountId: context.requestedByAccountId ?? null, accountType: context.requestedByAccountType ?? null }
   const keys = requesterPermissionKeys(requester)
   if (!(called.is_public_page && called.is_active) && !RUN_ACCESS_PERMISSIONS.some((key) => keys.includes(key))) {

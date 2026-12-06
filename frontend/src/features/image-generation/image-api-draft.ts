@@ -79,7 +79,11 @@ export function normalizeImageApiForm(value: Partial<Record<keyof ImageApiFormDr
 /** The queue request for the form; one job per image, so `count` becomes the enqueue count. */
 export function buildImageApiPayload(form: ImageApiFormDraft, prompt: string) {
   const references = form.references.filter((reference): reference is SelectedImageDraft => Boolean(reference))
-    .map((reference) => ({ data_url: reference.dataUrl, label: reference.fileName.slice(0, 128) || undefined }))
+    .map((reference) => {
+      // The library image it came from rides along for the history (the server keeps it only when the library has it).
+      const source = reference.compositeHash ?? reference.sourceCompositeHash
+      return { data_url: reference.dataUrl, label: reference.fileName.slice(0, 128) || undefined, ...(source ? { source_composite_hash: source } : {}) }
+    })
   const common = {
     provider: form.provider,
     model: form.models[form.provider].trim() || undefined,

@@ -11,6 +11,8 @@ import {
 } from '@conai/shared'
 import { decodeCodexImage } from '../codexImageInputs'
 import { rawImageSaveFileName } from '../codexGenerationOptions'
+import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel'
+import { MEDIA_HASH_PATTERN } from '../codex-chat/chatMediaLinks'
 
 const MAX_TOTAL_REFERENCE_BYTES = 40 * 1024 * 1024
 
@@ -23,6 +25,8 @@ export const imageApiGenerationRequestSchema = z.object({
   references: z.array(z.object({
     label: z.string().max(128).optional(),
     data_url: z.string(),
+    source_composite_hash: z.string().regex(MEDIA_HASH_PATTERN).optional()
+      .describe('Library image this reference was taken from, kept on the history for tracing. Never read: data_url is what is sent.'),
   })).max(16).optional()
     .describe('Reference/edit images as PNG/JPEG/WebP base64 data URLs, 10 MiB each. OpenAI: up to 16 (switches to the edits endpoint). Gemini: up to 14.'),
   size: z.string().trim().optional().describe('OpenAI only: auto, 1024x1024, 1536x1024, 1024x1536, or WIDTHxHEIGHT (multiples of 16, max 3840x2160, aspect 1:3..3:1).'),
@@ -48,6 +52,10 @@ export function parseImageApiGenerationRequest(value: unknown): ImageApiGenerati
   const fileName = rawImageSaveFileName(value)
   const request = fileName ? { ...parsed, imageSaveOptions: { ...parsed.imageSaveOptions, fileName } } : parsed
   const references = request.references ?? []
+  // A source hash is trace metadata only, never a way to the file; one the library does not hold is dropped.
+  for (const reference of references) {
+    if (reference.source_composite_hash && !MediaMetadataModel.findByHash(reference.source_composite_hash)) delete reference.source_composite_hash
+  }
   const cap = IMAGE_API_MAX_REFERENCES[request.provider]
   if (references.length > cap) throw new Error(`${request.provider} accepts at most ${cap} reference images`)
   let totalBytes = 0

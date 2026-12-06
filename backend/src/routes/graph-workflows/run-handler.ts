@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express'
 import { assertNoApiFilePaths } from '../../services/graph-workflow-executor/apiFileInput'
-import { assertRunnerInputsAllowed, GraphRunInputError } from '../../services/graph-workflow-executor/graphRunRules'
+import { assertRunnerInputsAllowed, GraphRunInputError, normalizeGraphRunInputValues } from '../../services/graph-workflow-executor/graphRunRules'
 import { GenerationTargetGroupService } from '../../services/generationTargetGroupService'
 import { QueueRoleLimitError } from '../../services/generation-queue/queueEnqueue'
 import { checkWorkflowRoleQueueLimit } from '../../services/generation-queue/queueRoleLimitPolicy'
@@ -62,8 +62,8 @@ export function respondWithGraphRun(req: Request, res: Response, workflow: Graph
   try {
     const count = parseExecutionRepeatCount(req.body?.count)
     if (count > maxCount) return sendRouteBadRequest(res, `한 번에 ${maxCount}개까지만 넣을 수 있어.`)
-    const inputValues = parseGraphExecutionInputValues(req.body?.input_values)
     const graph = JSON.parse(workflow.graph_json) as GraphWorkflowDocument
+    const inputValues = normalizeGraphRunInputValues(graph.metadata?.exposed_inputs ?? [], parseGraphExecutionInputValues(req.body?.input_values))
     validateGraphMediaInputs(graph, inputValues)
     assertRunnerInputsAllowed(graph, inputValues, { requester: getRequester(req) })
     const accountId = getRequesterAccountId(req)
@@ -81,7 +81,7 @@ export function respondWithGraphRun(req: Request, res: Response, workflow: Graph
   } catch (error) {
     if (sendQueueRoleLimitError(res, error)) return undefined
     if (error instanceof ComfyInputValidationError) return sendRouteBadRequest(res, error.message)
-    if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
+    if (error instanceof GraphRunInputError) return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
     console.error('Error executing graph workflow:', error)
     return res.status(500).json({
       success: false,

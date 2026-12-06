@@ -19,7 +19,7 @@ import { resolveExecutionOutputGroup, respondWithGraphRun, validateGraphMediaInp
 import { getRequester, getRequesterAccountId } from '../requester-session-helpers'
 import { ComfyInputValidationError } from '../../services/prepareComfyPromptData'
 import type { GraphWorkflowDocument } from '../../types/moduleGraph'
-import { assertRunnerInputsAllowed, GraphRunInputError } from '../../services/graph-workflow-executor/graphRunRules'
+import { assertRunnerInputsAllowed, GraphRunInputError, normalizeGraphRunInputValues } from '../../services/graph-workflow-executor/graphRunRules'
 import { getGraphNodeRunStates } from '../../services/graph-workflow-executor/node-progress'
 
 const DEFAULT_EXECUTION_LIST_LIMIT = 20
@@ -200,7 +200,7 @@ export function createGraphWorkflowExecutionRoutes() {
         return res.status(404).json({ success: false, error: 'Graph node not found' } as ModuleGraphResponse)
       }
 
-      const inputValues = parseGraphExecutionInputValues(req.body?.input_values)
+      const inputValues = normalizeGraphRunInputValues((graph as GraphWorkflowDocument).metadata?.exposed_inputs ?? [], parseGraphExecutionInputValues(req.body?.input_values))
       validateGraphMediaInputs(graph as GraphWorkflowDocument, inputValues)
       assertRunnerInputsAllowed(graph as GraphWorkflowDocument, inputValues, { requester: getRequester(req) })
       const forceRerun = req.body?.force_rerun === true
@@ -212,7 +212,7 @@ export function createGraphWorkflowExecutionRoutes() {
       return res.status(201).json({ success: true, data: result } as ModuleGraphResponse)
     } catch (error) {
       if (error instanceof ComfyInputValidationError) return sendRouteBadRequest(res, error.message)
-      if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
+      if (error instanceof GraphRunInputError) return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error executing graph node:', error)
       return res.status(500).json({
         success: false,

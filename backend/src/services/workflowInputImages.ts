@@ -168,13 +168,13 @@ export async function materializeLibraryImageInputs(
       const references = parseJsonishInput(inputs[port.key], undefined) ?? undefined
       const resolved = []
       if (Array.isArray(references)) {
-        const attachments = references.length + Number(Boolean(inputs.image)) + Number(Boolean(inputs.mask))
+        const attachments = references.length + (Array.isArray(inputs.image) ? inputs.image.length : Number(Boolean(inputs.image))) + Number(Boolean(inputs.mask))
         if (isCodex && attachments > 5) throw new WorkflowInputImageError('Codex accepts at most 5 attachments including source and mask')
         const provider = (normalizeOptionalString(inputs.provider) ?? 'openai') as ImageApiProvider
         if (isImageApi && attachments > IMAGE_API_MAX_REFERENCES[provider]) throw new WorkflowInputImageError(`${provider} accepts at most ${IMAGE_API_MAX_REFERENCES[provider]} reference images`)
         for (const reference of references) {
           resolved.push(reference && isLibraryImageRef(reference.data_url)
-            ? { ...reference, data_url: await readImage(reference.data_url) }
+            ? { ...reference, data_url: await readImage(reference.data_url), source_composite_hash: reference.data_url.composite_hash }
             : reference)
         }
       }

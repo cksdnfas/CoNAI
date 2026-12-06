@@ -203,6 +203,8 @@ type ComfyWorkflowControllerPanelProps = {
   blockLayout?: { result: ReactNode }
   /** False for artifact explorer workflows: their results keep ComfyUI's names outside the library, so there is no file name or result group to set. */
   savesToLibrary: boolean
+  /** The page sends the generation save options (not public pages): offer the shared lossless PNG switch. */
+  losslessToggle?: boolean
   /** Where the form's own header goes back to; the owner may instead pass `workflowPicker`, which takes the header and its own back arrow. */
   onBack?: () => void
   /** Replaces the back arrow and the plain title (the generation page's workflow picker). */
@@ -251,6 +253,7 @@ export function ComfyWorkflowControllerPanel({
   compactActionBarContentTargetId,
   blockLayout,
   savesToLibrary,
+  losslessToggle = false,
   onBack,
   workflowPicker,
   onSelectTarget,
@@ -477,7 +480,7 @@ export function ComfyWorkflowControllerPanel({
   return (
     <WorkflowFormShell
       header={header}
-      fileNameField={savesToLibrary ? <GenerationFileNameField /> : undefined}
+      fileNameField={savesToLibrary ? <GenerationFileNameField losslessToggle={losslessToggle} /> : undefined}
       textTargets={characterTextTargets}
       imageTargets={characterImageTargets}
       readText={(fieldId) => {

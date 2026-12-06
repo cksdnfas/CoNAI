@@ -255,7 +255,7 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
   )
   const editorBlocks: Record<ImageApiEditorBlock, ReactNode> = {
     // The provider switch leads the form, above the file name; with the file name hidden it leads the model block.
-    filename: fileNameShown ? <div className="space-y-3">{providerTabs}{loadRow(<GenerationFileNameField />)}</div> : null,
+    filename: fileNameShown ? <div className="space-y-3">{providerTabs}{loadRow(<GenerationFileNameField losslessToggle />)}</div> : null,
     model: (
       <div className="space-y-3">
         {fileNameShown ? null : providerTabs}
@@ -312,7 +312,9 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
           <ImageAttachmentPickerButton
             label={t({ ko: '참조 추가', en: 'Add reference' })}
             disabled={form.references.length >= capacity}
+            maxCount={capacity - form.references.length}
             onSelect={(image) => image && addReferences([image])}
+            onSelectMultiple={addReferences}
           />
           <Text variant="muted">{form.references.length}/{capacity}</Text>
         </div>

@@ -5,7 +5,7 @@ import { mcpDropdownChoices, parseMcpMarkedFields, requireDropdownChoice } from 
 import { comfyAssetFields, resolvePresetGraphWorkflow, resolvePresetWorkflow, type ChatComfyPresetConfig, type ChatGenerationPreset } from './chatGenerationPresets'
 import type { GraphWorkflowExposedInput } from '../../types/moduleGraph'
 import { isHiddenWorkflowField } from '../workflowHiddenFieldPolicy'
-import { hasMeaningfulValue } from '../graph-workflow-executor/graphRunRules'
+import { graphInputKeyIn, hasMeaningfulValue, normalizeGraphRunInputValues } from '../graph-workflow-executor/graphRunRules'
 
 /**
  * What a generation preset asks to be filled: the `generate_image` tool's input in `inline` presets, and the JSON the
@@ -156,12 +156,14 @@ function graphPresetShape(preset: ChatGenerationPreset): PresetInputShape {
   const config = preset.graph
   const resolved = config ? resolvePresetGraphWorkflow(config) : null
   if (!config || !resolved?.workflow) return { shape: {}, fill: '', workflowName: null, problem: resolved?.problem ?? '워크플로가 없어.', sceneField: null }
-  const exposed = resolved.inputs.filter((input) => config.exposedInputIds.includes(input.id) && isModelFillableGraphInput(input))
-  const unfilled = resolved.inputs.filter((input) => input.required && !exposed.includes(input) && !hasMeaningfulValue(config.fixedInputs[input.id] ?? input.default_value))
+  // A preset saved before an input got its own key names it by node_id:port_key.
+  const fixedInputs = normalizeGraphRunInputValues(resolved.inputs, config.fixedInputs)
+  const exposed = resolved.inputs.filter((input) => graphInputKeyIn(config.exposedInputIds, input) && isModelFillableGraphInput(input))
+  const unfilled = resolved.inputs.filter((input) => input.required && !exposed.includes(input) && !hasMeaningfulValue(fixedInputs[input.id] ?? input.default_value))
   if (unfilled.length > 0) return { shape: {}, fill: '', workflowName: resolved.workflow.name, problem: `필수 입력에 값이 없어: ${unfilled.map((input) => input.label || input.id).join(', ')}`, sceneField: null }
   const guided = isGuided(preset)
   const shape: Record<string, z.ZodTypeAny> = {}
-  for (const input of exposed) shape[input.id] = graphInputSchema(input, config.fixedInputs[input.id] ?? input.default_value, guided)
+  for (const input of exposed) shape[input.id] = graphInputSchema(input, fixedInputs[input.id] ?? input.default_value, guided)
   const texts = exposed.filter((input) => input.data_type === 'text' || input.data_type === 'prompt')
   const named = texts.filter((input) => /positive|prompt|scene|프롬프트|긍정|장면/i.test(`${input.id} ${input.label}`) && !/negative|부정/i.test(`${input.id} ${input.label}`))
   const sceneField = (texts.length === 1 ? texts : named.length === 1 ? named : [])[0]?.id ?? null

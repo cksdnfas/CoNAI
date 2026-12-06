@@ -530,6 +530,7 @@ export function ComfyGenerationPanel({
             compactActionBarContentTargetId={compactActionBarContentTargetId}
             blockLayout={blockLayout}
             savesToLibrary={selectedWorkflow.result_view_mode !== 'artifact_explorer'}
+            losslessToggle
             workflowPicker={(
               <ComfyWorkflowPicker
                 workflows={workflowsQuery.data ?? []}

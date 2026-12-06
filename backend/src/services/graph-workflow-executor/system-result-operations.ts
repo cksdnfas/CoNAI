@@ -3,6 +3,8 @@ import { type GraphExecutionOutput, type GraphWorkflowNode } from '../../types/m
 import { assignGeneratedMediaToGroup } from '../generationTargetGroupService'
 import { GroupPathService } from '../groupPathService'
 import { HistoryCommandService } from '../historyCommandService'
+import { ImageUploadService } from '../imageUploadService'
+import { FileDiscoveryService } from '../folderScan/fileDiscoveryService'
 import { throwIfExecutionAborted } from './execution-abort'
 import { tryPromoteFinalResultArtifactToGenerationHistory } from './final-result-promotion'
 import {
@@ -87,7 +89,9 @@ export async function executeFinalResultNode(
   if (promotionResult.compositeHash) {
     output.composite_hash = promotionResult.compositeHash
     output.history_id = 'historyId' in promotionResult && typeof promotionResult.historyId === 'number' ? promotionResult.historyId : null
-    output.mime_type = promotionResult.mimeType
+    // The type of the file the library kept: a promotion or the queue may have re-encoded the source.
+    const libraryPath = ImageUploadService.getActiveFilePath(promotionResult.compositeHash)
+    output.mime_type = libraryPath ? FileDiscoveryService.getMimeType(libraryPath) : promotionResult.mimeType
     if (targetGroup.groupId) {
       output.group_id = targetGroup.groupId
       if (targetGroup.path) output.group_path = targetGroup.path

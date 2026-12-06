@@ -40,6 +40,22 @@ function subscribe(listener: () => void) {
   }
 }
 
+// Lossless PNG for the next requests of every engine tab; memory only, so a reload is back to the save settings.
+let losslessPng = false
+
+function setLosslessPngValue(value: boolean) {
+  losslessPng = value
+  listeners.forEach((listener) => listener())
+}
+
+/** The generation screens' "무손실 PNG 저장" switch: results keep their size and are stored as PNG. */
+export function useGenerationLosslessPng() {
+  return {
+    losslessPng: useSyncExternalStore(subscribe, () => losslessPng, () => false),
+    setLosslessPng: setLosslessPngValue,
+  }
+}
+
 export function useGenerationFileName() {
   const fileName = useSyncExternalStore(subscribe, readValue, () => '')
   const setFileName = useCallback((value: string) => writeValue(value), [])

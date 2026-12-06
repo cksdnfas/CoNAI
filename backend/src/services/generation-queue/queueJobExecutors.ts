@@ -25,6 +25,7 @@ import type { NAIMetadataInputParams } from '../../utils/nai/metadata'
 import {
   buildCodexMetadataPatch,
   buildImageApiMetadataPatch,
+  describeImageApiReferences,
   parseCodexQueuePayload,
   parseImageApiQueuePayload,
   parseComfyQueuePayload,
@@ -899,8 +900,9 @@ async function executeImageApiJob(job: GenerationQueueJobRecord, context: QueueJ
         requestedByAccountType: job.requested_by_account_type ?? undefined,
       })
     }
+    const references = describeImageApiReferences(payload)
     HistoryCommandService.update(historyId, {
-      metadata: JSON.stringify({ ...metadataPatch, image_api_usage: result.usage }),
+      metadata: JSON.stringify({ ...metadataPatch, image_api_usage: result.usage, ...(references.length > 0 ? { image_api_references: references } : {}) }),
     })
     await GenerationHistoryService.processAndUploadImage(historyId, result.buffer, 'image_api', {
       ...payload.imageSaveOptions,
@@ -909,13 +911,16 @@ async function executeImageApiJob(job: GenerationQueueJobRecord, context: QueueJ
     })
 
     const history = HistoryQueryRepository.findById(historyId)
+    // The library may have re-encoded the provider's bytes (WebP by default): report the file it kept.
+    const originalPath = history?.composite_hash ? ImageUploadService.getActiveFilePath(history.composite_hash) : null
     updateQueueRequestDebugMeta(job, {
       history_ids: [historyId],
       image_api_provider: payload.provider,
       image_api_model: model,
       image_api_usage: result.usage,
       result_composite_hash: history?.composite_hash ?? null,
-      result_mime_type: result.mimeType,
+      result_original_path: originalPath,
+      result_mime_type: originalPath ? FileDiscoveryService.getMimeType(originalPath) : null,
     })
 
     context.transitionJob(job.id, 'completed', { expectedCurrentStatuses: ['running'] })

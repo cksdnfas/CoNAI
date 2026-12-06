@@ -691,13 +691,18 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
       },
       {
         key: 'image', label: '참조 이미지', direction: 'input', data_type: 'image',
-        required: false, multiple: false,
-        description: '첫 번째 참조 이미지로 보내. OpenAI는 참조가 있으면 편집 엔드포인트를 써.',
+        required: false, multiple: true,
+        description: '연결한 순서대로 추가 참조보다 앞에 보내. OpenAI는 참조가 있으면 편집 엔드포인트를 써.',
       },
       {
         key: 'references', label: '추가 참조', direction: 'input', data_type: 'json',
         required: false, multiple: false, default_value: [],
         description: '순서 있는 [{label?, data_url}] 배열. PNG/JPEG/WebP data URL, 장당 10 MiB. OpenAI 16장, 나노바나나 14장까지.',
+      },
+      {
+        key: 'preserve_png', label: '무손실 PNG 저장', direction: 'input', data_type: 'boolean',
+        required: false, multiple: false, default_value: false,
+        description: '저장 설정과 관계없이 원본 크기 무손실 PNG로 저장해. 크로마키처럼 화질 손실·리사이즈가 없어야 할 때 켜.',
       },
     ],
     outputPorts: [
@@ -712,7 +717,7 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
       { key: 'provider', label: '공급자', data_type: 'select', default_value: 'openai', options: [...IMAGE_API_PROVIDERS] },
       { key: 'model', label: '모델', data_type: 'select', default_value: '', options_source: 'image_api_models' },
       { key: 'prompt', label: '프롬프트', data_type: 'text', placeholder: '예: a watercolor fox reading under a lamp' },
-      { key: 'size', label: '크기', data_type: 'select', default_value: 'auto', options: OPENAI_IMAGE_SIZE_OPTIONS, visible_when: OPENAI_ONLY },
+      { key: 'size', label: '크기', data_type: 'select', default_value: 'auto', options: OPENAI_IMAGE_SIZE_OPTIONS, allow_custom_value: true, visible_when: OPENAI_ONLY },
       { key: 'quality', label: '품질', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_QUALITIES], visible_when: OPENAI_ONLY },
       { key: 'background', label: '배경', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_BACKGROUNDS], visible_when: OPENAI_ONLY },
       { key: 'output_format', label: '형식', data_type: 'select', default_value: 'png', options: [...OPENAI_IMAGE_OUTPUT_FORMATS], visible_when: OPENAI_ONLY },
@@ -720,6 +725,7 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
       { key: 'image_size', label: '해상도', data_type: 'select', default_value: '1K', options: [...GEMINI_IMAGE_SIZES], visible_when: GEMINI_ONLY },
       { key: 'image', label: '참조 이미지', data_type: 'image' },
       { key: 'references', label: '추가 참조', data_type: 'json', default_value: [], placeholder: '참조 이미지 목록' },
+      { key: 'preserve_png', label: '무손실 PNG 저장', data_type: 'boolean', default_value: false },
     ],
     color: '#00897b',
   },

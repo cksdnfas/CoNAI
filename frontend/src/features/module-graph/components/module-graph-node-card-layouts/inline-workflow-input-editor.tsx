@@ -6,10 +6,13 @@ import { InlineMediaPreview } from '@/features/images/components/inline-media-pr
 import { TypedFieldInput } from '@/features/shared-fields/typed-field-input'
 import { useI18n } from '@/i18n'
 import { getImageValueSrc } from '@/lib/library-image-ref'
+import { normalizeOptionalString } from '@/lib/primitive-normalizers'
 import { hasMeaningfulValue } from '../module-graph-field-shared'
+import { WORKFLOW_INPUT_KEY_PATTERN, buildWorkflowExposedInputId } from '../../module-graph-workflow-input-ids'
 import {
   WORKFLOW_INPUT_DESCRIPTION_KEY,
   WORKFLOW_INPUT_ENABLED_KEY,
+  WORKFLOW_INPUT_KEY_KEY,
   WORKFLOW_INPUT_LABEL_KEY,
   WORKFLOW_INPUT_REQUIRED_KEY,
   isWorkflowInputEnabledForNode,
@@ -39,6 +42,7 @@ export function WorkflowInputSourceBody({ id, data, visibleOutputPorts }: Module
   const isImage = sourcePort.data_type === 'image' || sourcePort.data_type === 'mask'
   const imageSrc = isImage ? getImageValueSrc(rawValue) : null
   const isLong = sourcePort.data_type === 'prompt' || sourcePort.data_type === 'text' || sourcePort.data_type === 'json'
+  const typedKey = normalizeOptionalString(data.inputValues?.[WORKFLOW_INPUT_KEY_KEY])
 
   return (
     <>
@@ -112,6 +116,15 @@ export function WorkflowInputSourceBody({ id, data, visibleOutputPorts }: Module
               placeholder={t({ ko: '설명', en: 'Description' })}
               onChange={(value) => actions.changeValue(id, WORKFLOW_INPUT_DESCRIPTION_KEY, value)}
             />
+            <NodeTextControl
+              ariaLabel={t({ ko: '입력 키', en: 'Input key' })}
+              value={data.inputValues?.[WORKFLOW_INPUT_KEY_KEY]}
+              placeholder={t({ ko: '입력 키 (예: prompt, size)', en: 'Input key (e.g. prompt, size)' })}
+              onChange={(value) => actions.changeValue(id, WORKFLOW_INPUT_KEY_KEY, value)}
+            />
+            {typedKey && typedKey !== buildWorkflowExposedInputId(id, sourcePort.key) && !WORKFLOW_INPUT_KEY_PATTERN.test(typedKey) ? (
+              <p className="text-2xs text-destructive">{t({ ko: '영문·숫자로 시작, 영문·숫자·. _ -만 써줘 (: 불가).', en: 'Start with a letter or digit; use letters, digits, . _ - only (no :).' })}</p>
+            ) : null}
           </div>
         ) : null}
       >
@@ -120,7 +133,7 @@ export function WorkflowInputSourceBody({ id, data, visibleOutputPorts }: Module
             <IconButton size="icon-xs" variant="ghost" active={required} label={t({ ko: '필수', en: 'Required' })} onClick={() => actions.changeValue(id, WORKFLOW_INPUT_REQUIRED_KEY, !required)}>
               <Asterisk />
             </IconButton>
-            <IconButton size="icon-xs" variant="ghost" active={isNaming} label={t({ ko: '이름·설명', en: 'Name and description' })} onClick={() => setIsNaming((current) => !current)}>
+            <IconButton size="icon-xs" variant="ghost" active={isNaming} label={t({ ko: '이름·설명·키', en: 'Name, description and key' })} onClick={() => setIsNaming((current) => !current)}>
               <Pencil />
             </IconButton>
           </span>

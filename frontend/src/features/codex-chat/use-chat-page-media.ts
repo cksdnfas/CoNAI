@@ -44,7 +44,8 @@ export function useChatPageMedia(targets: string[]) {
       if (!blob.type.startsWith('image/')) throw new Error(t({ ko: '이 입력은 이미지만 지원해.', en: 'This input supports images only.' }))
       // Reuse native draft construction with an internal object URL, then revoke it.
       const objectUrl = URL.createObjectURL(blob)
-      try { return await buildSelectedImageDraftFromUrl(objectUrl, fileName) } finally { URL.revokeObjectURL(objectUrl) }
+      // A library image goes in unchanged, so it keeps its id as a picked one does.
+      try { return { ...(await buildSelectedImageDraftFromUrl(objectUrl, fileName)), ...(args.source === 'library' ? { compositeHash: id } : {}) } } finally { URL.revokeObjectURL(objectUrl) }
     } }
   }
   return { actions, candidates, load }

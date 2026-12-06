@@ -77,13 +77,14 @@ type OptionSelectFieldProps = {
   options: readonly ResolutionOption[]
   onChange: (value: string) => void
   above?: ReactNode
+  disabled?: boolean
 }
 
-function OptionSelectField({ label, hint, value, options, onChange, above }: OptionSelectFieldProps) {
+function OptionSelectField({ label, hint, value, options, onChange, above, disabled }: OptionSelectFieldProps) {
   return (
     <FieldSlot above={above}>
       <Field label={label} info={hint}>
-        <Select value={value} onChange={(event) => onChange(event.target.value)}>
+        <Select value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
           {options.map((option) => (
             <option key={option.value} value={option.value}>{option.label}</option>
           ))}
@@ -115,6 +116,8 @@ type RatioResolutionPickerProps = {
   tierLabel?: string
   /** Short read-out shown as the tier select's tooltip, e.g. the resulting pixel size. */
   tierHint?: string
+  /** The tier has no effect for the current ratio (OpenAI `auto`). */
+  tierDisabled?: boolean
   renderAbove?: (slot: 'ratio' | 'tier') => ReactNode
 }
 
@@ -144,6 +147,7 @@ export function ResolutionPicker(props: ResolutionPickerProps) {
           options={props.tiers}
           onChange={props.onTierChange}
           above={props.renderAbove?.('tier')}
+          disabled={props.tierDisabled}
         />
       </>
     )

@@ -52,12 +52,12 @@ export async function buildChatGenerationPresetJob(preset: ChatGenerationPreset,
     const config = preset.imageApi;
     if (!config) throw new Error('이미지 API 프리셋 설정을 찾을 수 없어.');
     const useReference = !options.omitReference && (options.forceReference || config.characterReference === 'reference');
-    let references: Array<{ label: string; data_url: string }> | undefined;
+    let references: Array<{ label: string; data_url: string; source_composite_hash?: string }> | undefined;
     if (useReference) {
       const file = reference();
       if (fs.statSync(file.path).size > CHAT_CODEX_REFERENCE_MAX_BYTES) throw new Error('기준 이미지는 10MB까지 쓸 수 있어.');
       const buffer = await fs.promises.readFile(file.path);
-      references = [{ label: 'Character reference', data_url: `data:${file.mimeType};base64,${buffer.toString('base64')}` }];
+      references = [{ label: 'Character reference', data_url: `data:${file.mimeType};base64,${buffer.toString('base64')}`, source_composite_hash: profile!.referenceHash! }];
     }
     // Natural-language prompts, as for Codex: the fixed parts stay their own paragraphs.
     const prompt = [config.promptPrefix, String(args.prompt ?? ''), config.promptSuffix].map((part) => part.trim()).filter(Boolean).join('\n\n');

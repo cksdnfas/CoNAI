@@ -61,12 +61,17 @@ type ImageAttachmentPickerButtonProps = {
   hideTrigger?: boolean
   /** Extra first tab (the screen's saved assets); the caller closes the picker when it handles a pick. */
   savedSource?: { label: string; content: ReactNode }
+  /** With `onSelectMultiple`: how many images one pick may add (uploads and library); 1 keeps single picks. */
+  maxCount?: number
+  /** Several images picked at once, each converted as a single pick would be (no save dialog). */
+  onSelectMultiple?: (images: SelectedImageDraft[]) => void
 }
 
 type PendingImageSaveState = {
   fileName: string
   input: ImageSaveOutputInput
   sourceInfo: ImageSaveSourceInfo
+  libraryHash?: string
 }
 
 type ImageAttachmentBrowserSectionProps = {
@@ -105,6 +110,22 @@ function saveImageSources(image: ImageRecord) {
 /** A library image's file, or its thumbnail when the file cannot be read. */
 function libraryImageSources(hash: string) {
   return ['file', 'thumbnail'].map((part) => `/api/images/${encodeURIComponent(hash)}/${part}`)
+}
+
+/** The first of `sources` that loads. */
+async function fetchFirstImageBlob(sources: string[]) {
+  let lastError: Error | null = null
+  for (const sourceUrl of sources) {
+    const response = await fetch(sourceUrl, { credentials: 'include' })
+    if (response.ok) return response.blob()
+    lastError = new Error(`Failed to fetch image: ${response.status}`)
+  }
+  throw lastError ?? new Error('Failed to fetch image')
+}
+
+/** A converted copy of a library image keeps where it came from, for tracing only. */
+function withSourceHash(draft: SelectedImageDraft, libraryHash?: string): SelectedImageDraft {
+  return libraryHash ? { ...draft, sourceCompositeHash: libraryHash } : draft
 }
 
 /** Render one compact empty state using shared alert styling. */
@@ -178,8 +199,8 @@ export function selectedImageToFile(image: SelectedImageDraft) {
 }
 
 /**
- * One image for an input: the attach window (첨부 · 라이브러리 · Save · 캐릭터 · 스타일) behind a button, or with `uploadOnly`
- * a drop area that only takes the person's own file.
+ * One image for an input (or up to `maxCount` with `onSelectMultiple`): the attach window (첨부 · 라이브러리 · Save · 캐릭터 ·
+ * 스타일) behind a button, or with `uploadOnly` a drop area that only takes the person's own file.
  */
 export function ImageAttachmentPickerButton({
   label,
@@ -195,6 +216,8 @@ export function ImageAttachmentPickerButton({
   onOpenChange,
   hideTrigger = false,
   savedSource,
+  maxCount = 1,
+  onSelectMultiple,
 }: ImageAttachmentPickerButtonProps) {
   const { showSnackbar } = useSnackbar()
   const { t } = useI18n()
@@ -273,8 +296,8 @@ export function ImageAttachmentPickerButton({
     return buildSelectedImageDraftFromDataUrl(await readFileAsDataUrl(blob), fileName)
   }
 
-  /** Finalize one selected image source using the current image-save settings. */
-  const finalizeSelectedImage = async (fileName: string, input: ImageSaveOutputInput, libraryHash?: string) => {
+  /** One picked source as the caller gets it: unchanged, or converted by the save settings; null when the save dialog takes it over. */
+  const prepareSelectedImage = async (fileName: string, input: ImageSaveOutputInput, libraryHash: string | undefined, allowDialog: boolean): Promise<SelectedImageDraft | null> => {
     if (preserveOriginal || !effectiveImageSaveSettings.applyToGenerationAttachments) {
       const sourceBlob = typeof input.source === 'string'
         ? await fetch(input.source, {
@@ -288,21 +311,45 @@ export function ImageAttachmentPickerButton({
         : input.source
       const draft = await buildRawSelectedImageDraft(sourceBlob, fileName)
       // Passed on unchanged, a library image keeps its id so callers can point at it instead of copying it.
-      select(libraryHash ? { ...draft, compositeHash: libraryHash } : draft)
-      setIsOpen(false)
-      return
+      return libraryHash ? { ...draft, compositeHash: libraryHash } : draft
     }
 
-    if (effectiveImageSaveSettings.alwaysShowDialog && allowSaveDialog) {
+    if (effectiveImageSaveSettings.alwaysShowDialog && allowDialog) {
       const sourceInfo = await loadImageSaveSourceInfo(input)
       setIsOpen(false)
-      setPendingImageSave({ fileName, input, sourceInfo })
-      return
+      setPendingImageSave({ fileName, input, sourceInfo, libraryHash })
+      return null
     }
 
     const output = await buildImageSaveOutput(input, effectiveImageSaveSettings)
-    select(buildSelectedImageDraftFromDataUrl(output.dataUrl, buildImageSaveOutputFileName(fileName, output.format)))
+    return withSourceHash(buildSelectedImageDraftFromDataUrl(output.dataUrl, buildImageSaveOutputFileName(fileName, output.format)), libraryHash)
+  }
+
+  /** Finalize one selected image source using the current image-save settings. */
+  const finalizeSelectedImage = async (fileName: string, input: ImageSaveOutputInput, libraryHash?: string) => {
+    const draft = await prepareSelectedImage(fileName, input, libraryHash, allowSaveDialog)
+    if (!draft) return
+    select(draft)
     setIsOpen(false)
+  }
+
+  /** Several picks at once: each converted as a single pick is, then handed over together. */
+  const importMany = async (picks: Array<() => Promise<SelectedImageDraft | null>>) => {
+    try {
+      setIsImporting(true)
+      originRef.current = undefined
+      const images: SelectedImageDraft[] = []
+      for (const pick of picks) {
+        const image = await pick()
+        if (image) images.push(image)
+      }
+      if (images.length > 0) onSelectMultiple?.(images)
+      setIsOpen(false)
+    } catch (error) {
+      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '이미지를 가져오지 못했어.', en: 'Could not import the image.' }), tone: 'error' })
+    } finally {
+      setIsImporting(false)
+    }
   }
 
   /** Apply the pending save-options dialog and close it after updating the caller field. */
@@ -314,7 +361,7 @@ export function ImageAttachmentPickerButton({
     try {
       setIsImporting(true)
       const output = await buildImageSaveOutput(pendingImageSave.input, imageSaveOptions)
-      select(buildSelectedImageDraftFromDataUrl(output.dataUrl, buildImageSaveOutputFileName(pendingImageSave.fileName, output.format)))
+      select(withSourceHash(buildSelectedImageDraftFromDataUrl(output.dataUrl, buildImageSaveOutputFileName(pendingImageSave.fileName, output.format)), pendingImageSave.libraryHash))
       setPendingImageSave(null)
     } catch (error) {
       showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '이미지 저장 옵션을 적용하지 못했어.', en: 'Could not apply image save options.' }), tone: 'error' })
@@ -348,6 +395,20 @@ export function ImageAttachmentPickerButton({
     }
   }
 
+  const multiple = Boolean(onSelectMultiple) && maxCount > 1
+  const handleUploadPick = (files: File[]) => {
+    if (!multiple) {
+      void handleImportUploadFile(files[0])
+      return
+    }
+    const images = files.filter((file) => file.type.startsWith('image/')).slice(0, maxCount)
+    if (images.length === 0) {
+      showSnackbar({ message: t({ ko: '이미지 파일만 첨부할 수 있어.', en: 'Only image files can be attached.' }), tone: 'error' })
+      return
+    }
+    void importMany(images.map((file) => () => prepareSelectedImage(file.name, { source: file, sourceMimeType: file.type }, undefined, false)))
+  }
+
   /** Handle one file input selection from the upload tab. */
   const handleUploadFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0] ?? null
@@ -366,28 +427,7 @@ export function ImageAttachmentPickerButton({
     try {
       setIsImporting(true)
       originRef.current = undefined
-
-      let blob: Blob | null = null
-      let lastError: Error | null = null
-
-      for (const sourceUrl of sourceCandidates) {
-        const response = await fetch(sourceUrl, {
-          credentials: 'include',
-        })
-
-        if (!response.ok) {
-          lastError = new Error(`Failed to fetch image: ${response.status}`)
-          continue
-        }
-
-        blob = await response.blob()
-        break
-      }
-
-      if (!blob) {
-        throw lastError ?? new Error('Failed to fetch image')
-      }
-
+      const blob = await fetchFirstImageBlob(sourceCandidates)
       await finalizeSelectedImage(image.name, {
         source: blob,
         sourceMimeType: blob.type || image.mimeType || undefined,
@@ -549,12 +589,22 @@ export function ImageAttachmentPickerButton({
         <AttachModal
           title={modalTitle ?? t({ ko: '이미지 선택', en: 'Select image' })}
           busy={isImporting}
-          upload={{ accept: 'image/*', onPick: (files) => void handleImportUploadFile(files[0]) }}
+          upload={{ accept: 'image/*', multiple, onPick: handleUploadPick }}
           library={{
-            maxCount: 1,
+            maxCount: multiple ? maxCount : 1,
             mediaKind: 'image',
             applyLabel: t({ ko: '불러오기', en: 'Load' }),
-            onPick: ([image]) => void handleImportExistingImage({ name: image.name, mimeType: image.mimeType, sources: libraryImageSources(image.compositeHash), libraryHash: image.compositeHash }),
+            onPick: (images) => {
+              if (!multiple) {
+                const [image] = images
+                void handleImportExistingImage({ name: image.name, mimeType: image.mimeType, sources: libraryImageSources(image.compositeHash), libraryHash: image.compositeHash })
+                return
+              }
+              void importMany(images.map((image) => async () => {
+                const blob = await fetchFirstImageBlob(libraryImageSources(image.compositeHash))
+                return prepareSelectedImage(image.name, { source: blob, sourceMimeType: blob.type || image.mimeType || undefined }, image.compositeHash, false)
+              }))
+            },
           }}
           extraTabs={extraTabs}
           onTabChange={(tab) => {

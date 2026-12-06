@@ -1,5 +1,6 @@
 import './support/testTemp'
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -148,5 +149,50 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
     assert.ok(cut.error)
     assert.equal(cut.state?.providerSubmitState, 'orphan_unresolved')
     assert.equal((cut.error as { queueFailureCode?: string }).queueFailureCode, 'image_api_submit_ambiguous')
+  })
+
+  await t.test('a result keeps its tool in lossless PNG and WebP, reports the file it kept and traces its library references', async () => {
+    const { MetadataExtractor } = await import('../src/services/metadata')
+    const { ImageUploadService } = await import('../src/services/imageUploadService')
+    const { resolveUploadsPath } = await import('../src/config/runtimePaths')
+    const { readQueueDebugMeta } = await import('../src/services/generation-queue/queueDebugMeta')
+    const { buildGenerationHistoryRequestSnapshot } = await import('../src/services/generationHistoryRequestSnapshot')
+    const { COMPACTED_TERMINAL_REQUEST_PAYLOAD } = await import('../src/models/GenerationQueue')
+    const { getUserSettingsDb } = await import('../src/database/userSettingsDb')
+    let shade = 0
+    let libraryHash = ''
+    for (const provider of ['openai', 'gemini'] as const) {
+      for (const format of ['png', 'webp'] as const) {
+        // A distinct picture per run: the library keys stills by their pixels.
+        const image = await sharp({ create: { width: 40, height: 30, channels: 3, background: { r: 20 + 50 * shade++, g: 90, b: 160 } } }).png().toBuffer()
+        respond = () => provider === 'openai'
+          ? Response.json({ data: [{ b64_json: image.toString('base64') }], output_format: 'png' })
+          : Response.json({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: image.toString('base64') }] }] })
+        const result = await run({ provider, prompt: `${provider} ${format}`, imageSaveOptions: { format, resizeEnabled: false } })
+        assert.equal(result.error, null, String(result.error))
+        libraryHash = result.history!.composite_hash!
+        const filePath = resolveUploadsPath(ImageUploadService.getActiveFilePath(libraryHash)!)
+        assert.equal(path.extname(filePath), `.${format}`)
+        assert.equal((await MetadataExtractor.extractMetadata(filePath)).ai_info.ai_tool, provider, `${provider} ${format}`)
+        assert.equal(readQueueDebugMeta(result.jobId)?.result_mime_type, `image/${format}`, 'the kept file, not what the provider sent')
+      }
+    }
+
+    respond = () => Response.json({ data: [{ b64_json: png.toString('base64') }], output_format: 'png' })
+    const traced = await run({ provider: 'openai', prompt: 'traced', references: [
+      { label: 'Library pick', data_url: dataUrl, source_composite_hash: libraryHash },
+      { data_url: dataUrl, source_composite_hash: 'f'.repeat(48) },
+    ] })
+    assert.equal(traced.error, null, String(traced.error))
+    const sha256 = crypto.createHash('sha256').update(png).digest('hex')
+    const sources = [{ label: 'Library pick', source_composite_hash: libraryHash, sha256 }, { sha256 }]
+    assert.deepEqual(JSON.parse(String(traced.history!.metadata)).image_api_references, sources, 'a hash the library does not hold is dropped')
+    const snapshot = () => buildGenerationHistoryRequestSnapshot(HistoryQueryRepository.findAllWithMetadata({ ids: [traced.history!.id!], limit: 1 })[0])
+    const available = snapshot()
+    assert.equal(available.payload_status, 'available')
+    assert.deepEqual(available.request_payload?.references, sources.map((source) => ({ ...source, data_url: null })))
+    getUserSettingsDb().prepare('UPDATE generation_queue_jobs SET request_payload = ? WHERE id = ?').run(COMPACTED_TERMINAL_REQUEST_PAYLOAD, traced.jobId)
+    const pruned = snapshot()
+    assert.deepEqual([pruned.payload_status, pruned.request_payload], ['pruned', { references: sources }], 'the history row still names the references')
   })
 })

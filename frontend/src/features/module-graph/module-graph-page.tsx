@@ -598,6 +598,7 @@ function ModuleWorkflowWorkspaceInner({ isWideLayout }: ModuleWorkflowWorkspaceP
             <WorkflowInputFields
               inputDefinitions={editorExposedInputs}
               inputValues={workflowRunInputValues}
+              showKeys
               onInputValueChange={handleWorkflowRunInputChange}
               onInputImageChange={handleWorkflowRunInputImageChange}
             />

@@ -7,7 +7,7 @@ import { GraphWorkflowScheduleModel } from '../../models/GraphWorkflowSchedule'
 import { enqueueScheduleRuns, parseStoredScheduleInputValues } from '../../services/graphWorkflowScheduleRuns'
 import { GraphWorkflowScheduleService } from '../../services/graphWorkflowScheduleService'
 import { decorateGraphWorkflowScheduleRecords, visibleSchedules } from '../../services/graphWorkflowViewService'
-import { assertRunnerInputsAllowed, GraphRunInputError } from '../../services/graph-workflow-executor/graphRunRules'
+import { assertRunnerInputsAllowed, GraphRunInputError, normalizeGraphRunInputValues } from '../../services/graph-workflow-executor/graphRunRules'
 import { ComfyInputValidationError } from '../../services/prepareComfyPromptData'
 import { validateGraphMediaInputs } from './run-handler'
 import { asyncHandler } from '../../middleware/asyncHandler'
@@ -93,7 +93,7 @@ export function createGraphWorkflowScheduleRoutes() {
     const maxRunCount = parseScheduleMaxRunCount(rawMaxRunCount)
     const failurePolicy = parseScheduleFailurePolicy(req.body?.failure_policy) ?? 'stop'
     const timezone = resolveScheduleTimezone(parseOptionalTrimmedString(req.body?.timezone) ?? DEFAULT_SCHEDULE_TIMEZONE)
-    const inputValues = parseScheduleInputValues(req.body?.input_values)
+    const rawInputValues = parseScheduleInputValues(req.body?.input_values)
     const runEnqueueCount = parseScheduleRunEnqueueCount(req.body?.run_enqueue_count)
     const expectedGraphVersion = req.body?.expected_graph_version
 
@@ -147,6 +147,7 @@ export function createGraphWorkflowScheduleRoutes() {
 
     try {
       const graph = JSON.parse(workflow.graph_json) as GraphWorkflowDocument
+      const inputValues = normalizeGraphRunInputValues(graph.metadata?.exposed_inputs ?? [], rawInputValues)
       validateGraphMediaInputs(graph, inputValues ?? undefined)
       assertRunnerInputsAllowed(graph, inputValues, { requester: getRequester(req) })
       const nextRunAt = status === 'active'
@@ -189,7 +190,7 @@ export function createGraphWorkflowScheduleRoutes() {
       return res.status(201).json({ success: true, data: { id: scheduleId, message: '예약작업을 생성했어.' } } as ModuleGraphResponse)
     } catch (error) {
       if (error instanceof ComfyInputValidationError) return sendRouteBadRequest(res, error.message)
-      if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
+      if (error instanceof GraphRunInputError) return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error creating graph workflow schedule:', error)
       return res.status(500).json({ success: false, error: '예약작업 생성에 실패했어.' } as ModuleGraphResponse)
     }
@@ -231,7 +232,7 @@ export function createGraphWorkflowScheduleRoutes() {
     const maxRunCount = req.body?.max_run_count !== undefined ? parseScheduleMaxRunCount(req.body.max_run_count) : undefined
     const failurePolicy = req.body?.failure_policy !== undefined ? parseScheduleFailurePolicy(req.body.failure_policy) : undefined
     const timezone = req.body?.timezone !== undefined ? resolveScheduleTimezone(parseOptionalTrimmedString(req.body.timezone)) : undefined
-    const inputValues = req.body?.input_values !== undefined ? parseScheduleInputValues(req.body.input_values) : undefined
+    const rawInputValues = req.body?.input_values !== undefined ? parseScheduleInputValues(req.body.input_values) : undefined
     const runEnqueueCount = req.body?.run_enqueue_count !== undefined ? parseScheduleRunEnqueueCount(req.body.run_enqueue_count) : undefined
 
     if (name !== undefined && !name) {
@@ -264,12 +265,13 @@ export function createGraphWorkflowScheduleRoutes() {
       const finalIntervalMinutes = intervalMinutes === undefined ? schedule.interval_minutes ?? null : intervalMinutes
       const finalDailyTime = dailyTime === undefined ? schedule.daily_time ?? null : dailyTime
       const currentInputValues = schedule.input_values ? JSON.parse(schedule.input_values) as Record<string, unknown> : null
+      const graph = JSON.parse(workflow.graph_json) as GraphWorkflowDocument
+      const inputValues = normalizeGraphRunInputValues(graph.metadata?.exposed_inputs ?? [], rawInputValues)
       const finalInputValues = inputValues === undefined ? currentInputValues : inputValues
       const inputSignature = GraphWorkflowScheduleService.buildInputSignature(finalInputValues)
       const inputChanged = inputValues !== undefined
         && inputSignature !== GraphWorkflowScheduleService.buildInputSignature(currentInputValues)
       if (inputChanged) {
-        const graph = JSON.parse(workflow.graph_json) as GraphWorkflowDocument
         validateGraphMediaInputs(graph, inputValues ?? undefined)
         assertRunnerInputsAllowed(graph, inputValues, { requester: getRequester(req) })
       }
@@ -318,7 +320,7 @@ export function createGraphWorkflowScheduleRoutes() {
       return res.json({ success: updated, data: { id: scheduleId, message: updated ? '예약작업을 업데이트했어.' : '예약작업 변경사항이 없어.' } } as ModuleGraphResponse)
     } catch (error) {
       if (error instanceof ComfyInputValidationError) return sendRouteBadRequest(res, error.message)
-      if (error instanceof GraphRunInputError) return res.status(403).json({ success: false, error: error.message } as ModuleGraphResponse)
+      if (error instanceof GraphRunInputError) return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
       console.error('Error updating graph workflow schedule:', error)
       return res.status(500).json({ success: false, error: '예약작업 수정에 실패했어.' } as ModuleGraphResponse)
     }

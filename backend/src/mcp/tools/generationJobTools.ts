@@ -335,7 +335,7 @@ export function registerGenerationJobTools(server: McpServer, context: McpReques
 
   server.registerTool(
     'get_generation_history_request',
-    { description: 'Read saved generation settings and measured result dimensions; pruned requests may retain only prompts. Reattach sources, masks and references when reusing: bytes and paths are omitted. rating_restricted hides prompts/payload. If missing, find another ID in get_generation_history.', inputSchema: z.object({ history_id: z.number().int().positive() }) },
+    { description: 'Read saved generation settings and measured result dimensions; pruned requests may retain only prompts (image API: references with source_composite_hash/sha256). Reattach sources, masks and references when reusing: bytes and paths are omitted. rating_restricted hides prompts/payload. If missing, find another ID in get_generation_history.', inputSchema: z.object({ history_id: z.number().int().positive() }) },
     async ({ history_id }) => {
       const record = HistoryQueryRepository.findAllWithMetadata({ ids: [history_id], limit: 1 })[0];
       if (!record) return errorResult('Generation history not found');

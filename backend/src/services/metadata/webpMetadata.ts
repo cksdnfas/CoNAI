@@ -22,6 +22,8 @@ export interface ConaiWebPXmpPayload {
 
 const CONAI_XMP_NAMESPACE = 'https://conai.local/ns/image-metadata/1.0/';
 const PAYLOAD_TAG = 'conai:payload';
+/** Raw-data key carrying the payload's `aiInfo.ai_tool` to the parsers (`parseRawMetadata`). */
+export const CONAI_AI_TOOL_KEY = 'conai_ai_tool';
 const PRIMARY_TEXT_TAG = 'conai:primaryText';
 const CREATOR_TOOL = 'CoNAI';
 const SUPPORTED_SCHEMAS = new Set<ConaiImageMetadataSchema>([
@@ -330,9 +332,8 @@ export function extractLikelyAiMetadataTextFromXmp(xmp: string): string | null {
 }
 
 export function restoreRawDataFromConaiWebPXmp(payload: ConaiWebPXmpPayload): Record<string, any> {
-  if (isNonEmptyObject(payload.rawData)) {
-    return payload.rawData;
-  }
-
-  return rebuildRawDataFromAiInfo(payload.aiInfo, payload.parserHint);
+  const restored = isNonEmptyObject(payload.rawData) ? payload.rawData : rebuildRawDataFromAiInfo(payload.aiInfo, payload.parserHint);
+  // The text formats the parsers read have no tool field: an API or Codex result would come back 'Unknown'.
+  const aiTool = payload.aiInfo?.ai_tool;
+  return typeof aiTool === 'string' && aiTool && aiTool !== 'Unknown' ? { ...restored, [CONAI_AI_TOOL_KEY]: aiTool } : restored;
 }

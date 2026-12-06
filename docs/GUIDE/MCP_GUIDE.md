@@ -241,12 +241,12 @@ ComfyUI 시드(`seed`·`noise_seed`)는 실행마다 새로 뽑힙니다. marked
 | Tool | 주요 인자와 결과 | 도구 범위 |
 | --- | --- | --- |
 | `list_graph_workflows` | `active_only`(기본 `false`), `query`(이름·설명, 대소문자 무시), `folder_id`(그 폴더에 바로 속한 것만). 워크플로 요약 목록 | `read` |
-| `get_graph_workflow_details` | `workflow_id`. 노출 입력 스키마(`input_schema`, 이미지·마스크는 `{ "composite_hash": … }` 형식), 기본값 템플릿 `input_values_template`, 최종 결과 노드 `final_result_nodes`, 호출 예시 `invocation` | `read` |
-| `execute_graph_workflow` | `workflow_id`(활성만), `input_values`(노출 입력 ID별 값, 생략하면 기본값), `group_id`/`group_path`(최종 결과의 기본 그룹, 최종 결과 노드에 자체 그룹 경로가 있으면 그쪽 우선), `idempotency_key`, `wait_seconds`(기본 60·최대 120, 0이면 즉시 반환; 채팅에서는 없음). 결과 `graph_execution_id`와 실행 상태·`outputs[]` | `generate` |
+| `get_graph_workflow_details` | `workflow_id`. 노출 입력 스키마(`input_schema`, 이미지·마스크는 `{ "composite_hash": … }` 형식, 참조 배열 `references`는 `value_format` 안내), 기본값 템플릿 `input_values_template`, 최종 결과 노드 `final_result_nodes`, 호출 예시 `invocation`. 목록에서 고르는 입력(`options_source`, 예: 모델)은 서버가 읽은 `options`(최대 40개, 넘으면 `options_truncated`, 기본 항목은 `default_option`)를 담고, 목록 밖 값도 받는 입력(예: `가로x세로` 크기)은 `allow_custom_value: true`다 | `read` |
+| `execute_graph_workflow` | `workflow_id`(활성만), `input_values`(노출 입력 ID별 값, 생략하면 기본값. 예전 `노드ID:포트키` 키도 그 입력으로 받지만 한 입력에 두 키를 함께 보내면 거절), `group_id`/`group_path`(최종 결과의 기본 그룹, 최종 결과 노드에 자체 그룹 경로가 있으면 그쪽 우선), `idempotency_key`, `wait_seconds`(기본 60·최대 120, 0이면 즉시 반환; 채팅에서는 없음). 결과 `graph_execution_id`와 실행 상태·`outputs[]` | `generate` |
 | `get_graph_workflow_execution` | `execution_id`. 상태·큐 위치·오류와 `outputs[]` | `read` |
 | `cancel_graph_workflow_execution` | `execution_id`. 대기·실행 중인 실행 취소(끝난 실행은 취소 불가) | `generate` |
 
-- `outputs[]`는 최종 결과 노드가 만든 값이다. 라이브러리 미디어는 `composite_hash`와 실제 배정된 `group_id`·`group_path`를 담고, 받을 수 있으면 `download` 정보가 붙는다. 텍스트·숫자는 그대로 들어간다.
+- `outputs[]`는 최종 결과 노드가 만든 값이다. 라이브러리 미디어는 `composite_hash`와 실제 배정된 `group_id`·`group_path`, 실제 저장 파일 기준 `mime_type`을 담고, 받을 수 있으면 `download` 정보가 붙는다. 생성 히스토리가 있는 결과(`history_id`)는 라이브러리 후처리가 끝나기 전에도 히스토리 경로로 `download`가 붙는다. 허용 등급이 있는 모델에는 등급을 넘거나 아직 평가되지 않은 결과의 `download`를 주지 않는다. 텍스트·숫자는 그대로 들어간다.
 - `wait_seconds` 안에 끝나지 않으면 `get_graph_workflow_execution`을 `graph_execution_id`로 확인한다. `POST /mcp`는 이런 장기 대기를 위해 소켓 타임아웃을 두지 않는다.
 - 입력 오류는 `get_graph_workflow_details`로 스키마를 다시 읽고 값을 고쳐 재시도한다. 이미지·마스크는 라이브러리 해시 참조만 받는다(파일·data URL 불가).
 - `idempotency_key`(최대 200자)는 같은 키·같은 요청이면 새로 넣지 않고 앞선 실행(`deduplicated: true`)을 돌려준다. 같은 키에 다른 요청이면 거절한다. 키는 API 키(채팅은 계정)별로 구분한다.

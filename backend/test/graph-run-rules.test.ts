@@ -533,3 +533,97 @@ test('a run input reaching group_path requires content.edit, while the maker\'s 
     assert.doesNotThrow(() => assertRunnerInputsAllowed(graph, { path: 'Maker/Default' }, as(reader)))
   }
 })
+
+test('a run value keyed by its input\'s node:port meets the same rights, and naming one input both ways is refused', async (t) => {
+  t.mock.method(GraphWorkflowExecutionQueue as any, 'processQueue', () => {})
+  const viewer = createAccount('rules-key-viewer', ['page.generation.view', 'content.read'])
+  invalidateConfiguredAuthCache()
+  const moduleId = module('keyed image', 'system.constant_image', [port('image', 'image')], ['image'])
+  const id = save('keyed inputs', { nodes: [nodeOf('n', moduleId)], edges: [], metadata: { exposed_inputs: [{ ...exposedOf('source-image', 'n', 'image'), data_type: 'image' }] } } as never)
+  const picked = { composite_hash: 'b'.repeat(48) }
+  const run = (as: number, input_values: Record<string, unknown>) => call(as, 'POST', `/${id}/execute`, { input_values })
+
+  assert.equal((await run(runner, { 'n:image': picked })).status, 403, 'the node:port key meets the library read check')
+  assert.equal((await run(runner, { 'source-image': picked })).status, 403)
+  const legacy = await run(viewer, { 'n:image': picked })
+  assert.equal(legacy.status, 201, JSON.stringify(legacy.body))
+  const both = await run(viewer, { 'source-image': picked, 'n:image': picked })
+  assert.equal(both.status, 400)
+  assert.match(both.body.error, /source-image/)
+})
+
+test('saving or importing a workflow refuses repeated or malformed run input keys', async () => {
+  const moduleId = module('input keys', 'system.constant_text', [port('text'), port('other')])
+  const graphWith = (...inputs: Array<[id: string, portKey: string]>) => ({
+    nodes: [nodeOf('n', moduleId)], edges: [],
+    metadata: { exposed_inputs: inputs.map(([id, portKey]) => exposedOf(id, 'n', portKey)) },
+  })
+  const repeated = graphWith(['prompt', 'text'], ['prompt', 'other'])
+  // A repeated key, a custom key with ':', and a key that is another input's node:port.
+  for (const graph of [repeated, graphWith(['a:b', 'text']), graphWith(['n:other', 'text'], ['second', 'other'])]) {
+    assert.equal((await call(admin, 'POST', '', { name: 'bad keys', graph })).status, 400, JSON.stringify(graph.metadata))
+  }
+  const created = await call(admin, 'POST', '', { name: 'good keys', graph: graphWith(['prompt', 'text'], ['n:other', 'other']) })
+  assert.equal(created.status, 201)
+  assert.equal((await call(admin, 'PUT', `/${created.body.data.id}`, { graph: repeated })).status, 400)
+  const exported = (await call(admin, 'GET', `/${created.body.data.id}/export`)).body.data
+  assert.equal((await call(admin, 'POST', '/import', { payload: { ...exported, workflow: { ...exported.workflow, graph: repeated } } })).status, 400)
+  assert.equal((await call(admin, 'POST', '/import', { payload: exported })).status, 201)
+})
+
+test('an MCP run result carries its download while library postprocessing is pending, unless a rating ceiling holds it back', async (t) => {
+  const { McpServer } = await import('@modelcontextprotocol/server')
+  const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client')
+  const { registerGraphWorkflowTools } = await import('../src/mcp/tools/graphWorkflowTools')
+  const { HistoryCommandService } = await import('../src/services/historyCommandService')
+  const { McpArtifactService } = await import('../src/services/mcpArtifactService')
+  const { settingsService } = await import('../src/services/settingsService')
+  const settings = settingsService.loadSettings()
+  t.mock.method(settingsService, 'loadSettings', () => ({ ...settings, tagger: { ...settings.tagger, enabled: false } }))
+  const pending = 'c'.repeat(48)
+  const filePath = path.join(runtimePaths.uploadsDir, 'pending-result.png')
+  const image = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#224488' } }).png().toBuffer()
+  await fs.promises.writeFile(filePath, image)
+  const folder = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
+  db.prepare("INSERT INTO media_metadata (composite_hash, postprocess_status) VALUES (?, 'pending')").run(pending)
+  db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(pending, filePath, folder, image.length)
+  const historyId = HistoryCommandService.create({ service_type: 'comfyui', generation_status: 'pending' } as never)
+  HistoryCommandService.updateImagePaths(historyId, { compositeHash: pending })
+  HistoryCommandService.updateStatus(historyId, 'completed')
+  const id = save('pending result', { nodes: [], edges: [] } as never)
+  const outputs = [{ node_id: 'final', source_node_id: 'n', source_port_key: 'image', type: 'image', composite_hash: pending, history_id: historyId, mime_type: 'image/png' }]
+  // The real executor ends the run row it is given; this one does the same without running nodes.
+  t.mock.method(GraphWorkflowExecutor, 'execute', async (_workflowId: number, options: { executionId: number }) => {
+    getUserSettingsDb().prepare("UPDATE graph_executions SET status = 'completed', outputs = ? WHERE id = ?").run(JSON.stringify(outputs), options.executionId)
+    return { executionId: options.executionId }
+  })
+  GraphWorkflowExecutionQueue.start()
+  t.after(() => GraphWorkflowExecutionQueue.stop())
+  const baseUrl = 'http://127.0.0.1:1666'
+  const callTool = async (context: Record<string, unknown>, name: string, args: Record<string, unknown>) => {
+    const server = new McpServer({ name: 'rules-pending', version: '1.0.0' })
+    const client = new Client({ name: 'rules-pending-client', version: '1.0.0' })
+    registerGraphWorkflowTools(server, { scopes: ['read', 'generate'], ...context } as never)
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    try {
+      const response = await client.callTool({ name, arguments: args })
+      const text = (response.content as Array<{ text: string }>)[0].text
+      assert.notEqual(response.isError, true, text)
+      return JSON.parse(text)
+    } finally {
+      await client.close()
+      await server.close()
+    }
+  }
+
+  assert.equal(await McpArtifactService.createMediaDescriptor(pending, baseUrl), null, 'the library route still waits for postprocessing')
+  const run = await callTool({ baseUrl }, 'execute_graph_workflow', { workflow_id: id })
+  assert.equal(run.execution.status, 'completed')
+  assert.deepEqual([run.outputs[0].download?.history_id, run.outputs[0].download?.mime_type], [historyId, 'image/png'])
+  const fetched = await callTool({ baseUrl }, 'get_graph_workflow_execution', { execution_id: run.graph_execution_id })
+  assert.equal(fetched.outputs[0].download?.history_id, historyId)
+  const limited = await callTool({ baseUrl, contentRatingLimit: 1 }, 'get_graph_workflow_execution', { execution_id: run.graph_execution_id })
+  assert.equal(limited.outputs[0].download, undefined, 'a model with a rating ceiling is not handed an unrated result')
+})

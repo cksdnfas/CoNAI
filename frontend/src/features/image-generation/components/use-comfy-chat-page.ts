@@ -19,6 +19,7 @@ import { useChatPresetInsertion } from './use-chat-preset-insertion'
 import { useChatCharacterSettingInsertion } from './use-chat-character-setting-insertion'
 import { useChatArtStyleInsertion } from './use-chat-art-style-insertion'
 import { useGenerationChatRuns, type GenerationSubmitResult } from './use-generation-chat-runs'
+import { useLosslessPngChatField } from './use-generation-image-save-options'
 import { buildComfyDraftFromHistoryPayload } from '../history-settings-mapping'
 import type { GenerationHistoryRecord } from '@/lib/api-image-generation-types'
 
@@ -73,7 +74,9 @@ export function useComfyChatPage(workflow: { id: number; name: string; assistant
   }, ['target'], 'target / negativeTarget = text field ids for the positive / negative prompt (without negativeTarget the negative is left out).' + (styleImageTargets.length ? ' imageTarget = the image field for one image.' : ''), styleImageTargets.length > 0) : []
   const commit = useChatDraftTransaction(draft, (next) => { for (const [id, value] of Object.entries(next)) onChange(id, value) })
   const commitHistory = useChatDraftTransaction(draft, options.replaceDraft)
-  const fields: ChatPageField[] = safe.filter((field) => field.type !== 'image' && field.type !== 'audio' && field.type !== 'video' && field.type !== 'node').slice(0, CHAT_PAGE_LIMITS.fields).flatMap((field) => {
+  // Only the normal page sends save options, and only for runs that land in the library (as with the target group).
+  const lossless = useLosslessPngChatField(options.route !== undefined && workflow?.result_view_mode !== 'artifact_explorer')
+  const fields: ChatPageField[] = safe.filter((field) => field.type !== 'image' && field.type !== 'audio' && field.type !== 'video' && field.type !== 'node').slice(0, CHAT_PAGE_LIMITS.fields - lossless.fields.length).flatMap((field) => {
     const value = draft[field.id] ?? ''
     if (typeof value !== 'string' && !(Array.isArray(value) && value.every((part) => typeof part === 'string'))) return []
     const select = field.type === 'select' && !!field.options?.length && field.options.length <= CHAT_PAGE_LIMITS.options
@@ -88,7 +91,7 @@ export function useComfyChatPage(workflow: { id: number; name: string; assistant
   const refModLibrary = useQuery({ queryKey: comfyRefModLibraryQueryKey(refModServerId), queryFn: () => getComfyRefModLibrary({ serverId: refModServerId }), enabled: false, staleTime: Infinity }).data
   const chatNodes = nodeFields.map((field) => comfyNodeChatData(field, draft[field.id], { refModExportOnly: options.refModExportOnly, refModLibrary: refModLibrary?.status === 'ok' ? refModLibrary.entries : undefined }))
   useChatPageRegistration(options.enabled !== false ? {
-    kind: 'comfyui', title: workflow ? t({ ko: 'ComfyUI · {name}', en: 'ComfyUI · {name}' }, { name: workflow.name }).slice(0, 160) : 'ComfyUI', resourceId: workflow ? String(workflow.id) : 'comfy-picker', fields, localRevision: JSON.stringify([getImageDraftRevision(draft), marked, workflow?.assistant_revision]),
+    kind: 'comfyui', title: workflow ? t({ ko: 'ComfyUI · {name}', en: 'ComfyUI · {name}' }, { name: workflow.name }).slice(0, 160) : 'ComfyUI', resourceId: workflow ? String(workflow.id) : 'comfy-picker', fields: [...fields, ...lossless.fields], localRevision: JSON.stringify([getImageDraftRevision(draft), marked, workflow?.assistant_revision]),
     data: { recentRuns: runs.recentRuns, generating: runs.generating, workflows: workflowChoices.map((item) => ({ id: item.id, name: item.name })), seedFields: seedFields.map((field) => field.id), nodes: chatNodes, media: media.candidates, presets: presets.candidates,
       options: { ...Object.fromEntries(safe.filter((field) => field.options?.length).map((field) => [field.id, field.options!.slice(0, 512)])), loras: (options.loraOptions ?? []).slice(0, 512) }, selected: { workflowId: workflow?.id ?? 0, ...(options.route !== undefined ? { route: options.route, targetGroup: workflow?.result_view_mode === 'artifact_explorer' ? '' : targetGroup ?? '' } : {}), name: workflow?.name ?? '', queueCount: options.queueCount, inputs: safe.filter((field) => field.type !== 'image' && field.type !== 'node').slice(0, 20).map((field) => ({ id: field.id, label: pageFreeText(field.label), value: pageFreeText(String(draft[field.id] ?? '').slice(0, 240)) })), nodes: chatNodes.slice(0, 10).map(nodeRunSummary), images: mediaFields.map((field) => ({ fieldId: field.id, label: field.label, name: mediaName(draft[field.id]) })) } },
     actions: [...(workflow && active ? runs.actions : []), ...media.actions, ...presets.actions, ...characterSettingActions, ...artStyleActions,
@@ -98,10 +101,12 @@ export function useComfyChatPage(workflow: { id: number; name: string; assistant
       ...(permissions.canEdit && options.onOpenCreate ? [pageAction('comfy.open_create', t({ ko: '워크플로 등록 편집기 열기', en: 'Open workflow registration editor' }), t({ ko: '새 워크플로 편집기를 열어. 열린 편집기가 바로 돌아오니 이어서 JSON·marked field를 입력해.', en: 'Open the new workflow editor; the editor comes back so you can enter JSON and marked fields next.' }))] : []),
       ...(permissions.canEdit && options.onOpenEdit && workflow ? [pageAction('comfy.open_edit', t({ ko: '현재 워크플로 편집기 열기', en: 'Open selected workflow editor' }), t({ ko: '현재 워크플로의 JSON과 marked field 편집기를 열어.', en: 'Open the selected workflow JSON and marked-field editor.' }))] : []),
     ],
-    apply: (patch) => {
+    apply: (values) => {
+      const { rest: patch, commit: commitLossless } = lossless.take(values)
       // Validate the whole patch, including long select lists, before invoking any ordinary input handler.
       for (const [id, value] of Object.entries(patch)) { const field = safe.find((item) => item.id === id); if (!field || (field.type === 'select' && !field.options?.includes(String(value)))) throw new Error('현재 선택 목록에 없는 입력이야.') }
       for (const [id, value] of Object.entries(patch)) onChange(id, value as WorkflowFieldDraftValue)
+      commitLossless()
     },
     applyAction: async (id, args, assertCurrent) => {
       assertCurrent()

@@ -3,6 +3,7 @@ import type { AuthAccountType } from '../../types/authAccount'
 import { hydrateMiniMaxDirectorModulePorts } from '../moduleDefinitions/minimaxDirectorPorts'
 import { type GraphAbortReason } from './execution-abort'
 import { isOptionalRunInputNode } from './validate'
+import { normalizeGraphRunInputValues } from './graphRunInputKeys'
 export { normalizeOptionalString, parsePositiveIntegerish } from '../../utils/valueNormalization'
 export { resolveSystemOperationKey } from './operation-key'
 // abort 타입은 leaf 모듈이 원본이다. 노드 엔진이 shared 하나만 import 해도 되도록 여기서 재노출한다.
@@ -174,11 +175,13 @@ export function parseGraphWorkflowRecord(record: any): ParsedGraphWorkflow {
 export function applyWorkflowRuntimeInputs(
   graph: GraphWorkflowDocument,
   exposedInputs: GraphWorkflowExposedInput[],
-  runtimeInputValues?: Record<string, unknown>,
+  suppliedInputValues?: Record<string, unknown>,
 ) {
-  if (!runtimeInputValues || Object.keys(runtimeInputValues).length === 0 || exposedInputs.length === 0) {
+  if (!suppliedInputValues || Object.keys(suppliedInputValues).length === 0 || exposedInputs.length === 0) {
     return graph
   }
+  // Values stored before an input got its own key (schedules, queued runs) name it by node_id:port_key.
+  const runtimeInputValues = normalizeGraphRunInputValues(exposedInputs, suppliedInputValues)
 
   const overridesByNode = new Map<string, Record<string, unknown>>()
 

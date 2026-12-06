@@ -5,6 +5,7 @@ import { BUILTIN_SYSTEM_MODULE_DEFINITIONS } from '../../backend/src/database/us
 import type { TranslationInput } from '../src/i18n'
 import type { GraphWorkflowDocument, ModuleDefinitionRecord } from '../src/lib/api-module-graph'
 import { buildWorkflowValidationIssues, findWorkflowRunBlocker } from '../src/features/module-graph/module-graph-validation'
+import type { GraphWorkflowExposedInput } from '../src/lib/api-module-graph'
 
 const modulesById = new Map(CASE_MODULES.map((module) => [module.id, module as unknown as ModuleDefinitionRecord]))
 const translate = (input: TranslationInput) => (typeof input === 'string' ? input : input.en ?? '')
@@ -54,4 +55,26 @@ test('editor: an issue names the node the way its card does (family name, or the
   const labelsOf = (nodeId: string) => [...new Set(issues.filter((issue) => issue.nodeId === nodeId).map((issue) => issue.nodeLabel))]
   assert.deepEqual(labelsOf('plain'), ['조건 검사'])
   assert.deepEqual(labelsOf('named'), ['나이 확인'])
+})
+
+test('editor: run input keys the server refuses to save are errors on their nodes', () => {
+  const input = (nodeId: string, id: string): GraphWorkflowExposedInput => ({ id, node_id: nodeId, port_key: 'value', label: nodeId, data_type: 'text', required: false })
+  const flagged = (exposedInputs: GraphWorkflowExposedInput[]) => buildWorkflowValidationIssues({ graph: { nodes: [], edges: [] } as unknown as GraphWorkflowDocument, modulesById, exposedInputs, translate })
+    .filter((issue) => issue.id.startsWith('input-key:') && issue.severity === 'error')
+    .map((issue) => issue.nodeId)
+  assert.deepEqual(flagged([input('a', 'prompt'), input('b', 'b:value'), input('c', 'size.v2')]), [])
+  assert.deepEqual(flagged([input('a', 'prompt'), input('b', 'prompt')]), ['a', 'b'], 'a key two inputs use')
+  assert.deepEqual(flagged([input('a', 'b:value'), input('b', 'b:value')]), ['a', 'b'], "another input's node:port")
+  assert.deepEqual(flagged([input('a', 'my key'), input('b', 'x:y'), input('c', '-lead')]), ['a', 'b', 'c'], 'malformed fixed keys')
+})
+
+test('editor: a run value given under a fixed key fills the required port it feeds', () => {
+  const module = CASE_MODULES.find((candidate) => candidate.exposed_inputs.some((port) => port.required && port.default_value === undefined && port.data_type === 'text'))!
+  const port = module.exposed_inputs.find((candidate) => candidate.required && candidate.default_value === undefined && candidate.data_type === 'text')!
+  const graph = { nodes: [{ id: 'n', module_id: module.id, position: { x: 0, y: 0 } }], edges: [] } as unknown as GraphWorkflowDocument
+  const exposedInputs: GraphWorkflowExposedInput[] = [{ id: 'subject', node_id: 'n', port_key: port.key, label: 'Subject', data_type: 'text', required: true }]
+  const waiting = (runtimeInputValues: Record<string, unknown>) => buildWorkflowValidationIssues({ graph, modulesById, exposedInputs, runtimeInputValues, translate })
+    .some((issue) => issue.id === `missing-input:n:${port.key}`)
+  assert.equal(waiting({}), true)
+  assert.equal(waiting({ subject: 'a fox' }), false)
 })

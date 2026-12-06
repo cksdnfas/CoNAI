@@ -75,7 +75,8 @@ test('workflow input images: data URLs go into the library once and come back as
   for (const engine of ['codex', 'system']) {
     const result = await materializeLibraryImageInputs(engine, referencePorts, { references: JSON.stringify(references) })
     assert.deepEqual(result.references, [
-      { role: 'item', label: 'first', data_url: forNai.image }, { role: 'style', data_url: forNai.image },
+      { role: 'item', label: 'first', data_url: forNai.image, source_composite_hash: ref.composite_hash },
+      { role: 'style', data_url: forNai.image, source_composite_hash: ref.composite_hash },
     ])
     assert.deepEqual(references[0].data_url, ref)
     for (const empty of ['', ' ', null, 'null']) assert.equal((await materializeLibraryImageInputs(engine, referencePorts, { references: empty })).references, undefined)
@@ -104,6 +105,10 @@ test('workflow input images: data URLs go into the library once and come back as
     assert.equal((await imageApi(refs(8))).references.length, 8)
     assert.equal((await imageApi(refs(1, wide))).references.length, 1)
     await assert.rejects(imageApi(refs(15), 'gemini'), /at most 14/)
+    // Every picture on the image port counts, not just whether it has one.
+    const withImages = (count: number) => materializeLibraryImageInputs('system', referencePorts, { provider: 'gemini', image: Array.from({ length: count }, () => ref), references: refs(12) }, 'system.generate_image_api')
+    assert.equal((await withImages(2)).references.length, 12)
+    await assert.rejects(withImages(3), /at most 14/)
     await assert.rejects(codex(refs(6)), /at most 5/)
     await assert.rejects(codex(refs(1, wide)), /4096/)
   })
@@ -137,6 +142,38 @@ test('workflow input images: data URLs go into the library once and come back as
       assert.equal(payload.references[0].data_url, forNai.image)
       assert.equal(payload.references[0].role, JSON.parse(referenceInput)[0].role)
     }
+  })
+
+  await t.test('the image API node sends its image port first, with each picture\'s library source, and keeps a lossless PNG when asked', async (sub) => {
+    const { executeImageApiGenerationNode } = await import('../src/services/graph-workflow-executor/system-image-api-operations')
+    const { saveImageApiKey } = await import('../src/services/imageApi/imageApiKeys')
+    const { GenerationQueueService } = await import('../src/services/generationQueueService')
+    const { GenerationQueueModel } = await import('../src/models/GenerationQueue')
+    saveImageApiKey('openai', 'sk-test-openai')
+    sub.mock.method(GenerationQueueService, 'requestDispatch', () => {})
+    let jobId = 0
+    sub.mock.method(GenerationQueueService, 'waitForTerminalJob', async (id: number) => {
+      jobId = id
+      return { id, status: 'failed', failure_message: 'fixture: stop after enqueue' }
+    })
+    const imageApiPorts = [{ key: 'image', label: 'Image', direction: 'input' as const, data_type: 'image' as const, multiple: true }, ...referencePorts]
+    const enqueued = async (node: { id: string; input_values?: Record<string, unknown> }, edges: unknown[], inputs: Record<string, unknown>) => {
+      const context = {
+        executionId: 99998, workflow: { name: 'API references', graph: { nodes: [node], edges } }, signal: new AbortController().signal,
+        artifactsByNode: new Map([['up', { image: { type: 'image', value: forNai.image, metadata: { compositeHash: ref.composite_hash } } }]]),
+      } as never
+      const resolved = await materializeLibraryImageInputs('system', imageApiPorts, { prompt: 'graph', ...inputs }, 'system.generate_image_api')
+      await assert.rejects(executeImageApiGenerationNode(context, node as never, { name: 'API', output_ports: [] } as never, resolved), /fixture: stop after enqueue/)
+      return JSON.parse(GenerationQueueModel.findById(jobId)!.request_payload)
+    }
+
+    const own = await enqueued({ id: 'api', input_values: { image: [ref, ref] } }, [], { image: [ref, ref], preserve_png: true })
+    assert.deepEqual(own.references.map(({ label, source_composite_hash }: Record<string, unknown>) => [label, source_composite_hash]), [['Reference 1', ref.composite_hash], ['Reference 2', ref.composite_hash]])
+    assert.deepEqual([own.imageSaveOptions?.format, own.imageSaveOptions?.resizeEnabled], ['png', false])
+    const linked = await enqueued({ id: 'api' }, [{ id: 'e', source_node_id: 'up', source_port_key: 'image', target_node_id: 'api', target_port_key: 'image' }], { image: [forNai.image] })
+    assert.deepEqual(linked.references.map(({ label, source_composite_hash }: Record<string, unknown>) => [label, source_composite_hash]), [['Reference', ref.composite_hash]])
+    const { buildQueueImageSaveOptions } = await import('../src/services/graph-workflow-executor/queue-image-save-options')
+    assert.deepEqual(linked.imageSaveOptions, buildQueueImageSaveOptions({}), 'off, the save settings are left as they are')
   })
 
   await assert.rejects(ingestWorkflowInputImage('data:image/png;base64,'), WorkflowInputImageError)

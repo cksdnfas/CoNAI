@@ -39,7 +39,9 @@ export function useWorkflowRunnerChatPage({ graph, definitions, values, change, 
       const json = input.data_type === 'json' || (safe !== null && typeof safe === 'object' && !Array.isArray(safe))
       const display = json ? JSON.stringify(safe) : safe ?? ''
       if (typeof display !== 'string' && typeof display !== 'number' && typeof display !== 'boolean' && !(Array.isArray(display) && display.every((part) => typeof part === 'string'))) continue
-      fields.push({ id: input.id, label: input.label, type: input.options?.length && input.options.length <= 100 ? 'select' : input.data_type === 'boolean' ? 'boolean' : input.data_type === 'number' ? 'number' : 'text', value: display, ...(input.options?.length && input.options.length <= 100 ? { options: input.options } : {}) })
+      // A list that also takes typed values (an image size) is a text field with the list as its hint.
+      const select = Boolean(input.options?.length && input.options.length <= 100 && !input.allow_custom_value)
+      fields.push({ id: input.id, label: input.label, type: select ? 'select' : input.data_type === 'boolean' ? 'boolean' : input.data_type === 'number' ? 'number' : 'text', value: display, ...(select ? { options: input.options } : input.allow_custom_value && input.options?.length ? { hint: `Presets: ${input.options.slice(0, 100).join(', ')}; other values allowed.` } : {}) })
     } catch { /* Protected composite inputs stay in their ordinary native widget. */ }
   }
   const active = recentRuns.filter((execution) => execution.status === 'queued' || execution.status === 'running')
@@ -56,7 +58,7 @@ export function useWorkflowRunnerChatPage({ graph, definitions, values, change, 
       const parsed = Object.entries(patch).map(([id, value]) => {
         const input = definitions.find((item) => item.id === id)!
         if (isImageInput(input)) return [id, String(value).trim() ? libraryImageRef(input, value) : undefined] as const
-        if (input.options?.length && !input.options.includes(String(value))) throw new Error('실행 입력의 선택 목록에 없는 값이야.')
+        if (input.options?.length && !input.allow_custom_value && !input.options.includes(String(value))) throw new Error('실행 입력의 선택 목록에 없는 값이야.')
         return [id, input.data_type === 'json' ? copyChatPageData(JSON.parse(String(value))) : value] as const
       })
       for (const [id, value] of parsed) {
