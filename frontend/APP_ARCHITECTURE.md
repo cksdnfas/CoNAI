@@ -1,7 +1,7 @@
 # CoNAI Frontend Architecture
 
 갱신: 2026-10-13 · React + Vite + Tailwind + TanStack Query + React Router (hash router).
-정책은 [AI_Guidelines.md](../AI_Guidelines.md), 서버·AI 연결은 [DEVELOPMENT.md](../DEVELOPMENT.md)를 따른다.
+정책은 [AGENTS.md](../AGENTS.md), 서버·AI 연결은 [DEVELOPMENT.md](../DEVELOPMENT.md)를 따른다.
 
 ## Runtime
 - Dev server: port `1677` (or `FRONTEND_URL`). Vite proxies `/api`, `/uploads`, `/temp`, `/save` to the backend on `1666`.

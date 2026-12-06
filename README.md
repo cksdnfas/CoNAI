@@ -21,7 +21,7 @@ CoNAI는 이미지·영상·생성물 관리를 기반으로 지식을 축적하
 
 미디어 등록·검색·분류·생성 기반 위에 채팅, 페이지 어시스턴트, 파일과 게시글/지식, 작업 자동화를 연결하고 있습니다. 앞으로의 개발은 웹 전체 기능의 어시스턴트 연결, MCP 도구 개선, 대량 콘텐츠의 성능과 사용감, 유지보수에 집중합니다. 모든 기능의 AI 연결이 완료된 상태는 아니며 실제 지원 범위는 각 사용자 가이드에서 확인합니다.
 
-개발을 시작할 때는 [AI 개발 가이드](AI_Guidelines.md)와 [개발 구조·코드 연결 지점](DEVELOPMENT.md)을 먼저 읽습니다.
+개발을 시작할 때는 [AI 개발 가이드](AGENTS.md)와 [개발 구조·코드 연결 지점](DEVELOPMENT.md)을 먼저 읽습니다.
 
 ---
 
@@ -206,7 +206,7 @@ CoNAI/
 
 ## 문서
 
-- **개발 기준**: [AI_Guidelines.md](AI_Guidelines.md)
+- **개발 기준**: [AGENTS.md](AGENTS.md)
 - **개발 구조와 AI 연결**: [DEVELOPMENT.md](DEVELOPMENT.md)
 - **플러그인 제작과 공용 연결 확장**: [제작 가이드](docs/GUIDE/PLUGIN_DEVELOPMENT.md)
 - **GitHub Pages**: https://cksdnfas.github.io/CoNAI/

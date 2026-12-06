@@ -129,8 +129,6 @@ nul
 .agents/
 .mixdog/
 .orca/
-CLAUDE.md
-AGENTS.md
 **/CLAUDE.local.md
 
 # Local/agent cleanup artifacts
@@ -153,7 +151,6 @@ shared/tsconfig.tsbuildinfo
 /graphify-out/
 /.graphify_detect.json
 /.graphifyignore
-/AGENTS.md
 /.openclaw/
 /HEARTBEAT.md
 /IDENTITY.md

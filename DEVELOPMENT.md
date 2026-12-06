@@ -4,7 +4,7 @@
 
 그룹 이동은 `groupMutationService.moveCustomGroups` → `groupMoveService.executeGroupMove`를 HTTP 단건/대량·MCP·페이지 어시스턴트가 공유한다. `preview:true`는 롤백된 트랜잭션에서 최대 500개 그룹의 재귀 충돌 목록과 SHA-256 `merge_token`을 반환한다. 원본 설정 소실과 정확한 원본/대상 ID를 확인한 뒤에만 토큰으로 실행한다. 실행은 동일 행·소속·리소스를 다시 확인하며 변경 시 전체 롤백한다. 대상 설정은 보존하고 미디어 해시·리소스 키로 중복 제거한다. 외부 DB의 생성 큐/이력·채팅 프로필 참조와 키워드 충돌은 안전하게 거부한다. 기존 권한 검사와 페이지 어시스턴트 검토 카드는 유지한다.
 
-확인: 2026-10-29, 현재 작업 트리 기준. 정책은 [AI_Guidelines.md](AI_Guidelines.md), 화면 규칙은 [프론트 구조](frontend/APP_ARCHITECTURE.md)와 [디자인 기준](frontend/DESIGN_PRESET.md)을 따른다. 이 문서는 전체 API 명세를 복제하지 않고 변경할 코드의 진입점을 안내한다.
+확인: 2026-10-29, 현재 작업 트리 기준. 정책은 [AGENTS.md](AGENTS.md), 화면 규칙은 [프론트 구조](frontend/APP_ARCHITECTURE.md)와 [디자인 기준](frontend/DESIGN_PRESET.md)을 따른다. 이 문서는 전체 API 명세를 복제하지 않고 변경할 코드의 진입점을 안내한다.
 
 ## 기본 구조
 

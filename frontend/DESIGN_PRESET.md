@@ -4,7 +4,7 @@
 기준 레퍼런스: 사용자 제공 홈페이지 시안 + Design System Strategy `The Silent Curator`
 
 프론트 디자인의 단일 기준 문서다. 과거 RESET_BASELINE의 중복 색상·레이아웃 지침은 이 문서로 통합했다.
-개발 방향은 [AI_Guidelines.md](../AI_Guidelines.md)를 따른다. 미디어·지식·채팅·설정에 같은 공용 UI를 사용하며,
+개발 방향은 [AGENTS.md](../AGENTS.md)를 따른다. 미디어·지식·채팅·설정에 같은 공용 UI를 사용하며,
 대량 데이터의 탐색·입력 속도와 가독성을 장식보다 우선한다. 기능의 어시스턴트 연결은 [DEVELOPMENT.md](../DEVELOPMENT.md)를 참고한다.
 
 ## Creative North Star

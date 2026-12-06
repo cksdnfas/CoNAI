@@ -4,7 +4,7 @@ React·TypeScript 기반의 CoNAI 웹 앱이다. 미디어·생성·파일·게�
 
 ## 수정 전에
 
-1. [프로젝트 개발 가이드](../AI_Guidelines.md)
+1. [프로젝트 개발 가이드](../AGENTS.md)
 2. [프론트 구조](APP_ARCHITECTURE.md)
 3. UI 변경 시 [디자인 기준](DESIGN_PRESET.md)
 4. AI 연결 변경 시 [공유 계약과 서버 연결 지점](../DEVELOPMENT.md)
