@@ -36,11 +36,12 @@ export function HierarchyPicker<T>({
   showRootOption = true,
 }: HierarchyPickerProps<T>) {
   return (
-    <div className={cn('rounded-sm bg-surface-lowest p-2', className)}>
+    <div className={cn('w-full min-w-0 rounded-sm bg-field p-1.5', className)}>
       {showRootOption ? (
         <Button
           type="button"
           variant="nav"
+          size="sm"
           onClick={onSelectRoot}
           data-active={selectedId == null ? 'true' : undefined}
           aria-current={selectedId == null ? 'true' : undefined}
@@ -49,19 +50,21 @@ export function HierarchyPicker<T>({
         </Button>
       ) : null}
 
-      <div className={cn(showRootOption ? 'mt-2 max-h-72 overflow-y-auto pr-1' : 'max-h-72 overflow-y-auto pr-1', bodyClassName)}>
-        <HierarchyNav
-          items={items}
-          selectedId={selectedId}
-          onSelect={onSelect}
-          getId={getId}
-          getParentId={getParentId}
-          getLabel={getLabel}
-          sortItems={sortItems}
-          renderIcon={renderIcon}
-          expandable
-        />
-      </div>
+      {items.length > 0 ? (
+        <div className={cn(showRootOption ? 'mt-1 max-h-72 overflow-y-auto pr-1' : 'max-h-72 overflow-y-auto pr-1', bodyClassName)}>
+          <HierarchyNav
+            items={items}
+            selectedId={selectedId}
+            onSelect={onSelect}
+            getId={getId}
+            getParentId={getParentId}
+            getLabel={getLabel}
+            sortItems={sortItems}
+            renderIcon={renderIcon}
+            expandable
+          />
+        </div>
+      ) : null}
     </div>
   )
 }
