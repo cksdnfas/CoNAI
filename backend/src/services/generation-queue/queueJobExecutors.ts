@@ -927,11 +927,18 @@ async function executeImageApiJob(job: GenerationQueueJobRecord, context: QueueJ
     console.log(`✅ Queue job ${job.id} completed via image API (${payload.provider} ${model})`)
   } catch (error) {
     const cancelState = GenerationQueueModel.readCancelState(job.id)
-    // A provider answer means nothing was billed twice; a cut connection or timeout may have been billed.
+    // Only a 4xx refusal or pre-send network error proves nothing was billed; 5xx, malformed 2xx, or cut connections may have been billed.
     if (cancelState?.providerSubmitState === 'in_flight') {
-      if (!(error instanceof ImageApiProviderError) && classifySubmitFailure(error) === 'ambiguous') {
+      const definiteProviderRefusal = error instanceof ImageApiProviderError && error.status >= 400 && error.status < 500
+      const isAmbiguous = error instanceof ImageApiProviderError
+        ? !definiteProviderRefusal
+        : classifySubmitFailure(error) === 'ambiguous'
+      if (isAmbiguous) {
         GenerationQueueModel.markProviderSubmitState(job.id, 'orphan_unresolved', { providerCancelState: 'image_api_unsupported' })
-        stampQueueFailureCode(error, IMAGE_API_SUBMIT_AMBIGUOUS_FAILURE_CODE, IMAGE_API_SUBMIT_AMBIGUOUS_MESSAGE)
+        const ambiguousMessage = error instanceof ImageApiProviderError
+          ? `${IMAGE_API_SUBMIT_AMBIGUOUS_MESSAGE} (${error.message})`
+          : IMAGE_API_SUBMIT_AMBIGUOUS_MESSAGE
+        stampQueueFailureCode(error, IMAGE_API_SUBMIT_AMBIGUOUS_FAILURE_CODE, ambiguousMessage)
       } else {
         GenerationQueueModel.markProviderSubmitState(job.id, 'none', { providerCancelState: 'rejected' })
       }

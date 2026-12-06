@@ -9,9 +9,10 @@ import {
   resolveOpenAiImageSize,
 } from '@conai/shared'
 import { Field } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { useI18n } from '@/i18n'
-import type { ImageApiFormDraft } from '../image-api-draft'
+import { isOpenAiDraftSizeValid, type ImageApiFormDraft } from '../image-api-draft'
 import { ResolutionPicker } from './resolution-picker'
 
 const options = (values: readonly string[]) => values.map((value) => ({ value, label: value }))
@@ -39,19 +40,58 @@ export function ImageApiOutputFields({ form, onChange }: { form: ImageApiFormDra
       </div>
     )
   }
+  const ratioOptions = [
+    ...OPENAI_IMAGE_RATIOS.map((value) => ({ value, label: value === 'auto' ? auto : value })),
+    { value: 'custom', label: t({ ko: '직접 입력', en: 'Custom' }) },
+  ]
+  const tierOptions = OPENAI_IMAGE_TIERS.map((tier) => ({
+    value: tier,
+    label: form.openaiRatio === 'auto' ? tier : `${tier} (${resolveOpenAiImageSize(form.openaiRatio, tier)})`,
+  }))
+  const handleRatioChange = (value: string) => {
+    if (value === 'custom') {
+      const resolved = resolveOpenAiImageSize(form.openaiRatio, form.openaiTier)
+      onChange({ openaiRatio: 'custom', openaiCustomSize: form.openaiCustomSize || (resolved === 'auto' ? '1024x1024' : resolved) })
+      return
+    }
+    onChange({ openaiRatio: value, openaiCustomSize: '' })
+  }
   return (
     <div className="grid gap-4 @sm:grid-cols-2">
-      <ResolutionPicker
-        mode="ratio"
-        ratio={form.openaiRatio}
-        ratios={OPENAI_IMAGE_RATIOS.map((value) => ({ value, label: value === 'auto' ? auto : value }))}
-        onRatioChange={(value) => onChange({ openaiRatio: value })}
-        tier={form.openaiTier}
-        tiers={options(OPENAI_IMAGE_TIERS)}
-        tierHint={resolveOpenAiImageSize(form.openaiRatio, form.openaiTier)}
-        tierDisabled={form.openaiRatio === 'auto'}
-        onTierChange={(value) => onChange({ openaiTier: value })}
-      />
+      {form.openaiRatio === 'custom' ? (
+        <>
+          <Field label={t({ ko: '비율', en: 'Aspect Ratio' })}>
+            <Select aria-label={t({ ko: '비율', en: 'Aspect Ratio' })} value={form.openaiRatio} onChange={(event) => handleRatioChange(event.target.value)}>
+              {ratioOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </Select>
+          </Field>
+          <Field
+            label={t({ ko: '크기 (가로x세로)', en: 'Size (WxH)' })}
+            info={t({ ko: '16의 배수, 최대 3840x2160, 비율 1:3~3:1', en: 'Multiples of 16, up to 3840x2160, ratio 1:3–3:1' })}
+          >
+            <Input
+              mono
+              value={form.openaiCustomSize}
+              placeholder="1536x1024"
+              aria-label={t({ ko: '직접 입력 크기', en: 'Custom size' })}
+              aria-invalid={!isOpenAiDraftSizeValid(form) || undefined}
+              onChange={(event) => onChange({ openaiCustomSize: event.target.value })}
+            />
+          </Field>
+        </>
+      ) : (
+        <ResolutionPicker
+          mode="ratio"
+          ratio={form.openaiRatio}
+          ratios={ratioOptions}
+          onRatioChange={handleRatioChange}
+          tier={form.openaiTier}
+          tiers={tierOptions}
+          tierHint={resolveOpenAiImageSize(form.openaiRatio, form.openaiTier)}
+          tierDisabled={form.openaiRatio === 'auto'}
+          onTierChange={(value) => onChange({ openaiTier: value })}
+        />
+      )}
       <Field label={t({ ko: '품질', en: 'Quality' })}>
         <Select aria-label={t({ ko: '품질', en: 'Quality' })} value={form.openaiQuality} onChange={(event) => onChange({ openaiQuality: event.target.value })}>
           {OPENAI_IMAGE_QUALITIES.map((value) => <option key={value} value={value}>{qualityLabels[value]}</option>)}

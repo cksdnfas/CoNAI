@@ -137,7 +137,8 @@ export function buildCodexMetadataPatch(payload: CodexGenerationPayload, outputI
 
 export function parseImageApiQueuePayload(record: GenerationQueueJobRecord) {
   const payload = hydrateQueueInputDataUrls(parseStoredRequestPayload(record))
-  const prompt = parseCodexWildcardText(payload.prompt)
+  // Paid image APIs take natural-language prompts verbatim: never run Danbooru wildcard/weight/comment parsing.
+  const prompt = typeof payload.prompt === 'string' ? payload.prompt.replace(/\u001E/g, '\n').trim() : ''
   if (!prompt) {
     throw new Error(`Queue job ${record.id} is missing string request_payload.prompt for image API execution`)
   }

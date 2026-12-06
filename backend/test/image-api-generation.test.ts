@@ -137,12 +137,41 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
     assert.deepEqual(calls[0].body.response_format, { type: 'image', aspect_ratio: '16:9', image_size: '2K' })
   })
 
-  await t.test('a provider refusal fails cleanly; a cut connection is marked possibly billed', async () => {
+  await t.test('image API sends natural-language prompts verbatim without Danbooru wildcard or comment parsing', async () => {
+    calls.length = 0
+    const naturalPrompt = 'Pixel art banner: C++ QUEST ++ EDITION, RGB (color, 255, 0, 255), __star__ badge, https://example.com//a//b,\nsecond line\u001Ethird line'
+    const expectedPrompt = naturalPrompt.replace(/\u001E/g, '\n')
+    respond = () => Response.json({ data: [{ b64_json: png.toString('base64') }], output_format: 'png' })
+    const result = await run({ provider: 'openai', prompt: naturalPrompt })
+    assert.equal(result.error, null, String(result.error))
+    assert.equal(calls[0].body.prompt, expectedPrompt)
+    assert.equal(JSON.parse(String(result.history?.metadata)).prompt, expectedPrompt)
+  })
+
+  await t.test('a provider refusal fails cleanly; 5xx, malformed 2xx and cut connections are marked possibly billed', async () => {
     respond = () => Response.json({ error: { code: 'moderation_blocked', message: 'blocked' } }, { status: 400 })
     const refused = await run({ provider: 'openai', prompt: 'x' })
     assert.match(String((refused.error as Error)?.message), /OpenAI 400 moderation_blocked: blocked/)
     assert.equal(refused.history?.generation_status, 'failed')
     assert.equal(refused.state?.providerSubmitState, 'none')
+    GenerationQueueModel.update(refused.jobId, { status: 'failed' })
+    assert.ok(GenerationQueueService.retryJob(refused.jobId), '4xx refusal remains retryable without force')
+
+    respond = () => Response.json({ error: { code: 'bad_gateway', message: 'upstream timeout' } }, { status: 502 })
+    const serverErr = await run({ provider: 'openai', prompt: 'x' })
+    assert.ok(serverErr.error)
+    assert.equal(serverErr.state?.providerSubmitState, 'orphan_unresolved')
+    assert.equal((serverErr.error as { queueFailureCode?: string }).queueFailureCode, 'image_api_submit_ambiguous')
+    assert.match(String(serverErr.history?.error_message), /OpenAI 502 bad_gateway: upstream timeout/)
+    GenerationQueueModel.update(serverErr.jobId, { status: 'failed', failure_code: 'image_api_submit_ambiguous' })
+    assert.throws(() => GenerationQueueService.retryJob(serverErr.jobId), /may already have been billed/)
+
+    respond = () => Response.json({ data: [] }, { status: 200 })
+    const noImage = await run({ provider: 'openai', prompt: 'x' })
+    assert.ok(noImage.error)
+    assert.equal(noImage.state?.providerSubmitState, 'orphan_unresolved')
+    assert.equal((noImage.error as { queueFailureCode?: string }).queueFailureCode, 'image_api_submit_ambiguous')
+    assert.match(String(noImage.history?.error_message), /OpenAI returned no image/)
 
     respond = () => { throw new TypeError('terminated') }
     const cut = await run({ provider: 'gemini', prompt: 'x' })

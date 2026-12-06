@@ -8,10 +8,13 @@ import {
   OPENAI_IMAGE_QUALITIES,
   OPENAI_IMAGE_RATIOS,
   OPENAI_IMAGE_TIERS,
+  isValidOpenAiImageSize,
   resolveOpenAiImageSize,
   type ImageApiProvider,
 } from '@conai/shared'
 import type { SelectedImageDraft } from './image-generation-shared'
+
+export const OPENAI_IMAGE_RATIO_OPTIONS = [...OPENAI_IMAGE_RATIOS, 'custom'] as const
 
 /** One form for both providers; each keeps its own model and options so switching back restores them. */
 export type ImageApiFormDraft = {
@@ -21,6 +24,7 @@ export type ImageApiFormDraft = {
   count: string
   openaiRatio: string
   openaiTier: string
+  openaiCustomSize: string
   openaiQuality: string
   openaiBackground: string
   openaiOutputFormat: string
@@ -39,12 +43,22 @@ export const DEFAULT_IMAGE_API_FORM: ImageApiFormDraft = {
   count: '1',
   openaiRatio: 'auto',
   openaiTier: '1K',
+  openaiCustomSize: '',
   openaiQuality: 'auto',
   openaiBackground: 'auto',
   openaiOutputFormat: 'png',
   geminiAspectRatio: '1:1',
   geminiImageSize: '1K',
   references: [],
+}
+
+export function resolveImageApiDraftSize(form: Pick<ImageApiFormDraft, 'openaiRatio' | 'openaiTier' | 'openaiCustomSize'>): string {
+  if (form.openaiRatio === 'custom') return form.openaiCustomSize.trim()
+  return resolveOpenAiImageSize(form.openaiRatio, form.openaiTier)
+}
+
+export function isOpenAiDraftSizeValid(form: Pick<ImageApiFormDraft, 'provider' | 'openaiRatio' | 'openaiCustomSize'>): boolean {
+  return form.provider !== 'openai' || form.openaiRatio !== 'custom' || isValidOpenAiImageSize(form.openaiCustomSize.trim())
 }
 
 const pick = <T extends string>(value: unknown, options: readonly T[], fallback: T): T => (
@@ -63,8 +77,9 @@ export function normalizeImageApiForm(value: Partial<Record<keyof ImageApiFormDr
     },
     prompt: typeof value.prompt === 'string' ? value.prompt : base.prompt,
     count: Number.isInteger(count) ? String(Math.min(IMAGE_API_COUNT_MAX, Math.max(1, count))) : base.count,
-    openaiRatio: pick(value.openaiRatio, OPENAI_IMAGE_RATIOS, base.openaiRatio as typeof OPENAI_IMAGE_RATIOS[number]),
+    openaiRatio: pick(value.openaiRatio, OPENAI_IMAGE_RATIO_OPTIONS, base.openaiRatio as typeof OPENAI_IMAGE_RATIO_OPTIONS[number]),
     openaiTier: pick(value.openaiTier, OPENAI_IMAGE_TIERS, base.openaiTier as typeof OPENAI_IMAGE_TIERS[number]),
+    openaiCustomSize: typeof value.openaiCustomSize === 'string' ? value.openaiCustomSize : base.openaiCustomSize,
     openaiQuality: pick(value.openaiQuality, OPENAI_IMAGE_QUALITIES, base.openaiQuality as typeof OPENAI_IMAGE_QUALITIES[number]),
     openaiBackground: pick(value.openaiBackground, OPENAI_IMAGE_BACKGROUNDS, base.openaiBackground as typeof OPENAI_IMAGE_BACKGROUNDS[number]),
     openaiOutputFormat: pick(value.openaiOutputFormat, OPENAI_IMAGE_OUTPUT_FORMATS, base.openaiOutputFormat as typeof OPENAI_IMAGE_OUTPUT_FORMATS[number]),
@@ -93,7 +108,7 @@ export function buildImageApiPayload(form: ImageApiFormDraft, prompt: string) {
   if (form.provider === 'openai') {
     return {
       ...common,
-      size: resolveOpenAiImageSize(form.openaiRatio, form.openaiTier),
+      size: resolveImageApiDraftSize(form),
       quality: form.openaiQuality,
       background: form.openaiBackground,
       output_format: form.openaiOutputFormat,
@@ -131,17 +146,19 @@ export function imageApiReferenceSources(payload: Record<string, unknown>) {
 /** A stored request (history "load settings") back into the form; its references come back as empty slots to fill again. */
 export function imageApiFormFromPayload(payload: Record<string, unknown>, current: ImageApiFormDraft): ImageApiFormDraft {
   const provider = pick(payload.provider, IMAGE_API_PROVIDERS, current.provider)
-  const size = typeof payload.size === 'string' ? payload.size : ''
-  const sized = provider === 'openai' && size !== 'auto'
+  const size = typeof payload.size === 'string' ? payload.size.trim() : ''
+  const sized = provider === 'openai' && size && size !== 'auto'
     ? OPENAI_IMAGE_RATIOS.flatMap((ratio) => OPENAI_IMAGE_TIERS.map((tier) => ({ ratio, tier }))).find(({ ratio, tier }) => resolveOpenAiImageSize(ratio, tier) === size)
     : null
+  const customSize = provider === 'openai' && !sized && size !== '' && size !== 'auto' && isValidOpenAiImageSize(size) ? size : ''
   return normalizeImageApiForm({
     ...current,
     provider,
     models: { ...current.models, [provider]: typeof payload.model === 'string' ? payload.model : '' },
     prompt: typeof payload.prompt === 'string' ? payload.prompt : '',
-    openaiRatio: provider === 'openai' ? (sized?.ratio ?? 'auto') : current.openaiRatio,
+    openaiRatio: provider === 'openai' ? (sized?.ratio ?? (customSize ? 'custom' : 'auto')) : current.openaiRatio,
     openaiTier: sized?.tier ?? current.openaiTier,
+    openaiCustomSize: provider === 'openai' ? customSize : current.openaiCustomSize,
     openaiQuality: payload.quality ?? current.openaiQuality,
     openaiBackground: payload.background ?? current.openaiBackground,
     openaiOutputFormat: payload.output_format ?? current.openaiOutputFormat,

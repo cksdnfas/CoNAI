@@ -61,9 +61,9 @@ export function isValidOpenAiImageSize(size: string): boolean {
 
 /** OpenAI ratio choices for the size picker; `auto` lets the model pick. */
 export const OPENAI_IMAGE_RATIOS = ['auto', '1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16'] as const
-/** Long-edge tiers; 4K is capped by the 3840x2160 limit, above 2560x1440 is experimental per the docs. */
-export const OPENAI_IMAGE_TIERS = ['1K', '2K', '4K'] as const
-const OPENAI_TIER_LONG_EDGE: Record<typeof OPENAI_IMAGE_TIERS[number], number> = { '1K': 1024, '2K': 2048, '4K': 3840 }
+/** Long-edge tiers; 1.5K covers OpenAI's 1536x1024 / 1024x1536 presets, 4K is capped by 3840x2160. */
+export const OPENAI_IMAGE_TIERS = ['1K', '1.5K', '2K', '4K'] as const
+const OPENAI_TIER_LONG_EDGE: Record<typeof OPENAI_IMAGE_TIERS[number], number> = { '1K': 1024, '1.5K': 1536, '2K': 2048, '4K': 3840 }
 
 /** WIDTHxHEIGHT for a ratio and tier inside OpenAI's limits (multiples of 16, long ≤ 3840, short ≤ 2160); `auto` stays `auto`. */
 export function resolveOpenAiImageSize(ratio: string, tier: string): string {

@@ -7,8 +7,12 @@ import { canLoadHistorySettings, mapHistoryRecordToImageRecord } from '../src/fe
 import {
   DEFAULT_IMAGE_API_FORM,
   buildImageApiPayload,
+  imageApiFormFromPayload,
+  imageApiFormFromPreset,
+  imageApiPresetOptions,
   imageApiReferenceSources,
   imageApiReferenceStubs,
+  isOpenAiDraftSizeValid,
   normalizeImageApiForm,
   readImageApiReferenceStubs,
 } from '../src/features/image-generation/image-api-draft'
@@ -53,6 +57,34 @@ test('Image API: the saved draft keeps only library hashes, so a reload can load
   assert.deepEqual(readImageApiReferenceStubs(saved), stubs)
   assert.deepEqual(normalizeImageApiForm(saved).references, [null, null, null, null], 'slots stay in place, empty until loaded')
   assert.deepEqual(imageApiReferenceSources({ references: [{ label: 'kept.png', source_composite_hash: kept, sha256: 'x', data_url: null }, { sha256: 'y' }] }), [stubs[0], null])
+})
+
+test('Image API: OpenAI 1536x1024, 1024x1536 and custom valid sizes round-trip through history and presets', () => {
+  const payloadSize = (form: typeof DEFAULT_IMAGE_API_FORM, prompt: string) => {
+    const payload = buildImageApiPayload(form, prompt)
+    return 'size' in payload ? payload.size : undefined
+  }
+  const landscape = imageApiFormFromPayload({ provider: 'openai', prompt: 'wide', size: '1536x1024' }, DEFAULT_IMAGE_API_FORM)
+  assert.deepEqual([landscape.openaiRatio, landscape.openaiTier, landscape.openaiCustomSize], ['3:2', '1.5K', ''])
+  assert.equal(payloadSize(landscape, 'wide'), '1536x1024')
+
+  const portrait = imageApiFormFromPayload({ provider: 'openai', prompt: 'tall', size: '1024x1536' }, DEFAULT_IMAGE_API_FORM)
+  assert.deepEqual([portrait.openaiRatio, portrait.openaiTier, portrait.openaiCustomSize], ['2:3', '1.5K', ''])
+  assert.equal(payloadSize(portrait, 'tall'), '1024x1536')
+
+  const custom = imageApiFormFromPayload({ provider: 'openai', prompt: 'banner', size: '1280x720' }, DEFAULT_IMAGE_API_FORM)
+  assert.deepEqual([custom.openaiRatio, custom.openaiCustomSize], ['custom', '1280x720'])
+  assert.equal(isOpenAiDraftSizeValid(custom), true)
+  assert.equal(payloadSize(custom, 'banner'), '1280x720')
+  assert.equal(imageApiPresetOptions(custom).size, '1280x720')
+
+  const presetRestored = imageApiFormFromPreset({ provider: 'openai', model: '', options: { size: '1280x720', quality: 'high', background: 'auto', output_format: 'png' } })
+  assert.deepEqual([presetRestored.openaiRatio, presetRestored.openaiCustomSize, presetRestored.openaiQuality], ['custom', '1280x720', 'high'])
+
+  const invalidCustom = { ...DEFAULT_IMAGE_API_FORM, openaiRatio: 'custom', openaiCustomSize: '1000x1000' }
+  assert.equal(isOpenAiDraftSizeValid(invalidCustom), false)
+  const invalidPayload = imageApiFormFromPayload({ provider: 'openai', prompt: 'bad', size: '1000x1000' }, DEFAULT_IMAGE_API_FORM)
+  assert.deepEqual([invalidPayload.openaiRatio, invalidPayload.openaiCustomSize], ['auto', ''])
 })
 
 test('a module-graph result offers copy prompt but not load settings', () => {

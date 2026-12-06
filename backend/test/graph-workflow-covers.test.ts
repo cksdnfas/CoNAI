@@ -340,10 +340,11 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
     assert.equal(retried.json.graph_execution_id, first.json.graph_execution_id)
     assert.equal(retried.json.deduplicated, true)
     assert.equal(runs(), count, 'a retry queues nothing')
-    const conflict = await call(local, 'execute_graph_workflow', { workflow_id: graphId, input_values: { note: 'b' }, idempotency_key: 'retry-1', wait_seconds: 0 })
+    const conflict = await call(local, 'execute_graph_workflow', { workflow_id: graphId, input_values: { note: 'b' }, group_path: 'Conflict/ShouldNotExist', idempotency_key: 'retry-1', wait_seconds: 0 })
     assert.equal(conflict.isError, true)
     assert.match(conflict.text, /different request/)
     assert.equal(runs(), count)
+    assert.equal(main.db.prepare('SELECT COUNT(*) FROM groups WHERE name = ?').pluck().get('Conflict'), 0, 'conflicting idempotent retry does not create target groups')
     release()
     gate = Promise.resolve()
 

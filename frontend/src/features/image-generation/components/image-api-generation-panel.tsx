@@ -33,6 +33,7 @@ import {
   imageApiReferenceCapacity,
   imageApiReferenceSources,
   imageApiReferenceStubs,
+  isOpenAiDraftSizeValid,
   normalizeImageApiForm,
   readImageApiReferenceStubs,
   type ImageApiFormDraft,
@@ -172,6 +173,10 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
       showSnackbar({ message: t({ ko: '참조 이미지를 다시 첨부하거나 빈 칸을 지워줘.', en: 'Reattach the reference images or remove the empty slots.' }), tone: 'error' })
       return false
     }
+    if (!isOpenAiDraftSizeValid(form)) {
+      showSnackbar({ message: t({ ko: 'OpenAI 크기는 16의 배수 WIDTHxHEIGHT(최대 3840x2160, 비율 1:3~3:1)로 적어줘.', en: 'Enter a valid OpenAI WIDTHxHEIGHT size (multiples of 16, up to 3840x2160, ratio 1:3–3:1).' }), tone: 'error' })
+      return false
+    }
     setIsSubmitting(true)
     try {
       const response = await createGenerationQueueJob({
@@ -223,7 +228,7 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
     </GenerationToolbarStatus>
   )
 
-  const generateDisabled = !configured || form.prompt.trim().length === 0 || form.references.some((reference) => !reference) || referencesOverCapacity
+  const generateDisabled = !configured || form.prompt.trim().length === 0 || form.references.some((reference) => !reference) || referencesOverCapacity || !isOpenAiDraftSizeValid(form)
   const repeat = { value: form.count, min: 1, max: IMAGE_API_COUNT_MAX, onChange: (value: string) => patch({ count: value }) }
   const presetOptions = imageApiPresetOptions(form)
   const chatPresetAction = isAdmin ? (

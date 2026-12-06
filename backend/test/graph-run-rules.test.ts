@@ -510,7 +510,7 @@ test('the character list of a node shows only characters the account may use', a
   assert.deepEqual([await listed(reader), await listed(admin)], [false, true])
 })
 
-test('a run input reaching group_path requires content.edit, while the maker\'s stored value stays allowed', () => {
+test('a run input reaching group_path requires content.edit, while the maker\'s stored value stays allowed', async () => {
   const groupEditor = createAccount('rules-group-editor', ['content.edit'])
   invalidateConfiguredAuthCache()
   const text = module('group path text', 'system.constant_text', [port('text')], ['text'])
@@ -525,13 +525,30 @@ test('a run input reaching group_path requires content.edit, while the maker\'s 
       metadata: { exposed_inputs: [exposedOf('path', 'path', 'text')] },
     } as never
 
-    assert.throws(() => assertRunnerInputsAllowed(graph, { path: 'Runner/New' }, as(guest)), { name: 'GraphRunInputError' })
-    assert.throws(() => assertRunnerInputsAllowed(graph, { path: 'Runner/New' }, as(reader)), { name: 'GraphRunInputError' })
+    assert.throws(() => assertRunnerInputsAllowed(graph, { path: 'Runner/New' }, as(guest)), { name: 'GraphRunInputError', status: 403 })
+    assert.throws(() => assertRunnerInputsAllowed(graph, { path: 'Runner/New' }, as(reader)), { name: 'GraphRunInputError', status: 403 })
+    assert.throws(() => assertRunnerInputsAllowed(graph, { path: 'a/b/c/d/e/f' }, as(guest)), { name: 'GraphRunInputError', status: 403 })
+    assert.throws(() => assertRunnerInputsAllowed(graph, { path: 'a/b/c/d/e/f' }, as(groupEditor)), { name: 'GraphRunInputError', status: 400 })
+    assert.throws(() => assertRunnerInputsAllowed(graph, { path: '/' }, as(admin)), { name: 'GraphRunInputError', status: 400 })
+    assert.throws(() => assertRunnerInputsAllowed(graph, { path: 123 }, as(admin)), { name: 'GraphRunInputError', status: 400 })
+    assert.doesNotThrow(() => assertRunnerInputsAllowed(graph, { path: '   ' }, as(admin)), 'whitespace-only clears optional group_path')
     assert.doesNotThrow(() => assertRunnerInputsAllowed(graph, { path: 'Runner/New' }, as(groupEditor)))
     assert.doesNotThrow(() => assertRunnerInputsAllowed(graph, { path: 'Runner/New' }, as(admin)))
     assert.doesNotThrow(() => assertRunnerInputsAllowed(graph, { path: 'Maker/Default' }, as(guest)), 'the maker\'s stored group path stays allowed')
     assert.doesNotThrow(() => assertRunnerInputsAllowed(graph, { path: 'Maker/Default' }, as(reader)))
   }
+
+  // An invalid group_path input fails with 400 at the execute endpoint before any execution is queued.
+  const graphId = save('group path validation', {
+    nodes: [nodeOf('path', text, { text: '' }), nodeOf('target', finalResult)],
+    edges: [edgeOf('path', 'text', 'target', 'group_path')],
+    metadata: { exposed_inputs: [exposedOf('path', 'path', 'text')] },
+  } as never)
+  const beforeCount = (getUserSettingsDb().prepare('SELECT COUNT(*) FROM graph_executions WHERE graph_workflow_id = ?').pluck().get(graphId) as number)
+  const invalidRun = await call(admin, 'POST', `/${graphId}/execute`, { input_values: { path: 'a/b/c/d/e/f' } })
+  assert.equal(invalidRun.status, 400)
+  assert.match(String(invalidRun.body?.error), /depth/i)
+  assert.equal(getUserSettingsDb().prepare('SELECT COUNT(*) FROM graph_executions WHERE graph_workflow_id = ?').pluck().get(graphId), beforeCount)
 })
 
 test('a run value keyed by its input\'s node:port meets the same rights, and naming one input both ways is refused', async (t) => {

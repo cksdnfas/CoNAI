@@ -238,19 +238,26 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
         validateGraphMediaInputs(graph, inputValues)
         assertRunnerInputsAllowed(graph, inputValues, context)
         const idempotencyScope = idempotency_key ? resolveIdempotencyScope(context) : undefined
-        // A retry of a run already queued is not another run: the role limit counted it the first time.
-        if (!(idempotencyScope && idempotency_key && GraphExecutionModel.findByIdempotencyKey(idempotencyScope, idempotency_key))) {
+        const existingIdempotent = idempotencyScope && idempotency_key
+          ? GraphExecutionModel.findByIdempotencyKey(idempotencyScope, idempotency_key)
+          : null
+        const idempotencyRequestHash = idempotencyScope && idempotency_key
+          ? buildIdempotencyRequestHash({ workflow_id, input_values: runtimeInputs, group_id: group_id ?? null, group_path: group_path ?? null })
+          : undefined
+        // A retry of a run already queued is not another run: skip role limit and avoid creating groups before idempotency checks.
+        let outputGroupId: number | null = null
+        if (!existingIdempotent) {
           const overLimit = checkWorkflowRoleQueueLimit({ ...graphRoleLimitInput(workflow, context.requester?.accountId ?? null, context.requester?.accountType ?? null), requestedCount: 1 })
           if (overLimit) throw new QueueRoleLimitError(overLimit)
+          outputGroupId = resolveMcpTargetGroup(group_id, group_path) ?? null
         }
-        const outputGroupId = resolveMcpTargetGroup(group_id, group_path)
         const run = GraphWorkflowExecutionQueue.enqueue(workflow_id, runtimeInputs, undefined, false, {
-          outputGroupId: outputGroupId ?? null,
+          outputGroupId,
           requestedByAccountId: context.requester?.accountId ?? null,
           ...(idempotencyScope && idempotency_key ? {
             idempotencyScope,
             idempotencyKey: idempotency_key,
-            idempotencyRequestHash: buildIdempotencyRequestHash({ workflow_id, input_values: runtimeInputs, group_id: group_id ?? null, group_path: group_path ?? null }),
+            idempotencyRequestHash,
           } : {}),
         })
         const waitMs = chatSource ? 0 : resolveMcpInlineWaitMs(context.source, wait_seconds)

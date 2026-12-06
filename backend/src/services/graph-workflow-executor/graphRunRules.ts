@@ -11,6 +11,7 @@ import { OwnedLorebookStore } from '../codex-chat/chatLorebookFiles'
 import { ChatProfileStore } from '../codex-chat/chatProfiles'
 import { CodexChatStore } from '../codex-chat/codexChatStore'
 import { fileOwnerKey } from '../fileStoreService'
+import { GroupPathError, parseGroupPath } from '../groupPathService'
 import { isLibraryAudioRef, isLibraryImageRef, isOwnInputImage, type LibraryAudioRef, type LibraryImageRef } from '../workflowInputImages'
 import { resolveSystemOperationKey } from './operation-key'
 import { parseModuleDefinition, parsePositiveIntegerish, type ExecutionContext } from './shared'
@@ -146,13 +147,25 @@ export function assertRunnerInputsAllowed(graph: GraphWorkflowDocument, inputVal
         case 'max_rating':
           requireLibraryRead()
           break
-        case 'group_path':
+        case 'group_path': {
           try {
             requireContextRight(runner, 'edit')
           } catch {
             throw new GraphRunInputError('그룹을 만들거나 넣을 권한이 없어서 그룹 경로는 바꿀 수 없어.')
           }
+          const isDirectGroupPath = (port.nodeId === input.node_id && port.portKey === 'group_path')
+            || (modules.get(nodeById.get(input.node_id)?.module_id ?? -1)?.startsWith('system.constant_') === true
+              && (graph.edges ?? []).some((edge) => edge.source_node_id === input.node_id && edge.target_node_id === port.nodeId && edge.target_port_key === 'group_path'))
+          if (isDirectGroupPath && (typeof value !== 'string' || value.trim().length > 0)) {
+            try {
+              parseGroupPath(value)
+            } catch (error) {
+              if (error instanceof GroupPathError) throw new GraphRunInputError(error.message, 400)
+              throw error
+            }
+          }
           break
+        }
         case 'profile_id': {
           const profile = numericId === null ? null : ChatProfileStore.find(numericId)
           if (profile && !isProfileAllowedForRun(profile, accountId)) throw new GraphRunInputError(`이 캐릭터는 쓸 수 없어: ${profile.name}`)

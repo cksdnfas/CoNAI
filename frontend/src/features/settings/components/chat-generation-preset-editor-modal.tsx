@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, Download, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -62,7 +62,7 @@ import { useChatResourceDelete } from './use-chat-resource-actions'
 import { EMPTY_PROMPTING, PresetPromptingFields, promptingInputOf } from './chat-generation-preset-prompting'
 import { CHAT_DOCK_INSET, useSettingsEditorChatPage } from './use-settings-editor-chat-page'
 import { ChatFilledLabel } from '@/features/codex-chat/chat-page-context'
-import { getNaiFixedModelSettings, getNaiUcPresetText, IMAGE_API_PROVIDER_LABELS, IMAGE_API_PROVIDERS, type ChatPageField, type ChatPageValue, type ImageApiProvider } from '@conai/shared'
+import { getNaiFixedModelSettings, getNaiUcPresetText, IMAGE_API_PROVIDER_LABELS, IMAGE_API_PROVIDERS, isValidOpenAiImageSize, type ChatPageField, type ChatPageValue, type ImageApiProvider } from '@conai/shared'
 
 export const EMPTY_NAI_PRESET: ChatNaiPresetConfig = {
   model: 'nai-diffusion-4-5-curated',
@@ -204,9 +204,19 @@ function switchImageApiProvider(config: ChatImageApiPresetConfig, provider: Imag
 /** The image API setup: provider and model, the fixed output options, the text around the scene, and the reference image. */
 function ImageApiPresetFields({ config, onChange }: { config: ChatImageApiPresetConfig; onChange: (config: ChatImageApiPresetConfig) => void }) {
   const { t } = useI18n()
+  const [customSize, setCustomSize] = useState<string | null>(null)
   const patch = (next: Partial<ChatImageApiPresetConfig>) => onChange({ ...config, ...next })
-  const form = imageApiFormFromPreset(config)
-  const patchForm = (next: Partial<ImageApiFormDraft>) => patch({ options: imageApiPresetOptions({ ...form, ...next }) })
+  const baseForm = imageApiFormFromPreset(config)
+  const form = config.provider === 'openai' && customSize !== null ? { ...baseForm, openaiRatio: 'custom', openaiCustomSize: customSize } : baseForm
+  const patchForm = (next: Partial<ImageApiFormDraft>) => {
+    const merged = { ...form, ...next }
+    if (next.openaiRatio === 'custom' || next.openaiCustomSize !== undefined) {
+      setCustomSize(merged.openaiCustomSize)
+    } else if (next.openaiRatio !== undefined || next.openaiTier !== undefined) {
+      setCustomSize(null)
+    }
+    patch({ options: imageApiPresetOptions(merged) })
+  }
   const modelsQuery = useQuery({ queryKey: ['image-api-models', config.provider], queryFn: () => getImageApiModels(config.provider), staleTime: 60_000, retry: false })
 
   return (
@@ -217,7 +227,10 @@ function ImageApiPresetFields({ config, onChange }: { config: ChatImageApiPreset
           value={config.provider}
           ariaLabel={t({ ko: '이미지 API', en: 'Image API' })}
           items={IMAGE_API_PROVIDERS.map((value) => ({ value, label: IMAGE_API_PROVIDER_LABELS[value] }))}
-          onChange={(value) => onChange(switchImageApiProvider(config, value as ImageApiProvider))}
+          onChange={(value) => {
+            setCustomSize(null)
+            onChange(switchImageApiProvider(config, value as ImageApiProvider))
+          }}
         />
         <Field label={<ChatFilledLabel fieldId="imageApiModel">{t({ ko: '모델', en: 'Model' })}</ChatFilledLabel>}>
           <CodexModelSelect
@@ -596,8 +609,9 @@ function GenerationEditor({ open, preset: initial, onClose, onDuplicate, duplica
   const nameMissing = draft.name.trim().length === 0
   useGenerationPresetChatPage({ open, preset, draft, setDraft, dirty, save: () => saveMutation.mutateAsync() })
   const comfyIncomplete = (draft.kind === 'comfyui' && !(draft.comfyui?.workflowId)) || (draft.kind === 'graph' && !(draft.graph?.workflowId))
+  const imageApiSizeInvalid = draft.kind === 'image_api' && draft.imageApi?.provider === 'openai' && typeof draft.imageApi.options.size === 'string' && !isValidOpenAiImageSize(draft.imageApi.options.size)
   const kindLabel = useMemo(() => Object.fromEntries(PRESET_KIND_OPTIONS.map((option) => [option.value, option.label])) as Record<ChatGenerationPresetKind, string>, [])
-  const canSave = !nameMissing && !comfyIncomplete && !saveMutation.isPending && (dirty || !preset)
+  const canSave = !nameMissing && !comfyIncomplete && !imageApiSizeInvalid && !saveMutation.isPending && (dirty || !preset)
 
   return (
     <Modal
@@ -632,7 +646,7 @@ function GenerationEditor({ open, preset: initial, onClose, onDuplicate, duplica
         {draft.kind === 'nai' ? <NaiPresetFields config={draft.nai ?? EMPTY_NAI_PRESET} onChange={(nai) => setDraft(current => ({ ...current, nai }))} /> : null}
         {draft.kind === 'comfyui' && draft.comfyui ? <ComfyPresetFields config={draft.comfyui} onChange={(comfyui) => setDraft(current => ({ ...current, comfyui }))} /> : null}
         {draft.kind === 'codex' ? <CodexPresetFields config={draft.codex ?? EMPTY_CODEX_PRESET} onChange={(codex) => setDraft(current => ({ ...current, codex }))} /> : null}
-        {draft.kind === 'image_api' ? <ImageApiPresetFields config={draft.imageApi ?? EMPTY_IMAGE_API_PRESET} onChange={(imageApi) => setDraft(current => ({ ...current, imageApi }))} /> : null}
+        {draft.kind === 'image_api' ? <ImageApiPresetFields key={preset?.id ?? 'new'} config={draft.imageApi ?? EMPTY_IMAGE_API_PRESET} onChange={(imageApi) => setDraft(current => ({ ...current, imageApi }))} /> : null}
         {draft.kind === 'graph' ? <GraphPresetFields config={draft.graph ?? EMPTY_GRAPH_PRESET} onChange={(graph) => setDraft(current => ({ ...current, graph }))} /> : null}
       </ModalBody>
       <EditorFooter

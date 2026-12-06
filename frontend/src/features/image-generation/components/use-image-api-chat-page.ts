@@ -6,9 +6,8 @@ import {
   OPENAI_IMAGE_BACKGROUNDS,
   OPENAI_IMAGE_OUTPUT_FORMATS,
   OPENAI_IMAGE_QUALITIES,
-  OPENAI_IMAGE_RATIOS,
   OPENAI_IMAGE_TIERS,
-  resolveOpenAiImageSize,
+  isValidOpenAiImageSize,
   type ChatPageField,
   type ChatPageValue,
 } from '@conai/shared'
@@ -20,7 +19,14 @@ import { IMAGE_GENERATION_TARGET_GROUP_KEY, useGenerationTargetGroupPath } from 
 import type { GenerationHistoryRecord } from '@/lib/api-image-generation-types'
 import { useI18n } from '@/i18n'
 import { getImageDraftRevision } from '../image-generation-shared'
-import { IMAGE_API_COUNT_MAX, imageApiReferenceCapacity, normalizeImageApiForm, type ImageApiFormDraft } from '../image-api-draft'
+import {
+  IMAGE_API_COUNT_MAX,
+  OPENAI_IMAGE_RATIO_OPTIONS,
+  imageApiReferenceCapacity,
+  normalizeImageApiForm,
+  resolveImageApiDraftSize,
+  type ImageApiFormDraft,
+} from '../image-api-draft'
 import { useChatArtStyleInsertion } from './use-chat-art-style-insertion'
 import { useChatCharacterSettingInsertion } from './use-chat-character-setting-insertion'
 import { useChatPresetInsertion } from './use-chat-preset-insertion'
@@ -41,8 +47,9 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
   const lossless = useLosslessPngChatField()
   const openai = form.provider === 'openai'
   const providerFields: ChatPageField[] = openai ? [
-    { id: 'openaiRatio', label: t({ ko: '비율 (auto = 모델이 고름)', en: 'Aspect ratio (auto = model picks)' }), type: 'select', value: form.openaiRatio, options: [...OPENAI_IMAGE_RATIOS] },
+    { id: 'openaiRatio', label: t({ ko: '비율 (auto = 모델이 고름, custom = 직접 입력)', en: 'Aspect ratio (auto = model picks, custom = custom size)' }), type: 'select', value: form.openaiRatio, options: [...OPENAI_IMAGE_RATIO_OPTIONS] },
     { id: 'openaiTier', label: t({ ko: '해상도 등급', en: 'Resolution tier' }), type: 'select', value: form.openaiTier, options: [...OPENAI_IMAGE_TIERS] },
+    { id: 'openaiCustomSize', label: t({ ko: '직접 입력 크기 (WIDTHxHEIGHT, 비율 custom일 때)', en: 'Custom size (WIDTHxHEIGHT when ratio is custom)' }), type: 'text', value: form.openaiCustomSize },
     { id: 'openaiQuality', label: t({ ko: '품질', en: 'Quality' }), type: 'select', value: form.openaiQuality, options: [...OPENAI_IMAGE_QUALITIES] },
     { id: 'openaiBackground', label: t({ ko: '배경 (transparent는 png/webp만)', en: 'Background (transparent needs png/webp)' }), type: 'select', value: form.openaiBackground, options: [...OPENAI_IMAGE_BACKGROUNDS] },
     { id: 'openaiOutputFormat', label: t({ ko: '형식', en: 'Format' }), type: 'select', value: form.openaiOutputFormat, options: [...OPENAI_IMAGE_OUTPUT_FORMATS] },
@@ -69,7 +76,7 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
     data: {
       recentRuns: runs.recentRuns, generating: runs.generating, media: media.candidates, presets: presets.candidates,
       limits: `${capacity} reference images (${form.provider}); 10 MiB each. One job makes one billed image; count queues that many jobs.`,
-      selected: { targetGroup: targetGroup ?? '', provider: form.provider, model: form.models[form.provider] || 'default', prompt: pageFreeText(form.prompt.slice(0, 240)), size: openai ? resolveOpenAiImageSize(form.openaiRatio, form.openaiTier) : `${form.geminiAspectRatio} ${form.geminiImageSize}`, count: form.count, references: form.references.map((reference) => reference?.fileName ?? '') },
+      selected: { targetGroup: targetGroup ?? '', provider: form.provider, model: form.models[form.provider] || 'default', prompt: pageFreeText(form.prompt.slice(0, 240)), size: openai ? resolveImageApiDraftSize(form) : `${form.geminiAspectRatio} ${form.geminiImageSize}`, count: form.count, references: form.references.map((reference) => reference?.fileName ?? '') },
     },
     apply: (patch) => {
       const { rest, commit: commitLossless } = lossless.take(patch)
@@ -114,7 +121,17 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
 
 function applyImageApiPatch(current: ImageApiFormDraft, patch: Record<string, ChatPageValue>, t: (text: { ko: string; en: string }) => string): ImageApiFormDraft {
   const { model, referenceCount, ...rest } = patch
-  const next = normalizeImageApiForm({ ...current, ...rest }, current)
+  const adjusted: Record<string, unknown> = { ...rest }
+  if (typeof adjusted.openaiCustomSize === 'string' && adjusted.openaiCustomSize.trim() && adjusted.openaiRatio === undefined) {
+    adjusted.openaiRatio = 'custom'
+  }
+  if (typeof adjusted.openaiRatio === 'string' && adjusted.openaiRatio !== 'custom' && adjusted.openaiCustomSize === undefined) {
+    adjusted.openaiCustomSize = ''
+  }
+  const next = normalizeImageApiForm({ ...current, ...adjusted }, current)
+  if (next.provider === 'openai' && next.openaiRatio === 'custom' && !isValidOpenAiImageSize(next.openaiCustomSize.trim())) {
+    throw new Error(t({ ko: '직접 입력 크기가 올바르지 않아. 16의 배수 WIDTHxHEIGHT(최대 3840x2160)로 적어줘.', en: 'Invalid custom size. Use multiples of 16 WIDTHxHEIGHT (up to 3840x2160).' }))
+  }
   if (typeof model === 'string') next.models = { ...next.models, [next.provider]: model }
   if (referenceCount !== undefined) {
     const count = Number(referenceCount)
