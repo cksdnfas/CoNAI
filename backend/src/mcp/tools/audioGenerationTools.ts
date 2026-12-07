@@ -65,7 +65,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export function registerAudioGenerationTools(server: McpServer, context: McpRequestContext): void {
   const chat = isChatMcpSource(context.source);
 
-  server.registerTool('list_audio_workflows', { description: 'List audio ComfyUI workflow IDs/names, active/default/bound flags, and last compatibility check with maximum seconds. If unavailable or incompatible, have an administrator check the workflow binding/servers.', inputSchema: z.object({}) },
+  server.registerTool('list_audio_workflows', { description: 'List audio-only ComfyUI workflows for order_audio: IDs/names, active/default/bound flags, and last compatibility check with maximum seconds. If unavailable or incompatible, have an administrator check the workflow binding/servers.', inputSchema: z.object({}) },
     () => run(() => listAudioWorkflows().map((workflow) => ({
       workflow_id: workflow.id,
       name: workflow.name,

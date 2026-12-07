@@ -129,7 +129,7 @@ test('chat workflow reach: field choices, room list, image refs, run and autorun
   assert.throws(() => shared.libraryImageRef({ label: 'x' }, '../secret.png'), /composite_hash/)
 
   // ---- run and autorun operations are commit cards on the generation page -------------------------------------------
-  for (const id of ['workflow.run', 'workflow.schedule_save', 'workflow.schedule_pause', 'workflow.schedule_resume', 'workflow.schedule_run_now', 'workflow.schedule_delete', 'workflow.runs_cleanup']) {
+  for (const id of ['workflow.run', 'workflow.schedule_save', 'workflow.schedule_pause', 'workflow.schedule_resume', 'workflow.schedule_run_now', 'workflow.schedule_delete']) {
     assert.equal(shared.chatPageActionTier(id), 'commit', id)
     assert.equal(shared.chatPageActionAllowed('/generation', id), true, id)
     assert.equal(shared.chatPageActionAllowed('/posts', id), false, id)

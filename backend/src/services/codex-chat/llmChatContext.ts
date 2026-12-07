@@ -646,7 +646,9 @@ export function promptContextSources(profile: ChatProfile, user: ChatUserPersona
 
 /** `skills`: use_skill is among the request's tools, so the profile's skill list goes with it. `session`: as in profileSkillIndex. */
 export function fixedContextGuidance(profile: ChatProfile, withTools: ToolGuidance, skills = false, session = false) {
-  return [withTools ? toolGuidance(profile.generationPresetIds.length > 0, withTools) : '', skills ? profileSkillIndex(profile, session) : '', REPLY_FORMAT_GUIDANCE, REPLY_GUIDANCE, buildChatStyleGuidance(profile.style, profile.name), buildEmoticonGuidance(profile.style), modelLanguageGuidance(profile)].filter(Boolean).join('\n\n')
+  // Page tools come and go with navigation: a page assistant profile keeps the app guidance so the cached prefix holds.
+  const tools = withTools && profile.pageAssist ? { ...withTools, app: true } : withTools
+  return [tools ? toolGuidance(profile.generationPresetIds.length > 0, tools) : '', skills ? profileSkillIndex(profile, session) : '', REPLY_FORMAT_GUIDANCE, REPLY_GUIDANCE, buildChatStyleGuidance(profile.style, profile.name), buildEmoticonGuidance(profile.style), modelLanguageGuidance(profile)].filter(Boolean).join('\n\n')
 }
 
 /** Helper instructions are referenced separately; they are not part of the primary reply's sections. */

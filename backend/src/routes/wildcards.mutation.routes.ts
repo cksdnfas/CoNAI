@@ -2,7 +2,7 @@ import { requireNativeEditRevision } from '../services/nativeEditRevision';
 import { Router, Request, Response } from 'express';
 import { routeParam } from './routeParam';
 import { asyncHandler } from '../middleware/asyncHandler';
-import { WildcardModel, WildcardCreateData, WildcardUpdateData } from '../models/Wildcard';
+import { WildcardModel } from '../models/Wildcard';
 import { WildcardService } from '../services/wildcardService';
 import { requireEdit, requireDelete } from '../middleware/authMiddleware';
 
@@ -10,52 +10,11 @@ const router = Router();
 
 router.post('/', requireEdit, asyncHandler(async (req: Request, res: Response) => {
   try {
-    const data: WildcardCreateData = req.body;
-
-    if (!data.name || typeof data.name !== 'string') {
-      return res.status(400).json({ success: false, error: 'Name is required' });
+    const result = WildcardService.createWildcard(req.body);
+    if (!result.ok) {
+      return res.status(result.status).json({ success: false, error: result.error });
     }
-
-    if (!data.items || typeof data.items !== 'object') {
-      return res.status(400).json({ success: false, error: 'Items object is required' });
-    }
-
-    const hasGeneralItems = Array.isArray(data.items.general) && data.items.general.length > 0;
-    const hasComfyuiItems = Array.isArray(data.items.comfyui) && data.items.comfyui.length > 0;
-    const hasNaiItems = Array.isArray(data.items.nai) && data.items.nai.length > 0;
-
-    if (!hasGeneralItems && !hasComfyuiItems && !hasNaiItems) {
-      return res.status(400).json({
-        success: false,
-        error: 'At least one item is required for General, ComfyUI, or NAI'
-      });
-    }
-
-    const existing = WildcardModel.findByName(data.name);
-    if (existing) {
-      return res.status(409).json({ success: false, error: 'Wildcard with this name already exists' });
-    }
-
-    if (data.parent_id !== undefined && data.parent_id !== null) {
-      const parentWildcard = WildcardModel.findById(data.parent_id);
-      if (!parentWildcard) {
-        return res.status(400).json({ success: false, error: 'Parent wildcard not found' });
-      }
-    }
-
-    const wildcard = WildcardModel.create(data);
-    const wildcardWithItems = WildcardModel.findByIdWithItems(wildcard.id);
-    const circularPath = WildcardService.detectCircularReference(wildcard.id);
-
-    if (circularPath) {
-      return res.status(201).json({
-        success: true,
-        data: wildcardWithItems,
-        warning: `Circular reference detected: ${circularPath.join(' -> ')}`
-      });
-    }
-
-    return res.status(201).json({ success: true, data: wildcardWithItems });
+    return res.status(201).json({ success: true, data: result.wildcard, ...(result.warning ? { warning: result.warning } : {}) });
   } catch (error) {
     console.error('Error creating wildcard:', error);
     return res.status(500).json({ success: false, error: 'Failed to create wildcard' });
@@ -70,43 +29,12 @@ router.put('/:id', requireEdit, asyncHandler(async (req: Request, res: Response)
   }
 
   try {
-    const data: WildcardUpdateData = req.body;
-    const existing = WildcardModel.findById(id);
-    if (!existing) {
-      return res.status(404).json({ success: false, error: 'Wildcard not found' });
+    const result = WildcardService.updateWildcard(id, req.body, (current) => requireNativeEditRevision(req, res, current));
+    if (!result) return;
+    if (!result.ok) {
+      return res.status(result.status).json({ success: false, error: result.error });
     }
-
-    if (data.name && data.name !== existing.name) {
-      const duplicate = WildcardModel.findByName(data.name);
-      if (duplicate) {
-        return res.status(409).json({ success: false, error: 'Wildcard with this name already exists' });
-      }
-    }
-
-    if (data.parent_id !== undefined && data.parent_id !== null) {
-      const parentWildcard = WildcardModel.findById(data.parent_id);
-      if (!parentWildcard) {
-        return res.status(400).json({ success: false, error: 'Parent wildcard not found' });
-      }
-      if (WildcardModel.checkCircularReference(id, data.parent_id)) {
-        return res.status(400).json({ success: false, error: 'Circular parent reference detected' });
-      }
-    }
-
-    if (!requireNativeEditRevision(req, res, WildcardModel.findByIdWithItems(id))) return;
-    const wildcard = WildcardModel.update(id, data);
-    const wildcardWithItems = WildcardModel.findByIdWithItems(wildcard.id);
-    const circularPath = WildcardService.detectCircularReference(wildcard.id);
-
-    if (circularPath) {
-      return res.json({
-        success: true,
-        data: wildcardWithItems,
-        warning: `Circular reference detected: ${circularPath.join(' -> ')}`
-      });
-    }
-
-    return res.json({ success: true, data: wildcardWithItems });
+    return res.json({ success: true, data: result.wildcard, ...(result.warning ? { warning: result.warning } : {}) });
   } catch (error) {
     console.error('Error updating wildcard:', error);
     return res.status(500).json({ success: false, error: 'Failed to update wildcard' });

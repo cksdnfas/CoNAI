@@ -3,10 +3,10 @@ import { getUserSettingsDb } from '../../database/userSettingsDb'
 import { REPLY_GUIDANCE } from './chatReplies'
 import type { ChatProfile } from './chatProfiles'
 import { loadChatSettings } from './chatSettings'
-import { OUTCOME_KEY, PAGE_VIEW_KEY } from './chatPageContext'
+import { OUTCOME_KEY, PAGE_VIEW_KEY, pendingPageReference, pendingProposalOutcomes } from './chatPageContext'
 import { blockStateRulesText, blockStateText, blockStateValuesText } from './chatBlockState'
 import { threadBlockState } from './chatBlockCheckpoint'
-import { authorNoteText, estimateTokens, fillCharacterPlaceholders, resolveAuthorNote, type ChatContextMeta } from './llmChatContext'
+import { authorNoteText, estimateTokens, fillCharacterPlaceholders, referenceBlock, resolveAuthorNote, type ChatContextMeta } from './llmChatContext'
 import { contextSource, contextSections, limitContextMeta, loreDiagnostics, type ContextSource } from './chatContextDiagnostics'
 import { booksForRequest, hasLoreFiles, LORE_INDEX_HEADING, loreIndexText, selectRequestLore } from './chatLoreContext'
 import { buildLinkedIndex, placesForRequest } from './chatLinkedFiles'
@@ -15,6 +15,11 @@ import { userPersonaPrompt, type ChatUserPersona } from './chatUserProfiles'
 import { CodexChatStore, type ChatHistorySource, type CodexChatMessageRecord, type CodexChatThreadRecord } from './codexChatStore'
 import { semanticContextFor } from '../embeddings/chatSemantic'
 import type { JudgedContext } from './chatJudgeContext'
+import type { ChatPageSnapshot } from '@conai/shared'
+import type { McpRequester } from '../../mcp/context'
+import { profileContentLimit } from './chatContentRating'
+import { pendingGeneratedImages } from './chatGenerationPrompting'
+import { pendingGenerationOutcomes } from './codexChatMedia'
 
 /**
  * What a chat engine that keeps its own memory (a Codex thread, a Claude Code session) is given once: lore, the
@@ -236,4 +241,87 @@ export function pendingBlockState(thread: Pick<CodexChatThreadRecord, 'block_edi
 export function pendingRejectedLore(threadId: number, profile: ChatProfile, sent: Set<string>) {
   const text = profile.allowLoreProposals ? rejectedLoreLine(threadId) : ''
   return pendingMutableReference('rejected-lore', text, sent)
+}
+
+/**
+ * Where a turn's pending input belongs. A direct chat's (`fresh`: a new memory, told the past once) carries the screen,
+ * card outcomes and agent results; `replyGuide` only for Codex, whose fixed instructions lack REPLY_GUIDANCE (a Claude or
+ * pi session has it in its system part). A room member's outcomes are its own replies'.
+ */
+export type SessionInputScope =
+  | { kind: 'direct'; latest: CodexChatMessageRecord | null; fresh: boolean; page?: ChatPageSnapshot; replyGuide?: boolean }
+  | { kind: 'group'; speakerId: number }
+
+/**
+ * Everything a session engine (Codex, Claude, pi; direct or room member) was not given yet, with the keys to mark sent
+ * once the turn goes through and the diagnostics of its input. `persona`: Codex only (frozen instructions, see
+ * pendingUserPersona). `judged`: as prepareSessionLore (undefined: semantic retrieval here).
+ */
+export async function assembleSessionIncrementalInput(params: {
+  requester: McpRequester
+  thread: CodexChatThreadRecord | null
+  threadId: number
+  profile: ChatProfile
+  messages: CodexChatMessageRecord[]
+  sent: Set<string>
+  user: ChatUserPersona
+  scope: SessionInputScope
+  persona?: boolean
+  historySource?: ChatHistorySource
+  judged?: JudgedContext | null
+  signal?: AbortSignal
+}) {
+  const { requester, thread, threadId, profile, messages, sent, user, scope, historySource } = params
+  const none = { text: '', keys: [] as string[] }
+  const [lore, generated] = await Promise.all([
+    prepareSessionLore(thread, profile, messages, sent, user, params.judged, params.signal, historySource),
+    pendingGeneratedImages(profile, requester, threadId, sent),
+  ])
+  const persona = params.persona ? pendingUserPersona(user, sent) : none
+  const note = pendingAuthorNote(thread, profile, sent, user)
+  const state = pendingBlockState(thread, profile, messages, sent, scope.kind === 'group' ? scope.speakerId : undefined, historySource)
+  const rejected = pendingRejectedLore(threadId, profile, sent)
+  let recap = ''
+  let outcomes = none
+  let replyGuide = none
+  let pageReference: ReturnType<typeof pendingPageReference> = { ...none }
+  let cards = none
+  let agentResults = none
+  if (scope.kind === 'direct') {
+    const latestId = scope.latest?.id
+    const earlier = latestId === undefined ? messages : messages.filter((message) => message.id < latestId)
+    recap = scope.fresh ? codexHistoryRecap(thread, earlier, profile, user, historySource, latestId) : ''
+    outcomes = pendingGenerationOutcomes(threadId, earlier, sent, historySource ? { source: historySource, before: latestId } : undefined)
+    if (scope.replyGuide) replyGuide = pendingReplyGuidance(sent)
+    pageReference = pendingPageReference(scope.page, requester, sent, profileContentLimit(profile))
+    cards = pendingProposalOutcomes(threadId, sent)
+    if (latestId !== undefined) agentResults = pendingAgentResults(threadId, latestId, sent, { recap: scope.fresh || Boolean(recap) })
+  } else {
+    outcomes = pendingGenerationOutcomes(threadId, messages.filter((message) => message.speaker_profile_id === scope.speakerId), sent, historySource ? { source: historySource, speakerId: scope.speakerId } : undefined)
+  }
+  const reference = [persona.text, lore.index.text, lore.keyed, rejected.text, note.text, state.text, outcomes.text]
+  const keys = [...persona.keys, ...lore.index.keys, ...lore.keyedKeys, ...rejected.keys, ...note.keys, ...state.keys, ...outcomes.keys,
+    ...replyGuide.keys, ...pageReference.keys, ...cards.keys, ...generated.keys, ...agentResults.keys]
+  return {
+    lore,
+    generated,
+    pageReference,
+    keys,
+    /** A direct chat's input around the new message: `replyContext` (buildReplyContext), its body and the directive. */
+    directInput: (replyContext: string, body: string, directive: string) => [recap, referenceBlock(reference), agentResults.text, replyGuide.text,
+      replyContext, pageReference.text, cards.text, body, directive, generated.text].filter(Boolean).join('\n\n'),
+    /** A room member's pending material as one block, ahead of the room transcript (buildGroupCodexInput's lore). */
+    groupInput: () => [...reference, generated.text].filter(Boolean).join('\n\n'),
+    /** The input's diagnostics: `shown` the messages it carries, `flags` the flag directive and the message it came with. */
+    meta: (shown: CodexChatMessageRecord[], input: string, flags: { text: string; messageId?: number }, droppedTurns = 0) => codexInputMeta(profile, shown, lore, input, keys, [
+      ...contextSource('user-persona', persona.text),
+      ...contextSource('lore-index', lore.index.keys.length ? lore.selected.index : ''),
+      ...contextSource('constant-lore', lore.index.keys.length ? lore.selected.constant : ''),
+      ...contextSource('author-note', note.text ? resolveAuthorNote(thread, profile, user).text : ''),
+      ...contextSource('state', state.text),
+      ...shown.flatMap((message) => contextSource('window', message.content, message.id)),
+      ...contextSource('flags', flags.text, flags.messageId),
+      ...profile.promptSections.filter((section) => section.enabled && section.kind === 'post').flatMap((section) => contextSource('last-instruction', fillCharacterPlaceholders(section.content.trim(), profile, user), section.id)),
+    ], droppedTurns),
+  }
 }

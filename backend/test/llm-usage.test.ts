@@ -105,6 +105,27 @@ test('llm usage ledger: reported, estimated, failed and stopped requests; daily 
     assert.equal(ChatTaskStore.find(task.id)!.status, 'paused')
   })
 
+  await t.test('a reply records its preparation time once and the prompt prefix fingerprint', async () => {
+    t.mock.method(globalThis, 'fetch', async () => sse({ choices: [{ delta: { content: '응.' }, finish_reason: 'stop' }] }, { choices: [], usage: { prompt_tokens: 5, completion_tokens: 1 } }))
+    const system = [{ role: 'system' as const, content: 'You are kind.' }, ...messages]
+    const tool = { type: 'function' as const, function: { name: 'open_tools', description: 'Contents', parameters: { type: 'object' } } }
+    const before = rows().length
+    await withLlmUsageContext({ threadId: 201, replyId: 'prep-a' }, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      await streamChatCompletion({ target, messages: system, tools: [tool], signal: new AbortController().signal, usage: { purpose: 'chat' } })
+      await streamChatCompletion({ target, messages: system, tools: [tool], signal: new AbortController().signal, usage: { purpose: 'chat' } })
+      await streamChatCompletion({ target, messages: system, signal: new AbortController().signal, usage: { purpose: 'chat' } })
+    })
+    const recorded = db.prepare('SELECT prep_ms, prompt_prefix_hash FROM llm_usage_events ORDER BY id DESC LIMIT 3').all().reverse() as Array<{ prep_ms: number | null; prompt_prefix_hash: string }>
+    assert.equal(rows().length, before + 3)
+    assert.ok(recorded[0].prep_ms !== null && recorded[0].prep_ms >= 10, 'the first request carries the preparation time')
+    assert.deepEqual([recorded[1].prep_ms, recorded[2].prep_ms], [null, null], 'later requests of the reply do not repeat it')
+    assert.match(recorded[0].prompt_prefix_hash, /^[0-9a-f]{16}$/)
+    assert.equal(recorded[1].prompt_prefix_hash, recorded[0].prompt_prefix_hash, 'same system prompt and tools, same prefix')
+    assert.notEqual(recorded[2].prompt_prefix_hash, recorded[0].prompt_prefix_hash, 'other tools, another prefix')
+    assert.equal(typeof buildLlmUsageSummary(1, 540).totals.averagePrepMs, 'number')
+  })
+
   await t.test('summary: local days by the viewer offset, totals, purposes and models', () => {
     db.prepare('DELETE FROM llm_usage_events').run()
     const insert = db.prepare('INSERT INTO llm_usage_events (created_at, purpose, engine, provider_name, model, input_tokens, output_tokens, latency_ms, ok, estimated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
@@ -117,7 +138,7 @@ test('llm usage ledger: reported, estimated, failed and stopped requests; daily 
     const summary = buildLlmUsageSummary(7, 540)
     assert.equal(summary.daily.length, 7)
     assert.equal(summary.daily.at(-1)!.date, (db.prepare(`SELECT date('now', '+540 minutes') AS d`).get() as { d: string }).d)
-    assert.deepEqual(summary.totals, { requests: 4, failed: 1, inputTokens: 1500, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 405, estimatedRequests: 1, averageLatencyMs: Math.round((2000 + 400 + 1000) / 3), averageQueueMs: null, averageFirstTokenMs: null })
+    assert.deepEqual(summary.totals, { requests: 4, failed: 1, inputTokens: 1500, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 405, estimatedRequests: 1, averageLatencyMs: Math.round((2000 + 400 + 1000) / 3), averageQueueMs: null, averageFirstTokenMs: null, averagePrepMs: null })
     assert.equal(summary.daily.reduce((sum, day) => sum + day.requests, 0), 4)
     const purposes = new Map<string, number>()
     for (const entry of summary.byPurpose) purposes.set(entry.purpose, (purposes.get(entry.purpose) ?? 0) + entry.tokens)

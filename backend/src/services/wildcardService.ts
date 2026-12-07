@@ -1,4 +1,4 @@
-import { WildcardModel, WildcardWithItems, WildcardItem, type WildcardTool } from '../models/Wildcard';
+import { WildcardModel, WildcardWithItems, WildcardItem, type WildcardCreateData, type WildcardTool, type WildcardUpdateData } from '../models/Wildcard';
 import { danbooruBrowserService } from './danbooruBrowserService';
 import { parsePromptRandomTokenBody, PROMPT_RANDOM_TOKEN_PATTERN } from '@conai/shared';
 import { resolvePromptGroupPickCount } from './danbooruBrowser/promptGroupSyntax';
@@ -8,6 +8,8 @@ type WildcardStoredTool = WildcardTool
 type WildcardResolutionTool = WildcardStoredTool | 'codex'
 /** Which prompt box the text came from; `__my:group__` reads the same-named group of that kind first. */
 export type WildcardPromptKind = 'positive' | 'negative'
+
+export type WildcardMutationResult = { ok: true; wildcard: WildcardWithItems | undefined; warning?: string } | { ok: false; status: 400 | 404 | 409; error: string }
 
 /** Request-local metadata/item cache; never caches selections or consumes random draws. */
 export class WildcardResolver {
@@ -509,6 +511,66 @@ export class WildcardService {
    * @param wildcardId 검증할 와일드카드 ID
    * @returns 순환 참조가 있으면 해당 경로, 없으면 null
    */
+  /** The wildcard screen's create (POST /api/wildcards), shared with reviewed chat proposals. */
+  static createWildcard(data: WildcardCreateData): WildcardMutationResult {
+    if (!data.name || typeof data.name !== 'string') {
+      return { ok: false, status: 400, error: 'Name is required' };
+    }
+
+    if (!data.items || typeof data.items !== 'object') {
+      return { ok: false, status: 400, error: 'Items object is required' };
+    }
+
+    const hasGeneralItems = Array.isArray(data.items.general) && data.items.general.length > 0;
+    const hasComfyuiItems = Array.isArray(data.items.comfyui) && data.items.comfyui.length > 0;
+    const hasNaiItems = Array.isArray(data.items.nai) && data.items.nai.length > 0;
+
+    if (!hasGeneralItems && !hasComfyuiItems && !hasNaiItems) {
+      return { ok: false, status: 400, error: 'At least one item is required for General, ComfyUI, or NAI' };
+    }
+
+    if (WildcardModel.findByName(data.name)) {
+      return { ok: false, status: 409, error: 'Wildcard with this name already exists' };
+    }
+
+    if (data.parent_id !== undefined && data.parent_id !== null && !WildcardModel.findById(data.parent_id)) {
+      return { ok: false, status: 400, error: 'Parent wildcard not found' };
+    }
+
+    const wildcard = WildcardModel.create(data);
+    return WildcardService.savedResult(wildcard.id);
+  }
+
+  /** The wildcard screen's edit (PUT /api/wildcards/:id); null: `revisionMatches` refused the current record. */
+  static updateWildcard(id: number, data: WildcardUpdateData, revisionMatches: (current: unknown) => boolean): WildcardMutationResult | null {
+    const existing = WildcardModel.findById(id);
+    if (!existing) {
+      return { ok: false, status: 404, error: 'Wildcard not found' };
+    }
+
+    if (data.name && data.name !== existing.name && WildcardModel.findByName(data.name)) {
+      return { ok: false, status: 409, error: 'Wildcard with this name already exists' };
+    }
+
+    if (data.parent_id !== undefined && data.parent_id !== null) {
+      if (!WildcardModel.findById(data.parent_id)) {
+        return { ok: false, status: 400, error: 'Parent wildcard not found' };
+      }
+      if (WildcardModel.checkCircularReference(id, data.parent_id)) {
+        return { ok: false, status: 400, error: 'Circular parent reference detected' };
+      }
+    }
+
+    if (!revisionMatches(WildcardModel.findByIdWithItems(id))) return null;
+    const wildcard = WildcardModel.update(id, data);
+    return WildcardService.savedResult(wildcard.id);
+  }
+
+  private static savedResult(id: number): WildcardMutationResult {
+    const circularPath = WildcardService.detectCircularReference(id);
+    return { ok: true, wildcard: WildcardModel.findByIdWithItems(id), ...(circularPath ? { warning: `Circular reference detected: ${circularPath.join(' -> ')}` } : {}) };
+  }
+
   static detectCircularReference(wildcardId: number): string[] | null {
     const wildcard = WildcardModel.findByIdWithItems(wildcardId);
     if (!wildcard) return null;

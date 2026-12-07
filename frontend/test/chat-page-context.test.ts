@@ -2309,7 +2309,9 @@ test('page commands preserve draft undo, screen identity and reviewed saves', { 
         setVibes = (vibes, model, queueCount) => setForm((current) => ({ ...current, vibes, model, queueCount }))
         setReference = () => setForm((current) => ({ ...current, model: 'nai-diffusion-4-5-curated', vibes: [], samples: '2', queueCount: '3', characterReferences: [{ image: { fileName: 'ref.png', dataUrl: 'data:image/png;base64,AA==' }, type: 'character', strength: '0.6', fidelity: '1' }] }))
       }, [api, form])
-      useNaiChatPage(form, setForm, null, [], async () => true, { estimate: 0, free: true, extraUpscale: false, width: 1024, height: 1024 })
+      // The panel's server estimate already includes the reference surcharge and is never free with references.
+      const referenceCost = form.characterReferences.filter((reference) => reference.image).length * 5 * Number(form.samples) * Number(form.queueCount)
+      useNaiChatPage(form, setForm, null, [], async () => true, { estimate: referenceCost, free: referenceCost === 0, extraUpscale: false, width: 1024, height: 1024 })
       return null
     }
     await act(async () => root.render(h(QueryClientProvider, { client }, h(MemoryRouter, { key: 'nai', initialEntries: ['/generation?tab=nai'] },
@@ -2406,4 +2408,23 @@ test('page commands preserve draft undo, screen identity and reviewed saves', { 
       assert.equal(prompt, 'before')
     }
   })
+})
+
+test('audio review/comment/edit/export and plugin switch/remove are reviewed native actions; dead ids are gone', async () => {
+  const { CHAT_PAGE_ACTION_SCOPES, chatAutoApprovable, chatPageActionAllowed, chatPageActionRequirement, chatPageActionTier } = await import('@conai/shared')
+  for (const id of ['audio.review_candidate', 'audio.comment', 'audio.edit_candidate', 'audio.export']) {
+    assert.equal(chatPageActionTier(id), 'commit', id)
+    assert.equal(chatPageActionAllowed('/audio', id), true, id)
+    assert.equal(chatPageActionAllowed('/generation', id), false, id)
+  }
+  for (const id of ['audio.review_candidate', 'audio.comment', 'audio.edit_candidate']) assert.equal(chatPageActionRequirement(id), 'edit', id)
+  assert.equal(chatPageActionRequirement('audio.export'), 'read')
+  for (const id of ['plugins.toggle', 'plugins.remove']) {
+    assert.equal(chatPageActionTier(id), 'commit', id)
+    assert.equal(chatPageActionAllowed('/extensions', id), true, id)
+    assert.equal(chatPageActionAllowed('/settings', id), false, id)
+    assert.equal(chatPageActionRequirement(id), 'admin', id)
+    assert.equal(chatAutoApprovable(id), false, id)
+  }
+  for (const id of ['workspace.save', 'workflow.inputs', 'workflow.runs_cleanup']) assert.equal(id in CHAT_PAGE_ACTION_SCOPES, false, id)
 })

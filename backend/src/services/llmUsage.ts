@@ -1,6 +1,7 @@
 import { rawTokenEstimate } from '@conai/shared'
 import { getUserSettingsDb } from '../database/userSettingsDb'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 
 /** What a model request was for. The dashboard folds the small ones (translation, suggestions, asset work) together. */
 export type LlmUsagePurpose = 'chat' | 'summary' | 'judge' | 'translation' | 'suggestion' | 'asset_vision' | 'appearance' | 'image_prompt' | 'workflow' | 'plugin' | 'web_search' | 'other'
@@ -10,7 +11,8 @@ export type LlmUsageEngine = 'api' | 'claude-code' | 'codex' | 'typesafe'
 /** Who asked, given by the caller of a completion. */
 export type LlmUsageTag = { purpose: LlmUsagePurpose; profileId?: number | null; threadId?: number | null; replyId?: string | null; taskId?: number | null; round?: number | null }
 
-type UsageContext = Pick<LlmUsageTag, 'threadId' | 'replyId' | 'taskId'>
+/** `prep`: when the reply's preparation began; its first chat request takes the elapsed time once (see takeReplyPrepMs). */
+type UsageContext = Pick<LlmUsageTag, 'threadId' | 'replyId' | 'taskId'> & { prep?: { startedAt: number; taken?: boolean } }
 const usageContext = new AsyncLocalStorage<UsageContext>()
 export function currentLlmUsageContext(): Readonly<UsageContext> {
   return usageContext.getStore() ?? {}
@@ -18,7 +20,24 @@ export function currentLlmUsageContext(): Readonly<UsageContext> {
 /** Server-bound identity follows auxiliary requests and background work without storing prompt content. */
 export function withLlmUsageContext<T>(context: UsageContext, run: () => T): T {
   const previous = usageContext.getStore()
-  return usageContext.run({ ...(previous?.threadId === context.threadId ? previous : {}), ...context }, run)
+  const base: UsageContext = (previous?.threadId === context.threadId ? previous : undefined) ?? {}
+  const next = { ...base, ...context }
+  // A new reply starts its preparation clock; nested scopes of the same reply share it.
+  if (next.replyId && next.replyId !== base.replyId) next.prep = { startedAt: Date.now() }
+  return usageContext.run(next, run)
+}
+
+/** Time from the reply's preparation start to its first model request; null after the first call or outside a reply. */
+export function takeReplyPrepMs(requestAt = Date.now()): number | null {
+  const prep = usageContext.getStore()?.prep
+  if (!prep || prep.taken) return null
+  prep.taken = true
+  return Math.max(0, requestAt - prep.startedAt)
+}
+
+/** Short fingerprint of the cacheable request prefix (system prompt + tool definitions): a change means the prefix cache broke. */
+export function promptPrefixHash(system: unknown, tools: unknown): string {
+  return createHash('sha256').update(JSON.stringify([system, tools])).digest('hex').slice(0, 16)
 }
 
 /** `inputTokens` is the whole prompt: cache reads (`cachedInputTokens`) and writes (`cacheWriteInputTokens`, when reported) included. */
@@ -35,6 +54,10 @@ export type LlmUsageEvent = LlmUsageTag & {
   queueMs?: number | null
   /** Time from acquiring the connection slot to the first text/reasoning output. */
   firstTokenMs?: number | null
+  /** Time from the reply's preparation start to this request (first request of a reply only); TTFT = prepMs + firstTokenMs. */
+  prepMs?: number | null
+  /** promptPrefixHash of the request. */
+  promptPrefixHash?: string | null
   ok: boolean
 }
 
@@ -113,13 +136,14 @@ export function recordLlmUsage(event: LlmUsageEvent) {
     const bound = { ...(event.threadId != null && context?.threadId !== event.threadId ? {} : context), ...event }
     db.transaction(() => {
       db.prepare(`
-        INSERT INTO llm_usage_events (purpose, engine, provider_name, model, profile_id, thread_id, input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens, estimated, latency_ms, ok, reply_id, task_id, round, queue_ms, first_token_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO llm_usage_events (purpose, engine, provider_name, model, profile_id, thread_id, input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens, estimated, latency_ms, ok, reply_id, task_id, round, queue_ms, first_token_ms, prep_ms, prompt_prefix_hash)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         bound.purpose, bound.engine, bound.providerName, bound.model, bound.profileId ?? null, bound.threadId ?? null,
         count(bound.tokens?.inputTokens), count(bound.tokens?.cachedInputTokens), count(bound.tokens?.cacheWriteInputTokens), count(bound.tokens?.outputTokens),
         bound.estimated ? 1 : 0, count(bound.latencyMs), bound.ok ? 1 : 0,
         bound.replyId ?? null, bound.taskId ?? null, bound.round ?? null, bound.queueMs == null ? null : count(bound.queueMs), bound.firstTokenMs == null ? null : count(bound.firstTokenMs),
+        bound.prepMs == null ? null : count(bound.prepMs), bound.promptPrefixHash ?? null,
       )
       // Keep cumulative task usage beyond the ledger's retention, atomically with the request record.
       if (bound.taskId != null && bound.threadId != null) db.prepare(`UPDATE chat_tasks
@@ -138,7 +162,7 @@ export function recordLlmUsage(event: LlmUsageEvent) {
   }
 }
 
-type Totals = { requests: number; failed: number; inputTokens: number; cachedInputTokens: number; cacheWriteInputTokens: number; outputTokens: number; estimatedRequests: number; averageLatencyMs: number | null; averageQueueMs: number | null; averageFirstTokenMs: number | null }
+type Totals = { requests: number; failed: number; inputTokens: number; cachedInputTokens: number; cacheWriteInputTokens: number; outputTokens: number; estimatedRequests: number; averageLatencyMs: number | null; averageQueueMs: number | null; averageFirstTokenMs: number | null; averagePrepMs: number | null }
 
 export type LlmUsageSummary = {
   days: number
@@ -152,7 +176,7 @@ export type LlmUsageSummary = {
 
 const TOTAL_COLUMNS = `COUNT(*) AS requests, SUM(1 - ok) AS failed, SUM(input_tokens) AS inputTokens, SUM(cached_input_tokens) AS cachedInputTokens,
   SUM(cache_write_input_tokens) AS cacheWriteInputTokens, SUM(output_tokens) AS outputTokens, SUM(estimated) AS estimatedRequests, AVG(CASE WHEN latency_ms > 0 THEN latency_ms END) AS averageLatencyMs,
-  AVG(queue_ms) AS averageQueueMs, AVG(first_token_ms) AS averageFirstTokenMs`
+  AVG(queue_ms) AS averageQueueMs, AVG(first_token_ms) AS averageFirstTokenMs, AVG(prep_ms) AS averagePrepMs`
 
 function totalsOf(row: Record<string, unknown> | undefined): Totals {
   const average = row?.averageLatencyMs
@@ -161,6 +185,7 @@ function totalsOf(row: Record<string, unknown> | undefined): Totals {
     cacheWriteInputTokens: count(row?.cacheWriteInputTokens), outputTokens: count(row?.outputTokens), estimatedRequests: count(row?.estimatedRequests), averageLatencyMs: typeof average === 'number' ? Math.round(average) : null,
     averageQueueMs: typeof row?.averageQueueMs === 'number' ? Math.round(row.averageQueueMs) : null,
     averageFirstTokenMs: typeof row?.averageFirstTokenMs === 'number' ? Math.round(row.averageFirstTokenMs) : null,
+    averagePrepMs: typeof row?.averagePrepMs === 'number' ? Math.round(row.averagePrepMs) : null,
   }
 }
 

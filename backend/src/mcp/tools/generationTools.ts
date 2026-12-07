@@ -71,7 +71,7 @@ function registerWorkflowListTools(server: McpServer): void {
   // 워크플로우 목록 조회
   server.registerTool(
     'list_workflows',
-    { description: 'List ComfyUI workflows with IDs, status and marked-field summaries. Use get_workflow_details for generation inputs; order audio via order_audio.', inputSchema: z.object({
+    { description: 'List registered ComfyUI workflows with IDs, status and marked fields (graph: list_graph_workflows; audio: list_audio_workflows). Inputs: get_workflow_details.', inputSchema: z.object({
       active_only: z.boolean().default(false).describe('Show only active workflows'),
       kind: z.enum(['image', 'audio', 'all']).default('image').describe('Workflow kind to include'),
     }) },
@@ -245,7 +245,7 @@ function registerComfyGenerationTools(server: McpServer, context: McpRequestCont
 
   server.registerTool(
     'generate_comfyui',
-    { description: 'Generate synchronously with ComfyUI; returns saved history IDs and outputs. Prefer submit_generation_job for durable work. On input errors, read get_workflow_details before retrying.', inputSchema: z.object(inputSchema) },
+    { description: 'Run a ComfyUI workflow and wait (blocking); returns saved history IDs and outputs. For long or durable work queue submit_generation_job (async). On input errors, read get_workflow_details first.', inputSchema: z.object(inputSchema) },
     async ({ workflow_id, server_id, inputs, prompt_data, group_id, group_path }, extra) => {
       try {
         const workflow = resolveUsableWorkflow(workflow_id);
@@ -327,7 +327,7 @@ function registerWorkflowDetailTools(server: McpServer, context: McpRequestConte
   // 워크플로우 상세 조회
   server.registerTool(
     'get_workflow_details',
-    { description: 'Get a ComfyUI workflow\'s marked-field schema, input template, invocation and routing options. If missing or deleted, choose another from list_workflows.', inputSchema: z.object({
+    { description: 'Get a registered ComfyUI workflow\'s marked-field schema, input template, invocation and routing (graph: get_graph_workflow_details). If missing, choose another from list_workflows.', inputSchema: z.object({
       workflow_id: z.number().int().describe('Workflow ID to get details for'),
     }) },
     async ({ workflow_id }) => {

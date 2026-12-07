@@ -492,6 +492,9 @@ async function streamReply(turn: LlmTurn, requester: McpRequester, profile: Chat
     turn.page = page
   }
   let catalogBudget = () => 12000
+  // A fresh reply's retrieval needs no tools: it runs while the MCP bridge opens.
+  const fresh = !turn.research && !turn.reaction && !turn.order && turn.continuing === undefined
+  const semanticPending = fresh ? replySemanticContext(turn.threadId, profile, turnHistory(turn, profile), turn.controller.signal, turn.historySource) : Promise.resolve(null)
   const bridge = !turn.reaction && (scopes.length > 0 || chatContext) ? await openChatMcpBridge(requester, scopes, toolAllowlist, { generationPresetIds: profile.generationPresetIds, chatContext, contentRatingLimit: profileContentLimit(profile), toolCatalogBudget: () => catalogBudget(), research: turn.research }) : null
 
   // The judge reads the conversation before the request is built: its answers decide the tools, the directive, and
@@ -506,15 +509,15 @@ async function streamReply(turn: LlmTurn, requester: McpRequester, profile: Chat
     const preparation = prepare ? prepare(visible, catalogued) : turn.translation
     // Preparation does not depend on semantic scores. Observe early rejection while retrieval is pending.
     preparation?.catch(() => undefined)
-    // Closeness in meaning to the latest exchange comes first: the judge's lore and recall candidates use it.
-    const semantic = !turn.research && !turn.reaction && !turn.order && turn.continuing === undefined ? await replySemanticContext(turn.threadId, profile, turnHistory(turn, profile), turn.controller.signal, turn.historySource) : null
-    // The judge reads the user's own words, so it runs while their message is translated for the model. An
-    // automation's wake (routing.routine) is not the user's words: it is not judged before the reply.
-    const judging = !turn.research && !turn.reaction && !turn.order && turn.continuing === undefined
-      && ![...turnHistory(turn, profile)].reverse().find((message) => message.role === 'user')?.routing?.routine
-      ? judgeBeforeReply({ profile, threadId: turn.threadId, replyId: chatContext?.replyId ?? null, availableTools: [...visible.map((tool) => tool.function.name), ...catalogued], messages: turnHistory(turn, profile), context: true, signal: turn.controller.signal, semantic })
+    // The judge reads the user's own words, so it runs while their message is translated for the model. Its lore and
+    // recall candidates rank by closeness in meaning: only a judge that asks about them waits for retrieval (see
+    // contextQuestions). An automation's wake (routing.routine) is not the user's words: it is not judged before the reply.
+    const judgeContext = judgeSetupOf(profile)?.preset.context
+    const judging = fresh && ![...turnHistory(turn, profile)].reverse().find((message) => message.role === 'user')?.routing?.routine
+      ? (judgeContext?.lore.enabled || judgeContext?.recall.enabled ? semanticPending : Promise.resolve(null)).then((semantic) => judgeBeforeReply({ profile, threadId: turn.threadId, replyId: chatContext?.replyId ?? null, availableTools: [...visible.map((tool) => tool.function.name), ...catalogued], messages: turnHistory(turn, profile), context: true, signal: turn.controller.signal, semantic }))
       : Promise.resolve(null)
-    judged = (await Promise.all([judging, preparation]))[0]
+    const [judgedTurn, , semantic] = await Promise.all([judging, preparation, semanticPending])
+    judged = judgedTurn
     // The tool list stays the profile's every turn: tool definitions open the prompt, so a list that changes with the
     // judge's verdicts would make a local server or a provider cache read the whole prompt again. Tools the judge
     // withholds this turn are named in the directive and refused if called, unless the user's flags are on: those

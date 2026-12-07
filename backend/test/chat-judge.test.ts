@@ -398,7 +398,9 @@ test('judge presets: no-judge parity, original text, tool steering, fallback, lo
         const stopped = assert.rejects(pending, { name: 'AbortError' })
         await GroupChatService.stop(thread.id)
         await stopped
-        assert.equal(CodexChatStore.listMessages(thread.id).length, 0)
+        // The message is stored and shown before translation, as in a direct chat; it stays in its own words.
+        const kept = CodexChatStore.listMessages(thread.id)
+        assert.deepEqual(kept.map((message) => [message.role, message.content, message.display_content]), [['user', '안녕', null]])
         assert.equal(ChatTaskStore.find(task!.id)?.status, 'waiting', 'cancelled preparation never resumes the room task')
       } else {
         LlmChatService.interrupt(thread.id)

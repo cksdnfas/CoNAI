@@ -24,6 +24,9 @@ import { isAutoApproveTab } from '../services/codex-chat/chatSendPreparation'
 import { applyChatSettingsProposal, ChatSettingsError } from '../services/codex-chat/chatSettingsProposals'
 import { applyProfileFolderProposal, ProfileFolderProposalError } from '../services/codex-chat/chatProfileFolderProposals'
 import { ChatProfileError } from '../services/codex-chat/chatProfileError'
+import { ChatProposalApplyError } from '../services/codex-chat/chatProposals'
+import { applyPromptResourceProposal } from '../services/codex-chat/chatPromptResourceProposals'
+import { applyAutomationProposal } from '../services/codex-chat/chatAutomationProposals'
 
 const router = express.Router()
 
@@ -122,8 +125,8 @@ router.post('/:proposalId/saved', (req, res, next) => {
     try { requireArtStyleImageAccess(proposal.input, requesterHasRight(getRequester(req), 'read')) }
     catch (error) { res.status(403).json({ success: false, error: error instanceof Error ? error.message : 'Permission required: content.read' }); return }
   }
-  if (proposal?.kind === 'profile_folder') {
-    res.status(400).json({ success: false, error: '폴더 제안은 승인 경로에서 적용해줘.' })
+  if (proposal?.kind === 'profile_folder' || proposal?.kind === 'prompt_resource' || proposal?.kind === 'automation') {
+    res.status(400).json({ success: false, error: proposal.kind === 'profile_folder' ? '폴더 제안은 승인 경로에서 적용해줘.' : '이 제안은 승인 경로에서 적용해줘.' })
     return
   }
   if (proposal?.kind === 'profile_assets' || proposal?.kind === 'character_assets') {
@@ -150,7 +153,17 @@ router.post('/:proposalId/saved', (req, res, next) => {
 router.post('/:proposalId/apply', asyncHandler(async (req: Request, res: Response) => {
   const proposalId = visibleProposalId(req, res)
   if (proposalId === null) return
-  if (ChatProposalStore.find(proposalId)?.kind === 'profile_folder') {
+  const kind = ChatProposalStore.find(proposalId)?.kind
+  // Saved prompts and automation: the screen's own services, under the live permission of the action the card stands for.
+  if (kind === 'prompt_resource' || kind === 'automation') {
+    try { res.json({ success: true, data: (kind === 'prompt_resource' ? applyPromptResourceProposal : applyAutomationProposal)(getRequester(req), proposalId) }) }
+    catch (error) {
+      if (error instanceof ChatProposalApplyError) { res.status(error.status).json({ success: false, error: error.message }); return }
+      throw error
+    }
+    return
+  }
+  if (kind === 'profile_folder') {
     try { res.json({ success: true, data: applyProfileFolderProposal(getRequester(req), proposalId) }) }
     catch (error) {
       if (error instanceof ChatProfileError) { res.status(error instanceof ProfileFolderProposalError ? error.status : 400).json({ success: false, error: error.message }); return }

@@ -1022,7 +1022,7 @@ export function createUserSettingsSchema(db: Database.Database): void {
   )`);
   db.exec('CREATE INDEX IF NOT EXISTS idx_llm_usage_events_created ON llm_usage_events(created_at)');
   const usageColumns = new Set((db.prepare('PRAGMA table_info(llm_usage_events)').all() as Array<{ name: string }>).map((column) => column.name));
-  for (const [name, type] of Object.entries({ reply_id: 'TEXT', task_id: 'INTEGER', round: 'INTEGER', queue_ms: 'INTEGER', first_token_ms: 'INTEGER', cache_write_input_tokens: 'INTEGER' })) {
+  for (const [name, type] of Object.entries({ reply_id: 'TEXT', task_id: 'INTEGER', round: 'INTEGER', queue_ms: 'INTEGER', first_token_ms: 'INTEGER', cache_write_input_tokens: 'INTEGER', prep_ms: 'INTEGER', prompt_prefix_hash: 'TEXT' })) {
     if (!usageColumns.has(name)) db.exec(`ALTER TABLE llm_usage_events ADD COLUMN ${name} ${type}`);
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_llm_usage_events_reply ON llm_usage_events(reply_id) WHERE reply_id IS NOT NULL');

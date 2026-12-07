@@ -32,7 +32,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
-import { pageAction, pageChoice, pageObject, pageText } from '@/features/codex-chat/page-action-helpers'
+import { pageAction, pageChoice, pageNumber, pageObject, pageText } from '@/features/codex-chat/page-action-helpers'
 import { useStreamFallbackInterval } from '@/features/runtime-events/use-runtime-event-stream'
 import { TextTabs, type TextTabItem } from '@/components/common/text-tabs'
 import { GenerationLayoutControls } from '@/features/image-generation/layout/generation-layout-controls'
@@ -44,6 +44,7 @@ import {
   audioCandidateExportUrl,
   audioExportDownloadUrl,
   cancelAudioOrder,
+  createAudioComment,
   createAudioFolder,
   createAudioGroup,
   deleteAudioFolder,
@@ -61,6 +62,7 @@ import {
   listAudioProjectsPage,
   moveAudioCandidates,
   retryAudioOrderJob,
+  saveAudioEdit,
   saveBlob,
   setAudioReview,
   startAudioExport,
@@ -69,6 +71,7 @@ import {
   uploadAudioFiles,
   type AudioCandidate,
   type AudioCandidatePage,
+  type AudioEditParams,
   type AudioExportResult,
   type AudioFolder,
   type AudioGroup,
@@ -76,12 +79,13 @@ import {
   type AudioReview,
 } from '@/lib/api-audio'
 import { getErrorMessage } from '@/lib/error-message'
+import { createRandomUuid } from '@/lib/random-uuid'
 import { runtimeJobQueryKey, useRuntimeJob } from '@/lib/use-runtime-job'
 import { useDesktopPageLayout } from '@/lib/use-desktop-page-layout'
 import { cn } from '@/lib/utils'
 import { AudioCandidateRow, AudioOrderRow, activeJobCount, arrangeCandidates } from './audio-candidate-list'
 import { AudioCleanupDialog, AudioCommentsDialog, AudioGroupDialog, AudioProjectDialog } from './audio-dialogs'
-import { AudioEditorPanel } from './audio-editor-panel'
+import { AudioEditorPanel, defaultParams, editProblem } from './audio-editor-panel'
 import { AudioGenerateBar, useAudioGenerateDraft } from './audio-generate-bar'
 import { autoAudioLabel } from './audio-naming'
 import { audioPlayer } from './audio-player'
@@ -577,6 +581,7 @@ function AudioPageContent() {
   // The generate bar's inputs, while it is shown.
   const composing = group !== null && !group.is_inbox && permissions.canEdit
   // A stored route the server list does not show (still loading, failed, or removed) stays visible as it is: a run sends it unchanged.
+  const takeChoice = chatChoice(chatTakes.map((candidate) => candidate.id))
   const audioRoutes = [...new Set(['', generateDraft.route, ...generateDraft.tags.map((tag) => `tag:${tag}`), ...generateDraft.routeServers.map((server) => `server:${server.id}`)])]
   useChatPageRegistration({
     kind: 'audio',
@@ -598,7 +603,7 @@ function AudioPageContent() {
       reviewFilter: reviewTab,
       selectedCandidateIds: selected ? [selected.id] : [],
       groups: chatGroups.map((entry) => ({ id: entry.id, projectId: entry.project_id, name: entry.name, isInbox: entry.is_inbox })),
-      takes: chatTakes.map((candidate) => ({ id: candidate.id, name: candidate.name, review: candidate.review })),
+      takes: chatTakes.map((candidate) => ({ id: candidate.id, name: candidate.name, review: candidate.review, duration: candidate.file.duration })),
       ...(composing && generateDraft.bound.length ? { audioWorkflows: generateDraft.bound.map((entry) => ({ id: entry.id, name: entry.name })) } : {}),
       ...(composing && generateDraft.routeServers.length ? { audioServers: generateDraft.routeServers.map((server) => ({ route: `server:${server.id}`, name: server.name })) } : {}),
       // Coarse on purpose: job progress must not change the page revision under a pending review card.
@@ -610,6 +615,12 @@ function AudioPageContent() {
       ...(chatGroups.length ? [pageAction('audio.open', t({ ko: '오디오 그룹 열기', en: 'Open audio group' }), t({ ko: '목록(data.groups)의 효과음 그룹이나 받은 파일을 열어.', en: 'Open a listed group (data.groups).' }), pageObject({ groupId: chatChoice(chatGroups.map((entry) => entry.id)) }, ['groupId']))] : []),
       ...(group ? [pageAction('audio.filter', t({ ko: '검수 탭 바꾸기', en: 'Switch review tab' }), t({ ko: '전체·미검수·채택·보류 탭으로 바꿔.', en: 'Show all, unreviewed, adopted or rejected takes.' }), pageObject({ review: pageChoice(['all', 'pending', 'selected', 'rejected']) }, ['review']))] : []),
       ...(chatTakes.length ? [pageAction('audio.select', t({ ko: '테이크 선택', en: 'Select take' }), t({ ko: '목록(data.takes)의 테이크를 골라 편집 패널을 열어.', en: 'Select a listed take (data.takes) and open its editor.' }), pageObject({ candidateId: chatChoice(chatTakes.map((candidate) => candidate.id)) }, ['candidateId']))] : []),
+      ...(chatTakes.length && permissions.canEdit ? [
+        pageAction('audio.review_candidate', t({ ko: '테이크 검수', en: 'Review take' }), t({ ko: '목록(data.takes)의 테이크를 채택(selected)·보류(rejected)·미검수(pending)로 정해. notes를 주면 검수 메모를 그 값으로 바꿔.', en: 'Mark a listed take (data.takes) adopted (selected), rejected or pending; notes, when given, replaces its review memo.' }), pageObject({ candidateId: takeChoice, review: pageChoice(['selected', 'rejected', 'pending']), notes: pageText(4000) }, ['candidateId', 'review']), 'save'),
+        pageAction('audio.edit_candidate', t({ ko: '테이크 편집', en: 'Edit take' }), t({ ko: '편집 패널처럼 구간(start·end초, duration 안)·음량·피치·속도·페이드를 적용해 새 테이크로 저장해. 원본은 남아. 빠진 값은 기본값(전체 구간, 변화 없음).', en: 'Like the editor panel: apply a region (start/end seconds within duration), gain, pitch, speed and fades, saved as a new take; the original stays. Omitted values keep the defaults (whole take, unchanged).' }), pageObject({ candidateId: takeChoice, start: pageNumber(0), end: pageNumber(0), gain_db: pageNumber(-60, 24), pitch_semitones: pageNumber(-24, 24), speed: pageNumber(0.25, 4), fade_in: pageNumber(0, 5), fade_out: pageNumber(0, 5) }, ['candidateId']), 'save'),
+      ] : []),
+      ...(chatTakes.length ? [pageAction('audio.export', t({ ko: '테이크 내보내기', en: 'Export take' }), t({ ko: '목록의 테이크 하나를 내보내기 설정대로 변환해 이 브라우저로 내려받아.', en: 'Convert one listed take with the export settings and download it in this browser.' }), pageObject({ candidateId: takeChoice }, ['candidateId']), 'save')] : []),
+      ...(group && !group.is_inbox && permissions.canEdit ? [pageAction('audio.comment', t({ ko: '코멘트 남기기', en: 'Add comment' }), t({ ko: '열린 효과음 그룹에 코멘트를 남겨. 답 안 한 코멘트로 쌓여.', en: 'Add a comment to the open effect group; it stays pending until answered.' }), pageObject({ text: pageText(4000) }, ['text']), 'save')] : []),
       ...(composing && permissions.canGenerate ? [pageAction('audio.generate', t({ ko: '생성', en: 'Generate' }), t({ ko: '생성 바의 지금 값(prompt·seconds·count·seed)과 워크플로로 열린 효과음을 생성해. 먼저 page_fill로 채워. 진행 중이면 data.generating, 끝나면 data.takes에 나와.', en: 'Generate the open effect with the bar\'s current values (prompt, seconds, count, seed) and workflow; fill them with page_fill first. data.generating shows a running order; finished takes appear in data.takes.' }), pageObject({}), 'save')] : []),
     ],
     apply: (patch) => {
@@ -644,6 +655,32 @@ function AudioPageContent() {
         return
       }
       if (id === 'audio.filter') { setReviewTab(String(args.review) as ReviewTab); setSelectedId(null); return }
+      if (id === 'audio.comment') {
+        if (!group || group.is_inbox) throw new Error('코멘트를 남길 효과음 그룹이 열려 있지 않아.')
+        await createAudioComment(group.id, String(args.text))
+        refreshCounts()
+        void queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'comments', group.id] })
+        return
+      }
+      if (id === 'audio.review_candidate' || id === 'audio.edit_candidate' || id === 'audio.export') {
+        const candidate = chatTakes.find((entry) => entry.id === String(args.candidateId))
+        if (!candidate) throw new Error('목록에 없는 테이크야.')
+        if (id === 'audio.export') { await downloadAttachment(audioCandidateExportUrl(candidate.id), candidate.name); return }
+        if (id === 'audio.review_candidate') {
+          await setAudioReview(candidate.id, { review: String(args.review) as AudioReview, ...(typeof args.notes === 'string' ? { notes: args.notes } : {}) })
+          refreshAll()
+          return
+        }
+        const duration = candidate.file.duration ?? 0
+        const params: AudioEditParams = { ...defaultParams(duration) }
+        for (const key of Object.keys(params) as Array<keyof AudioEditParams>) if (typeof args[key] === 'number') params[key] = args[key]
+        const problem = duration > 0 ? editProblem(params, duration, t) : t({ ko: '길이를 모르는 테이크는 편집할 수 없어.', en: 'A take without a known length cannot be edited.' })
+        if (problem) throw new Error(problem)
+        const created = await saveAudioEdit(candidate.id, params, createRandomUuid())
+        refreshAll()
+        setSelectedId(created.id)
+        return
+      }
       if (id === 'audio.select') {
         if (!chatTakes.some((candidate) => candidate.id === String(args.candidateId))) throw new Error('목록에 없는 테이크야.')
         setSelectedId(String(args.candidateId))

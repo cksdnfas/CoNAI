@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { z } from 'zod';
 import { rawTokenEstimate } from '../services/llmUsage';
-import { CHAT_ROOM_TOOLS, CHAT_VISION_BUILTIN_TOOLS, isChatGenerationTool, isConnectedChatPageTool, type McpRequestContext } from './context';
+import { CHAT_PAGE_TOOLS, CHAT_ROOM_TOOLS, CHAT_VISION_BUILTIN_TOOLS, isChatGenerationTool, isConnectedChatPageTool, type McpRequestContext } from './context';
 import { errorResult } from './toolResults';
 import { PLUGIN_SERVER_TOOL_PREFIX, pluginProfileTools } from '../services/plugins/pluginServerTools';
 import { chatProposalToolRefusal, isChatProposalToolAvailable } from '../services/codex-chat/chatProposals';
@@ -31,8 +31,8 @@ export const TOOL_CATEGORIES: Record<ToolCategoryId, string> = {
   emoticons: 'Emoticons: list, view, keywords, groups',
   wallpaper: 'Live wallpapers: list saved ones and the schedule, switch the live one, save the time schedule (widgets are edited on the wallpaper page)',
   generation: 'Generation: NovelAI, ComfyUI workflows, servers, RefMod library and entries, routing, jobs',
-  workflows: 'Graph workflows and definitions: list, inspect, run, cancel, export/import',
-  prompts: 'Saved prompts and Danbooru tags/artists/characters (including related tags), prompt groups, presets, wildcards, dropdown lists, backups',
+  workflows: 'Graph workflows and definitions: list, inspect, run, cancel, export/import; autoruns (예약) and chat routines: list, propose changes',
+  prompts: 'Saved prompts and Danbooru tags/artists/characters (including related tags), prompt groups, presets, wildcards, dropdown lists, backups; propose prompt/preset/wildcard changes',
   files: 'Shared file store: list, search, read/write/edit text docs, image generation metadata, folders, rename, move, delete, versions (look at stored images with view_images file_ids)',
   posts: 'Posts board and knowledge: search, read, evidence-based assessments, propose knowledge changes for human review, posts and comments, earlier versions',
   audio: 'Sound effects (오디오): projects, effects (groups), folders (UI 그룹), takes, review/memos, comments, orders, edits, export',
@@ -75,12 +75,15 @@ function contentsLine(names: string[]) {
   return [...shown, ...(more > 0 ? [`+${more} more`] : [])].join(', ');
 }
 
-/** The chat's own tools and what a connected page brings stay in the tool list; everything else may be catalogued. */
+/**
+ * The chat's own tools and the shared page tools stay in the tool list; everything else may be catalogued. A connected
+ * screen's domain tools are always catalogued, so navigating never changes the direct list (the cached prompt prefix).
+ */
 export function isDirectChatTool(context: McpRequestContext, toolName: string): boolean {
   if (context.chatContext?.directTool === toolName) return true;
   if ((context.workspace || context.workspaces?.length) && toolName.startsWith('workspace_') && toolName !== 'workspace_publish_resources') return true;
   if (CHAT_ROOM_TOOLS.has(toolName) || CHAT_VISION_BUILTIN_TOOLS.has(toolName) || isChatGenerationTool(toolName)) return true;
-  if (isConnectedChatPageTool(context, toolName)) {
+  if (CHAT_PAGE_TOOLS.has(toolName) && isConnectedChatPageTool(context, toolName)) {
     // Codex caches direct definitions for its process. Newly gained page tools stay reachable via the live catalog
     // until the next reply selects a session with this page signature.
     return context.source !== 'codex-chat' || isConnectedChatPageTool(context, toolName, context.chatContext?.page);
@@ -98,7 +101,8 @@ export function unwrapCatalogCall(name: string, args: unknown): { tool: string; 
     : { tool: name, arguments: args };
 }
 
-type PendingTool = { name: string; category: ToolCategoryId; summary: string; args: unknown[]; direct: boolean };
+/** `listed`: false for a tool only a connected page lends; it stays openable and runnable but out of the static contents. */
+type PendingTool = { name: string; category: ToolCategoryId; summary: string; args: unknown[]; direct: boolean; listed: boolean };
 
 const catalogNames = new WeakMap<McpServer, string[]>();
 /** The tools a server offers through its catalog (empty when it lists everything directly). */
@@ -115,17 +119,17 @@ function firstSentence(description: string) {
  * Collects the catalogued tools while the server is built, then either lists them directly (few of them) or puts them
  * on a private server behind `open_tools` / `run_tool`.
  */
-export function createToolCatalog(server: McpServer, registerDirect: (args: unknown[]) => void, remainingTokens?: () => number, chatContext?: McpRequestContext['chatContext'], livePageCatalog = false) {
+export function createToolCatalog(server: McpServer, registerDirect: (args: unknown[]) => void, remainingTokens?: () => number, chatContext?: McpRequestContext['chatContext'], forceCatalog = false) {
   const pending: PendingTool[] = [];
   return {
-    add(name: string, category: ToolCategoryId, args: unknown[], direct = false) {
+    add(name: string, category: ToolCategoryId, args: unknown[], direct = false, listed = true) {
       const description = (args[1] as { description?: unknown } | undefined)?.description;
-      pending.push({ name, category, summary: typeof description === 'string' ? firstSentence(description) : '', args, direct });
+      pending.push({ name, category, summary: typeof description === 'string' ? firstSentence(description) : '', args, direct, listed });
     },
     install() {
       // Direct tools can be looked up by query/name too, but never become catalog-only or run_tool targets.
       const catalogued = pending.filter((tool) => !tool.direct);
-      if (!livePageCatalog && catalogued.length < CATALOG_MIN_TOOLS) {
+      if (!forceCatalog && catalogued.length < CATALOG_MIN_TOOLS) {
         for (const tool of catalogued) registerDirect(tool.args);
         return;
       }
@@ -155,7 +159,9 @@ export function createToolCatalog(server: McpServer, registerDirect: (args: unkn
       /** The tools whose full definition this server has already shown (opened, or returned with a failed call). */
       const seen = new Set<string>();
       const categories = [...new Set(catalogued.map((tool) => tool.category))];
-      const contents = categories.map((category) => `- ${category}: ${TOOL_CATEGORIES[category]}\n  ${contentsLine(catalogued.filter((tool) => tool.category === category).map((tool) => tool.name))}`).join('\n');
+      // The description is part of the cached prompt prefix: tools a page lends for now stay out of it.
+      const listed = catalogued.filter((tool) => tool.listed);
+      const contents = [...new Set(listed.map((tool) => tool.category))].map((category) => `- ${category}: ${TOOL_CATEGORIES[category]}\n  ${contentsLine(listed.filter((tool) => tool.category === category).map((tool) => tool.name))}`).join('\n');
       registerDirect([CATALOG_OPEN_TOOL, { description: [
         'The CoNAI app tools beyond this list, as a table of contents (category: what it covers, then its main tools; "+N more" are listed when you open the category).',
         'Search with query or browse a category using detail="summary"; open exact tool names for input schemas. Call catalogued tools with run_tool; tools marked direct are already available and are called by name.',

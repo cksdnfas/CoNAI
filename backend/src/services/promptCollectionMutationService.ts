@@ -210,3 +210,47 @@ export class PromptCollectionMutationService {
     }
   }
 }
+
+type PromptCollectionType = 'positive' | 'negative' | 'auto';
+export type PromptAuthorInput = { type: PromptCollectionType; prompt: string; synonyms: string[]; groupId: number | null };
+
+/** Native authoring preserves collected usage counts and locked auto-managed groups. */
+export function promptAuthorInput(body: Record<string, any> | undefined): PromptAuthorInput {
+  const type = body?.type;
+  const prompt = body?.prompt;
+  const synonyms = body?.synonyms ?? [];
+  const groupId = body?.group_id === 0 || body?.group_id == null ? null : body.group_id;
+  if (!['positive', 'negative', 'auto'].includes(type) || typeof prompt !== 'string' || !prompt.trim() || prompt.length > 8000 || !Array.isArray(synonyms) || synonyms.length > 100 || synonyms.some((item: unknown) => typeof item !== 'string' || item.length > 8000) || (groupId !== null && (!Number.isSafeInteger(groupId) || groupId < 1))) throw new Error('프롬프트 입력을 확인해줘.');
+  if (groupId !== null) {
+    const group = PromptGroupModel.findById(groupId, type);
+    if (!group || isProtectedLoRAGroup(group) || PromptGroupService.isDanbooruManagedGroupId(groupId, type)) throw new Error('자동 관리 그룹에는 프롬프트를 작성할 수 없어.');
+  }
+  return { type: type as PromptCollectionType, prompt: prompt.trim(), synonyms: [...new Set(synonyms.map((item: string) => item.trim()).filter(Boolean))], groupId };
+}
+
+/** The prompt screen's save (POST /item): the new row id, or null when the same prompt exists. */
+export function createPromptItem(input: PromptAuthorInput): number | null {
+  const table = getPromptCollectionTableName(input.type);
+  return db.transaction(() => {
+    if (db.prepare(`SELECT 1 FROM ${table} WHERE prompt = ?`).get(input.prompt)) return null;
+    return Number(db.prepare(`INSERT INTO ${table} (prompt, usage_count, group_id, synonyms) VALUES (?, 0, ?, ?)`).run(input.prompt, input.groupId, JSON.stringify(input.synonyms)).lastInsertRowid);
+  })();
+}
+
+/** The prompt screen's edit (PUT /item/:id), keeping usage counts; `revisionMatches` sees the current row before the write. */
+export function updatePromptItem(id: number, input: PromptAuthorInput, revisionMatches: (current: unknown) => boolean): 200 | 403 | 404 | 409 {
+  const table = getPromptCollectionTableName(input.type);
+  return db.transaction(() => {
+    const current = PromptCollectionModel.findById(id, input.type);
+    if (!current) return 404;
+    if (!revisionMatches(current)) return 409;
+    if (current.group_id && (isProtectedLoRAGroup(PromptGroupModel.findById(current.group_id, input.type)) || PromptGroupService.isDanbooruManagedGroupId(current.group_id, input.type))) return 403;
+    if (db.prepare(`SELECT 1 FROM ${table} WHERE prompt = ? AND id <> ?`).get(input.prompt, id)) return 409;
+    db.prepare(`UPDATE ${table} SET prompt = ?, group_id = ?, synonyms = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(input.prompt, input.groupId, JSON.stringify(input.synonyms), id);
+    return 200;
+  })() as 200 | 403 | 404 | 409;
+}
+
+export function promptItemUpdateError(status: 403 | 404 | 409) {
+  return status === 403 ? '자동 관리 프롬프트는 수정할 수 없어.' : status === 404 ? 'Prompt not found' : '같은 이름이 있거나 프롬프트가 바뀌었어.';
+}

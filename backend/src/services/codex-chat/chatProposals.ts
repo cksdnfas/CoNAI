@@ -1,4 +1,6 @@
-import type { ChatExecutionContext, ChatProposal } from '@conai/shared'
+import { chatPageActionRequirement, type ChatExecutionContext, type ChatProposal } from '@conai/shared'
+import type { McpRequester } from '../../mcp/context'
+import { isRequesterAdmin, requesterHasRight } from '../../middleware/featureAccess'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
 import { isAgentRoom } from './chatRoomWake'
 import { announceChatReplyCard } from './chatReplyRegistry'
@@ -34,7 +36,7 @@ function toProposal(row: ProposalRow): ChatProposal {
   // Older lore undo snapshots copied the row state into the JSON; the columns decide.
   if (row.kind === 'lore') { delete body.savedId; delete body.dismissed }
   const merged: Record<string, unknown> = { ...body, id: row.id }
-  if (row.kind === 'profile_folder' || row.kind === 'profile_update' || row.kind === 'chat_settings' || row.kind === 'page_fields' || row.kind === 'workflow_graph' || row.kind === 'page_action') {
+  if (row.kind === 'profile_folder' || row.kind === 'profile_update' || row.kind === 'chat_settings' || row.kind === 'page_fields' || row.kind === 'workflow_graph' || row.kind === 'page_action' || row.kind === 'prompt_resource' || row.kind === 'automation') {
     if (row.saved === 1) merged.saved = true
   } else if (row.saved === 1) {
     merged.savedId = row.saved_id
@@ -177,4 +179,29 @@ export function isChatProposalToolAvailable(context: ChatExecutionContext | unde
 export function chatProposalToolRefusal(context: ChatExecutionContext | undefined, toolName: string): string | null {
   if (isChatProposalToolAvailable(context, toolName)) return null
   return `This reply already has a ${toolName === 'save_lore' ? 'lore' : 'profile asset'} proposal (one per reply). Do not call ${toolName} again in this reply; propose in a later reply if it still matters.`
+}
+
+/** A reviewed card refused at apply time (status: 403 permission, 404 gone, 409 changed or already handled). */
+export class ChatProposalApplyError extends Error {
+  constructor(message: string, readonly status = 400) { super(message) }
+}
+
+/**
+ * The live permission of the screen action a reviewed card stands for (prompt.create, workflow.schedule_save,
+ * settings.routine, …), checked as the person applying it, so a card never grants more than that screen's button.
+ */
+export function requireProposalActionRight(requester: McpRequester, actionId: string) {
+  const requirement = chatPageActionRequirement(actionId)
+  if (requirement === null || requirement === 'signedIn') return
+  const admin = isRequesterAdmin(requester)
+  if (requirement === 'admin' ? admin : admin || requesterHasRight(requester, requirement)) return
+  throw new ChatProposalApplyError(requirement === 'admin' ? '관리자 권한이 필요해.' : `Permission required: content.${requirement}`, 403)
+}
+
+/** The stored card of one kind that is still open (neither saved nor set aside). */
+export function openProposalOfKind<K extends ChatProposal['kind']>(id: number, kind: K): Extract<ChatProposal, { kind: K }> {
+  const proposal = ChatProposalStore.find(id)
+  if (proposal?.kind !== kind) throw new ChatProposalApplyError('제안을 찾을 수 없어.', 404)
+  if ((proposal as { saved?: boolean }).saved || proposal.dismissed) throw new ChatProposalApplyError('이미 적용하거나 넘긴 제안이야.', 409)
+  return proposal as Extract<ChatProposal, { kind: K }>
 }

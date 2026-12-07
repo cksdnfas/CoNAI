@@ -70,7 +70,7 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
       const offered = (name: string) => bridge.tools.some(tool => tool.function.name === name) || bridge.catalogTools.has(name)
       assert.ok(offered('search_images'), 'the library page lends its tools to a profile without them')
       assert.ok(!offered('list_files'), 'and no other screen\'s')
-      assert.ok(bridge.tools.some(tool => tool.function.name === 'get_chat_settings'), 'small tool sets retain settings discovery')
+      assert.ok(bridge.catalogTools.has('get_chat_settings'), 'a page assistant keeps even a small tool set behind the catalog, settings discovery included')
       assert.equal((await bridge.call('list_files', {})).isError, true, 'calling it directly is refused too')
       const files = normalizeChatPageSnapshot({ ...page, instanceId: 'catalog-files', kind: 'files', path: '/files' })
       rememberChatPage(admin, files)
@@ -103,6 +103,73 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
       context.chatContext.page.path = '/public/workflows/example'
       assert.equal(isContextToolAllowed(context, 'get_generation_job', false), false)
     } finally { await bridge.close(); release() }
+  })
+
+  await t.test('navigation keeps the direct tool list, the open_tools contents and the prompt prefix; Codex keys a process by page kind only', async () => {
+    const { rememberChatPage } = await import('../src/services/codex-chat/chatPageBridge')
+    const { normalizeChatPageSnapshot } = await import('@conai/shared')
+    const { chatPageSessionSignature } = await import('../src/mcp/context')
+    const { promptPrefixHash } = await import('../src/services/llmUsage')
+    const { claimCodexThread } = await import('../src/services/codex-chat/codexChatService')
+    const base = { instanceId: 'stable-nav', connectionId: 'stable-nav', title: 'Page', fields: [] }
+    const library = normalizeChatPageSnapshot({ ...base, kind: 'library', path: '/', resourceId: null })
+    const files = normalizeChatPageSnapshot({ ...base, instanceId: 'stable-files', kind: 'files', path: '/files', resourceId: null })
+    const audio = normalizeChatPageSnapshot({ ...base, instanceId: 'stable-audio', kind: 'audio', path: '/audio', resourceId: null })
+    for (const grants of [{ mcpEnabled: false }, { mcpEnabled: true, mcpScopes: [...CHAT_SCOPES] }]) {
+      const name = grants.mcpEnabled ? 'granted' : 'page only'
+      for (const engine of ['llm', 'codex'] as const) {
+        const stableProfile = ChatProfileStore.create({ name: `Stable ${name} ${engine}`, engine, providerName: engine === 'llm' ? 'conn' : undefined, pageAssist: true, ...grants })
+        const stableThread = CodexChatStore.createThread(null, 'stable', engine, stableProfile.id)
+        const shape = async (page?: typeof library) => {
+          const server = createMcpServer({ source: engine === 'codex' ? 'codex-chat' : 'llm-chat', requester: admin, scopes: [...CHAT_SCOPES], toolAllowlist: grants.mcpEnabled ? null : [], chatContext: { threadId: stableThread, profileId: stableProfile.id, kind: 'direct', replyId: 'stable', page } })
+          const client = new Client({ name: 'stable-nav', version: '1' })
+          const [a, b] = InMemoryTransport.createLinkedPair()
+          await Promise.all([server.connect(b), client.connect(a)])
+          try {
+            const tools = (await client.listTools()).tools
+            return { direct: tools.map((tool) => tool.name).sort(), contents: tools.find((tool) => tool.name === CATALOG_OPEN_TOOL)?.description, catalogued: catalogToolNames(server) }
+          } finally { await client.close(); await server.close() }
+        }
+        const [none, onLibrary, onFiles, onAudio] = [await shape(), await shape(library), await shape(files), await shape(audio)]
+        assert.ok(onLibrary.catalogued.includes('search_images') && onFiles.catalogued.includes('list_files') && onAudio.catalogued.includes('order_audio'), `${name} ${engine}: domain tools behind the catalog`)
+        assert.ok(onLibrary.direct.includes('get_current_page') && !onLibrary.direct.includes('search_images'), `${name} ${engine}: only the shared page tools are direct`)
+        assert.deepEqual(onFiles.direct, onLibrary.direct)
+        assert.deepEqual(onAudio.direct, onLibrary.direct)
+        assert.ok(none.direct.includes(CATALOG_OPEN_TOOL), `${name} ${engine}: the page assistant keeps the catalog without a page`)
+        for (const other of [onLibrary, onFiles, onAudio]) assert.equal(other.contents, none.contents, `${name} ${engine}: open_tools contents never follow the page`)
+        if (grants.mcpEnabled) assert.match(none.contents!, /search_images/)
+        else assert.doesNotMatch(onLibrary.contents!, /search_images/)
+      }
+    }
+
+    const pageProfile = ChatProfileStore.create({ name: 'Stable bridge', engine: 'llm', providerName: 'conn', mcpEnabled: false, pageAssist: true })
+    const pageThread = CodexChatStore.createThread(null, 'stable bridge', 'llm', pageProfile.id)
+    const execution = { threadId: pageThread, profileId: pageProfile.id, kind: 'direct' as const, replyId: 'stable-bridge', page: library }
+    const release = registerChatReply(execution, controller.signal, () => ({ replyTo: null, recipients: ['user'] }))
+    const bridge = await openChatMcpBridge(admin, [], [], { chatContext: execution })
+    try {
+      const prefix = promptPrefixHash('system', bridge.tools)
+      assert.ok(bridge.catalogTools.has('search_images'))
+      for (const page of [files, audio]) {
+        rememberChatPage(admin, page)
+        await bridge.refresh()
+        assert.equal(promptPrefixHash('system', bridge.tools), prefix, `moving to ${page.kind} keeps the prompt prefix`)
+      }
+      assert.ok(bridge.catalogTools.has('order_audio') && !bridge.catalogTools.has('search_images'), 'the catalog follows the page')
+      assert.notEqual((await bridge.call('order_audio', { project_id: 'missing' })).content, undefined)
+      assert.equal((await bridge.call('search_images', {})).isError, true, 'tools of a page left behind stay refused')
+    } finally { await bridge.close(); release() }
+
+    assert.equal(chatPageSessionSignature(library), chatPageSessionSignature(files))
+    assert.equal(chatPageSessionSignature(audio), chatPageSessionSignature(files))
+    const editor = normalizeChatPageSnapshot({ ...base, instanceId: 'stable-editor', kind: 'workflow', path: '/generation', resourceId: 'workflow:draft:stable', workflow: { revision: 'stable-graph', name: 'Draft', description: '', nodes: [], edges: [] } })
+    const publicPage = normalizeChatPageSnapshot({ ...base, instanceId: 'stable-public', kind: 'comfyui', path: '/public/workflows/example', resourceId: '1' })
+    assert.equal(new Set([undefined, library, files, audio, editor, publicPage].map(chatPageSessionSignature)).size, 4, 'none, private, workflow editor, public')
+
+    const first = { loadedThreads: new Set(['codex-a', 'codex-b']) }
+    const second = { loadedThreads: new Set<string>() }
+    claimCodexThread([first, second], second, 'codex-a')
+    assert.deepEqual([[...first.loadedThreads], [...second.loadedThreads]], [['codex-b'], ['codex-a']], 'the earlier process must resume before using the thread again')
   })
 
   await t.test('public reply boundaries survive navigation and tool rebinding', async () => {

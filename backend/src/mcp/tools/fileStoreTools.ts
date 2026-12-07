@@ -110,7 +110,7 @@ export function registerFileStoreTools(server: McpServer, context: McpRequestCon
     if (retry_extraction) await retryFileSearchIndex(owner, file_id);
     return FileStoreService.readText(owner, file_id, offset ?? 0, limit ?? 2000, { source, revision });
   }));
-  server.registerTool('write_text_file', { description: 'Save a shared UTF-8 document; returns the stored file. For partial changes use edit_file_text or update_file_text(append). A taken name needs explicit overwrite or another name; on revision conflict reread first.', inputSchema: z.object({
+  server.registerTool('write_text_file', { description: 'Create a new shared UTF-8 document by folder and name; returns the stored file. Existing file by ID: update_file_text (whole/append), edit_file_text (partial). A taken name needs explicit overwrite or another name; on revision conflict reread first.', inputSchema: z.object({
     parent_id: fileId.nullable().optional().describe('Folder ID from list_files/search_files/create_file_folder; null or omitted means top level.'),
     name: z.string().trim().min(1).max(255).describe('Extension selects text type, e.g. .md, .html, .txt, .json, .csv, .yaml, .xml, .svg, .css or .js.'),
     text: z.string().max(MAX_TEXT_DOCUMENT_BYTES).describe('At most 2 MB of UTF-8.'),
@@ -179,14 +179,14 @@ export function registerFileStoreTools(server: McpServer, context: McpRequestCon
     }
     return { group_id: groupId ?? null, items };
   }));
-  server.registerTool('update_file_text', { description: 'Replace or append shared text, keeping file ID/name/folder; returns the stored file. Use edit_file_text for partial replacements. On revision conflict reread with read_file_text.', inputSchema: z.object({
+  server.registerTool('update_file_text', { description: 'Replace an existing file\'s whole text (or append) by file_id, keeping ID/name/folder; returns the stored file. Partial patch: edit_file_text. On revision conflict reread with read_file_text.', inputSchema: z.object({
     file_id: fileId, text: z.string().max(MAX_TEXT_DOCUMENT_BYTES).describe('Resulting UTF-8 file max 2 MB; append any leading newline yourself.'),
     mode: z.enum(['replace', 'append']).optional().describe('Default replace.'),
     expected_revision: z.string().regex(/^[a-f0-9]{64}$/).optional().describe('Revision from read_file_text; rejects a file changed since that read.'),
   }) }, ({ file_id, text, mode, expected_revision }) => manage('organize', (owner) => mode === 'append'
     ? FileStoreService.editText(owner, file_id, (current) => current + text, { source: fileWriteSource(context), expectedRevision: expected_revision })
     : FileStoreService.updateText(owner, file_id, fitDocument(text), { source: fileWriteSource(context), expectedRevision: expected_revision })));
-  server.registerTool('edit_file_text', { description: 'Atomically replace exact text in a shared file; returns the file and replacement count. Any failed match saves nothing; reread with read_file_text before correcting.', inputSchema: z.object({
+  server.registerTool('edit_file_text', { description: 'Patch part of an existing file: atomically replace exact snippets; returns the file and replacement count. Any failed match saves nothing; reread with read_file_text before correcting.', inputSchema: z.object({
     file_id: fileId,
     edits: z.array(z.object({ old_text: z.string().min(1).describe('Copy from read_file_text with enough context to match once, unless replace_all.'), new_text: z.string(), replace_all: z.boolean().optional() })).min(1).max(50).describe('Applied in order.'),
   }) }, ({ file_id, edits }) => manage('organize', (owner) => {

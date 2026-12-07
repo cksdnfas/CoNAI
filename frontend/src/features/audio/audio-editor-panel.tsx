@@ -22,7 +22,7 @@ const DEFAULT_FADE_IN = 0.005
 const DEFAULT_FADE_OUT = 0.01
 const round3 = (value: number) => Math.round(value * 1000) / 1000
 
-function defaultParams(duration: number): AudioEditParams {
+export function defaultParams(duration: number): AudioEditParams {
   return { start: 0, end: round3(duration), gain_db: 0, pitch_semitones: 0, speed: 1, fade_in: DEFAULT_FADE_IN, fade_out: DEFAULT_FADE_OUT }
 }
 

@@ -7,10 +7,13 @@ import { registerImageGroupTools } from './tools/imageGroupTools';
 import { registerResourceTools } from './tools/resourceTools';
 import { registerPromptOrganizationTools } from './tools/promptOrganizationTools';
 import { registerGraphWorkflowTools } from './tools/graphWorkflowTools';
-import { ALL_MCP_HTTP_SCOPES, isChatMcpSource, type McpRequestContext } from './context';
+import { ALL_MCP_HTTP_SCOPES, CHAT_PAGE_TOOLS, isChatMcpSource, isConnectedChatPageTool, type McpRequestContext } from './context';
+import { ChatProfileStore } from '../services/codex-chat/chatProfiles';
 import { registerChatGenerationTools } from './tools/chatGenerationTools';
 import { registerWorkflowTransferTools } from './tools/workflowTransferTools';
 import { registerPromptPresetTools } from './tools/promptPresetTools';
+import { registerPromptResourceProposalTools } from './tools/promptResourceProposalTools';
+import { registerAutomationTools } from './tools/automationTools';
 import { registerCharacterLibraryTools } from './tools/characterLibraryTools';
 import { registerArtStyleTools } from './tools/artStyleTools';
 import { registerRefModEntryTools } from './tools/refmodEntryTools';
@@ -87,8 +90,15 @@ export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_H
     currentRegistrar = registrar;
     try { registrar(server, context); } finally { currentRegistrar = undefined; }
   };
-  // Chat agents get the app tools as a table of contents (toolCatalog.ts); other clients list every tool.
-  const catalog = !context.research && isChatMcpSource(context.source) && context.toolCatalog !== false ? createToolCatalog(server, registerDirect, context.toolCatalogBudget, context.chatContext, context.source === 'codex-chat' && !!context.chatContext?.page) : null;
+  // Chat agents get the app tools as a table of contents (toolCatalog.ts); other clients list every tool. With a page
+  // assistant the catalog is kept even for few tools, so page tools coming and going never flip the direct list.
+  const chatContext = context.chatContext;
+  const catalog = !context.research && isChatMcpSource(context.source) && context.toolCatalog !== false
+    ? createToolCatalog(server, registerDirect, context.toolCatalogBudget, chatContext, !!chatContext && (!!chatContext.page || !!ChatProfileStore.pageAssistEnabled(chatContext.profileId))) : null;
+  // The same context without its page: a domain tool it does not allow is only lent by the page for now.
+  let pagelessContext: McpRequestContext | undefined;
+  const lentByPage = (toolName: string) => !!chatContext?.page && !CHAT_PAGE_TOOLS.has(toolName) && isConnectedChatPageTool(context, toolName)
+    && !isContextToolAllowed(pagelessContext ??= { ...context, chatContext: { ...chatContext, page: undefined } }, toolName);
   let category: ToolCategoryId = 'chat';
   const inCategory = (id: ToolCategoryId, register: () => void) => { category = id; register(); category = 'chat'; };
   if (isChatMcpSource(context.source) && context.generationPresetSnapshot === undefined) context.generationPresetSnapshot = JSON.stringify(ChatGenerationPresetStore.resolve(context.generationPresetIds ?? []));
@@ -118,7 +128,7 @@ export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_H
       };
     }
     if (catalog && !isDirectChatTool(context, toolName)) {
-      catalog.add(toolName, category, args);
+      catalog.add(toolName, category, args, false, !lentByPage(toolName));
       return undefined;
     }
     catalog?.add(toolName, category, args, true);
@@ -130,6 +140,7 @@ export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_H
     registerSelected(registerPromptPresetTools);
     registerSelected(registerPromptOrganizationTools);
     registerSelected(registerResourceTools);
+    registerSelected(registerPromptResourceProposalTools);
   });
   inCategory('characters', () => {
     registerSelected(registerCharacterLibraryTools);
@@ -143,6 +154,7 @@ export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_H
   inCategory('workflows', () => {
     registerSelected(registerGraphWorkflowTools);
     registerSelected(registerWorkflowTransferTools);
+    registerSelected(registerAutomationTools);
   });
   inCategory('images', () => {
     registerSelected(registerImageTools);

@@ -1,8 +1,7 @@
 import express, { type Request, type Response } from 'express'
 import { asyncHandler } from '../middleware/asyncHandler'
 import { requireAdmin } from '../middleware/authMiddleware'
-import { ChatRoutineRunner, ChatRoutineStore, chatRoutineFirstRunAt, normalizeChatRoutineInput } from '../services/codex-chat/chatRoutines'
-import { forgetAutomationRoom } from '../services/codex-chat/chatRoomWake'
+import { ChatRoutineRunner, ChatRoutineStore, deleteChatRoutine, saveChatRoutine, setChatRoutineActive } from '../services/codex-chat/chatRoutines'
 import { CodexChatError } from '../services/codex-chat/codexChatService'
 import { getRequesterAccountId } from './requester-session-helpers'
 import { AutomationSwitch } from '../services/automationSwitch'
@@ -63,11 +62,7 @@ router.get('/', asyncHandler(async (req: Request, res: Response) => {
 
 router.post('/', asyncHandler(async (req: Request, res: Response) => {
   try {
-    const values = normalizeChatRoutineInput(req.body ?? {}, getRequesterAccountId(req))
-    const active = req.body?.active !== false
-    const nextRunAt = active ? chatRoutineFirstRunAt({ scheduleType: values.schedule_type, runAt: values.run_at, intervalMinutes: values.interval_minutes, dailyTime: values.daily_time, timezone: values.timezone }) : null
-    const routine = ChatRoutineStore.create({ ...values, status: active ? 'active' : 'paused', next_run_at: nextRunAt, stop_reason: active ? null : '꺼진 채로 만들었어.' })
-    res.status(201).json({ success: true, data: view(routine) })
+    res.status(201).json({ success: true, data: view(saveChatRoutine(null, req.body, getRequesterAccountId(req))) })
   } catch (error) {
     sendError(res, error)
   }
@@ -76,22 +71,8 @@ router.post('/', asyncHandler(async (req: Request, res: Response) => {
 router.put('/:id', asyncHandler(async (req: Request, res: Response) => {
   const id = routineId(req, res)
   if (id === null) return
-  const existing = ChatRoutineStore.find(id)!
-  if (ChatRoutineRunner.isRunning(id)) { res.status(409).json({ success: false, error: '루틴이 실행 중이야. 끝나면 다시 저장해줘.' }); return }
   try {
-    // The editors send no time zone: a save without one keeps the routine's own.
-    const values = normalizeChatRoutineInput({ ...req.body, timezone: req.body?.timezone ?? existing.timezone }, getRequesterAccountId(req))
-    const active = req.body?.active === undefined ? existing.status === 'active' : req.body.active !== false
-    const nextRunAt = active ? chatRoutineFirstRunAt({ scheduleType: values.schedule_type, runAt: values.run_at, intervalMinutes: values.interval_minutes, dailyTime: values.daily_time, timezone: values.timezone }) : null
-    // A dedicated room belongs to one character of one account; a different one gets a new room on the next run.
-    const keepsRoom = existing.target === 'dedicated' && values.target === 'dedicated' && existing.profileId === values.profile_id && existing.accountId === values.account_id
-    if (existing.target === 'dedicated' && !keepsRoom) forgetAutomationRoom(existing.accountId, `routine:${id}`)
-    const routine = ChatRoutineStore.update(id, {
-      ...values,
-      thread_id: values.target === 'room' ? values.thread_id : keepsRoom ? existing.threadId : null,
-      status: active ? 'active' : 'paused', stop_reason: active ? null : existing.stopReason ?? '꺼 뒀어.', next_run_at: nextRunAt, fail_streak: 0,
-    })
-    res.json({ success: true, data: routine ? view(routine) : null })
+    res.json({ success: true, data: view(saveChatRoutine(id, req.body, getRequesterAccountId(req))) })
   } catch (error) {
     sendError(res, error)
   }
@@ -100,18 +81,17 @@ router.put('/:id', asyncHandler(async (req: Request, res: Response) => {
 router.post('/:id/pause', asyncHandler(async (req: Request, res: Response) => {
   const id = routineId(req, res)
   if (id === null) return
-  res.json({ success: true, data: ChatRoutineStore.update(id, { status: 'paused', stop_reason: '꺼 뒀어.', next_run_at: null }) })
+  res.json({ success: true, data: setChatRoutineActive(id, false) })
 }))
 
 router.post('/:id/resume', asyncHandler(async (req: Request, res: Response) => {
   const id = routineId(req, res)
   if (id === null) return
-  const routine = ChatRoutineStore.find(id)!
-  // A routine at its run limit would stop again after one more run: the limit is raised first.
-  if (routine.maxRunCount !== null && routine.runCount >= routine.maxRunCount) { res.status(400).json({ success: false, error: '최대 실행 횟수를 이미 채웠어. 횟수를 늘려서 저장해줘.' }); return }
-  const nextRunAt = chatRoutineFirstRunAt(routine)
-  if (!nextRunAt) { res.status(400).json({ success: false, error: '다음 실행 시각이 없어. 시각을 고쳐서 저장해줘.' }); return }
-  res.json({ success: true, data: ChatRoutineStore.update(id, { status: 'active', stop_reason: null, next_run_at: nextRunAt, fail_streak: 0 }) })
+  try {
+    res.json({ success: true, data: setChatRoutineActive(id, true) })
+  } catch (error) {
+    sendError(res, error)
+  }
 }))
 
 /** Wake the room once now. Answers at once; the outcome lands on the routine when the room has answered. */
@@ -133,8 +113,11 @@ router.post('/:id/run', asyncHandler(async (req: Request, res: Response) => {
 router.delete('/:id', asyncHandler(async (req: Request, res: Response) => {
   const id = routineId(req, res)
   if (id === null) return
-  if (ChatRoutineRunner.isRunning(id)) { res.status(409).json({ success: false, error: '루틴이 실행 중이야. 끝나면 지워줘.' }); return }
-  res.json({ success: ChatRoutineStore.delete(id) })
+  try {
+    res.json({ success: deleteChatRoutine(id) })
+  } catch (error) {
+    sendError(res, error)
+  }
 }))
 
 export default router

@@ -140,6 +140,51 @@ export type ChatToolCall = {
   proposal?: ChatProposal
 }
 
+/** One changed value as a review card shows it (names, not ids). */
+export type ChatProposalDisplayRow = { label: string; before: string; after: string }
+
+/**
+ * propose_prompt_resource: a saved prompt, prompt preset or wildcard to create, change or delete. Applied by the chat's
+ * owner (POST /api/chat-proposals/:id/apply) through the same service and checks as the screen's own save, after the
+ * live permission of the matching page action (prompt.create, preset.delete, …) and a revision check.
+ */
+export type ChatPromptResourceProposal = {
+  kind: 'prompt_resource'
+  target: 'prompt' | 'preset' | 'wildcard'
+  operation: 'create' | 'update' | 'delete'
+  /** The record changed or deleted; null for create. */
+  targetId: number | null
+  /** Prompt text, preset or wildcard name. */
+  name: string
+  /** The body the screen's save sends (validated when proposed); null for delete. Prompt bodies carry their type. */
+  input: Record<string, unknown> | null
+  display: ChatProposalDisplayRow[]
+  /** nativeEditRevision of the record when proposed (update/delete); applying refuses a record changed since. */
+  revision: string | null
+  saved?: boolean
+}
+
+/**
+ * propose_automation: a workflow autorun (예약) or chat routine change, applied by the chat's owner
+ * (POST /api/chat-proposals/:id/apply) through the reservations tab's and routine editor's own services, after the live
+ * permission of the matching action (workflow.schedule_save/pause/resume/delete, settings.routine) and a revision check.
+ */
+export type ChatAutomationProposal = {
+  kind: 'automation'
+  target: 'workflow_schedule' | 'chat_routine'
+  operation: 'create' | 'update' | 'pause' | 'resume' | 'delete' | 'toggle' | 'run_now'
+  targetId: number | null
+  name: string
+  /** The body the screen's save sends (create/update), `{ active }` for toggle; null otherwise. */
+  input: Record<string, unknown> | null
+  display: ChatProposalDisplayRow[]
+  /** Schedule: its revision; routine: a hash of its settings and status. Null for create. */
+  revision: number | string | null
+  /** Schedule: the workflow version reviewed (expected_graph_version). */
+  graphVersion: number | null
+  saved?: boolean
+}
+
 /**
  * A setting proposed from a chat. The server validates the payload with the same normalizers as the admin routes before
  * it is attached, so the client can render it as is; saving goes through the admin REST with the viewer's own session.
@@ -158,6 +203,8 @@ export type ChatProposal = { id: number; dismissed?: boolean; autoApprove?: stri
   | ChatTaskPlanProposal
   | ChatChoiceProposal
   | ChatFormProposal
+  | ChatPromptResourceProposal
+  | ChatAutomationProposal
   | {
       kind: 'profile_folder'
       action: 'create' | 'rename' | 'move' | 'delete'

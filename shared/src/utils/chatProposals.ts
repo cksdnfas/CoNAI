@@ -19,6 +19,8 @@ export const CHAT_PROPOSAL_TOOLS: Record<ChatProposal['kind'], string> = {
   task_plan: 'task_propose',
   choice: 'offer_choices',
   form: 'show_form',
+  prompt_resource: 'propose_prompt_resource',
+  automation: 'propose_automation',
 }
 
 /** Tools whose call leaves a proposal card under the reply. */

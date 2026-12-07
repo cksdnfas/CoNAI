@@ -170,6 +170,15 @@ export function chatPageToolSignature(page: ChatPageSnapshot | undefined): strin
     page.kind === 'workflow' && !!page.workflow, [...(chatPageDomainTools(page) ?? [])].sort()]);
 }
 
+/**
+ * The page discriminators that change a chat's direct tool list (domain tools sit behind the catalog): whether a page is
+ * connected, public, and a workflow editor. Codex keys its process by this; the rest of the page needs only an MCP reload.
+ */
+export function chatPageSessionSignature(page: ChatPageSnapshot | undefined): string {
+  if (!page) return 'none';
+  return JSON.stringify([page.path.startsWith('/public/') ? 'public' : 'private', page.kind === 'workflow' && !!page.workflow]);
+}
+
 /** The same eligibility decides exposure, direct/catalog classification and execution. */
 export function isConnectedChatPageTool(context: McpRequestContext, toolName: string, page = currentMcpChatPage(context)) {
   if (!isChatMcpSource(context.source) || context.chatContext?.kind !== 'direct' || !page) return false;
@@ -413,6 +422,11 @@ const TOOL_SCOPES: Record<string, McpHttpScope> = {
   propose_profile_update: 'configure',
   propose_profile_assets: 'configure',
   get_asset_batch: 'configure',
+  // Review cards and reads for saved prompts and automation; applying rechecks the matching screen action's permission.
+  propose_prompt_resource: 'organize',
+  list_workflow_schedules: 'read',
+  list_chat_routines: 'configure',
+  propose_automation: 'organize',
 };
 
 /**

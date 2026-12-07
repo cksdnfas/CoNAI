@@ -69,6 +69,7 @@ type ProfileProposal = Extract<Proposal, { kind: 'profile' }>
 type UpdateProposal = Extract<Proposal, { kind: 'profile_update' }>
 type LoreProposal = Extract<Proposal, { kind: 'lore' }>
 type ChatSettingsProposal = Extract<Proposal, { kind: 'chat_settings' }>
+type ResourceProposal = Extract<Proposal, { kind: 'prompt_resource' | 'automation' }>
 
 import { TaskPlanCard } from './chat-task-ui'
 import { useAutoApproveCard } from './chat-auto-approve'
@@ -104,6 +105,8 @@ const PROPOSAL_VIEWS: { [K in Proposal['kind']]: ProposalView<K> } = {
   // Both leave their own line once answered or passed (ChatChoiceLines).
   choice: { place: 'dock', Card: null },
   form: { place: 'below', Card: ChatFormProposalCard },
+  prompt_resource: { place: 'above', Card: ResourceProposalCard },
+  automation: { place: 'above', Card: ResourceProposalCard },
 }
 
 function proposalView(proposal: Proposal) {
@@ -741,6 +744,66 @@ function ChatSettingsCard({ proposal, threadId }: { proposal: ChatSettingsPropos
         <ProposalFooter>
           <span className="flex-1" />
           <SaveButton pending={saveMutation.isPending} onClick={() => saveMutation.mutate()} />
+        </ProposalFooter>
+      )}
+    </ProposalFrame>
+  )
+}
+
+const RESOURCE_TARGET_LABELS = {
+  prompt: { ko: '프롬프트', en: 'Prompt' },
+  preset: { ko: '프리셋', en: 'Preset' },
+  wildcard: { ko: '와일드카드', en: 'Wildcard' },
+  workflow_schedule: { ko: '자동 실행', en: 'Autorun' },
+  chat_routine: { ko: '루틴', en: 'Routine' },
+} as const
+const RESOURCE_OPERATION_LABELS = {
+  create: { ko: '만들기', en: 'create' },
+  update: { ko: '수정', en: 'edit' },
+  delete: { ko: '삭제', en: 'delete' },
+  pause: { ko: '멈춤', en: 'pause' },
+  resume: { ko: '다시 켜기', en: 'resume' },
+  toggle: { ko: '켜기·끄기', en: 'on/off' },
+  run_now: { ko: '지금 실행', en: 'run now' },
+} as const
+
+/** A saved prompt, preset or wildcard, or an autorun/routine change: the chat's owner applies it under that screen's own permission. */
+function ResourceProposalCard({ proposal, threadId }: { proposal: ResourceProposal; threadId?: number }) {
+  const { t } = useI18n()
+  const { showSnackbar } = useSnackbar()
+  const queryClient = useQueryClient()
+  const [savedNow, setSavedNow] = useState(false)
+  const saved = savedNow || proposal.saved === true
+  const deleting = proposal.operation === 'delete'
+  const apply = useMutation({
+    mutationFn: () => applyChatProposal(proposal.id),
+    onSuccess: async () => {
+      setSavedNow(true)
+      if (threadId !== undefined) await queryClient.invalidateQueries({ queryKey: codexChatThreadQueryKey(threadId) })
+    },
+    onError: (error) => showSnackbar({ message: getErrorMessage(error, t({ ko: '적용하지 못했어.', en: 'Could not apply.' })), tone: 'error' }),
+  })
+  // Deletions always wait for a click. Auto-approve: the sending tab applies the rest as they arrive (chat-auto-approve).
+  useAutoApproveCard(proposal, !deleting, saved || proposal.dismissed === true || apply.isPending, () => apply.mutateAsync())
+  const target = t(RESOURCE_TARGET_LABELS[proposal.target])
+  const operation = t(RESOURCE_OPERATION_LABELS[proposal.operation])
+  return (
+    <ProposalFrame>
+      <Header label={t({ ko: `${target} ${operation} 제안`, en: `${target} ${operation} proposal` })} name={proposal.name} />
+      {proposal.display.length ? (
+        <div className="space-y-1.5">
+          {proposal.display.map((row) => <UpdateRow key={row.label} label={row.label} before={row.before} after={row.after} />)}
+        </div>
+      ) : null}
+      {saved ? (
+        <ProposalFooter status>{t({ ko: '적용됨', en: 'Applied' })}</ProposalFooter>
+      ) : proposal.dismissed ? null : (
+        <ProposalFooter>
+          <span className="flex-1" />
+          <Button size="xs" variant={deleting ? 'destructive' : 'default'} disabled={apply.isPending} onClick={() => apply.mutate()}>
+            {apply.isPending ? <Spinner className="size-3" /> : null}
+            {deleting ? t({ ko: '삭제', en: 'Delete' }) : t({ ko: '적용', en: 'Apply' })}
+          </Button>
         </ProposalFooter>
       )}
     </ProposalFrame>

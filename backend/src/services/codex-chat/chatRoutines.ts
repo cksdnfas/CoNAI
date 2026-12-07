@@ -340,3 +340,43 @@ export const ChatRoutineRunner = {
 export function chatRoutineFirstRunAt(routine: Pick<ChatRoutine, 'scheduleType' | 'runAt' | 'intervalMinutes' | 'dailyTime' | 'timezone'>, now = new Date()) {
   return initialRunAt(routine, now)
 }
+
+/**
+ * The routine editor's save (POST /api/chat-routines, PUT /:id), shared with reviewed chat proposals: `id` null makes a
+ * new routine. The caller checks the administrator role; the routine runs as `accountId`.
+ */
+export function saveChatRoutine(id: number | null, body: Record<string, any> | undefined, accountId: number | null): ChatRoutine {
+  const existing = id === null ? null : ChatRoutineStore.find(id)
+  if (id !== null && !existing) throw new CodexChatError('루틴을 찾을 수 없어.', 404)
+  if (id !== null && ChatRoutineRunner.isRunning(id)) throw new CodexChatError('루틴이 실행 중이야. 끝나면 다시 저장해줘.', 409)
+  // The editors send no time zone: a save without one keeps the routine's own.
+  const values = normalizeChatRoutineInput(existing ? { ...body, timezone: body?.timezone ?? existing.timezone } : body ?? {}, accountId)
+  const active = existing && body?.active === undefined ? existing.status === 'active' : body?.active !== false
+  const nextRunAt = active ? chatRoutineFirstRunAt({ scheduleType: values.schedule_type, runAt: values.run_at, intervalMinutes: values.interval_minutes, dailyTime: values.daily_time, timezone: values.timezone }) : null
+  if (!existing) return ChatRoutineStore.create({ ...values, status: active ? 'active' : 'paused', next_run_at: nextRunAt, stop_reason: active ? null : '꺼진 채로 만들었어.' })
+  // A dedicated room belongs to one character of one account; a different one gets a new room on the next run.
+  const keepsRoom = existing.target === 'dedicated' && values.target === 'dedicated' && existing.profileId === values.profile_id && existing.accountId === values.account_id
+  if (existing.target === 'dedicated' && !keepsRoom) forgetAutomationRoom(existing.accountId, roomKey(existing.id))
+  return ChatRoutineStore.update(existing.id, {
+    ...values,
+    thread_id: values.target === 'room' ? values.thread_id : keepsRoom ? existing.threadId : null,
+    status: active ? 'active' : 'paused', stop_reason: active ? null : existing.stopReason ?? '꺼 뒀어.', next_run_at: nextRunAt, fail_streak: 0,
+  }) as ChatRoutine
+}
+
+/** The routine list's switch: off, or on again with a fresh due time. */
+export function setChatRoutineActive(id: number, active: boolean) {
+  if (!active) return ChatRoutineStore.update(id, { status: 'paused', stop_reason: '꺼 뒀어.', next_run_at: null })
+  const routine = ChatRoutineStore.find(id)
+  if (!routine) throw new CodexChatError('루틴을 찾을 수 없어.', 404)
+  // A routine at its run limit would stop again after one more run: the limit is raised first.
+  if (routine.maxRunCount !== null && routine.runCount >= routine.maxRunCount) throw new CodexChatError('최대 실행 횟수를 이미 채웠어. 횟수를 늘려서 저장해줘.')
+  const nextRunAt = chatRoutineFirstRunAt(routine)
+  if (!nextRunAt) throw new CodexChatError('다음 실행 시각이 없어. 시각을 고쳐서 저장해줘.')
+  return ChatRoutineStore.update(id, { status: 'active', stop_reason: null, next_run_at: nextRunAt, fail_streak: 0 })
+}
+
+export function deleteChatRoutine(id: number) {
+  if (ChatRoutineRunner.isRunning(id)) throw new CodexChatError('루틴이 실행 중이야. 끝나면 지워줘.', 409)
+  return ChatRoutineStore.delete(id)
+}

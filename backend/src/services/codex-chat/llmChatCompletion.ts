@@ -9,7 +9,7 @@ import type { ChatMcpToolResult } from './chatMcpBridge'
 import { streamPiChatCompletion, type PiChatSession, type PiRequestUsage } from './piChatCompletion'
 import { primaryModelOf } from './modelSlots'
 import { createRepetitionWatch, withoutRepetition } from './repetitionGuard'
-import { rawMessagesEstimate, rawTokenEstimate, readUsageCounts, recordLlmUsage, type LlmTokenCounts, type LlmUsageTag } from '../llmUsage'
+import { promptPrefixHash, rawMessagesEstimate, rawTokenEstimate, readUsageCounts, recordLlmUsage, takeReplyPrepMs, type LlmTokenCounts, type LlmUsageTag } from '../llmUsage'
 import { learnServerContextLimit, MIN_FITTED_REPLY_TOKENS, replyRoomFromRefusal } from './serverContextLimit'
 import { contextPartsOf } from './chatContextDiagnostics'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -646,6 +646,8 @@ async function meteredChatCompletion(params: ChatCompletionParams & {
   const startedAt = Date.now()
   const meter = { sent: false, usage: null as LlmTokenCounts | null, output: '', queueMs: null as number | null, requests: [] as PiRequestUsage[] }
   let firstTokenMs: number | null = null
+  const prepMs = params.usage?.purpose === 'chat' ? takeReplyPrepMs(startedAt) : null
+  const prefix = promptPrefixHash(params.messages.filter((message) => message.role === 'system').map((message) => message.content), params.tools ?? [])
   const noteOutput = (text: string) => {
     if (text && firstTokenMs === null) firstTokenMs = Math.max(0, Date.now() - startedAt - (meter.queueMs ?? 0))
     meter.output += text
@@ -663,9 +665,10 @@ async function meteredChatCompletion(params: ChatCompletionParams & {
       engine: params.target.transport === 'claude-code' ? 'claude-code' as const : 'api' as const,
       providerName: params.target.providerName,
       model: params.target.model,
+      promptPrefixHash: prefix,
     }
     if (requests.length === 0) {
-      recordLlmUsage({ ...event, tokens: result?.usage ?? meter.usage ?? estimate, estimated: Boolean(estimate), latencyMs: Date.now() - startedAt, queueMs: meter.queueMs, firstTokenMs, ok: result !== null })
+      recordLlmUsage({ ...event, tokens: result?.usage ?? meter.usage ?? estimate, estimated: Boolean(estimate), latencyMs: Date.now() - startedAt, queueMs: meter.queueMs, firstTokenMs, prepMs, ok: result !== null })
       return
     }
     // A pi run: one row per provider request it made, its rounds numbered in order. Its compaction summaries fold the
@@ -686,6 +689,7 @@ async function meteredChatCompletion(params: ChatCompletionParams & {
         latencyMs: request.latencyMs ?? 0,
         queueMs: index === 0 ? meter.queueMs : null,
         firstTokenMs: own === 1 ? firstTokenMs : null,
+        prepMs: own === 1 ? prepMs : null,
         ok: request.ok,
       })
     })

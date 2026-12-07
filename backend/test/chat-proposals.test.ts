@@ -704,6 +704,125 @@ test('chat proposals: configure scope, setup tools, storage, read-time attachmen
     })
   })
 
+  await t.test('headless prompt resources and automation: cards only, live action permission, revisions, one apply', async (sub) => {
+    // Runs after the native reviewed writes test above, which opened the prompt database.
+    const { applyPromptResourceProposal } = await import('../src/services/codex-chat/chatPromptResourceProposals')
+    const { applyAutomationProposal } = await import('../src/services/codex-chat/chatAutomationProposals')
+    const { ChatProposalApplyError } = await import('../src/services/codex-chat/chatProposals')
+    const { PromptCollectionModel } = await import('../src/models/PromptCollection')
+    const { PromptPresetModel } = await import('../src/models/PromptPreset')
+    const { WildcardModel } = await import('../src/models/Wildcard')
+    const { GraphWorkflowModel } = await import('../src/models/GraphWorkflow')
+    const { GraphWorkflowScheduleModel } = await import('../src/models/GraphWorkflowSchedule')
+    const { ChatRoutineStore } = await import('../src/services/codex-chat/chatRoutines')
+    const { db } = await import('../src/database/init')
+    const admin = { accountId: null, accountType: 'admin' as const }
+    const guest = { accountId: 999999, accountType: 'guest' as const }
+    const status = (code: number) => (error: unknown) => error instanceof ChatProposalApplyError && error.status === code
+    const resourceProfile = ChatProfileStore.create({ name: 'Resource assistant', engine: 'llm', providerName: 'conn', mcpEnabled: true, mcpScopes: ['read', 'organize', 'delete', 'configure'] })
+    const resourceThreadId = CodexChatStore.createThread(null, 'resource chat', 'llm', resourceProfile.id)
+    const context: ChatExecutionContext = { threadId: resourceThreadId, profileId: resourceProfile.id, kind: 'direct', replyId: 'headless-resources' }
+    const close = registerChatReply(context, controller.signal, () => ({ replyTo: null, recipients: ['user'] }))
+    const bridge = await openChatMcpBridge(admin, ['read', 'organize', 'delete', 'configure'], null, { chatContext: context })
+    const read = (result: { content?: unknown[]; isError?: boolean }) => {
+      const text = String((result.content?.[0] as { text?: string }).text)
+      assert.ok(!result.isError, text)
+      return JSON.parse(text)
+    }
+    const call = async (tool: string, args: Record<string, unknown>) => read(await bridge.call(tool, args))
+    try {
+      // Proposing writes nothing; applying runs the prompt screen's own save once.
+      const created = await call('propose_prompt_resource', { target: 'prompt', operation: 'create', fields: { prompt: 'headless prompt fixture', synonyms: ['alias'] } })
+      assert.equal(ChatProposalStore.find(created.proposalId)?.kind, 'prompt_resource')
+      const exists = () => db.prepare('SELECT id FROM prompt_collection WHERE prompt = ?').get('headless prompt fixture') as { id: number } | undefined
+      assert.equal(exists(), undefined)
+      applyPromptResourceProposal(admin, created.proposalId)
+      assert.ok(exists())
+      assert.throws(() => applyPromptResourceProposal(admin, created.proposalId), status(409), 'a card applies once')
+      const promptId = exists()!.id
+      const edit = await call('propose_prompt_resource', { target: 'prompt', operation: 'update', id: promptId, fields: { synonyms: ['alias', 'second'] } })
+      const editCard = ChatProposalStore.find(edit.proposalId)
+      assert.equal(editCard?.kind === 'prompt_resource' && editCard.input?.prompt, 'headless prompt fixture', 'an edit keeps what it does not name')
+      applyPromptResourceProposal(admin, edit.proposalId)
+      assert.deepEqual(JSON.parse(PromptCollectionModel.findById(promptId, 'positive').synonyms), ['alias', 'second'])
+
+      // A record changed after review refuses the card; a fresh card applies.
+      const preset = PromptPresetModel.create({ name: 'Headless preset', items: [{ description: 'Style', value: 'old' }] })
+      const stale = await call('propose_prompt_resource', { target: 'preset', operation: 'update', id: preset.id, fields: { items: [{ description: 'Style', value: 'new' }] } })
+      PromptPresetModel.update(preset.id, { description: 'changed elsewhere' })
+      assert.throws(() => applyPromptResourceProposal(admin, stale.proposalId), status(409))
+      assert.equal(PromptPresetModel.findByIdWithItems(preset.id)?.items?.[0].value, 'old')
+      applyPromptResourceProposal(admin, (await call('propose_prompt_resource', { target: 'preset', operation: 'update', id: preset.id, fields: { items: [{ description: 'Style', value: 'new' }] } })).proposalId)
+      assert.equal(PromptPresetModel.findByIdWithItems(preset.id)?.items?.[0].value, 'new')
+
+      // The applying account needs the screen action's right (preset.delete: content.delete), checked live.
+      const removal = await call('propose_prompt_resource', { target: 'preset', operation: 'delete', id: preset.id })
+      assert.throws(() => applyPromptResourceProposal(guest, removal.proposalId), status(403))
+      assert.ok(PromptPresetModel.findById(preset.id))
+      applyPromptResourceProposal(admin, removal.proposalId)
+      assert.ok(!PromptPresetModel.findById(preset.id))
+      const wildcardCard = await call('propose_prompt_resource', { target: 'wildcard', operation: 'create', fields: { name: 'headless_wildcard', items: { general: [{ content: 'a', weight: 1 }], nai: [], comfyui: [] } } })
+      applyPromptResourceProposal(admin, wildcardCard.proposalId)
+      assert.ok(WildcardModel.findByName('headless_wildcard'))
+
+      // Workflow autoruns: the reservations tab's service, bound to the schedule revision and workflow version.
+      const workflowId = GraphWorkflowModel.create({ name: 'headless schedule', graph: { nodes: [{ id: 'only', module_id: textModule.id, position: { x: 0, y: 0 }, input_values: { text: 'x' } }], edges: [] } } as never)
+      const scheduleCard = await call('propose_automation', { target: 'workflow_schedule', operation: 'create', fields: { graph_workflow_id: workflowId, name: 'Hourly', schedule_type: 'interval', interval_minutes: 60, status: 'paused' } })
+      assert.equal(GraphWorkflowScheduleModel.findByWorkflowId(workflowId).length, 0)
+      applyAutomationProposal(admin, scheduleCard.proposalId)
+      const [schedule] = GraphWorkflowScheduleModel.findByWorkflowId(workflowId)
+      assert.equal(schedule.name, 'Hourly')
+      const listed = await call('list_workflow_schedules', { workflow_id: workflowId })
+      assert.equal(listed[0].revision, schedule.revision)
+      const rename = await call('propose_automation', { target: 'workflow_schedule', operation: 'update', id: schedule.id, fields: { name: 'Renamed' }, expected_revision: schedule.revision })
+      GraphWorkflowScheduleModel.update(schedule.id, { name: 'Edited on screen' })
+      assert.throws(() => applyAutomationProposal(admin, rename.proposalId), status(409))
+      assert.equal(GraphWorkflowScheduleModel.findById(schedule.id)?.name, 'Edited on screen')
+      const scheduleRemoval = await call('propose_automation', { target: 'workflow_schedule', operation: 'delete', id: schedule.id })
+      assert.throws(() => applyAutomationProposal(guest, scheduleRemoval.proposalId), status(403))
+      applyAutomationProposal(admin, scheduleRemoval.proposalId)
+      assert.ok(!GraphWorkflowScheduleModel.findById(schedule.id))
+
+      // Chat routines: the routine editor's save and switch, bound to the routine's settings.
+      const routineCard = await call('propose_automation', { target: 'chat_routine', operation: 'create', fields: { name: 'Morning', message: 'Say hi', target: 'dedicated', profileId: profile.id, scheduleType: 'daily', dailyTime: '09:00', active: false } })
+      applyAutomationProposal(admin, routineCard.proposalId)
+      const routine = ChatRoutineStore.list('all').find((row) => row.name === 'Morning')!
+      assert.equal(routine.status, 'paused')
+      const listedRoutine = (await call('list_chat_routines', {})).find((row: { id: number }) => row.id === routine.id)
+      const toggle = await call('propose_automation', { target: 'chat_routine', operation: 'toggle', id: routine.id, active: true, expected_revision: listedRoutine.revision })
+      const retitle = await call('propose_automation', { target: 'chat_routine', operation: 'update', id: routine.id, fields: { name: 'Evening' } })
+      applyAutomationProposal(admin, toggle.proposalId)
+      assert.equal(ChatRoutineStore.find(routine.id)?.status, 'active')
+      assert.throws(() => applyAutomationProposal(admin, retitle.proposalId), status(409), 'switched on after review')
+      assert.equal(ChatRoutineStore.find(routine.id)?.name, 'Morning')
+      const routineRemoval = await call('propose_automation', { target: 'chat_routine', operation: 'delete', id: routine.id })
+      assert.throws(() => applyAutomationProposal(guest, routineRemoval.proposalId), status(403))
+      applyAutomationProposal(admin, routineRemoval.proposalId)
+      assert.ok(!ChatRoutineStore.find(routine.id))
+    } finally { close(); await bridge.close() }
+
+    await sub.test('the apply route answers with the service outcome and refuses a second apply', async () => {
+      const express = (await import('express')).default
+      const app = express()
+      app.use(express.json())
+      app.use((req, _res, next) => { (req as unknown as { session: object }).session = {}; next() })
+      app.use('/api/chat-proposals', (await import('../src/routes/chat-proposals.routes')).default)
+      const server = http.createServer(app)
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      sub.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections() }))
+      const port = (server.address() as { port: number }).port
+      const apply = async (id: number) => (await fetch(`http://127.0.0.1:${port}/api/chat-proposals/${id}/apply`, { method: 'POST' })).status
+      const replyClose = registerChatReply(replyContext('headless-route'), controller.signal, () => ({ replyTo: null, recipients: ['user'] }))
+      try {
+        const { proposePromptResource } = await import('../src/services/codex-chat/chatPromptResourceProposals')
+        const card = proposePromptResource(replyContext('headless-route'), admin, { target: 'prompt', operation: 'create', fields: { prompt: 'headless route prompt' } })
+        assert.equal(await apply(card.id), 200)
+        assert.equal(await apply(card.id), 409)
+        assert.equal((await fetch(`http://127.0.0.1:${port}/api/chat-proposals/${card.id}/saved`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 400, 'never marked saved without applying')
+      } finally { replyClose() }
+    })
+  })
+
   await t.test('page inputs: atomic validation, stale targets, edited values, and safe undo', () => {
     assert.ok(!('apiKey' in page))
     const changes = buildChatPageChanges(page, [{ fieldId: 'prompt', value: 'new' }, { fieldId: 'steps', value: 30 }])
@@ -1014,7 +1133,7 @@ test('chat proposals: configure scope, setup tools, storage, read-time attachmen
     assert.deepEqual(intersectChatScopes(['read', 'configure'], access(['read', 'configure'])), ['read', 'configure'])
     assert.ok(!(MCP_HTTP_SCOPES as readonly string[]).includes('configure'))
     assert.ok(!(ALL_MCP_HTTP_SCOPES as string[]).includes('configure'))
-    for (const tool of ['get_chat_setup_guide', 'list_chat_profiles', 'get_chat_profile', 'manage_chat_profile_folders', 'list_display_blocks', 'get_display_block', 'propose_display_block', 'list_chat_skills', 'get_chat_skill', 'propose_skill', 'propose_chat_profile', 'propose_profile_update', 'propose_profile_assets', 'get_asset_batch']) {
+    for (const tool of ['get_chat_setup_guide', 'list_chat_profiles', 'get_chat_profile', 'manage_chat_profile_folders', 'list_display_blocks', 'get_display_block', 'propose_display_block', 'list_chat_skills', 'get_chat_skill', 'propose_skill', 'propose_chat_profile', 'propose_profile_update', 'propose_profile_assets', 'get_asset_batch', 'list_chat_routines']) {
       assert.equal(getMcpToolScope(tool), 'configure', tool)
     }
     const without = await openChatMcpBridge({ accountId: null, accountType: 'admin' }, ['read'])
@@ -1022,7 +1141,7 @@ test('chat proposals: configure scope, setup tools, storage, read-time attachmen
     try {
       assert.ok(!offered(without).some((tool) => tool.startsWith('propose_')))
       assert.equal(offered(withScope).filter((tool) => tool.startsWith('propose_')).length, 5)
-      assert.equal(offered(withScope).length, 14)
+      assert.equal(offered(withScope).length, 15)
     } finally { await without.close(); await withScope.close() }
   })
 

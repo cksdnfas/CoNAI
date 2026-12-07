@@ -160,7 +160,7 @@ async function compactGraphExecution(executionId: number, context: McpRequestCon
 export function registerGraphWorkflowTools(server: McpServer, context: McpRequestContext): void {
   server.registerTool(
     'list_graph_workflows',
-    { description: 'List user-built workflows from the /generation?tab=workflows workspace.', inputSchema: z.object({
+    { description: 'List module-graph workflows (/generation?tab=workflows), not ComfyUI list_workflows. Inputs: get_graph_workflow_details.', inputSchema: z.object({
       active_only: z.boolean().default(false).describe('Show only active graph workflows'),
       query: z.string().trim().min(1).max(200).optional().describe('Case-insensitive text matched against name or description'),
       folder_id: z.number().int().positive().optional().describe('Only workflows directly in this workflow folder'),
@@ -178,7 +178,7 @@ export function registerGraphWorkflowTools(server: McpServer, context: McpReques
 
   server.registerTool(
     'get_graph_workflow_details',
-    { description: 'Get a graph workflow\'s exposed input schema, defaults and invocation template. Image/mask value_format uses library hash references. If missing, select an ID from list_graph_workflows.', inputSchema: z.object({ workflow_id: z.number().int().describe('Graph workflow ID') }) },
+    { description: 'Get a module-graph workflow\'s run input schema, defaults and invocation template. Image/mask value_format uses library hash references. If missing, select an ID from list_graph_workflows.', inputSchema: z.object({ workflow_id: z.number().int().describe('Graph workflow ID') }) },
     async ({ workflow_id }) => {
       try {
         const workflow = GraphWorkflowModel.findById(workflow_id)

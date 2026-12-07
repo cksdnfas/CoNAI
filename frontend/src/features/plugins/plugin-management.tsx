@@ -133,6 +133,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
     await plugins.refetch()
   })
   const linked = (plugins.data ?? []).filter(plugin => plugin.source)
+  const removable = (plugins.data ?? []).filter(plugin => !plugin.bundled)
   const checking = useRef(false)
   const checkSources = async () => {
     if (busy || sourceInstall.busy || checking.current) throw new Error(t({ ko: '진행 중인 작업이 끝나면 다시 요청해줘.', en: 'Wait for the current operation to finish.' }))
@@ -178,6 +179,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
         updateAvailable: source!.updateAvailable, modified: source!.modified, checkError: source!.checkError,
       })),
       linkedPluginCount: linked.length,
+      plugins: (plugins.data ?? []).slice(0, 100).map(({ manifest, enabled, bundled }) => ({ pluginId: manifest.id, name: pageFreeText(manifest.name), version: manifest.version, enabled, official: !!bundled })),
       review: sourceInstall.input && sourceInstall.review ? {
         pluginId: sourceInstall.review.pluginId, version: sourceInstall.review.version, commit: sourceInstall.review.source.commit, server: sourceInstall.review.server,
         files: sourceInstall.review.files.filter(file => file.change !== 'unchanged').slice(0, 80).map(file => ({ ...file })),
@@ -192,6 +194,9 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
       })),
       ...(sourceInstall.input && sourceInstall.review ? [pageAction('plugin_source.install', t({ ko: '검토한 패키지 적용', en: 'Apply reviewed package' }), 'Install exactly the displayed Git package review. A new package stays disabled; an enabled update restarts its code.', undefined, 'save')] : []),
       ...(isAdmin ? [pageAction('plugin_bundled.sync', t({ ko: '공식 플러그인 업데이트', en: 'Update official plugins' }), 'Apply the official plugins that ship with the app now, including those listed in bundledFailures. Only packages whose build differs from the installed one are replaced.', undefined, 'save')] : []),
+      // plugins.* belongs to the 플러그인 page (/extensions), the mount that passes assistantPage.
+      ...(isAdmin && assistantPage && plugins.data?.length ? [pageAction('plugins.toggle', t({ ko: '플러그인 켜기/끄기', en: 'Turn plugin on/off' }), 'Turn an installed plugin (data.plugins) on or off, like its switch. Turning off stops its server module and open pages.', pageObject({ pluginId: pageChoice(plugins.data.map(({ manifest }) => manifest.id)), enabled: { type: 'boolean' } }, ['pluginId', 'enabled']), 'save')] : []),
+      ...(isAdmin && assistantPage && removable.length ? [pageAction('plugins.remove', t({ ko: '플러그인 제거', en: 'Remove plugin' }), 'Remove an installed plugin\'s code and data. Official plugins (official: true) can only be turned off. Files it saved stay.', pageObject({ pluginId: pageChoice(removable.map(({ manifest }) => manifest.id)) }, ['pluginId']), 'save')] : []),
       ...assistantPage?.actions ?? [],
     ],
     applyAction: async (id, args) => {
@@ -199,6 +204,17 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
       if (busy || sourceInstall.busy) throw new Error(t({ ko: '진행 중인 작업이 끝나면 다시 요청해줘.', en: 'Wait for the current operation to finish.' }))
       if (id === 'plugin_bundled.sync') await retryBundled()
       else if (id === 'plugin_source.check') await checkSources()
+      else if (id === 'plugins.toggle' || id === 'plugins.remove') {
+        const plugin = plugins.data?.find((item) => item.manifest.id === args.pluginId)
+        if (!plugin) throw new Error(t({ ko: '설치한 플러그인을 찾지 못했어.', en: 'Could not find the installed plugin.' }))
+        if (id === 'plugins.toggle') await pluginRequest(`/${plugin.manifest.id}/enabled`, 'PUT', { enabled: args.enabled === true })
+        else {
+          if (plugin.bundled) throw new Error(t({ ko: '공식 플러그인은 제거할 수 없어. 끄기만 할 수 있어.', en: 'Official plugins cannot be removed, only turned off.' }))
+          await pluginRequest(`/${plugin.manifest.id}`, 'DELETE')
+          setDetail(null)
+        }
+        await plugins.refetch()
+      }
       else if (id === 'plugin_source.review') {
         if (args.pluginId) {
           const plugin = linked.find(item => item.manifest.id === args.pluginId)

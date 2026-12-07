@@ -8,23 +8,19 @@ import { createHash } from 'crypto'
 import type { ChatMessageRouting, ChatPageSnapshot } from '@conai/shared'
 import type { McpRequester } from '../../mcp/context'
 import { attachedImagesOf, chatContentWithAttachments, inlineTextsForChat, loadAttachedImages, type AttachedImages } from './chatAttachments'
-import { contextSource } from './chatContextDiagnostics'
-import { pendingGeneratedImages } from './chatGenerationPrompting'
 import { ChatGroupStore } from './chatGroupStore'
-import { PAGE_VIEW_KEY, pendingPageReference, pendingProposalOutcomes } from './chatPageContext'
-import { profileContentLimit } from './chatContentRating'
+import { PAGE_VIEW_KEY } from './chatPageContext'
 import type { ChatProfile } from './chatProfiles'
 import { buildReplyContext } from './chatReplyContext'
-import { codexHistoryRecap, codexInputMeta, nextLoreSent, pendingAgentResults, pendingAuthorNote, pendingBlockState, prepareSessionLore, pendingRejectedLore, readLoreSent } from './chatSessionMemory'
+import { assembleSessionIncrementalInput, nextLoreSent, readLoreSent } from './chatSessionMemory'
 import { userPersonaForThread } from './chatUserProfiles'
 import { claudeChatPrivateRoot, claudeSessionFileExists, type ClaudeChatSession } from './claudeChatCompletion'
 import { piChatPrivateRoot, piIdleResume, piSessionFileExists, type PiIdleResume } from './piChatCompletion'
 import { loadChatSettings } from './chatSettings'
-import { pendingGenerationOutcomes } from './codexChatMedia'
 import { CodexChatStore, type ChatHistorySource, type CodexChatMessageRecord, type CodexChatThreadRecord } from './codexChatStore'
 import { buildGroupCodexInput, buildGroupHeader, groupMissedMessages, type GroupHistory } from './groupChatContext'
 import type { ChatCompletionMessage, ChatContentPart } from './llmChatCompletion'
-import { buildPersonaPrompt, fixedContextGuidance, flagDirectiveFor, postHistoryText, referenceBlock, resolveAuthorNote, type ChatContextMeta, type ToolGuidance } from './llmChatContext'
+import { buildPersonaPrompt, fixedContextGuidance, flagDirectiveFor, postHistoryText, type ChatContextMeta, type ToolGuidance } from './llmChatContext'
 import { skillReminderText } from './chatSkills'
 
 /**
@@ -136,36 +132,17 @@ export async function buildClaudeSessionTurn(params: {
 
   const latest = [...history].reverse().find((message) => message.role === 'user') ?? null
   const earlier = latest ? history.filter((message) => message.id < latest.id) : history
-  const recap = resumeId ? '' : codexHistoryRecap(thread, earlier, profile, user, params.historySource, latest?.id)
-  const lore = await prepareSessionLore(thread, profile, history, sent, user, params.judged, params.signal, params.historySource)
-  const note = pendingAuthorNote(thread, profile, sent, user)
-  const state = pendingBlockState(thread, profile, history, sent, undefined, params.historySource)
-  const rejected = pendingRejectedLore(threadId, profile, sent)
-  const outcomes = pendingGenerationOutcomes(threadId, earlier, sent, params.historySource ? { source: params.historySource, before: latest?.id } : undefined)
-  const pageReference = pendingPageReference(params.page, requester, sent, profileContentLimit(profile))
-  const cards = pendingProposalOutcomes(threadId, sent)
-  const agentResults = latest ? pendingAgentResults(threadId, latest.id, sent, { recap: !resumeId || Boolean(recap) }) : { text: '', keys: [] }
-  const mediaRequester = requester
-  const [generated, images, attachmentTexts] = await Promise.all([
-    pendingGeneratedImages(profile, mediaRequester, threadId, sent),
-    latest ? loadAttachedImages(profile, mediaRequester, [latest], attachmentContext) : null,
+  const [pending, images, attachmentTexts] = await Promise.all([
+    assembleSessionIncrementalInput({ requester, thread, threadId, profile, messages: history, sent, user, scope: { kind: 'direct', latest, fresh: !resumeId, page: params.page }, historySource: params.historySource, judged: params.judged, signal: params.signal }),
+    latest ? loadAttachedImages(profile, requester, [latest], attachmentContext) : null,
     latest ? inlineTextsForChat(profile, requester.accountId, [latest], attachmentContext) : undefined,
   ])
+  const { generated, pageReference, keys } = pending
   const body = latest ? chatContentWithAttachments(latest.content, latest.attachments, latest.mediaAttachments, attachmentTexts, images) : ''
-  const directive = [flagDirectiveFor(history, profile, user), postHistoryText(profile, user), skillReminderText(profile, true)].filter(Boolean).join('\n\n')
-  const text = [
-    recap,
-    agentResults.text,
-    referenceBlock([lore.index.text, lore.keyed, rejected.text, note.text, state.text, outcomes.text]),
-    buildReplyContext(history, latest?.routing, { historySource: params.historySource }),
-    pageReference.text,
-    cards.text,
-    body,
-    directive,
-    generated.text,
-  ].filter(Boolean).join('\n\n')
+  const flags = flagDirectiveFor(history, profile, user)
+  const directive = [flags, postHistoryText(profile, user), skillReminderText(profile, true)].filter(Boolean).join('\n\n')
+  const text = pending.directInput(buildReplyContext(history, latest?.routing, { historySource: params.historySource }), body, directive)
   const urls = [...(latest ? attachedImagesOf(latest, images) : []), ...generated.urls]
-  const keys = [...lore.index.keys, ...lore.keyedKeys, ...rejected.keys, ...note.keys, ...state.keys, ...outcomes.keys, ...pageReference.keys, ...cards.keys, ...generated.keys, ...agentResults.keys]
   const content: string | ChatContentPart[] = urls.length ? [{ type: 'text', text }, ...urls.map((url) => ({ type: 'image_url' as const, image_url: { url } }))] : text
 
   const session: EngineSession = {
@@ -185,14 +162,7 @@ export async function buildClaudeSessionTurn(params: {
       if (!compacted) CodexChatStore.setCodexLoreSent(threadId, nextLoreSent(sent, session.shownPageView ? [...keys.filter((key) => !key.startsWith(PAGE_VIEW_KEY)), session.shownPageView] : keys))
     },
   }
-  const contextMeta = codexInputMeta(profile, latest ? [latest] : [], lore, text, keys, [
-    ...contextSource('lore-index', lore.index.keys.length ? lore.selected.index : ''),
-    ...contextSource('constant-lore', lore.index.keys.length ? lore.selected.constant : ''),
-    ...contextSource('author-note', note.text ? resolveAuthorNote(thread, profile, user).text : ''),
-    ...contextSource('state', state.text),
-    ...(latest ? contextSource('window', latest.content, latest.id) : []),
-    ...contextSource('flags', flagDirectiveFor(history, profile, user), latest?.id),
-  ])
+  const contextMeta = pending.meta(latest ? [latest] : [], text, { text: flags, messageId: latest?.id })
   return { messages: [{ role: 'system', content: system }, { role: 'user', content }], session, contextMeta }
 }
 
@@ -236,27 +206,21 @@ export async function buildClaudeGroupSessionTurn(params: {
   const sent = resumeId && !idleResume?.compact ? readLoreSent(member?.codex_lore_sent ?? null) : new Set<string>()
   const lastSeen = resumeId ? member?.last_seen_message_id ?? null : null
 
-  const lore = await prepareSessionLore(thread, profile, messages, sent, user, params.judged, params.signal, params.history?.source)
-  const note = pendingAuthorNote(thread, profile, sent, user)
-  const state = pendingBlockState(thread, profile, messages, sent, profile.id, params.history?.source)
-  const rejected = pendingRejectedLore(thread.id, profile, sent)
-  const outcomes = pendingGenerationOutcomes(thread.id, messages.filter((message) => message.speaker_profile_id === profile.id), sent, params.history ? { source: params.history.source, speakerId: profile.id } : undefined)
   const { missed, shown } = groupMissedMessages(messages, profile.id, lastSeen, params.windowLimit, params.history)
-  const mediaRequester = requester
-  const [generated, attachmentTexts, attachedImages] = await Promise.all([
-    pendingGeneratedImages(profile, mediaRequester, thread.id, sent),
+  const [pending, attachmentTexts, attachedImages] = await Promise.all([
+    assembleSessionIncrementalInput({ requester, thread, threadId: thread.id, profile, messages, sent, user, scope: { kind: 'group', speakerId: profile.id }, historySource: params.history?.source, judged: params.judged, signal: params.signal }),
     params.attachmentTexts ?? inlineTextsForChat(profile, requester.accountId, shown, attachmentContext),
-    params.attachedImages === undefined ? loadAttachedImages(profile, mediaRequester, shown, attachmentContext) : params.attachedImages,
+    params.attachedImages === undefined ? loadAttachedImages(profile, requester, shown, attachmentContext) : params.attachedImages,
   ])
+  const { generated, keys } = pending
   const flags = flagDirectiveFor(messages, profile, user)
   const text = buildGroupCodexInput({
     thread, members, self: profile, messages, history: params.history, routing: params.routing, lastSeenMessageId: lastSeen, windowLimit: params.windowLimit,
-    lore: [lore.index.text, lore.keyed, rejected.text, note.text, state.text, outcomes.text, generated.text].filter(Boolean).join('\n\n'),
+    lore: pending.groupInput(),
     directive: [flags, postHistoryText(profile, user), skillReminderText(profile, true)].filter(Boolean).join('\n\n'),
     attachmentTexts, attachedImages, header: false,
   })
   const urls = [...shown.filter((message) => message.role === 'user').flatMap((message) => attachedImagesOf(message, attachedImages)), ...generated.urls]
-  const keys = [...lore.index.keys, ...lore.keyedKeys, ...rejected.keys, ...note.keys, ...state.keys, ...outcomes.keys, ...generated.keys]
   const content: string | ChatContentPart[] = urls.length ? [{ type: 'text', text }, ...urls.map((url) => ({ type: 'image_url' as const, image_url: { url } }))] : text
   const seen = messages.at(-1)?.id ?? 0
 
@@ -269,13 +233,6 @@ export async function buildClaudeGroupSessionTurn(params: {
     // started `sent` empty, so this turn's keys are all it holds).
     onDone: (sessionId, compacted) => ChatGroupStore.setMemberClaudeSession(thread.id, profile.id, `${runtime}:${sessionId}:${systemHash}`, compacted ? null : nextLoreSent(sent, keys), seen),
   }
-  const contextMeta = codexInputMeta(profile, shown, lore, text, keys, [
-    ...contextSource('lore-index', lore.index.keys.length ? lore.selected.index : ''),
-    ...contextSource('constant-lore', lore.index.keys.length ? lore.selected.constant : ''),
-    ...contextSource('author-note', note.text ? resolveAuthorNote(thread, profile, user).text : ''),
-    ...contextSource('state', state.text),
-    ...shown.flatMap((message) => contextSource('window', message.content, message.id)),
-    ...contextSource('flags', flags, [...messages].reverse().find((message) => message.role === 'user')?.id),
-  ], missed.length - shown.length)
+  const contextMeta = pending.meta(shown, text, { text: flags, messageId: [...messages].reverse().find((message) => message.role === 'user')?.id }, missed.length - shown.length)
   return { messages: [{ role: 'system', content: system }, { role: 'user', content }], session, contextMeta }
 }

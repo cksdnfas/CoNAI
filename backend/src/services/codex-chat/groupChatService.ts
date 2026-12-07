@@ -629,18 +629,25 @@ export const GroupChatService = {
     skipThreadGenerationReactions(threadId)
     if (!automatic) await GroupChatService.stop(threadId)
     await startRun(threadId, listener, async (run) => {
-      // Reserve the room before translation so stop() also cancels preparation.
-      const translated = await translateUserMessage(translatorOf(memberProfiles(threadId)), trimmed, flags, run.controller.signal, { threadId })
-      run.controller.signal.throwIfAborted()
       if (typeof options.chainLimit === 'number' && options.chainLimit >= 0) run.chainLimit = Math.min(run.chainLimit, Math.floor(options.chainLimit))
       if (routing.replyTo) requireReplyTarget(threadId, routing.replyTo.messageId)
-      const userMessageId = CodexChatStore.addMessage({ thread_id: threadId, role: 'user', ...translated, tool_calls: [], status: 'completed', mediaAttachments, routing }, attachments.map((file) => file.id))
-      // Only a delivered user message can answer a task waiting for them.
-      if (!automatic) notifyChatUserSend(threadId, false)
+      // The message is shown right away, as in a direct chat; the room is reserved, so stop() cancels what follows.
+      const userMessageId = CodexChatStore.addMessage({ thread_id: threadId, role: 'user', content: trimmed, display_content: null, flags, error: null, tool_calls: [], status: 'completed', mediaAttachments, routing }, attachments.map((file) => file.id))
       ChatFlagStore.setThreadFlags(threadId, flags.filter((flag) => !flag.pick).map((flag) => flag.id))
-      if (judgeRoutes) await routeByJudge(run, requester, userMessageId, routing)
       emit(run, { type: 'user', message: findMessage(threadId, userMessageId) })
+      // The routing judge reads the user's own words (like a direct chat's judge), so it runs while the message is
+      // translated for the members; they answer only once the translation is stored.
+      const [translated] = await Promise.all([
+        translateUserMessage(translatorOf(memberProfiles(threadId)), trimmed, flags, run.controller.signal, { threadId }),
+        judgeRoutes ? routeByJudge(run, requester, userMessageId, routing) : undefined,
+      ])
+      run.controller.signal.throwIfAborted()
+      const retranslated = translated.display_content !== null || translated.error !== null || translated.flags !== flags
+      if (retranslated) CodexChatStore.setUserMessageTranslation(threadId, userMessageId, translated.content, translated.display_content, translated.flags, translated.error)
+      if (retranslated || judgeRoutes) emit(run, { type: 'user', message: findMessage(threadId, userMessageId) })
       if (translated.error) emit(run, { type: 'error', message: translated.error })
+      // Only a message prepared for the members can answer a task waiting for the user (a stop above leaves it waiting).
+      if (!automatic) notifyChatUserSend(threadId, false)
       run.queue = (routing.recipients as number[]).map((profileId) => ({ profileId, sourceMessageId: userMessageId }))
       await processQueue(run, requester, { chain: true })
     })

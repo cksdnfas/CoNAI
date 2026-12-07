@@ -256,7 +256,9 @@ test('project files share files while preserving revisions, execution boundaries
     await projectOnly.close()
     const bridge = await openChatMcpBridge(requester, [], null, { chatContext: { ...context, page: { path: '/files', kind: 'files', title: 'Files', fields: [], actions: [] } as never } })
     try {
-      assert.equal(bridge.tools.filter(tool => tool.function.name.startsWith('workspace_')).length, 5)
+      assert.equal(bridge.tools.filter(tool => tool.function.name.startsWith('workspace_')).length, 4)
+      // What the screen lends (publishing) sits behind the catalog, so navigating never changes the direct list.
+      assert.ok([...bridge.catalogTools].includes('workspace_publish_resources'))
       const result = await bridge.call('workspace_read', { targets: [{ target: 'long.md' }, { target: 'folder/note.md' }] })
       assert.ok(!result.isError, JSON.stringify(result))
       const payload = JSON.parse((result.content![0] as { text: string }).text)
@@ -330,10 +332,10 @@ test('project files share files while preserving revisions, execution boundaries
     } finally { close(); await bridge.close() }
   })
   await t.test('page saves remain review actions and navigation remains view-only', () => {
-    for (const action of ['workspace.create', 'workspace.save']) assert.equal(chatPageActionTier(action), 'commit')
+    assert.equal(chatPageActionTier('workspace.create'), 'commit')
     for (const action of ['workspace.open', 'workspace.mkdir']) assert.equal(chatPageActionTier(action), 'view')
-    assert.equal(chatPageActionAllowed('/files', 'workspace.save'), true)
-    assert.equal(chatPageActionAllowed('/posts', 'workspace.save'), false)
+    assert.equal(chatPageActionAllowed('/files', 'workspace.create'), true)
+    assert.equal(chatPageActionAllowed('/posts', 'workspace.create'), false)
   })
   await t.test('a changed guideline revokes the old tool snapshot before the next mutation', async () => {
     const bridge = await openChatMcpBridge(requester, [], null, { chatContext: context })

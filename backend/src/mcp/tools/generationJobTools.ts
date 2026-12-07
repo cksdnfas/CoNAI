@@ -348,7 +348,7 @@ export function registerGenerationJobTools(server: McpServer, context: McpReques
 
   server.registerTool(
     'submit_generation_job',
-    { description: `Queue durable generation; returns a job ID immediately. NovelAI: keep n_samples=1 to avoid extra Anlas cost. ${isChatMcpSource(context.source) ? 'Results attach to your reply automatically; do not wait or poll. ' : 'Use wait_generation_job, not polling. '}On validation failure, fix the named fields before resubmitting.`, inputSchema: z.object({
+    { description: `Queue generation asynchronously (durable; generate_comfyui waits instead); returns a job ID immediately. NovelAI: keep n_samples=1 to avoid extra Anlas cost. ${isChatMcpSource(context.source) ? 'Results attach to your reply automatically; do not wait or poll. ' : 'Use wait_generation_job, not polling. '}On validation failure, fix the named fields before resubmitting.`, inputSchema: z.object({
       service_type: z.enum(SERVICE_TYPES),
       workflow_id: z.number().int().positive().optional().describe('Required for ComfyUI; get_workflow_details provides marked-field inputs.'),
       server_id: z.number().int().positive().optional().describe('ComfyUI only: one active workflow-eligible server. Excludes server_tag; omit both for automatic queue distribution.'),

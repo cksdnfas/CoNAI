@@ -100,7 +100,7 @@ const nativeActionScopes = {
   'plugin_source.check': 'configure', 'plugin_source.review': 'configure', 'plugin_source.install': 'configure',
   // Retrying the startup sync of official packages replaces plugin code, so it is a review card.
   'plugin_bundled.sync': 'configure',
-  'workspace.open': 'read', 'workspace.search': 'read', 'workspace.new': 'organize', 'workspace.create': 'organize', 'workspace.mkdir': 'organize', 'workspace.save': 'organize',
+  'workspace.open': 'read', 'workspace.search': 'read', 'workspace.new': 'organize', 'workspace.create': 'organize', 'workspace.mkdir': 'organize',
   'page.navigate': null, 'page.refresh': null, 'page.settings_open': null, 'page_settings.save': 'configure', 'page_settings.select': null, 'page_settings.close': null,
   'prompt.create': 'organize', 'prompt.update': 'organize', 'prompt.delete': 'delete', 'prompt.select': 'read',
   'prompt.search': 'read', 'prompt.group': 'read', 'prompt.page': 'read',
@@ -135,11 +135,11 @@ const nativeActionScopes = {
   'nai.characters': null, 'nai.references': null,
   'nai.generate': 'generate', 'codex.generate': 'generate', 'imageapi.generate': 'generate', 'comfy.generate': 'generate',
   'generation.history_load': 'read',
-  'workflow.select': 'read', 'workflow.inputs': 'read', 'workflow.save': 'organize',
+  'workflow.select': 'read', 'workflow.save': 'organize',
   // Workflow runs and autoruns (예약): each applied card calls the same route as its button, as the person.
   'workflow.run': 'generate', 'workflow.schedule_save': 'organize', 'workflow.schedule_pause': 'generate',
   'workflow.schedule_resume': 'generate', 'workflow.schedule_run_now': 'generate', 'workflow.schedule_delete': 'delete',
-  'workflow.run_cancel': 'generate', 'workflow.runs_cleanup': 'organize',
+  'workflow.run_cancel': 'generate',
   'group.select': 'read', 'group.create': 'organize', 'group.update': 'organize', 'group.auto_collect': 'organize',
   'group.move': 'organize', 'group.delete': 'delete',
   'group.source': 'read', 'group.select_images': 'read', 'group.add_images': 'organize',
@@ -164,6 +164,8 @@ const nativeActionScopes = {
   'resource.open': null, 'resource.save': 'configure', 'lorebook.entries': null, 'block.fields': null, 'skill.sections': null,
   'chat.open': null, 'chat.prepare': null, 'chat.rename': null, 'chat.pin': null, 'chat.archive': null, 'chat.delete': null,
   'plugins.open': null,
+  // Switching a plugin on/off and removing one use the administrator routes; both are review cards never auto-approved.
+  'plugins.toggle': 'configure', 'plugins.remove': 'configure',
   'audio.open': 'read', 'audio.filter': 'read', 'audio.select': 'read',
   'sprite.select': null,
   // Sprite tabs: list and form edits are drafts; runs that save to the library are review cards.
@@ -171,6 +173,8 @@ const nativeActionScopes = {
   'sprite.add_sheets': null, 'sprite.remove_sheets': null, 'sprite.sheet': null, 'sprite.download': 'read',
   'sprite.add_sources': null, 'sprite.remove_sources': null,
   'audio.project': 'read', 'audio.search': 'read', 'audio.generate': 'generate',
+  // Review, group comments, edits (a new take) and a take's export call the page's own audio routes; each is a review card.
+  'audio.review_candidate': 'organize', 'audio.comment': 'organize', 'audio.edit_candidate': 'organize', 'audio.export': 'read',
   // Upload page: re-reading, converting and downloading stay on screen; adding to the library is a review card.
   'upload.reextract': null, 'upload.convert': null, 'upload.download': null, 'upload.library': 'organize',
   // Posts board: the editor and the comment box save through the board's own routes.
@@ -226,11 +230,11 @@ export function chatPageActionRequirement(actionId: string): ContentRight | 'sig
 export type ChatPageActionTier = 'view' | 'draft' | 'direct' | 'commit'
 /** Native operations that run without a review card. */
 const DIRECT_ACTIONS = new Set(['files.name_save', 'files.move_save', 'sprite.stop', 'workflow.run_cancel', 'posts.bot_cancel', 'chat.rename', 'chat.pin', 'chat.archive'])
-const COMMIT_ACTIONS = new Set(['page_settings.save', 'prompt.create', 'prompt.update', 'preset.create', 'preset.update', 'wildcard.create', 'wildcard.update', 'comfy.save', 'comfy.register', 'group.create', 'group.update', 'group.auto_collect', 'group.move', 'group.delete', 'profile.save', 'profile.assets', 'resource.save', 'wallpaper.save', 'metadata.save', 'posts.save', 'posts.comment', 'workflow.run', 'workflow.schedule_save', 'workflow.schedule_pause', 'workflow.schedule_resume', 'workflow.schedule_run_now', 'workflow.schedule_delete', 'workflow.runs_cleanup', 'sprite.run', 'audio.generate', 'upload.library', 'posts.delete', 'posts.restore_revision', 'posts.comment_update', 'posts.comment_delete', 'posts.comment_hide', 'posts.category_create', 'posts.category_update', 'posts.category_delete', 'files.delete', 'files.restore_version', 'files.doc_save', 'settings.save', 'settings.ai_runtime', 'settings.kaloscope_requeue', 'settings.mcp_http', 'settings.maintenance', 'settings.chat_options', 'settings.default_model', 'settings.default_judge', 'settings.llm_preset', 'settings.mcp_server', 'settings.user_profile', 'settings.flag', 'settings.routine', 'settings.automation_switch', 'wallpaper.delete_preset', 'wallpaper.save_schedule', 'wallpaper.issue_key', 'wallpaper.revoke_key'])
+const COMMIT_ACTIONS = new Set(['page_settings.save', 'prompt.create', 'prompt.update', 'preset.create', 'preset.update', 'wildcard.create', 'wildcard.update', 'comfy.save', 'comfy.register', 'group.create', 'group.update', 'group.auto_collect', 'group.move', 'group.delete', 'profile.save', 'profile.assets', 'resource.save', 'wallpaper.save', 'metadata.save', 'posts.save', 'posts.comment', 'workflow.run', 'workflow.schedule_save', 'workflow.schedule_pause', 'workflow.schedule_resume', 'workflow.schedule_run_now', 'workflow.schedule_delete', 'sprite.run', 'audio.generate', 'audio.review_candidate', 'audio.comment', 'audio.edit_candidate', 'audio.export', 'plugins.toggle', 'plugins.remove', 'upload.library', 'posts.delete', 'posts.restore_revision', 'posts.comment_update', 'posts.comment_delete', 'posts.comment_hide', 'posts.category_create', 'posts.category_update', 'posts.category_delete', 'files.delete', 'files.restore_version', 'files.doc_save', 'settings.save', 'settings.ai_runtime', 'settings.kaloscope_requeue', 'settings.mcp_http', 'settings.maintenance', 'settings.chat_options', 'settings.default_model', 'settings.default_judge', 'settings.llm_preset', 'settings.mcp_server', 'settings.user_profile', 'settings.flag', 'settings.routine', 'settings.automation_switch', 'wallpaper.delete_preset', 'wallpaper.save_schedule', 'wallpaper.issue_key', 'wallpaper.revoke_key'])
 const VIEW_ACTIONS = new Set(['page.settings_open', 'page_settings.select', 'page_settings.close', 'page.navigate', 'page.refresh', 'prompt.select', 'preset.select', 'wildcard.select', 'comfy.select', 'comfy.refresh', 'comfy.open_create', 'comfy.open_edit', 'workflow.select', 'group.select', 'profile.open_create', 'profile.open_edit', 'profile.section', 'library.search', 'library.history', 'library.open', 'library.select', 'files.open', 'files.preview', 'comfy.check', 'profile.copy', 'resource.open', 'chat.open', 'chat.prepare', 'audio.open', 'audio.filter', 'audio.select', 'sprite.select', 'wallpaper.select', 'wallpaper.open_preset', 'posts.open', 'posts.category', 'posts.tag', 'posts.back', 'posts.new', 'posts.edit', 'audio.project', 'audio.search', 'sprite.download_zip', 'upload.download', 'posts.layout', 'posts.filter', 'posts.body_at', 'files.select', 'files.new_folder', 'files.rename', 'files.move', 'files.new_document', 'files.edit_document', 'files.doc_at', 'settings.ai_runtime_check', 'settings.usage_period', 'settings.judge_filter', 'wallpaper.open_dialog'])
 /** View operations that stay inside the open editor, so unsaved changes there do not block them. */
 const IN_PLACE_VIEW_ACTIONS = new Set(['page.settings_open', 'comfy.check', 'profile.section', 'library.select', 'resource.open', 'audio.filter', 'audio.select', 'sprite.select', 'wallpaper.select', 'audio.search', 'sprite.download_zip', 'upload.download', 'posts.layout', 'posts.body_at', 'files.select', 'files.new_folder', 'files.rename', 'files.move', 'files.doc_at', 'settings.ai_runtime_check', 'settings.usage_period', 'settings.judge_filter', 'wallpaper.open_dialog'])
-for (const id of ['workspace.create', 'workspace.save']) COMMIT_ACTIONS.add(id)
+COMMIT_ACTIONS.add('workspace.create')
 for (const id of ['plugin_author.create', 'plugin_author.save', 'plugin_author.install']) COMMIT_ACTIONS.add(id)
 for (const id of ['plugin_author.open', 'plugin_author.file', 'plugin_author.review', 'plugin_author.export', 'plugin_author.refresh']) VIEW_ACTIONS.add(id)
 // A draft is inactive source: the assistant's edits save straight into it (revision-checked, like edit_plugin_draft),
@@ -283,10 +287,10 @@ export function chatPageActionLeavesScreen(id: string, action?: Pick<ChatPageAct
   return chatPageActionTier(id, action) === 'view' && !IN_PLACE_VIEW_ACTIONS.has(id)
 }
 /**
- * Operations auto-approve never runs: code installs (plugins, official plugin updates, the AI runtime), what opens
+ * Operations auto-approve never runs: code installs and switches (plugins, official plugin updates, the AI runtime), what opens
  * access from outside (HTTP MCP, outside MCP servers, wallpaper runtime keys), and deletions without delete in the id.
  */
-const NEVER_AUTO_APPROVED = new Set(['plugin_author.install', 'plugin_source.install', 'plugin_bundled.sync', 'settings.ai_runtime', 'settings.mcp_http', 'settings.mcp_server', 'wallpaper.issue_key', 'wallpaper.revoke_key', 'workflow.runs_cleanup'])
+const NEVER_AUTO_APPROVED = new Set(['plugin_author.install', 'plugin_source.install', 'plugin_bundled.sync', 'settings.ai_runtime', 'settings.mcp_http', 'settings.mcp_server', 'wallpaper.issue_key', 'wallpaper.revoke_key', 'plugins.toggle', 'plugins.remove'])
 /** Argument values that turn a save-or-delete operation (settings.flag, settings.llm_preset, settings.routine …) into a deletion. */
 const DELETING_OPERATION = /^(?:delete|remove|verify_files)$/
 /** A save or run the chat may perform without a review card while the person's auto-approve is on; deletions stay cards. */
