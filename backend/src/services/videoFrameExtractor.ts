@@ -123,14 +123,14 @@ export class VideoFrameExtractor {
   ): Promise<void> {
     const seekTime = this.formatTime(timestamp);
     const errors: string[] = [];
-    // Previews and analysis frames read files users put in, so they get the hardened, time-limited run.
-    const hardened = mode !== 'full';
+    // Every mode reads files users put in (posters run in large batches too), so every run is hardened and time-limited:
+    // one broken video must fail on its own instead of stalling the batch, and only local protocols may be opened.
 
     for (const ffmpegCmd of VideoProcessor.listFFmpegPaths()) {
       try {
         await new Promise<void>((resolve, reject) => {
           const ffmpeg = spawn(ffmpegCmd, [
-            ...(hardened ? ['-nostdin', '-protocol_whitelist', 'file,pipe', '-threads', '1'] : []),
+            '-nostdin', '-protocol_whitelist', 'file,pipe', '-threads', '1',
             '-ss', seekTime,              // Seek to timestamp
             '-i', videoPath,              // Input video
             '-vframes', '1',              // Extract 1 frame
@@ -142,7 +142,7 @@ export class VideoFrameExtractor {
           ]);
 
           let stderr = '';
-          const timer = hardened ? setTimeout(() => { ffmpeg.kill(); reject(new Error('Frame extraction timed out')); }, mode === 'preview' ? 20_000 : 30_000) : undefined;
+          const timer = setTimeout(() => { ffmpeg.kill(); reject(new Error('Frame extraction timed out')); }, mode === 'preview' ? 20_000 : 30_000);
 
           ffmpeg.stderr.on('data', (data) => {
             stderr = (stderr + data.toString()).slice(-8000);

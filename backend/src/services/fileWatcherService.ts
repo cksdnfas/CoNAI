@@ -141,11 +141,11 @@ function buildChokidarOptions(
   };
 }
 
-/** Record one watcher event and persist its last-event timestamp. */
-function recordWatcherEvent(entry: WatcherEntry, updateLastEventTime: (folderId: number) => void): void {
+/** Record one watcher event in memory; its last-event timestamp reaches the DB on the next flush. */
+function recordWatcherEvent(entry: WatcherEntry, pendingLastEvents: Map<number, Date>): void {
   entry.eventCount += 1;
   entry.lastEvent = new Date();
-  updateLastEventTime(entry.folderId);
+  pendingLastEvents.set(entry.folderId, entry.lastEvent);
 }
 
 /** Clear queued scan timers and pending files for one folder. */
@@ -351,6 +351,10 @@ export class FileWatcherService {
     1,
     parseInt(process.env.CONAI_WATCHER_INIT_CONCURRENCY || '2', 10) || 2,
   );
+  // 이벤트마다 동기 UPDATE를 하면 대량 복사 때 이벤트 루프가 DB 쓰기로 막힌다. 마지막 시각만 모아 두고 주기적으로 1회 반영한다.
+  private static readonly LAST_EVENT_FLUSH_MS = 5_000;
+  private static pendingLastEvents = new Map<number, Date>();
+  private static lastEventFlushTimer: NodeJS.Timeout | null = null;
 
   private static syncRuntimeStatus(entry: WatcherEntry): void {
     setWatcherRuntimeStatus({
@@ -538,10 +542,9 @@ export class FileWatcherService {
     const { watcher, folderName } = entry;
     const isCurrent = () => this.watcherRegistry.get(entry.folderId) === entry && entry.state !== 'stopped';
 
-    const queueFile = (filePath: string) => {
-      if (!isCurrent() || !this.shouldProcessExistingFile(filePath, excludeExtensions)) return;
-      recordWatcherEvent(entry, this.updateLastEventTime.bind(this));
-      this.syncRuntimeStatus(entry);
+    const queueFile = async (filePath: string) => {
+      if (!isCurrent() || !(await this.shouldProcessExistingFile(filePath, excludeExtensions)) || !isCurrent()) return;
+      this.recordEvent(entry);
       if (isVerboseScanDebugEnabled) {
         console.log(`📝 [워처:${folderName}] 파일 추가/변경: ${path.basename(filePath)}`);
       }
@@ -560,8 +563,7 @@ export class FileWatcherService {
       if (!isCurrent()) return;
       if (!this.shouldProcessFile(filePath, excludeExtensions)) return;
 
-      recordWatcherEvent(entry, this.updateLastEventTime.bind(this));
-      this.syncRuntimeStatus(entry);
+      this.recordEvent(entry);
 
       if (isVerboseScanDebugEnabled) {
         console.log(`🗑️  [워처:${folderName}] 파일 삭제: ${path.basename(filePath)}`);
@@ -628,6 +630,7 @@ export class FileWatcherService {
       this.watcherRegistry.delete(folderId);
       removeWatcherRuntimeStatus(folderId);
       this.cleanupFolderState(folderId);
+      this.flushLastEventTimes(folderId);
       this.updateWatcherStatus(folderId, 'stopped', null);
     }).catch(error => {
       entry.closing = undefined;
@@ -729,6 +732,9 @@ export class FileWatcherService {
     for (const folderId of folderIds) {
       await this.stopWatcher(folderId);
     }
+    if (this.lastEventFlushTimer) clearTimeout(this.lastEventFlushTimer);
+    this.lastEventFlushTimer = null;
+    this.flushLastEventTimes();
   }
 
   /**
@@ -764,13 +770,13 @@ export class FileWatcherService {
    * traversal까지 사라져 감시 범위 자체가 바뀌므로 chokidar 옵션은 건드리지 않는다.
    * 대신 확장자 필터를 먼저 통과한 파일에 대해서만 lstat를 호출해 호출 횟수를 줄인다.
    */
-  private static shouldProcessExistingFile(filePath: string, excludeExtensions: string[]): boolean {
+  private static async shouldProcessExistingFile(filePath: string, excludeExtensions: string[]): Promise<boolean> {
     if (!this.shouldProcessFile(filePath, excludeExtensions)) {
       return false;
     }
 
     try {
-      if (fs.lstatSync(filePath).isSymbolicLink()) {
+      if ((await fs.promises.lstat(filePath)).isSymbolicLink()) {
         if (isVerboseScanDebugEnabled) {
           console.log(`  ⏭️  심볼릭 링크 스킵: ${path.basename(filePath)}`);
         }
@@ -795,14 +801,30 @@ export class FileWatcherService {
     }
   }
 
-  /**
-   * 마지막 이벤트 시간 업데이트
-   */
-  private static updateLastEventTime(folderId: number): void {
-    try {
-      updateWatcherLastEventInDatabase(folderId, new Date().toISOString());
-    } catch (err) {
-      console.error(`  ❌ 마지막 이벤트 시간 업데이트 실패: folderId=${folderId}`, err);
+  /** 이벤트를 메모리에 기록하고, 대기 중인 플러시가 없으면 하나 예약한다. */
+  private static recordEvent(entry: WatcherEntry): void {
+    recordWatcherEvent(entry, this.pendingLastEvents);
+    this.syncRuntimeStatus(entry);
+    if (this.lastEventFlushTimer) return;
+    this.lastEventFlushTimer = setTimeout(() => {
+      this.lastEventFlushTimer = null;
+      this.flushLastEventTimes();
+    }, this.LAST_EVENT_FLUSH_MS);
+    this.lastEventFlushTimer.unref();
+  }
+
+  /** 모아 둔 마지막 이벤트 시각을 폴더당 1회 DB에 반영한다 (folderId 생략 시 전체). */
+  private static flushLastEventTimes(folderId?: number): void {
+    const folderIds = folderId === undefined ? [...this.pendingLastEvents.keys()] : [folderId];
+    for (const id of folderIds) {
+      const lastEvent = this.pendingLastEvents.get(id);
+      if (!lastEvent) continue;
+      this.pendingLastEvents.delete(id);
+      try {
+        updateWatcherLastEventInDatabase(id, lastEvent.toISOString());
+      } catch (err) {
+        console.error(`  ❌ 마지막 이벤트 시간 업데이트 실패: folderId=${id}`, err);
+      }
     }
   }
 }

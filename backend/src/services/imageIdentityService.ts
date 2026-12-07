@@ -7,6 +7,8 @@ import { toWindowsLongPathIfNeeded } from '../utils/pathResolver';
 
 /** Ids keep the 48-hex shape of the perceptual composite, so length-based checks keep working. */
 const IDENTITY_LENGTH = 48;
+/** Raw RGBA buffers run to hundreds of MB; hashing them in slices lets other requests run in between. */
+const PIXEL_HASH_CHUNK_BYTES = 4 * 1024 * 1024;
 
 /**
  * Pixel-exact fingerprint of a still image: SHA-256 over the size and the decoded RGBA pixels (EXIF orientation
@@ -15,7 +17,13 @@ const IDENTITY_LENGTH = 48;
 export async function computePixelHash(input: string | Sharp): Promise<string> {
   const image = typeof input === 'string' ? sharp(toWindowsLongPathIfNeeded(input)) : input.clone();
   const { data, info } = await image.rotate().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  return crypto.createHash('sha256').update(`${info.width}x${info.height}x${info.channels}:`).update(data).digest('hex');
+  const hash = crypto.createHash('sha256').update(`${info.width}x${info.height}x${info.channels}:`);
+  // Streaming the same bytes in slices yields the same digest as one update(data).
+  for (let offset = 0; offset < data.length; offset += PIXEL_HASH_CHUNK_BYTES) {
+    if (offset > 0) await new Promise<void>((resolve) => setImmediate(resolve));
+    hash.update(data.subarray(offset, offset + PIXEL_HASH_CHUNK_BYTES));
+  }
+  return hash.digest('hex');
 }
 
 type IdentityRow = { composite_hash: string; pixel_hash: string | null };

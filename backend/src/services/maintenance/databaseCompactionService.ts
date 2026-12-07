@@ -1,10 +1,12 @@
 import type Database from 'better-sqlite3';
+import { getUserSettingsDb } from '../../database/userSettingsDb';
 import { RuntimeJobStore } from '../runtimeJobs/runtimeJobStore';
 import { SystemMaintenanceLockService } from '../systemMaintenanceLockService';
 
 /**
- * `VACUUM` of images.db: rewrites the file without free pages (deletes, the 040/041 rebuilds and old histograms
- * leave a lot behind) and re-packs rows.
+ * `VACUUM` of images.db and user.db: rewrites each file without free pages (deletes, the 040/041 rebuilds and old
+ * histograms leave a lot behind in images.db; pruned queue payloads and history in user.db) and re-packs rows.
+ * The result sums both files.
  *
  * Safe since migration 041: media_metadata has an explicit INTEGER PRIMARY KEY, so VACUUM keeps every media id and
  * the FTS5 prompt index and media_auto_tags keep pointing at the right rows. Before 041 VACUUM was allowed to
@@ -54,15 +56,22 @@ export function compactImagesDatabase(db: Database.Database, ownJobId: string | 
   });
 
   try {
-    const before = fileBytes(db);
-    const started = Date.now();
-    db.exec('VACUUM');
-    // VACUUM in WAL mode writes the new image through the WAL; fold it back so the file and WAL shrink now.
-    db.pragma('wal_checkpoint(TRUNCATE)');
-    const durationMs = Date.now() - started;
-    const after = fileBytes(db);
-    console.log(`🗜️ images.db VACUUM: ${before.bytes} → ${after.bytes} bytes in ${durationMs}ms (free pages before: ${before.freePages})`);
-    return { bytesBefore: before.bytes, bytesAfter: after.bytes, freePagesBefore: before.freePages, durationMs };
+    const result: DatabaseCompactionResult = { bytesBefore: 0, bytesAfter: 0, freePagesBefore: 0, durationMs: 0 };
+    for (const [name, target] of [['images.db', db], ['user.db', getUserSettingsDb()]] as const) {
+      const before = fileBytes(target);
+      const started = Date.now();
+      target.exec('VACUUM');
+      // VACUUM in WAL mode writes the new image through the WAL; fold it back so the file and WAL shrink now.
+      target.pragma('wal_checkpoint(TRUNCATE)');
+      const durationMs = Date.now() - started;
+      const after = fileBytes(target);
+      console.log(`🗜️ ${name} VACUUM: ${before.bytes} → ${after.bytes} bytes in ${durationMs}ms (free pages before: ${before.freePages})`);
+      result.bytesBefore += before.bytes;
+      result.bytesAfter += after.bytes;
+      result.freePagesBefore += before.freePages;
+      result.durationMs += durationMs;
+    }
+    return result;
   } finally {
     lock.release();
   }
