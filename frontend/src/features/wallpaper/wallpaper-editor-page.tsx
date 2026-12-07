@@ -1,5 +1,5 @@
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlignCenterVertical,
@@ -272,6 +272,16 @@ function EditorMenuItems({ items, onDone }: { items: EditorMenuItem[]; onDone: (
   )
 }
 
+/** Kept outside the component: React Compiler skips a body holding a throw inside try. */
+async function reportAndRethrow<T>(task: () => Promise<T>, report: (error: unknown) => void): Promise<T> {
+  try {
+    return await task()
+  } catch (error) {
+    report(error)
+    throw error
+  }
+}
+
 export function WallpaperEditorPage() {
   const { isAdmin } = useFeaturePermissions()
   const { t } = useI18n()
@@ -279,6 +289,8 @@ export function WallpaperEditorPage() {
   const { showSnackbar, closeSnackbar } = useSnackbar()
   const hasHydratedServerPresetsRef = useRef(false)
   const wallpaperRevisionRef = useRef<string | null>(null)
+  // What render reads of the revision ref: React Compiler refuses ref reads during render.
+  const [hasWallpaperRevision, setHasWallpaperRevision] = useState(false)
   const draftSessionRef = useRef(0)
   // Widget edits go through a bounded undo history; loading a preset, a new canvas or a template resets it.
   const {
@@ -324,7 +336,7 @@ export function WallpaperEditorPage() {
   const [zoomDraft, setZoomDraft] = useState('')
   const [focusRequest, setFocusRequest] = useState<{ frame: WallpaperWidgetFrame; nonce: number } | null>(null)
   const importInputRef = useRef<HTMLInputElement | null>(null)
-  const clipboardRef = useRef<WallpaperWidgetInstance[]>(readEditorClipboard<WallpaperWidgetInstance[]>(WIDGET_CLIPBOARD_KEY) ?? [])
+  const [clipboard, setClipboard] = useState<WallpaperWidgetInstance[]>(() => readEditorClipboard<WallpaperWidgetInstance[]>(WIDGET_CLIPBOARD_KEY) ?? [])
   const [styleClipboard, setStyleClipboard] = useState<Partial<WallpaperWidgetStyle> | null>(() => readEditorClipboard(STYLE_CLIPBOARD_KEY))
   const theme = useWallpaperTheme(layoutPreset.themeMode)
   const queryClient = useQueryClient()
@@ -421,8 +433,9 @@ export function WallpaperEditorPage() {
   }, [activePresetId])
 
   useEffect(() => {
+    const stored = snap ? 'on' : 'off'
     try {
-      window.localStorage.setItem(SNAP_STORAGE_KEY, snap ? 'on' : 'off')
+      window.localStorage.setItem(SNAP_STORAGE_KEY, stored)
     } catch {
       // Private windows: the preference just is not kept.
     }
@@ -446,6 +459,7 @@ export function WallpaperEditorPage() {
     queueMicrotask(() => {
       setSavedPresets(serverPresets)
       setActivePresetId(editingPresetId)
+      if (isAdmin) setHasWallpaperRevision(true)
       if (!wasHydrated && startedWithoutDraft && serverActivePreset) {
         setDraftBase(createWallpaperDraftBase(serverActivePreset))
         resetLayoutPreset(cloneWallpaperPresetToDraft(serverActivePreset))
@@ -466,8 +480,7 @@ export function WallpaperEditorPage() {
     nextPresets: WallpaperLayoutPreset[] | undefined,
     nextLivePresetId: string | null | undefined,
     successMessage?: string,
-  ) => {
-    try {
+  ) => reportAndRethrow(async () => {
       if (!isAdmin) throw new Error(t({ ko: '서버 설정 변경은 관리자 권한이 필요해.', en: 'Changing server settings requires an administrator.' }))
       const revision = wallpaperRevisionRef.current
       if (!revision) throw new Error(t({ ko: '최신 월페이퍼를 먼저 불러와줘.', en: 'Load the latest wallpapers first.' }))
@@ -477,17 +490,14 @@ export function WallpaperEditorPage() {
         revision,
       })
       wallpaperRevisionRef.current = settings.pageSettingsRevisions?.appearance ?? null
+      setHasWallpaperRevision(wallpaperRevisionRef.current !== null)
       if (nextPresets !== undefined) setSavedPresets(toWallpaperLayoutPresetViewModels(settings.appearance.wallpaperLayoutPresets))
       setLivePresetId(settings.appearance.wallpaperActivePresetId)
       queryClient.setQueryData(['app-settings'], settings)
       void queryClient.invalidateQueries({ queryKey: ['wallpaper-runtime-settings'] })
       if (successMessage) notifyInfo(successMessage)
       return settings
-    } catch (error) {
-      notifyError(error instanceof Error ? error.message : t({ ko: '월페이퍼 프리셋을 서버에 저장하지 못했어.', en: 'Failed to save the wallpaper preset to the server.' }))
-      throw error
-    }
-  }
+    }, (error) => notifyError(error instanceof Error ? error.message : t({ ko: '월페이퍼 프리셋을 서버에 저장하지 못했어.', en: 'Failed to save the wallpaper preset to the server.' })))
   const runPresetAction = (action: Promise<void>) => { void action.catch(() => {}) }
 
   /**
@@ -748,8 +758,9 @@ export function WallpaperEditorPage() {
 
   const copySelection = () => {
     if (selectedWidgets.length === 0) return
-    clipboardRef.current = structuredClone(selectedWidgets)
-    writeEditorClipboard(WIDGET_CLIPBOARD_KEY, clipboardRef.current)
+    const copied = structuredClone(selectedWidgets)
+    setClipboard(copied)
+    writeEditorClipboard(WIDGET_CLIPBOARD_KEY, copied)
   }
 
   const cutSelection = () => {
@@ -759,11 +770,12 @@ export function WallpaperEditorPage() {
 
   // Each paste lands one step further, so repeated pastes fan out instead of stacking.
   const pasteClipboard = () => {
-    if (clipboardRef.current.length === 0) return
+    if (clipboard.length === 0) return
     const offset = getWallpaperCopyOffset(layoutPreset)
-    const result = pasteWallpaperWidgets(layoutPreset, clipboardRef.current.map((widget) => ({ ...widget, x: widget.x + offset.x, y: widget.y + offset.y })))
-    clipboardRef.current = result.layout.widgets.filter((widget) => result.widgetIds.includes(widget.id))
-    writeEditorClipboard(WIDGET_CLIPBOARD_KEY, clipboardRef.current)
+    const result = pasteWallpaperWidgets(layoutPreset, clipboard.map((widget) => ({ ...widget, x: widget.x + offset.x, y: widget.y + offset.y })))
+    const pasted = result.layout.widgets.filter((widget) => result.widgetIds.includes(widget.id))
+    setClipboard(pasted)
+    writeEditorClipboard(WIDGET_CLIPBOARD_KEY, pasted)
     setLayoutPreset(result.layout)
     setSelectedIds(result.widgetIds)
   }
@@ -841,7 +853,7 @@ export function WallpaperEditorPage() {
       if (key === 'd') { event.preventDefault(); duplicateSelection(); return }
       if (key === 'c' && selectedWidgets.length > 0) { copySelection(); return }
       if (key === 'x' && selectedWidgets.length > 0) { event.preventDefault(); cutSelection(); return }
-      if (key === 'v' && clipboardRef.current.length > 0) { event.preventDefault(); pasteClipboard(); return }
+      if (key === 'v' && clipboard.length > 0) { event.preventDefault(); pasteClipboard(); return }
       // Shift turns `]` into `}` on most layouts, so the physical key decides.
       if (event.code === 'BracketRight' || event.code === 'BracketLeft') {
         event.preventDefault()
@@ -866,13 +878,12 @@ export function WallpaperEditorPage() {
       setLayoutPreset((current) => nudgeWallpaperWidgets(current, effectiveSelectedIds, { x: dx * step, y: dy * step }), { coalesceKey: `nudge:${effectiveSelectedIds.join(',')}` })
     }
   }
-  const editorKeyDownRef = useRef(handleEditorKeyDown)
-  editorKeyDownRef.current = handleEditorKeyDown
+  const onEditorKeyDown = useEffectEvent(handleEditorKeyDown)
   useEffect(() => {
-    const listener = (event: KeyboardEvent) => editorKeyDownRef.current(event)
+    const listener = (event: KeyboardEvent) => onEditorKeyDown(event)
     // Save-as-new claims its modifier before the shared page-save shortcut.
     const saveAsNew = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === 'KeyS') editorKeyDownRef.current(event)
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === 'KeyS') onEditorKeyDown(event)
     }
     window.addEventListener('keydown', listener)
     window.addEventListener('keydown', saveAsNew, true)
@@ -885,7 +896,9 @@ export function WallpaperEditorPage() {
   // A connected chat reads the whole draft and edits it (draft operations the person can undo); saving, deleting a
   // preset, the schedule and runtime keys go through a card. A key it issues is shown only in the Lively dialog.
   const layoutRef = useRef(layoutPreset)
-  layoutRef.current = layoutPreset
+  useLayoutEffect(() => {
+    layoutRef.current = layoutPreset
+  })
   const scheduleNames = new Map((quickRunSchedulesQuery.data ?? []).map((schedule) => [schedule.id, schedule.name]))
   const runtimeKeys = isAdmin ? (runtimeKeysQuery.data ?? []) : []
   const canvas = getWallpaperLayoutCanvas(layoutPreset)
@@ -1016,7 +1029,10 @@ export function WallpaperEditorPage() {
           const revision = wallpaperEditorSettingsQuery.data?.pageSettingsRevisions?.appearance
           if (!revision) throw new Error('최신 월페이퍼를 먼저 불러와줘.')
           const settings = await updateAppearanceSettings({ wallpaperSchedule: readWallpaperSchedule(readWallpaperPatch({ enabled: args.enabled, entries: args.entries }, WALLPAPER_SCHEDULE_SCHEMA(savedPresets.map((preset) => preset.id)), 'schedule')) }, revision)
-          if (wallpaperRevisionRef.current === revision) wallpaperRevisionRef.current = settings.pageSettingsRevisions?.appearance ?? null
+          if (wallpaperRevisionRef.current === revision) {
+            wallpaperRevisionRef.current = settings.pageSettingsRevisions?.appearance ?? null
+            setHasWallpaperRevision(wallpaperRevisionRef.current !== null)
+          }
           queryClient.setQueryData(['app-settings'], settings)
           await queryClient.invalidateQueries({ queryKey: ['wallpaper-runtime-settings'] })
           notifyInfo(t({ ko: '일정을 저장했어.', en: 'Saved the schedule.' }))
@@ -1187,14 +1203,14 @@ export function WallpaperEditorPage() {
               { icon: Plus, label: t({ ko: '새 캔버스', en: 'New canvas' }), action: () => void handleCreateBlankCanvas() },
               { icon: LayoutTemplate, label: t({ ko: '템플릿', en: 'Templates' }), action: () => setIsTemplateModalOpen(true) },
               'separator',
-              { icon: Copy, label: t({ ko: '다른 이름으로 저장', en: 'Save as new' }), disabled: !isAdmin || !wallpaperRevisionRef.current || wallpaperPresetMutation.isPending, action: () => runPresetAction(handleSavePreset({ saveAsNew: true })) },
+              { icon: Copy, label: t({ ko: '다른 이름으로 저장', en: 'Save as new' }), disabled: !isAdmin || !hasWallpaperRevision || wallpaperPresetMutation.isPending, action: () => runPresetAction(handleSavePreset({ saveAsNew: true })) },
               { icon: Download, label: t({ ko: '파일로 내보내기', en: 'Export to file' }), action: handleExportFile },
               { icon: Upload, label: t({ ko: '파일에서 가져오기', en: 'Import from file' }), action: () => importInputRef.current?.click() },
               'separator',
               ...(activePreset && !isLivePreset ? [{
                 icon: Radio,
                 label: hasUnsavedPresetChanges ? t({ ko: '저장 후 라이브로 지정', en: 'Save first to make live' }) : t({ ko: '라이브로 지정', en: 'Make live' }),
-                disabled: !isAdmin || !wallpaperRevisionRef.current || hasUnsavedPresetChanges || wallpaperPresetMutation.isPending,
+                disabled: !isAdmin || !hasWallpaperRevision || hasUnsavedPresetChanges || wallpaperPresetMutation.isPending,
                 action: () => runPresetAction(handleMakeLive()),
               }] : []),
               { icon: Eye, label: t({ ko: '실행 미리보기', en: 'Live preview' }), action: () => window.open(draftRuntimePath, '_blank', 'noopener,noreferrer') },
@@ -1205,7 +1221,7 @@ export function WallpaperEditorPage() {
               'separator',
               { icon: Magnet, label: snap ? t({ ko: '스냅 끄기', en: 'Turn off snap' }) : t({ ko: '스냅 켜기', en: 'Turn on snap' }), action: () => setSnap((current) => !current) },
               'separator',
-              { icon: Trash2, label: t({ ko: '프리셋 삭제', en: 'Delete preset' }), disabled: !isAdmin || !wallpaperRevisionRef.current || !activePreset || wallpaperPresetMutation.isPending, action: () => runPresetAction(handleDeletePreset()), destructive: true },
+              { icon: Trash2, label: t({ ko: '프리셋 삭제', en: 'Delete preset' }), disabled: !isAdmin || !hasWallpaperRevision || !activePreset || wallpaperPresetMutation.isPending, action: () => runPresetAction(handleDeletePreset()), destructive: true },
             ]}
             onDone={() => setIsWorkspaceMenuOpen(false)}
           />
@@ -1282,7 +1298,7 @@ export function WallpaperEditorPage() {
           ) : (
             <EditorMenuItems
               items={[
-                { icon: ClipboardPaste, label: t({ ko: '붙여넣기', en: 'Paste' }), shortcut: 'Ctrl+V', disabled: clipboardRef.current.length === 0, action: pasteClipboard },
+                { icon: ClipboardPaste, label: t({ ko: '붙여넣기', en: 'Paste' }), shortcut: 'Ctrl+V', disabled: clipboard.length === 0, action: pasteClipboard },
                 { icon: BoxSelect, label: t({ ko: '모두 선택', en: 'Select all' }), shortcut: 'Ctrl+A', disabled: layoutPreset.widgets.length === 0, action: () => setSelectedIds(layoutPreset.widgets.map((widget) => widget.id)) },
                 { icon: Maximize, label: t({ ko: '화면에 맞추기', en: 'Fit to screen' }), shortcut: 'Shift+1', action: () => setZoom('fit') },
               ]}
@@ -1375,12 +1391,15 @@ export function WallpaperEditorPage() {
             schedule={wallpaperEditorSettingsQuery.data?.appearance.wallpaperSchedule}
             revision={wallpaperEditorSettingsQuery.data?.pageSettingsRevisions?.appearance}
             onSaved={(baseRevision, settings) => {
-              if (wallpaperRevisionRef.current === baseRevision) wallpaperRevisionRef.current = settings.pageSettingsRevisions?.appearance ?? null
+              if (wallpaperRevisionRef.current === baseRevision) {
+                wallpaperRevisionRef.current = settings.pageSettingsRevisions?.appearance ?? null
+                setHasWallpaperRevision(wallpaperRevisionRef.current !== null)
+              }
               queryClient.setQueryData(['app-settings'], settings)
             }}
           />
         ) : null}
-        {(!activePreset && wallpaperEditorSettingsQuery.isFetchedAfterMount) || hasUnsavedPresetChanges || wallpaperPresetMutation.isPending ? <FloatingSaveBar label={unsavedLabel} saving={wallpaperPresetMutation.isPending} canSave={isAdmin && Boolean(wallpaperRevisionRef.current)} onSave={() => runPresetAction(handleSavePreset())} onDiscard={activePreset ? () => runPresetAction(handleRevertPreset()) : undefined} /> : null}
+        {(!activePreset && wallpaperEditorSettingsQuery.isFetchedAfterMount) || hasUnsavedPresetChanges || wallpaperPresetMutation.isPending ? <FloatingSaveBar label={unsavedLabel} saving={wallpaperPresetMutation.isPending} canSave={isAdmin && hasWallpaperRevision} onSave={() => runPresetAction(handleSavePreset())} onDiscard={activePreset ? () => runPresetAction(handleRevertPreset()) : undefined} /> : null}
         <WallpaperTemplateModal
           open={isTemplateModalOpen}
           onClose={() => setIsTemplateModalOpen(false)}

@@ -175,6 +175,15 @@ function ComposerPickChip({ icon, label, disabled, onRemove }: { icon: ReactNode
   )
 }
 
+/** Kept outside the component: React Compiler skips a body holding try/finally, or a throw or a conditional inside try. */
+async function runCaught<T>(task: () => Promise<T>, onError: (error: unknown) => T): Promise<T> {
+  try {
+    return await task()
+  } catch (error) {
+    return onError(error)
+  }
+}
+
 function CodexChatViewContent({ chat, layout, onClose, onExpand, onCollapse }: CodexChatViewProps & { chat: CodexChatApi }) {
   const { t } = useI18n()
   const confirm = useConfirm()
@@ -527,21 +536,17 @@ function CodexChatViewContent({ chat, layout, onClose, onExpand, onCollapse }: C
     }
   }, [queryClient, selectThread, showSnackbar, t])
   // Several files may come back at once: open the chat when there is just one, and say what failed.
-  const handleImportFiles = async (entries: StoredFileEntry[]) => {
-    try {
-      const { results } = await importChatFromFiles(entries.map((entry) => entry.id))
-      const imported = results.filter((result) => result.threadId !== undefined)
-      const failed = results.filter((result) => result.error)
-      await queryClient.invalidateQueries({ queryKey: CODEX_CHAT_THREADS_QUERY_KEY })
-      if (imported.length === 1) selectThread(imported[0].threadId)
-      else if (imported.length > 1) setListOpen(true)
-      const parts = imported.length ? [t({ ko: '대화 {count}개를 가져왔어.', en: 'Imported {count} chats.' }, { count: imported.length }), ...(imported.length === 1 ? imported[0].notes ?? [] : [])] : []
-      if (failed.length) parts.push(t({ ko: '{name}: {error}', en: '{name}: {error}' }, { name: failed[0].name || failed[0].fileId, error: failed[0].error ?? '' }) + (failed.length > 1 ? t({ ko: ' 외 {count}개 실패', en: ' and {count} more failed' }, { count: failed.length - 1 }) : ''))
-      showSnackbar({ message: parts.join(' '), tone: failed.length ? 'error' : undefined })
-    } catch (error) {
-      showSnackbar({ message: getErrorMessage(error, t({ ko: '대화를 가져오지 못했어.', en: 'Could not import the chat.' })), tone: 'error' })
-    }
-  }
+  const handleImportFiles = (entries: StoredFileEntry[]) => runCaught(async () => {
+    const { results } = await importChatFromFiles(entries.map((entry) => entry.id))
+    const imported = results.filter((result) => result.threadId !== undefined)
+    const failed = results.filter((result) => result.error)
+    await queryClient.invalidateQueries({ queryKey: CODEX_CHAT_THREADS_QUERY_KEY })
+    if (imported.length === 1) selectThread(imported[0].threadId)
+    else if (imported.length > 1) setListOpen(true)
+    const parts = imported.length ? [t({ ko: '대화 {count}개를 가져왔어.', en: 'Imported {count} chats.' }, { count: imported.length }), ...(imported.length === 1 ? imported[0].notes ?? [] : [])] : []
+    if (failed.length) parts.push(t({ ko: '{name}: {error}', en: '{name}: {error}' }, { name: failed[0].name || failed[0].fileId, error: failed[0].error ?? '' }) + (failed.length > 1 ? t({ ko: ' 외 {count}개 실패', en: ' and {count} more failed' }, { count: failed.length - 1 }) : ''))
+    showSnackbar({ message: parts.join(' '), tone: failed.length ? 'error' : undefined })
+  }, (error) => showSnackbar({ message: getErrorMessage(error, t({ ko: '대화를 가져오지 못했어.', en: 'Could not import the chat.' })), tone: 'error' }))
   const messageActions = useMemo(() => ({
     busy: isBusy, canRewrite: !isCodexThread, lastReplyId, editingId: editingMessageId, onEditingChange: setEditingMessageId, onEdit: handleEdit, onRegenerate: handleRegenerate, onAlternative: handleAlternative, onReply: handleReply,
     canEditReply, onEditReply: handleEditReply, canContinue: directLlm, onContinue: handleContinue, canBranch: true, onBranch: (id: number) => { void handleBranch(id) },
@@ -627,15 +632,15 @@ function CodexChatViewContent({ chat, layout, onClose, onExpand, onCollapse }: C
   useEffect(() => setStripOpen(false), [activeThreadId, isTranscript])
   const handleBlockEdit = useCallback(async (key: string, data: Record<string, unknown> | null) => {
     if (activeThreadId === null) return
-    try {
+    await runCaught(async () => {
       const separator = isGroup ? key.indexOf(':') : -1
       await runChatThreadDetailMutation(queryClient, activeThreadId, () => separator > 0
         ? editChatBlock(activeThreadId, key.slice(separator + 1), data, Number(key.slice(0, separator)))
         : editChatBlock(activeThreadId, key, data))
-    } catch (error) {
+    }, (error) => {
       showSnackbar({ message: getErrorMessage(error, t({ ko: '상태를 바꾸지 못했어.', en: 'Could not change the status.' })), tone: 'error' })
       throw error
-    }
+    })
   }, [activeThreadId, isGroup, queryClient, showSnackbar, t])
   const { picks, togglePick, removePick } = chat
   const pickSet = useMemo(() => new Set(picks), [picks])
@@ -690,32 +695,30 @@ function CodexChatViewContent({ chat, layout, onClose, onExpand, onCollapse }: C
     },
   })
   // The chat list's selection: one request, then a line on how it went (skipped and failed chats named by count).
-  const runBulk = async (threadIds: number[], action: 'archive' | 'unarchive' | 'delete', backupDate?: string) => {
-    try {
-      const { results } = await bulkChatAction(threadIds, action, backupDate)
-      const done = results.filter((result) => result.status === 'done').map((result) => result.threadId)
-      const skipped = results.filter((result) => result.status === 'skipped').length
-      const failed = results.filter((result) => result.status === 'failed')
-      if (action === 'delete') {
-        for (const threadId of done) dropThread(threadId)
-        if (activeThreadId !== null && done.includes(activeThreadId)) {
-          selectThread(undefined)
-          setListOpen(true)
-        }
+  const runBulk = (threadIds: number[], action: 'archive' | 'unarchive' | 'delete', backupDate?: string) => runCaught(async () => {
+    const { results } = await bulkChatAction(threadIds, action, backupDate)
+    const done = results.filter((result) => result.status === 'done').map((result) => result.threadId)
+    const skipped = results.filter((result) => result.status === 'skipped').length
+    const failed = results.filter((result) => result.status === 'failed')
+    if (action === 'delete') {
+      for (const threadId of done) dropThread(threadId)
+      if (activeThreadId !== null && done.includes(activeThreadId)) {
+        selectThread(undefined)
+        setListOpen(true)
       }
-      await queryClient.invalidateQueries({ queryKey: CODEX_CHAT_THREADS_QUERY_KEY })
-      const verb = action === 'delete' ? (backupDate ? t({ ko: '백업하고 지웠어', en: 'backed up and deleted' }) : t({ ko: '지웠어', en: 'deleted' })) : action === 'archive' ? t({ ko: '보관했어', en: 'archived' }) : t({ ko: '보관 해제했어', en: 'unarchived' })
-      const parts = [t({ ko: '{count}개 {verb}', en: '{count} {verb}' }, { count: done.length, verb })]
-      if (skipped) parts.push(t({ ko: '답변 중 {count}개 건너뜀', en: '{count} replying, skipped' }, { count: skipped }))
-      if (failed.length) parts.push(t({ ko: '{count}개 실패: {reason}', en: '{count} failed: {reason}' }, { count: failed.length, reason: failed[0].reason ?? '' }))
-      if (backupDate && done.length) parts.push(`${t({ ko: '파일 보관함', en: 'Files' })}/${CHAT_BACKUP_FOLDER}/${backupDate}`)
-      showSnackbar({ message: parts.join(' · '), tone: failed.length ? 'error' : undefined })
-      return failed.length === 0
-    } catch (error) {
-      showSnackbar({ message: getErrorMessage(error, t({ ko: '정리하지 못했어.', en: 'Could not update the chats.' })), tone: 'error' })
-      return false
     }
-  }
+    await queryClient.invalidateQueries({ queryKey: CODEX_CHAT_THREADS_QUERY_KEY })
+    const verb = action === 'delete' ? (backupDate ? t({ ko: '백업하고 지웠어', en: 'backed up and deleted' }) : t({ ko: '지웠어', en: 'deleted' })) : action === 'archive' ? t({ ko: '보관했어', en: 'archived' }) : t({ ko: '보관 해제했어', en: 'unarchived' })
+    const parts = [t({ ko: '{count}개 {verb}', en: '{count} {verb}' }, { count: done.length, verb })]
+    if (skipped) parts.push(t({ ko: '답변 중 {count}개 건너뜀', en: '{count} replying, skipped' }, { count: skipped }))
+    if (failed.length) parts.push(t({ ko: '{count}개 실패: {reason}', en: '{count} failed: {reason}' }, { count: failed.length, reason: failed[0].reason ?? '' }))
+    if (backupDate && done.length) parts.push(`${t({ ko: '파일 보관함', en: 'Files' })}/${CHAT_BACKUP_FOLDER}/${backupDate}`)
+    showSnackbar({ message: parts.join(' · '), tone: failed.length ? 'error' : undefined })
+    return failed.length === 0
+  }, (error) => {
+    showSnackbar({ message: getErrorMessage(error, t({ ko: '정리하지 못했어.', en: 'Could not update the chats.' })), tone: 'error' })
+    return false
+  })
 
   // The chat's connection is down (Codex keeps its own sign-in warning): a room only when no member can answer.
   const connectionDown = isCodexThread ? null
@@ -745,7 +748,7 @@ function CodexChatViewContent({ chat, layout, onClose, onExpand, onCollapse }: C
     // What was typed stays until the command went through: a failed or declined one can be fixed and run again.
     const typed = draftKey !== null ? chat.currentDrafts()[draftKey] ?? '' : ''
     setCommandPending(true)
-    try {
+    await runCaught(async () => {
       if (name === 'help') { setDraft('/'); return }
       if (name === 'new') {
         const chosen = argument ? profiles.find((entry) => entry.usable && entry.name.toLowerCase() === argument.toLowerCase()) : profile
@@ -786,8 +789,7 @@ function CodexChatViewContent({ chat, layout, onClose, onExpand, onCollapse }: C
       }
       // Typing done while it ran is kept.
       setDraft((current) => (current === typed ? '' : current))
-    } catch (error) { showSnackbar({ message: getErrorMessage(error, t({ ko: '커맨드 실행 실패', en: 'Command failed' })), tone: 'error' }) }
-    finally { setCommandPending(false) }
+    }, (error) => showSnackbar({ message: getErrorMessage(error, t({ ko: '커맨드 실행 실패', en: 'Command failed' })), tone: 'error' })).finally(() => setCommandPending(false))
   }
 
   const pickSearchResult = (result: ChatSearchResult) => {

@@ -132,7 +132,14 @@ const AI_MASK_COLOR = '#8b5cf6'
 /** Longest side of the crop sent to AI erase; bigger areas are scaled down and back up. */
 const AI_MAX_SIDE = 2048
 
-const HISTORY_BUDGET_BYTES = 512 * 1024 * 1024
+/** Undo memory: 512MB on desktops, less where the device reports little RAM or is touch-first (iOS reports none). */
+function historyBudgetBytes() {
+  const MB = 1024 * 1024
+  const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+  if (deviceMemory !== undefined && deviceMemory <= 2) return 128 * MB
+  if ((deviceMemory !== undefined && deviceMemory <= 4) || matchMedia('(pointer: coarse)').matches) return 256 * MB
+  return 512 * MB
+}
 const MIN_ZOOM = 0.02
 const MAX_ZOOM = 32
 const CONTROL_STYLE = {
@@ -165,7 +172,7 @@ export class EditorEngine {
   private readonly canvas: Canvas
   private readonly overlay: OverlayCanvas
   private readonly resizeObserver: ResizeObserver
-  private readonly history = new EditorHistory(HISTORY_BUDGET_BYTES)
+  private readonly history = new EditorHistory(historyBudgetBytes())
   private readonly listeners = new Set<() => void>()
   private readonly cursorListeners = new Set<(point: DocPoint | null) => void>()
   private readonly frameListeners = new Set<() => void>()
@@ -443,7 +450,13 @@ export class EditorEngine {
     this.aiJob = null
     this.resizeObserver.disconnect()
     this.detachInput()
-    void this.canvas.dispose()
+    this.history.clear()
+    // Zero the document canvases once Fabric's last render is done, so their memory goes now rather than at a later GC.
+    void this.canvas.dispose().then(() => {
+      for (const canvas of [...this.allLayers().map((layer) => layer.canvas), this.aiMask?.canvas, this.strokeBackup, this.strokeBuffer, this.clipboard?.canvas]) {
+        if (canvas) canvas.width = canvas.height = 0
+      }
+    })
     this.overlay.element.remove()
     this.listeners.clear()
     this.cursorListeners.clear()

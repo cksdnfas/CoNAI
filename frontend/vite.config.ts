@@ -24,39 +24,22 @@ function resolveFrontendPort(frontendUrl?: string): number {
   return 1677
 }
 
-/** Keep the heaviest feature dependencies and Radix primitives in stable chunks. */
-function manualChunks(id: string) {
-  if (!id.includes('node_modules')) {
-    return undefined
-  }
-
-  if (/[/\\]node_modules[/\\]react(?:-dom)?[/\\]/.test(id)) {
-    return 'react-vendor'
-  }
-
-  if (id.includes('@xyflow/react')) {
-    return 'xyflow'
-  }
-
-  // react-router-dom only re-exports react-router (v7), so the core package has to match as well.
-  if (/[/\\]node_modules[/\\]react-router(?:-dom)?[/\\]/.test(id)) {
-    return 'router'
-  }
-
-  if (id.includes('@tanstack/react-query')) {
-    return 'react-query'
-  }
-
-  if (id.includes('radix-ui') || id.includes('@radix-ui')) {
-    return 'radix-vendor'
-  }
-
-  // One cached icon chunk instead of hundreds of sub-1KB per-icon requests on first load and navigation.
-  if (id.includes('lucide-react')) {
-    return 'icons'
-  }
-
-  return undefined
+/**
+ * Keep the heaviest feature dependencies and Radix primitives in stable chunks, then put the rest of what the app shell
+ * loads at start in one chunk instead of dozens of small entry requests. Lazy screens keep their own chunks.
+ */
+const codeSplitting = {
+  groups: [
+    { name: 'react-vendor', test: /[\\/]node_modules[\\/]react(?:-dom)?[\\/]/, priority: 20 },
+    { name: 'xyflow', test: /@xyflow[\\/]react/, priority: 20 },
+    // react-router-dom only re-exports react-router (v7), so the core package has to match as well.
+    { name: 'router', test: /[\\/]node_modules[\\/]react-router(?:-dom)?[\\/]/, priority: 20 },
+    { name: 'react-query', test: /@tanstack[\\/]react-query/, priority: 20 },
+    { name: 'radix-vendor', test: /[\\/]node_modules[\\/](?:@radix-ui|radix-ui)[\\/]/, priority: 20 },
+    // One cached icon chunk instead of hundreds of sub-1KB per-icon requests on first load and navigation.
+    { name: 'icons', test: /lucide-react/, priority: 20 },
+    { name: 'app', tags: ['$initial' as const], priority: 10 },
+  ],
 }
 
 export default defineConfig(({ command, mode }) => {
@@ -94,9 +77,9 @@ export default defineConfig(({ command, mode }) => {
     },
     build: {
       chunkSizeWarningLimit: 550,
-      rollupOptions: {
+      rolldownOptions: {
         output: {
-          manualChunks,
+          codeSplitting,
         },
       },
     },
