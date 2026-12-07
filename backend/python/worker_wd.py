@@ -20,6 +20,7 @@ WD_REPOS = {
 CATEGORY_GENERAL = 0
 CATEGORY_CHARACTER = 4
 CATEGORY_RATING = 9
+BATCH_LIMIT = 8  # frames per forward pass; caps activation memory on long videos
 
 
 class WdTagger:
@@ -48,12 +49,21 @@ class WdTagger:
         self.character_idx = np.where(categories_array == CATEGORY_CHARACTER)[0]
         self.rating_idx = np.where(categories_array == CATEGORY_RATING)[0]
 
-    @torch.inference_mode()
     def tag(self, image: Image.Image, general_threshold: float, character_threshold: float) -> Dict:
-        inputs = self.transform(pad_square(image)).unsqueeze(0)
-        inputs = inputs[:, [2, 1, 0]]  # RGB -> BGR, as the model was trained
-        probs = torch.sigmoid(self.model(inputs.to(self.device, self.dtype)).float()).cpu().numpy()[0]
+        return self.tag_batch([image], general_threshold, character_threshold)[0]
 
+    @torch.inference_mode()
+    def tag_batch(self, images: List[Image.Image], general_threshold: float, character_threshold: float) -> List[Dict]:
+        """One result per image, in order; frames run through the model up to BATCH_LIMIT at a time."""
+        results: List[Dict] = []
+        for start in range(0, len(images), BATCH_LIMIT):
+            inputs = torch.stack([self.transform(pad_square(image)) for image in images[start:start + BATCH_LIMIT]])
+            inputs = inputs[:, [2, 1, 0]]  # RGB -> BGR, as the model was trained
+            probs = torch.sigmoid(self.model(inputs.to(self.device, self.dtype)).float()).cpu().numpy()
+            results.extend(self._result(row, general_threshold, character_threshold) for row in probs)
+        return results
+
+    def _result(self, probs: np.ndarray, general_threshold: float, character_threshold: float) -> Dict:
         def pick(indices, threshold: Optional[float]):
             selected = [(self.names[i], float(probs[i])) for i in indices if threshold is None or probs[i] > threshold]
             return dict(sorted(selected, key=lambda item: item[1], reverse=True))

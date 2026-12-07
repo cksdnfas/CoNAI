@@ -154,7 +154,8 @@ def op_analyze(request):
             tagger = ensure_model("wd", wd_options)
             general = float(wd_options.get("general", 0.35))
             character = float(wd_options.get("character", 0.75))
-            result["wd"] = [task_error(error) if image is None else tagger.tag(image, general, character) for image, error in frames]
+            tagged = iter(tagger.tag_batch([image for image, _ in frames if image is not None], general, character))
+            result["wd"] = [task_error(error) if image is None else next(tagged) for image, error in frames]
         except Exception as exc:  # noqa: BLE001
             result["wd"] = [task_error(exc)]
 

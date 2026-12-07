@@ -123,6 +123,41 @@ test('ComfyUI collected outputs are cleaned or handed off across cancellation an
     assert.equal(cancelled?.cleanupFailures?.length, 1)
   })
 
+  await t.test('execution_success wakes history polling, rechecks quickly, and the executor reports upstream completion', async t => {
+    const { ComfyUIService } = await import('../src/services/comfyuiService')
+    const { ComfyProgressMonitor } = await import('../src/services/comfyui/comfyProgressMonitor')
+    const monitor = new ComfyProgressMonitor('http://unused.invalid', 'conai-job-1', {}, () => undefined) as any
+    monitor.handleMessage(JSON.stringify({ type: 'execution_success', data: { prompt_id: 'fast' } }))
+    monitor.setPromptId('fast')
+    await monitor.completion
+
+    const comfy = new ComfyUIService('http://unused.invalid')
+    let wake: () => void = () => {}
+    const completion = new Promise<void>(resolve => { wake = resolve })
+    const done = { fast: { status: { completed: true, status_str: 'success', messages: [] }, outputs: {} } }
+    let polls = 0
+    t.mock.method(comfy, 'getHistory', async () => {
+      polls += 1
+      if (polls === 1) setTimeout(wake, 20)
+      return polls < 3 ? {} : done
+    })
+    const startedAt = Date.now()
+    assert.equal(await comfy.waitForCompletion('fast', 10, 2000, { completion }), done)
+    assert.equal(polls, 3, 'the woken poll misses the uncommitted history once, then the 150ms recheck finds it')
+    assert.ok(Date.now() - startedAt < 1500, 'no full 2s poll interval was waited')
+
+    const output = await makeOutput()
+    const order: string[] = []
+    const result = await executeComfyGeneration({
+      comfyService: { ...service(output), collectGeneratedOutputs: async (_promptId: string, options: any) => { options.onHistory({}); order.push('downloaded'); return [output] } },
+      workflow: {},
+      onUpstreamComplete: () => { order.push('upstream complete') },
+      outputSink: async () => { order.push('saved') },
+    })
+    assert.equal(result.promptId, 'prompt')
+    assert.deepEqual(order, ['upstream complete', 'downloaded', 'saved'])
+  })
+
   await t.test('direct graph execution passes its abort signal to output collection', async t => {
     const { ComfyUIService } = await import('../src/services/comfyuiService')
     const { executeComfyModule } = await import('../src/services/graph-workflow-executor/execute-comfy')

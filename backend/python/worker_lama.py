@@ -83,10 +83,16 @@ class AnimeLama:
         height, width = mask.shape
         padded_image = pad_to_mod(image, PAD_MOD).astype(np.float32) / 255.0
         padded_mask = (pad_to_mod(mask, PAD_MOD) > 127).astype(np.float32)
-        image_tensor = torch.from_numpy(padded_image).permute(2, 0, 1).unsqueeze(0).to(self.device)
-        mask_tensor = torch.from_numpy(padded_mask).unsqueeze(0).unsqueeze(0).to(self.device)
-        result = self.model(image_tensor, mask_tensor)
-        output = result[0].permute(1, 2, 0).detach().cpu().numpy()[:height, :width]
+        try:
+            image_tensor = torch.from_numpy(padded_image).permute(2, 0, 1).unsqueeze(0).to(self.device)
+            mask_tensor = torch.from_numpy(padded_mask).unsqueeze(0).unsqueeze(0).to(self.device)
+            result = self.model(image_tensor, mask_tensor)
+            output = result[0].permute(1, 2, 0).detach().cpu().numpy()[:height, :width]
+            del image_tensor, mask_tensor, result
+        finally:
+            # The model stays loaded for reuse; hand the activation cache back to ComfyUI on the same GPU.
+            if self.device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
         output = np.clip(output * 255, 0, 255).astype(np.uint8)
         Image.fromarray(output).save(output_path, format="PNG")
         return {"width": width, "height": height}

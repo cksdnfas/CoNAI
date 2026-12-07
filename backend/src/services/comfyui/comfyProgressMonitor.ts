@@ -15,6 +15,8 @@ type ComfyWorkflow = Record<string, any>;
 export interface ParsedComfyProgressEvent {
   promptId: string | null;
   progress: GenerationQueueLiveProgress;
+  /** `execution_success`: the prompt finished upstream. */
+  completed?: true;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -132,6 +134,7 @@ export function parseComfyProgressEvent(
   if (type === 'execution_success') {
     return {
       promptId,
+      completed: true,
       progress: {
         source: 'comfyui_ws',
         phase: 'finalizing',
@@ -188,6 +191,9 @@ export class ComfyProgressMonitor {
   private stopped = false;
   private warned = false;
   private abortSignal: AbortSignal | null = null;
+  private resolveCompletion!: () => void;
+  /** Settles when this prompt's `execution_success` arrives, so history polling can stop waiting. */
+  readonly completion = new Promise<void>((resolve) => { this.resolveCompletion = resolve; });
 
   constructor(
     private readonly apiEndpoint: string,
@@ -217,7 +223,7 @@ export class ComfyProgressMonitor {
     const latestMatchingEvent = [...this.pendingEvents].reverse().find((event) => event.promptId === promptId);
     this.pendingEvents = [];
     if (latestMatchingEvent) {
-      this.emit(latestMatchingEvent.progress);
+      this.accept(latestMatchingEvent);
     }
   }
 
@@ -344,6 +350,13 @@ export class ComfyProgressMonitor {
       return;
     }
 
+    this.accept(event);
+  }
+
+  private accept(event: ParsedComfyProgressEvent) {
+    if (event.completed) {
+      this.resolveCompletion();
+    }
     this.emit(event.progress);
   }
 

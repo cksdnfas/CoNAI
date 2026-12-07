@@ -38,6 +38,8 @@ export interface ExecuteComfyGenerationInput {
   /** PJ-3: `/queue` 역매칭용 CoNAI 잡 마커 */
   queueJobId?: number | null
   signal?: AbortSignal
+  /** Called once the prompt's history shows it finished upstream, before outputs are downloaded (not for Modal). */
+  onUpstreamComplete?: () => void
   /**
    * Audio orders: collect the prompt's audio outputs and hand them here instead of the image library or the workflow
    * artifacts. Temp files the sink leaves behind are removed afterwards.
@@ -150,6 +152,7 @@ export async function executeComfyGeneration(
     signal,
     outputSink,
     onAudioOutputs,
+    onUpstreamComplete,
   } = input
   const normalizedWorkflow = normalizeCoNaiArtifactFileOutputNodes(workflow)
   const refmodExport = hasMiniMaxH3RefModExportNode(normalizedWorkflow)
@@ -228,7 +231,11 @@ export async function executeComfyGeneration(
         onlyFinalOutput: !isArtifactWorkflow,
         audioOutputs: Boolean(outputSink),
         refmodExport,
-        onHistory: refmodExport ? (history) => { refmodHistory = history } : undefined,
+        completion: progressMonitor?.completion,
+        onHistory: (history) => {
+          if (refmodExport) refmodHistory = history
+          onUpstreamComplete?.()
+        },
       })
     for (const output of collectedOutputs) pendingTempPaths.add(output.tempPath)
   } catch (error) {

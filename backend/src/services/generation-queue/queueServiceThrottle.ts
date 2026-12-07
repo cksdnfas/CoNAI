@@ -77,6 +77,16 @@ export class QueueServiceThrottle {
     return now >= (state.windowStartedAt ?? now) + nextOffsetMs
   }
 
+  /** When the next start becomes due; read right after `isStartDue` returned false. */
+  getNextStartAt(serviceType: ThrottledServiceType) {
+    const state = this.state[serviceType]
+    if (state.windowStartedAt === null) {
+      return Date.now()
+    }
+    const offsetMs = state.scheduledOffsetsMs[state.startedInWindow] ?? this.getServiceScheduleDurationMs(serviceType)
+    return state.windowStartedAt + offsetMs
+  }
+
   noteStart(serviceType: ThrottledServiceType) {
     this.state[serviceType].startedInWindow += 1
   }

@@ -8,7 +8,7 @@ normalize to [-1, 1], sigmoid, per-category best thresholds from config.json.
 import importlib.util
 import os
 import sys
-from typing import Dict
+from typing import Dict, List
 
 import torch
 import torch.nn.functional as F
@@ -20,6 +20,7 @@ REPO = "pixai-labs/pixai-tagger-v1.0"
 REVISION = "9fe10addf9326e292da8a85a98ea74cd91b41771"
 FILES = ["config.json", "preprocessor_config.json", "tagger_pipeline.py", "model.safetensors"]
 MODEL_NAME = "pixai-v1"
+BATCH_LIMIT = 4  # 1008px inputs are heavy; frames per forward pass stay low to share the GPU
 RATING_KEYS = {"rating:g": "general", "rating:s": "sensitive", "rating:q": "questionable", "rating:e": "explicit"}
 
 
@@ -68,13 +69,22 @@ class PixaiTagger:
         self.thresholds = torch.tensor(thresholds, dtype=torch.float32)
         self.category_thresholds = {category: float(best.get(category, 0.2)) for category, _ in self.split}
 
-    @torch.inference_mode()
     def tag(self, image: Image.Image, _general_threshold: float = 0.0, _character_threshold: float = 0.0) -> Dict:
         """WD-shaped result; PixAI's own per-category thresholds apply (the WD sliders are tuned for WD)."""
-        tensor = vF.to_tensor(image.convert("RGB"))
-        tensor = vF.normalize(rescale_pad(tensor, self.size), [0.5, 0.5, 0.5], [0.5, 0.5, 0.5])
-        logits = self.model(tensor.unsqueeze(0).to(self.device, torch.bfloat16))
-        probs = torch.sigmoid(logits.float())[0].cpu()
+        return self.tag_batch([image])[0]
+
+    @torch.inference_mode()
+    def tag_batch(self, images: List[Image.Image], _general_threshold: float = 0.0, _character_threshold: float = 0.0) -> List[Dict]:
+        """One result per image, in order; frames run through the model up to BATCH_LIMIT at a time."""
+        results: List[Dict] = []
+        for start in range(0, len(images), BATCH_LIMIT):
+            tensors = [vF.normalize(rescale_pad(vF.to_tensor(image.convert("RGB")), self.size), [0.5, 0.5, 0.5], [0.5, 0.5, 0.5])
+                       for image in images[start:start + BATCH_LIMIT]]
+            logits = self.model(torch.stack(tensors).to(self.device, torch.bfloat16))
+            results.extend(self._result(row) for row in torch.sigmoid(logits.float()).cpu())
+        return results
+
+    def _result(self, probs: torch.Tensor) -> Dict:
         categories: Dict[str, Dict[str, float]] = {}
         start = 0
         for category, count in self.split:

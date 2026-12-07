@@ -112,12 +112,16 @@ const TOLERATED_CONSECUTIVE_HISTORY_POLL_FAILURES = 5;
 const HISTORY_POLL_BACKOFF_MAX_MS = 30000;
 // 취소 요청은 워커 슬롯을 붙잡고 있으므로 인스턴스 기본 타임아웃(30분)을 쓰면 안 된다.
 const CANCEL_REQUEST_TIMEOUT_MS = 10000;
+// After `execution_success` the history entry can lag a moment behind; recheck quickly before the normal interval.
+const COMPLETION_RECHECK_DELAYS_MS = [150, 300, 500];
 
 type WaitForCompletionOptions = {
   shouldCancel?: () => boolean | Promise<boolean>;
   onCancelRequested?: (promptId: string) => void | Promise<void>;
   /** 취소 시 폴링/백오프 대기(최대 30초)에 갇히지 않도록 하는 인메모리 시그널 */
   signal?: AbortSignal;
+  /** Settles when the progress socket sees `execution_success`; cuts the current poll wait short. */
+  completion?: Promise<void>;
 };
 
 type ComfyUIServiceOptions = {
@@ -172,6 +176,33 @@ function attachComfyAbandonedCancelResult(error: Error, result: ComfyUICancelPro
 export function resolveComfyAbandonedCancelResult(error: unknown): ComfyUICancelPromptResult | null | undefined {
   const carrier = error && typeof error === 'object' ? error as ComfyAbandonedCancelCarrier : null;
   return carrier && 'comfyAbandonedCancelResult' in carrier ? carrier.comfyAbandonedCancelResult : undefined;
+}
+
+/**
+ * Sleeps that end early once `completion` settles. One listener per wait loop, so an hour of polling
+ * does not pile reactions onto a promise that may never settle.
+ */
+function createCompletionWake(completion: Promise<void>) {
+  let wakeSleep: (() => void) | undefined;
+  const wake = { seen: false };
+  completion.then(() => { wake.seen = true; wakeSleep?.(); }, () => undefined);
+  return Object.assign(wake, {
+    sleep(ms: number, signal?: AbortSignal) {
+      return new Promise<void>(resolve => {
+        const onAbort = () => done();
+        const timer = setTimeout(() => done(), ms);
+        function done() {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          wakeSleep = undefined;
+          resolve();
+        }
+        if (wake.seen || signal?.aborted) return done();
+        wakeSleep = done;
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    },
+  });
 }
 
 /** 취소 시그널이 오면 남은 대기를 즉시 포기한다(대기 자체는 실패로 처리하지 않는다). */
@@ -427,6 +458,9 @@ export class ComfyUIService {
     };
 
     let consecutivePollFailures = 0;
+    const completionWake = options?.completion ? createCompletionWake(options.completion) : null;
+    // null until the completion signal fires; then the quick rechecks left before falling back to intervalMs.
+    let completionRechecks: number[] | null = null;
     for (let i = 0; i < maxAttempts; i++) {
       await maybeCancel();
 
@@ -472,7 +506,17 @@ export class ComfyUIService {
       await maybeCancel();
 
       // 대기
-      await abortableSleep(intervalMs, options?.signal);
+      const recheckDelayMs = completionRechecks?.shift();
+      if (recheckDelayMs !== undefined) {
+        await abortableSleep(recheckDelayMs, options?.signal);
+      } else if (completionRechecks === null && completionWake) {
+        await completionWake.sleep(intervalMs, options?.signal);
+        if (completionWake.seen) {
+          completionRechecks = [...COMPLETION_RECHECK_DELAYS_MS];
+        }
+      } else {
+        await abortableSleep(intervalMs, options?.signal);
+      }
     }
 
     const timeoutCancelResult = await this.cancelPromptBestEffort(promptId);
@@ -665,7 +709,9 @@ export class ComfyUIService {
 
       let interrupted = false;
       if (matchedRunning) {
-        await this.axiosInstance.post('/interrupt', {}, { timeout: CANCEL_REQUEST_TIMEOUT_MS });
+        // ComfyUI that knows `prompt_id` interrupts only that prompt, so a job that started meanwhile survives;
+        // older servers ignore the body and interrupt whatever runs.
+        await this.axiosInstance.post('/interrupt', runningMatch.promptId ? { prompt_id: runningMatch.promptId } : {}, { timeout: CANCEL_REQUEST_TIMEOUT_MS });
         interrupted = true;
       }
 

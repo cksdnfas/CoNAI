@@ -49,6 +49,9 @@ const TERMINAL_QUEUE_STATUSES: GenerationQueueJobStatus[] = ['completed', 'faile
 // An unreachable ComfyUI server is not probed again until this passes, so one dead endpoint does not cost a
 // connection timeout on every dispatch tick.
 const COMFY_UNREACHABLE_BACKOFF_MS = 30_000
+// A finished ComfyUI job gives its server slot back before saving outputs only while fewer than this many jobs
+// are still saving; past it the slot stays held until the save ends (no separate save queue).
+const COMFY_EARLY_RELEASE_POSTPROCESS_LIMIT = 2
 
 export class GenerationQueueService {
   private static started = false
@@ -57,6 +60,9 @@ export class GenerationQueueService {
   private static dispatchTickRunning = false
   private static dispatchTickPending = false
   private static activeWorkerKeys = new Set<string>()
+  /** ComfyUI jobs that released their server slot early and are still saving outputs. */
+  private static postProcessingJobIds = new Set<number>()
+  private static throttleWakeTimers = new Map<ThrottledServiceType, { handle: ReturnType<typeof setTimeout>; at: number }>()
   private static terminalJobWaiters = new QueueTerminalJobWaiters()
   private static serviceThrottle = new QueueServiceThrottle()
   private static comfyDispatchSkipStateByServerId = new Map<number, 'unreachable' | 'busy'>()
@@ -111,6 +117,10 @@ export class GenerationQueueService {
       clearInterval(this.orphanReconcileHandle)
       this.orphanReconcileHandle = null
     }
+    for (const { handle } of this.throttleWakeTimers.values()) {
+      clearTimeout(handle)
+    }
+    this.throttleWakeTimers.clear()
     queueCancellationRegistry.abortAll('queue_service_stopped')
     this.terminalJobWaiters.resolve(null)
     this.serviceThrottle.reset()
@@ -124,7 +134,8 @@ export class GenerationQueueService {
   static async stopAndDrain() {
     const stopped = this.stop()
     await this.orphanInputSweep
-    while (this.activeWorkerKeys.size > 0) {
+    // Early-released ComfyUI jobs left activeWorkerKeys but still write to the DB while saving outputs.
+    while (this.activeWorkerKeys.size > 0 || this.postProcessingJobIds.size > 0) {
       await new Promise<void>((resolve) => setTimeout(resolve, 25))
     }
     return stopped
@@ -197,6 +208,10 @@ export class GenerationQueueService {
   }
 
   static attemptUpstreamCancellation(jobId: number, options?: QueueUpstreamCancellationOptions) {
+    // The prompt already finished upstream and its slot may now run the next job: only the local save is stopped.
+    if (this.postProcessingJobIds.has(jobId)) {
+      return Promise.resolve(null)
+    }
     return attemptQueueUpstreamCancellation(jobId, options)
   }
 
@@ -741,6 +756,7 @@ export class GenerationQueueService {
 
     for (let slotIndex = 0; slotIndex < availableSlots; slotIndex += 1) {
       if (!this.serviceThrottle.isStartDue(serviceType)) {
+        this.scheduleThrottleWake(serviceType, this.serviceThrottle.getNextStartAt(serviceType))
         return
       }
 
@@ -761,6 +777,23 @@ export class GenerationQueueService {
           this.requestDispatch()
         })
     }
+  }
+
+  /** One timer per service wakes the dispatcher exactly when the next throttled start is due. */
+  private static scheduleThrottleWake(serviceType: ThrottledServiceType, at: number) {
+    const existing = this.throttleWakeTimers.get(serviceType)
+    if (existing?.at === at) {
+      return
+    }
+    if (existing) {
+      clearTimeout(existing.handle)
+    }
+    const handle = setTimeout(() => {
+      this.throttleWakeTimers.delete(serviceType)
+      this.requestDispatch()
+    }, Math.max(0, at - Date.now()))
+    handle.unref?.()
+    this.throttleWakeTimers.set(serviceType, { handle, at })
   }
 
   private static tryStartNovelAiWorker() {
@@ -953,11 +986,22 @@ export class GenerationQueueService {
         reservedJobIds.add(job.id)
         const workerKey = `comfyui:${server.id}:${job.id}`
         this.activeWorkerKeys.add(workerKey)
-        void this.runClaimedJob(job, server)
+        // Modal servers report no upstream occupancy, so their slot is the only cap: never released early.
+        const releaseServerSlotEarly = server.backend_type === 'modal' ? undefined : () => {
+          if (this.postProcessingJobIds.size >= COMFY_EARLY_RELEASE_POSTPROCESS_LIMIT || !this.activeWorkerKeys.has(workerKey)) {
+            return
+          }
+          this.postProcessingJobIds.add(job.id)
+          this.activeWorkerKeys.delete(workerKey)
+          this.requestDispatch()
+        }
+        void this.runClaimedJob(job, server, releaseServerSlotEarly)
           .catch((error) => {
             console.error(`❌ ComfyUI queue worker failed for job ${job.id} on server ${server.id}:`, error)
           })
           .finally(() => {
+            // Idempotent with the early release: both sets only drop this job's own entries.
+            this.postProcessingJobIds.delete(job.id)
             this.activeWorkerKeys.delete(workerKey)
             this.requestDispatch()
           })
@@ -965,8 +1009,9 @@ export class GenerationQueueService {
     }
   }
 
-  private static async runClaimedJob(job: GenerationQueueJobRecord, assignedServer?: ComfyUIServerRecord | null) {
+  private static async runClaimedJob(job: GenerationQueueJobRecord, assignedServer?: ComfyUIServerRecord | null, releaseServerSlotEarly?: () => void) {
     // 이 워커가 잡의 취소 시그널 소유자다. 스테일 스위퍼도 이 소유권으로 확정 주체를 가른다.
+    // 서버 슬롯을 일찍 돌려줘도 등록은 잡 전체를 감싸므로, 후처리 중인 잡이 버려진 취소로 오판되지 않는다.
     const controller = queueCancellationRegistry.register(job.id)
 
     try {
@@ -974,6 +1019,10 @@ export class GenerationQueueService {
         transitionJob: (id, nextStatus, options) => this.transitionJob(id, nextStatus, options),
         attemptUpstreamCancellation: (jobId, options) => this.attemptUpstreamCancellation(jobId, options),
         signal: controller.signal,
+        // A cancel already in flight keeps the slot: its upstream cancel must not land on the next job.
+        onUpstreamComplete: releaseServerSlotEarly && (() => {
+          if (!controller.signal.aborted) releaseServerSlotEarly()
+        }),
       })
     } catch (error) {
       if (isGenerationQueueCancellationError(error) || GenerationQueueModel.readCancelState(job.id)?.cancelRequested === true) {

@@ -75,6 +75,8 @@ export type QueueJobExecutorContext = {
   }) => Promise<unknown>
   /** 소유 워커의 취소 시그널. 프로세스 로컬 지연 최적화이고, 정확성은 DB 폴링이 보증한다. */
   signal?: AbortSignal
+  /** ComfyUI: the prompt finished upstream (history committed); outputs are not saved yet. */
+  onUpstreamComplete?: () => void
 }
 
 export function isGenerationQueueCancellationError(error: unknown) {
@@ -363,6 +365,7 @@ async function executeComfyUiJob(job: GenerationQueueJobRecord, assignedServer: 
       artifactWorkflow: workflow.result_view_mode === 'artifact_explorer' ? workflow : null,
       queueJobId: job.id,
       signal: context.signal,
+      onUpstreamComplete: context.onUpstreamComplete,
       shouldCancel: () => isQueueCancelRequested(job.id),
       onCancelRequested: async (promptId) => {
         await context.attemptUpstreamCancellation(job.id, {

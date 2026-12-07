@@ -68,7 +68,10 @@ const OTHER_PROCESS_RUNNING_EXECUTION_MESSAGE = 'Execution is running in another
 const QUEUE_RECHECK_INTERVAL_MS = 5000
 const SCHEDULE_DISPATCH_SCAN_LIMIT = 200
 const RESERVATION_LANE_CACHE_MAX_ENTRIES = 300
-/** Manual and MCP runs started side by side (strict FIFO); their generation nodes still wait on per-service queue limits. */
+/**
+ * Manual and MCP runs started side by side per generation lane (FIFO within a lane; a run passes an older one only
+ * when they share no lane). Their generation nodes still wait on per-service queue limits.
+ */
 export const MANUAL_GRAPH_MAX_CONCURRENT_JOBS = 3
 
 function formatExecutionError(error: unknown) {
@@ -506,13 +509,10 @@ export class GraphWorkflowExecutionQueue {
 
   /** Start one dispatchable job, prioritizing manual work over reservation work. */
   private static tryStartNextJob() {
-    const manualRunning = this.countRunningJobs('manual')
-    if (manualRunning < MANUAL_GRAPH_MAX_CONCURRENT_JOBS) {
-      const manualExecution = GraphExecutionModel.claimNextQueued('manual')
-      if (manualExecution) {
-        this.startJob(buildQueuedJobFromExecution(manualExecution))
-        return true
-      }
+    const manualExecution = this.claimNextDispatchableManualExecution()
+    if (manualExecution) {
+      this.startJob(buildQueuedJobFromExecution(manualExecution))
+      return true
     }
 
     const scheduleLimit = this.resolveScheduleConcurrencyLimit()
@@ -546,6 +546,36 @@ export class GraphWorkflowExecutionQueue {
     return 1
   }
 
+  /**
+   * Claim the oldest manual run whose lanes all have room, so long ComfyUI runs never hold back a NovelAI one.
+   * A skipped run reserves its lanes: a later run sharing any of them waits behind it (no starvation within a lane).
+   */
+  private static claimNextDispatchableManualExecution() {
+    const queuedExecutions = GraphExecutionModel.findQueuedByTriggerType('manual', SCHEDULE_DISPATCH_SCAN_LIMIT)
+    if (queuedExecutions.length === 0) {
+      return null
+    }
+
+    const runningLaneCounts = this.countRunningLanes('manual')
+    const heldLanes = new Set<ReservationLane>()
+    for (const execution of queuedExecutions) {
+      const lanes = this.resolveReservationLanesForJob(buildQueuedJobFromExecution(execution))
+      const runnable = [...lanes].every((lane) => !heldLanes.has(lane) && (runningLaneCounts.get(lane) ?? 0) < MANUAL_GRAPH_MAX_CONCURRENT_JOBS)
+      if (!runnable) {
+        lanes.forEach((lane) => heldLanes.add(lane))
+        continue
+      }
+
+      // A failed claim means the row left `queued` (cancelled or claimed elsewhere); it holds no lane.
+      const claimed = GraphExecutionModel.claimQueuedById(execution.id)
+      if (claimed) {
+        return claimed
+      }
+    }
+
+    return null
+  }
+
   /** Claim the oldest queued reservation whose generation lane still has capacity. */
   private static claimNextDispatchableScheduleExecution(scheduleLimit: number) {
     if (scheduleLimit <= 0 || this.countRunningJobs('schedule') >= scheduleLimit) {
@@ -566,7 +596,7 @@ export class GraphWorkflowExecutionQueue {
       }
       return laneLimits.get(lane) ?? null
     }
-    const runningLaneCounts = this.countRunningScheduleLanes()
+    const runningLaneCounts = this.countRunningLanes('schedule')
 
     for (const execution of queuedExecutions) {
       const job = buildQueuedJobFromExecution(execution)
@@ -622,10 +652,10 @@ export class GraphWorkflowExecutionQueue {
     return null
   }
 
-  private static countRunningScheduleLanes() {
+  private static countRunningLanes(triggerType: QueuedExecutionJob['triggerType']) {
     const counts = new Map<ReservationLane, number>()
     for (const runningJob of this.runningJobs.values()) {
-      if (runningJob.triggerType !== 'schedule') {
+      if (runningJob.triggerType !== triggerType) {
         continue
       }
       for (const lane of this.resolveReservationLanesForJob(runningJob)) {

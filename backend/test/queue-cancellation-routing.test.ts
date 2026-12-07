@@ -7,6 +7,7 @@ import { ComfyUIServerModel } from '../src/models/ComfyUIServer'
 import { GenerationQueueModel } from '../src/models/GenerationQueue'
 import { WorkflowModel } from '../src/models/Workflow'
 import { attemptQueueUpstreamCancellation } from '../src/services/generation-queue/queueUpstreamCancellation'
+import { GenerationQueueService } from '../src/services/generationQueueService'
 import { compensateComfySubmit } from '../src/services/generation-queue/queueOrphanReconciler'
 import type { ComfyUIServerRecord } from '../src/types/comfyuiServer'
 import type { GenerationQueueJobListRecord } from '../src/types/generationQueue'
@@ -126,4 +127,24 @@ test('ordinary and compensating cancellation preserve endpoint priority and safe
       assert.deepEqual(cancelStates, [])
     })
   }
+
+  await t.test('a job saving outputs after releasing its server slot never cancels upstream and still holds shutdown', async () => {
+    job = baseJob
+    storedServer = serverRecord(endpoints.assigned)
+    requests.length = 0
+    const postProcessing = (GenerationQueueService as unknown as { postProcessingJobIds: Set<number> }).postProcessingJobIds
+    postProcessing.add(7)
+    try {
+      assert.equal(await GenerationQueueService.attemptUpstreamCancellation(7), null)
+      assert.deepEqual(requests, [], 'the prompt already finished; a cancel must not reach the job now running upstream')
+      let drained = false
+      const draining = GenerationQueueService.stopAndDrain().then(() => { drained = true })
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      assert.equal(drained, false, 'shutdown waits for the save before the DB closes')
+      postProcessing.delete(7)
+      await draining
+    } finally {
+      postProcessing.delete(7)
+    }
+  })
 })

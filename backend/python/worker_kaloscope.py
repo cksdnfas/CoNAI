@@ -31,6 +31,7 @@ STYLE_DIM = 256
 INPUT_SIZE = 512
 MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
 STD = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
+BATCH_LIMIT = 8  # frames per forward pass; caps activation memory on long videos
 
 
 class Kaloscope3:
@@ -70,21 +71,21 @@ class Kaloscope3:
         top = (resized.size[1] - INPUT_SIZE) // 2
         cropped = resized.crop((left, top, left + INPUT_SIZE, top + INPUT_SIZE))
         tensor = torch.from_numpy(np.asarray(cropped, dtype=np.float32) / 255.0).permute(2, 0, 1)
-        return ((tensor - MEAN) / STD).unsqueeze(0)
+        return (tensor - MEAN) / STD
 
     @torch.inference_mode()
     def analyze(self, images: List[Image.Image], topk: int, want_style: bool) -> Dict:
         """One result for all images (video frames are averaged: probabilities and style vectors)."""
         probs_sum: Optional[torch.Tensor] = None
         style_sum: Optional[torch.Tensor] = None
-        for image in images:
-            inputs = self._preprocess(image).to(self.device, self.dtype)
+        for start in range(0, len(images), BATCH_LIMIT):
+            inputs = torch.stack([self._preprocess(image) for image in images[start:start + BATCH_LIMIT]]).to(self.device, self.dtype)
             tokens = self.backbone.forward_features(inputs).float()
             pooled = torch.cat([tokens[:, 0], tokens[:, self.prefix_tokens:].mean(1)], dim=-1)
-            probs = self.head((F.normalize(pooled, dim=-1) * (1536 ** 0.5)).to(self.dtype)).float().softmax(-1)[0]
+            probs = self.head((F.normalize(pooled, dim=-1) * (1536 ** 0.5)).to(self.dtype)).float().softmax(-1).sum(0)
             probs_sum = probs if probs_sum is None else probs_sum + probs
             if want_style:
-                style = F.normalize(self.projector(pooled.to(self.dtype)).float(), dim=-1)[0]
+                style = F.normalize(self.projector(pooled.to(self.dtype)).float(), dim=-1).sum(0)
                 style_sum = style if style_sum is None else style_sum + style
         assert probs_sum is not None
         probs = (probs_sum / len(images)).cpu()
