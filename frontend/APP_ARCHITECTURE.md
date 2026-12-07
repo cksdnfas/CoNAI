@@ -245,6 +245,10 @@ with the page on `/generation`, whose fixed-height layouts subtract it. The gene
   affected data instead of refetching every list. Keep page snapshots and tool responses bounded.
 - React Compiler is configured in `vite.config.ts`. Preserve the default compiler path; use the existing compiler-off
   build only to investigate a demonstrated compatibility issue, not as the default optimization strategy.
+  `CodexChatViewContent` and `WallpaperEditorPage` compile again. `shared/package.json` declares `"sideEffects": false`, and
+  Rolldown `codeSplitting.groups` keeps stable vendor chunks and puts the rest of the start-up shell (`$initial`) in one `app` chunk.
+- The image editor engine (`editor-engine.ts`) sizes its undo history by device memory (128/256/512MB) and releases
+  its canvas and history in `dispose()`.
 
 ## Checks
 

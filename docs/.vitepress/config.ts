@@ -9,7 +9,7 @@ export default {
   lastUpdated: true,
   cleanUrls: true,
   // Local implementation plans are not part of the public documentation, even in local builds.
-  srcExclude: ['Work_Plan/**'],
+  srcExclude: ['Work_Plan/**', 'DEV/**'],
   ignoreDeadLinks: true,
   themeConfig: {
     nav: [
