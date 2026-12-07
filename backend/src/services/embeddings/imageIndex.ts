@@ -47,8 +47,17 @@ const scan = {
   /** When the current walk began (it starts over REWALK_MS after that, once caught up). */
   startedAt: 0,
 }
+/** Pending rows of the last scanned page, newest first; the walk cursor is already past them. */
+let queue: ScanRow[] = []
 let lastPruneAt = 0
 let indexing: Promise<number> | null = null
+
+function restartWalk() {
+  scan.below = null
+  scan.top = 0
+  scan.fullPass = false
+  queue = []
+}
 
 function scanPage(): { rows: ScanRow[]; downward: boolean } {
   const select = `SELECT im.media_id, im.composite_hash,
@@ -85,10 +94,13 @@ function storedHashes(hashes: string[]): Set<string> {
  * media rows were looked at (more than zero with no images: the page budget ran out, the walk goes on next pass).
  */
 function nextPendingImages(limit: number): { rows: ScanRow[]; scanned: number } {
-  if (scan.fullPass && Date.now() - scan.startedAt >= REWALK_MS) {
-    scan.below = null
-    scan.top = 0
-    scan.fullPass = false
+  if (scan.fullPass && Date.now() - scan.startedAt >= REWALK_MS) restartWalk()
+  // Queued rows first: a page is scanned once, not again for every image in it.
+  while (queue.length > 0) {
+    const candidates = queue.splice(0, limit)
+    const stored = storedHashes(candidates.map((row) => row.composite_hash))
+    const taken = candidates.filter((row) => !stored.has(row.composite_hash))
+    if (taken.length > 0) return { rows: taken, scanned: 0 }
   }
   let scanned = 0
   for (let page = 0; page < SCAN_PAGES_PER_PASS; page += 1) {
@@ -100,12 +112,13 @@ function nextPendingImages(limit: number): { rows: ScanRow[]; scanned: number } 
     scanned += rows.length
     const stored = storedHashes(rows.map((row) => row.composite_hash))
     const pending = rows.filter((row) => !stored.has(row.composite_hash))
-    const taken = pending.slice(0, limit)
-    // Past the whole page, or only up to the last image taken when more are waiting in it.
-    const reached = taken.length === limit && pending.length > limit ? taken[taken.length - 1].media_id : rows[rows.length - 1].media_id
+    const reached = rows[rows.length - 1].media_id
     if (downward) scan.below = reached
     else scan.top = Math.max(scan.top, reached)
-    if (taken.length > 0) return { rows: taken, scanned }
+    if (pending.length > 0) {
+      queue = pending.slice(limit)
+      return { rows: pending.slice(0, limit), scanned }
+    }
   }
   return { rows: [], scanned }
 }
@@ -121,14 +134,20 @@ export function indexPendingImages(limit = BATCH_IMAGES): Promise<number> {
 }
 
 async function indexImages(limit: number): Promise<number> {
-  if (!embeddingFeatureOn('imageSearch')) return 0
+  if (!embeddingFeatureOn('imageSearch')) {
+    // The queue holds rows the cursor already passed; dropping it means walking again when search comes back on.
+    if (queue.length > 0) restartWalk()
+    return 0
+  }
   const before = { ...scan }
+  const queued = queue.slice()
+  const restore = () => { Object.assign(scan, before); queue = queued }
   const { rows, scanned } = nextPendingImages(limit)
   if (rows.length === 0) return scanned
   try {
     const vectors = await embedImages(rows.map((row) => row.path), { priority: 'low' })
     if (vectors.length !== rows.length) throw new Error('Incomplete image embedding batch')
-    if (!embeddingFeatureOn('imageSearch')) { Object.assign(scan, before); return 0 }
+    if (!embeddingFeatureOn('imageSearch')) { restore(); return 0 }
     rows.forEach((row, index) => {
       const vector = vectors[index]
       if (vector instanceof Float32Array) {
@@ -140,8 +159,8 @@ async function indexImages(limit: number): Promise<number> {
       }
     })
   } catch (error) {
-    // A transient batch failure must retry the same page, rather than waiting for the six-hour rewalk.
-    Object.assign(scan, before)
+    // A transient batch failure must retry the same images, rather than waiting for the six-hour rewalk.
+    restore()
     throw error
   }
   return rows.length
@@ -224,6 +243,7 @@ export async function searchImagesByText(text: string, limit: number, options: {
   if (!embeddingFeatureOn('imageSearch')) return null
   const query = await imageSpaceQuery(text, options.waitMs ?? 20_000, options.signal)
   if (!query) return null
+  await vectorStore.warm(MEDIA_IMAGE_SPACE, IMAGE_EMBEDDING_MODEL_KEY, options.signal)
   const hits = vectorStore.search(MEDIA_IMAGE_SPACE, IMAGE_EMBEDDING_MODEL_KEY, query, { limit: overfetch(limit), minScore: options.minScore ?? TEXT_MATCH_MIN_SCORE })
   return visibleOnly(hits.map((hit) => ({ compositeHash: hit.sourceKey, score: hit.score })), limit, undefined, options.ratingLimit ?? null)
 }
@@ -249,7 +269,8 @@ export async function rankImagesByText(text: string, options: { waitMs?: number;
   if (cached && Date.now() - cached.at < RANK_CACHE_MS) return cached.hits
   const query = await imageSpaceQuery(text, options.waitMs ?? 20_000, options.signal)
   if (!query) return null
-  // Concurrent callers share query embedding; the first resumed caller also supplies the ranking.
+  await vectorStore.warm(MEDIA_IMAGE_SPACE, IMAGE_EMBEDDING_MODEL_KEY, options.signal)
+  // Concurrent callers share query embedding; the first resumed caller also supplies the ranking (no await below).
   const completed = rankCache.get(key)
   if (completed && Date.now() - completed.at < RANK_CACHE_MS) return completed.hits
   const hits = vectorStore.search(MEDIA_IMAGE_SPACE, IMAGE_EMBEDDING_MODEL_KEY, query, { limit: RANK_LIMIT, minScore: TEXT_MATCH_MIN_SCORE })
@@ -285,9 +306,7 @@ export function imageVectorAvailability(compositeHash: string): Record<SimilarIm
 /** Test seam: restart the walk. */
 export const imageIndexInternals = {
   reset() {
-    scan.below = null
-    scan.top = 0
-    scan.fullPass = false
+    restartWalk()
     scan.startedAt = 0
     lastPruneAt = 0
     rankCache.clear()

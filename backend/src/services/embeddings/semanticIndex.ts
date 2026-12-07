@@ -306,22 +306,27 @@ function pruneVectors() {
   db.prepare(`DELETE FROM vector_db.file_progress WHERE NOT EXISTS (SELECT 1 FROM stored_file_entries e WHERE e.id = source_key AND e.deleted_at IS NULL)`).run()
   for (const space of Object.values(SEMANTIC_SPACES)) vectorStore.pruneOtherModels(space, EMBEDDING_MODEL_KEY)
   let removed = 0
-  removed += db.prepare(`DELETE FROM vector_db.vectors WHERE space = ? AND NOT EXISTS (
-    SELECT 1 FROM chat_summary_segments s WHERE s.id = CAST(vector_db.vectors.source_key AS INTEGER) AND s.level = 0)`).run(SEMANTIC_SPACES.recall).changes
+  // Plain SQL deletes bypass the loaded matrices: drop only the spaces that lost rows.
+  const prune = (space: string, sql: string) => {
+    const changes = db.prepare(sql).run(space).changes
+    if (changes > 0) vectorStore.invalidateSpace(space)
+    removed += changes
+  }
+  prune(SEMANTIC_SPACES.recall, `DELETE FROM vector_db.vectors WHERE space = ? AND NOT EXISTS (
+    SELECT 1 FROM chat_summary_segments s WHERE s.id = CAST(vector_db.vectors.source_key AS INTEGER) AND s.level = 0)`)
   const threads = historyThreadIds()
-  removed += db.prepare(`DELETE FROM vector_db.vectors WHERE space = ? AND (NOT EXISTS (
+  prune(SEMANTIC_SPACES.message, `DELETE FROM vector_db.vectors WHERE space = ? AND (NOT EXISTS (
     SELECT 1 FROM codex_chat_messages m WHERE m.id = CAST(vector_db.vectors.source_key AS INTEGER))
-    OR owner_key NOT IN (${threads.length ? threads.map((id) => `'thread:${Number(id)}'`).join(', ') : "''"}))`).run(SEMANTIC_SPACES.message).changes
-  removed += db.prepare(`DELETE FROM vector_db.vectors WHERE space = ? AND NOT EXISTS (
-    SELECT 1 FROM stored_file_entries e WHERE e.id = vector_db.vectors.source_key AND e.deleted_at IS NULL)`).run(SEMANTIC_SPACES.file).changes
-  removed += db.prepare(`DELETE FROM vector_db.vectors WHERE space = ? AND NOT EXISTS (
+    OR owner_key NOT IN (${threads.length ? threads.map((id) => `'thread:${Number(id)}'`).join(', ') : "''"}))`)
+  prune(SEMANTIC_SPACES.file, `DELETE FROM vector_db.vectors WHERE space = ? AND NOT EXISTS (
+    SELECT 1 FROM stored_file_entries e WHERE e.id = vector_db.vectors.source_key AND e.deleted_at IS NULL)`)
+  prune(SEMANTIC_SPACES.post, `DELETE FROM vector_db.vectors WHERE space = ? AND NOT EXISTS (
     SELECT 1 FROM post_knowledge k WHERE k.post_id = CAST(vector_db.vectors.source_key AS INTEGER)
-      AND k.enabled = 1 AND k.deleted_at IS NULL AND k.content_hash = vector_db.vectors.content_hash)`).run(SEMANTIC_SPACES.post).changes
+      AND k.enabled = 1 AND k.deleted_at IS NULL AND k.content_hash = vector_db.vectors.content_hash)`)
   const lore = new Set(allLoreEntries().map(({ bookId, entry }) => loreEntryVectorKey(bookId, entry.id)))
   for (const sourceKey of vectorStore.contentHashes(SEMANTIC_SPACES.lore, EMBEDDING_MODEL_KEY).keys()) {
     if (!lore.has(sourceKey)) removed += vectorStore.remove(SEMANTIC_SPACES.lore, sourceKey)
   }
-  if (removed > 0) vectorStore.invalidateAll()
   return removed
 }
 

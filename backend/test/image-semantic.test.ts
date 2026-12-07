@@ -371,4 +371,47 @@ test('image semantic: index walk, text search, similar images, safety, prune, ro
       assert.equal(vectorStore.get('media-image', hash(99), embedding.IMAGE_EMBEDDING_MODEL_KEY).length, 0)
     } finally { release(); await pending; settingsService.updateEmbeddingSettings({ imageSearch: false }) }
   })
+
+  await t.test('loaded matrices grow within the budget and are dropped per space', async () => {
+    const { vectorStore, vectorCachePolicy, vectorSpaceVersion } = await import('../src/services/vectors/vectorStore')
+    const { semanticIndexInternals, SEMANTIC_SPACES } = await import('../src/services/embeddings/semanticIndex')
+    const { MEDIA_IMAGE_SPACE } = await import('../src/services/embeddings/imageIndex')
+    const { EMBEDDING_MODEL_KEY } = embedding
+    const budget = vectorCachePolicy.maxMatrixBytes
+    const rowBytes = 2 * 4
+    try {
+      vectorStore.invalidateAll()
+      vectorStore.replace('growth-test', 'seed', 'm', [{ vector: [1, 0] }])
+      assert.equal(vectorStore.search('growth-test', 'm', [1, 0], { limit: 1 })[0].sourceKey, 'seed')
+      const maxRows = 130_000
+      vectorCachePolicy.maxMatrixBytes = maxRows * rowBytes
+      // Exactly fills the budget: growth clamps to it instead of doubling past it and dropping the matrix.
+      vectorStore.replace('growth-test', 'bulk', 'm', Array.from({ length: maxRows - 1 }, (_, chunk) => ({ chunk, vector: [0, 1] })))
+      assert.equal(vectorCachePolicy.matrixBytes, maxRows * rowBytes, 'the loaded matrix stays, grown to the budget')
+      assert.equal(vectorStore.search('growth-test', 'm', [1, 0], { limit: 1 })[0].sourceKey, 'seed')
+      assert.equal(vectorStore.search('growth-test', 'm', [0, 1], { minScore: 0.5 }).length, maxRows - 1)
+      vectorStore.replace('growth-test', 'over', 'm', [{ vector: [1, 1] }])
+      assert.equal(vectorCachePolicy.matrixBytes, 0, 'past the budget the matrix is dropped')
+      assert.equal(vectorStore.search('growth-test', 'm', [1, 1], { limit: 1 })[0].sourceKey, 'over', 'searched through the DB instead')
+    } finally {
+      vectorCachePolicy.maxMatrixBytes = budget
+      for (const source of ['seed', 'bulk', 'over']) vectorStore.remove('growth-test', source)
+      vectorStore.invalidateAll()
+    }
+
+    // The hourly text prune deletes with plain SQL; only the space that lost rows reloads.
+    const axis = Array.from({ length: embedding.IMAGE_EMBEDDING_DIM }, (_, i) => (i === 0 ? 1 : 0))
+    assert.ok(vectorStore.search(MEDIA_IMAGE_SPACE, embedding.IMAGE_EMBEDDING_MODEL_KEY, axis, { limit: 1 }).length > 0)
+    const imageBytes = vectorCachePolicy.matrixBytes
+    vectorStore.replace(SEMANTIC_SPACES.message, '987654', EMBEDDING_MODEL_KEY, [{ vector: [1, 0], ownerKey: 'thread:987654' }])
+    vectorStore.search(SEMANTIC_SPACES.message, EMBEDDING_MODEL_KEY, [1, 0])
+    assert.ok(vectorCachePolicy.matrixBytes > imageBytes)
+    const imageVersion = vectorSpaceVersion(MEDIA_IMAGE_SPACE)
+    const messageVersion = vectorSpaceVersion(SEMANTIC_SPACES.message)
+    assert.ok(semanticIndexInternals.pruneVectors() >= 1)
+    assert.equal(vectorCachePolicy.matrixBytes, imageBytes, 'the image matrix stays loaded')
+    assert.equal(vectorSpaceVersion(MEDIA_IMAGE_SPACE), imageVersion)
+    assert.notEqual(vectorSpaceVersion(SEMANTIC_SPACES.message), messageVersion)
+    assert.deepEqual(vectorStore.search(SEMANTIC_SPACES.message, EMBEDDING_MODEL_KEY, [1, 0]), [])
+  })
 })

@@ -234,6 +234,7 @@ async function withSemanticRows(owner: string, query: string, limit: number, sco
   if (!embeddingFeatureOn('fileSearch')) { status.semantic = 'disabled'; return null; }
   const vector = await embedQuery(query, { waitMs: SEMANTIC_QUERY_WAIT_MS, signal });
   if (!vector) { status.semantic = 'unavailable'; return null; }
+  await vectorStore.warm(SEMANTIC_SPACES.file, EMBEDDING_MODEL_KEY, signal);
   status.mode = 'hybrid';
   status.semantic = status.indexedFiles === 0 && status.searchableFiles > 0 ? 'not_indexed' : status.indexedFiles < status.searchableFiles || status.pendingDocuments > 0 ? 'partial' : 'ready';
   const db = getUserSettingsDb();

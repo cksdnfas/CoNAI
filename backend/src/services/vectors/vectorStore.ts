@@ -121,9 +121,12 @@ function dropSource(cache: SpaceCache, sourceKey: string) {
 function appendRow(cache: SpaceCache, row: VectorRow, vector: Float32Array) {
   const slot = cache.rows.length
   if ((slot + 1) * cache.dim > cache.matrix.length) {
-    const length = Math.max(cache.matrix.length * 2, (slot + 64) * cache.dim)
-    if (length * 4 > vectorCachePolicy.maxMatrixBytes) return false
-    const grown = new Float32Array(length)
+    // Grow by 1/8 (at least 64 rows), clamped to the budget: doubling a large matrix would cross the budget (and drop
+    // the cache) long before the rows themselves do.
+    const capacity = cache.matrix.length / cache.dim
+    const maxRows = Math.floor(vectorCachePolicy.maxMatrixBytes / 4 / cache.dim)
+    if (slot + 1 > maxRows) return false
+    const grown = new Float32Array(Math.min(maxRows, Math.max(slot + 1, capacity + Math.max(capacity >> 3, 64))) * cache.dim)
     grown.set(cache.matrix)
     cache.matrix = grown
   }
@@ -286,6 +289,20 @@ export const vectorStore = {
   invalidateAll() {
     caches.clear()
     invalidationRevision++
+  },
+
+  /** Drop one space's loaded matrices (after its rows were deleted with plain SQL); other spaces stay loaded. */
+  invalidateSpace(space: string) {
+    for (const [key] of spaceCaches(space)) caches.delete(key)
+    markSpaceChanged(space)
+  },
+
+  /**
+   * Load a space's matrix in yielding pages (shared with concurrent callers) so the synchronous search() right after
+   * finds it cached instead of loading it in one blocking pass. Best effort: search() still loads whatever this did not.
+   */
+  async warm(space: string, modelKey: string, signal?: AbortSignal): Promise<void> {
+    await loadSpaceShared(space, modelKey, signal).catch(() => undefined)
   },
 
   get(space: string, sourceKey: string, modelKey: string): Array<VectorRow & { vector: Float32Array }> {

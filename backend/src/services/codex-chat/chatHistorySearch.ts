@@ -117,6 +117,7 @@ export async function searchChatHistory(threadIds: number[], query: string, limi
     if (lexicalError) throw lexicalError
     return lexical.slice(0, capped)
   }
+  await vectorStore.warm(SEMANTIC_SPACES.message, EMBEDDING_MODEL_KEY, signal)
   const live = getUserSettingsDb().prepare(`SELECT m.id, v.content_hash FROM codex_chat_messages m
     LEFT JOIN vector_db.vectors v ON v.space = ? AND v.model_key = ? AND v.source_key = CAST(m.id AS TEXT) AND v.chunk = 0
       AND v.content_hash = semantic_text_hash(m.content)

@@ -6,6 +6,8 @@ import { buildSqlContainsPattern, SQL_LIKE_ESCAPE_CLAUSE } from '../../utils/sql
 import { buildComplexFilterAutoTagCondition } from './complexFilterAutoTagSql';
 import { buildOnOrAfterDateSql, buildOnOrBeforeDateSql } from '../../utils/sqlDateRange';
 import { buildInGroupsSql } from '../../utils/groupExclusion';
+import { PromptSearchIndexService, type PromptSearchColumn, type PromptSearchPrefilter } from '../promptSearchIndexService';
+import { requestPromptSearchIndexBackfill } from '../runtimeJobs/handlers/promptSearchIndexHandlers';
 
 export type ComplexSearchScope = {
   ai_tool?: string;
@@ -348,6 +350,19 @@ function buildBasicConditionSQL(condition: FilterCondition, params: any[]): stri
   return null;
 }
 
+/**
+ * FTS5 candidate narrowing for one prompt leaf. It is ANDed onto that leaf only (never the group), so OR/NOT groups keep
+ * their meaning; the trigram index returns a superset of the LIKE matches, so the leaf's result set is unchanged.
+ * `needle` must be the exact substring the leaf's LIKE looks for. The group CTEs visit every match, hence 'always'.
+ */
+function buildPromptIndexPrefilter(column: PromptSearchColumn, needle: string): PromptSearchPrefilter | null {
+  const prefilter = PromptSearchIndexService.buildPrefilter(column, needle, 'im', { mode: 'always' });
+  if (!prefilter) {
+    requestPromptSearchIndexBackfill();
+  }
+  return prefilter;
+}
+
 function buildPromptConditionSQL(
   condition: FilterCondition,
   params: any[],
@@ -369,9 +384,17 @@ function buildPromptConditionSQL(
       appendUniquePattern([], normalizedPattern),
       buildWeightedLoraPromptSearchPattern(value, !!condition.case_sensitive)
     );
+    // Normalized spellings match text the raw needle is not a substring of, so those leaves go without the index.
+    const prefilter = normalizedAlternatePatterns.length === 0
+      ? buildPromptIndexPrefilter(isNegative ? 'negative_text' : 'positive_text', condition.case_sensitive ? value : value.toLowerCase())
+      : null;
+    if (prefilter) {
+      params.push(...prefilter.params);
+    }
+    const withPrefilter = (sql: string) => (prefilter ? `(${prefilter.sql} AND ${sql})` : sql);
 
     if (!isNegative) {
-      return buildPositivePromptSearchCondition(pattern, params, !!condition.case_sensitive, normalizedAlternatePatterns);
+      return withPrefilter(buildPositivePromptSearchCondition(pattern, params, !!condition.case_sensitive, normalizedAlternatePatterns));
     }
 
     params.push(pattern);
@@ -383,7 +406,7 @@ function buildPromptConditionSQL(
       params.push(...normalizedAlternatePatterns);
       return `(${[rawCondition, ...normalizedAlternatePatterns.map(() => normalizedCondition)].join(' OR ')})`;
     }
-    return rawCondition;
+    return withPrefilter(rawCondition);
   }
 
   if (condition.type === 'prompt_regex' || condition.type === 'negative_prompt_regex') {
