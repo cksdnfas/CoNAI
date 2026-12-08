@@ -88,6 +88,45 @@ export interface FileStoreListing {
   limit: number;
 }
 
+/** One top-level item in the shared file-store trash (a file or a deleted folder with its whole subtree). */
+export interface StoredFileTrashEntry {
+  id: string;
+  name: string;
+  kind: 'file' | 'folder';
+  mimeType: string | null;
+  /** Byte size of the file, or total bytes of all files inside a trashed folder. */
+  size: number;
+  /** Number of entries inside a trashed folder (0 for a file or empty folder). */
+  itemCount: number;
+  originalParentId: string | null;
+  /** Folder path from the store root before deletion, e.g. `/프로젝트` (`/` at the top). */
+  originalPath: string;
+  deletedAt: string;
+}
+
+export interface FileStoreTrashListing {
+  entries: StoredFileTrashEntry[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export interface FileStoreDeleteResult {
+  /** Total entries removed or moved to trash (including descendants inside folders). */
+  deleted: number;
+  /** True when items moved to the file-store trash instead of permanent deletion. */
+  trashed: boolean;
+  /** Top-level trashed IDs (for restore or permanent deletion). */
+  trashedIds: string[];
+}
+
+export type FileStoreTrashFailureCode = 'conflict' | 'not-found' | 'depth-limit';
+
+export interface FileStoreTrashBatchResult {
+  done: Array<{ id: string; name: string; parentId: string | null; restoredToRoot?: boolean }>;
+  failed: Array<{ id: string; error: string; code?: FileStoreTrashFailureCode }>;
+}
+
 /**
  * Order of a folder listing (`GET /api/files?sort=&direction=`). Folders always come first; the name and then the ID
  * settle ties, so offset pages stay stable. Default `name`, `asc`. `modified` is `updatedAt`.

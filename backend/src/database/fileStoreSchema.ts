@@ -76,9 +76,22 @@ export function ensureFileStoreSchema(db: Database.Database): void {
     }).immediate();
   }
   // The tagger's weighted rating score of an image or video file (contentRating.ts); null: not rated (yet).
-  if (!(db.prepare('PRAGMA table_info(stored_file_entries)').all() as Array<{ name: string }>).some((column) => column.name === 'rating_score')) {
+  const entryColumns = new Set((db.prepare('PRAGMA table_info(stored_file_entries)').all() as Array<{ name: string }>).map((column) => column.name));
+  if (!entryColumns.has('rating_score')) {
     db.exec('ALTER TABLE stored_file_entries ADD COLUMN rating_score REAL');
   }
+  // File-store trash: trashed trees keep deleted_at set and share trash_root_id (equals id on the top-level item).
+  if (!entryColumns.has('trash_root_id')) db.exec('ALTER TABLE stored_file_entries ADD COLUMN trash_root_id TEXT');
+  if (!entryColumns.has('trash_original_parent_id')) db.exec('ALTER TABLE stored_file_entries ADD COLUMN trash_original_parent_id TEXT');
+  if (!entryColumns.has('trash_original_path')) db.exec('ALTER TABLE stored_file_entries ADD COLUMN trash_original_path TEXT');
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_stored_files_trash_roots
+      ON stored_file_entries(deleted_at DESC, id DESC)
+      WHERE trash_root_id = id AND deleted_at IS NOT NULL AND chat_owner_key IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_stored_files_trash_members
+      ON stored_file_entries(trash_root_id)
+      WHERE trash_root_id IS NOT NULL;
+  `);
   if (!hadPrivateContexts) {
     db.exec(`INSERT OR IGNORE INTO chat_private_attachment_contexts (thread_id)
       SELECT m.thread_id FROM chat_file_attachments a

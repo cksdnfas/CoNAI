@@ -1,4 +1,4 @@
-import type { FileStoreListOrder, FileStoreListing, FileStoreSortDirection, FileWriteSource, StoredAudioListing, StoredAudioMount, StoredAudioTrackSortKey, StoredFileEntry, StoredFileRevision, StoredFileSearchResult, StoredFileText } from '@conai/shared'
+import type { FileStoreDeleteResult, FileStoreListOrder, FileStoreListing, FileStoreSortDirection, FileStoreTrashBatchResult, FileStoreTrashListing, FileWriteSource, StoredAudioListing, StoredAudioMount, StoredAudioTrackSortKey, StoredFileEntry, StoredFileRevision, StoredFileSearchResult, StoredFileText } from '@conai/shared'
 import { requestApiData } from './api-request'
 import { buildApiUrl } from './api-url'
 import { UPLOAD_LIMITS } from './upload-limits'
@@ -52,7 +52,20 @@ export const readStoredFileRevision = (id: string, revisionId: string) => reques
 /** Put an earlier version back; the current text is kept as a version too. */
 export const restoreStoredFileRevision = (id: string, revisionId: string) => requestApiData<StoredFileEntry>(`/api/files/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revisionId)}/restore`, { method: 'POST', headers, body: '{}' })
 export const getStoredFile = (id: string) => requestApiData<StoredFileEntry>(`/api/files/${encodeURIComponent(id)}`)
-export const deleteStoredFiles =(ids: string[]) => requestApiData<void>(`/api/files/delete`, { method: 'POST', headers, body: JSON.stringify({ ids }) })
+export const deleteStoredFiles = (ids: string[]) => requestApiData<FileStoreDeleteResult>(`/api/files/delete`, { method: 'POST', headers, body: JSON.stringify({ ids }) })
+
+export const FILE_TRASH_PAGE_SIZE = 100
+export const listStoredFileTrash = (offset = 0, limit = FILE_TRASH_PAGE_SIZE, signal?: AbortSignal) =>
+  requestApiData<FileStoreTrashListing>(`/api/files/trash?offset=${offset}&limit=${limit}`, { signal })
+export const restoreStoredFileTrash = (ids: string[], conflict: 'fail' | 'rename' = 'fail') =>
+  requestApiData<FileStoreTrashBatchResult>(`/api/files/trash/restore`, { method: 'POST', headers, body: JSON.stringify({ ids, conflict }) })
+export const deleteStoredFileTrash = (ids: string[]) =>
+  requestApiData<{ deleted: number; failed: Array<{ id: string; error: string }> }>(`/api/files/trash/delete`, { method: 'POST', headers, body: JSON.stringify({ ids }) })
+export const emptyStoredFileTrash = () =>
+  requestApiData<{ deletedRoots: number; deletedEntries: number }>(`/api/files/trash/empty`, { method: 'POST', headers, body: '{}' })
+export const storedFileTrashViewUrl = (id: string) => buildApiUrl(`/api/files/trash/${encodeURIComponent(id)}/view`)
+export const storedFileTrashThumbnailUrl = (id: string) => buildApiUrl(`/api/files/trash/${encodeURIComponent(id)}/thumbnail`)
+export const storedFileTrashDownloadUrl = (id: string) => buildApiUrl(`/api/files/trash/${encodeURIComponent(id)}/download`)
 
 /** Mirrors the server's default upload policy so a restricted pick fails before the bytes leave the browser. */
 export const DEFAULT_UPLOAD_EXTENSIONS = new Set([

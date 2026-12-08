@@ -76,7 +76,7 @@ async function renderAudioCoverWebp(filePath: string, output: string): Promise<v
 }
 
 /** Deduplicate concurrent requests; publish atomically and recheck ownership/existence after slow decoding. */
-export function getFileThumbnail(owner: string, entry: StoredFileEntry, filePath: string): Promise<string> {
+export function getFileThumbnail(owner: string, entry: StoredFileEntry, filePath: string, verify: () => unknown = () => FileStoreService.resolveFile(owner, entry.id)): Promise<string> {
   const pending = thumbnails.get(entry.id)
   if (pending) return pending
   const work = (async () => {
@@ -94,10 +94,10 @@ export function getFileThumbnail(owner: string, entry: StoredFileEntry, filePath
     await fs.promises.mkdir(directory, { recursive: true })
     const temporary = path.join(directory, `${entry.id}-${crypto.randomUUID()}.webp`)
     try {
-      FileStoreService.resolveFile(owner, entry.id)
+      verify()
       if (audio) await renderAudioCoverWebp(filePath, temporary)
       else await renderPreviewWebp(filePath, mime!, temporary)
-      FileStoreService.resolveFile(owner, entry.id)
+      verify()
       await fs.promises.rename(temporary, cached)
       return cached
     } finally {

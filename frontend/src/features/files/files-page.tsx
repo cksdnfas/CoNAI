@@ -16,6 +16,7 @@ import { AudioMountDialog, AudioMountSidebarGroup, useAudioMounts } from './audi
 import { FileBrowser } from './file-browser'
 import { StoreFolderSidebarGroup } from './store-folders'
 import { SystemFolderSidebarGroup, type SystemFolderLocation } from './system-folder-browser'
+import { TrashBrowser, TrashSidebarItem, type TrashTab } from './trash-browser'
 import { WorkspaceBrowser } from './workspace-browser'
 import { WorkspaceProjectDialog } from './workspace-dialogs'
 import { useWorkspaceProjects, WorkspaceSidebarGroup } from './workspace-projects'
@@ -23,7 +24,7 @@ import { useWorkspaceProjects, WorkspaceSidebarGroup } from './workspace-project
 const SYSTEM_ROOTS: readonly SystemFolderRootId[] = ['recycle-bin', 'uploads', 'save', 'temp', 'logs']
 
 /** `?view=audio` without a folder: open the first mounted one, or offer to mount one. */
-function AudioLanding({ onAudio, onProject, onCreate, onStore, onSystem }: { onAudio: (id: string, replace?: boolean) => void; onProject: (id: string) => void; onCreate: (() => void) | undefined; onStore: (id: string | null) => void; onSystem: (location: SystemFolderLocation) => void }) {
+function AudioLanding({ onAudio, onProject, onCreate, onStore, onTrash, onSystem }: { onAudio: (id: string, replace?: boolean) => void; onProject: (id: string) => void; onCreate: (() => void) | undefined; onStore: (id: string | null) => void; onTrash: () => void; onSystem: (location: SystemFolderLocation) => void }) {
   const { t } = useI18n()
   const auth = useAuthStatusQuery()
   const { mounts, query, canEdit } = useAudioMounts()
@@ -39,6 +40,7 @@ function AudioLanding({ onAudio, onProject, onCreate, onStore, onSystem }: { onA
           <WorkspaceSidebarGroup activeId={null} onOpen={onProject} onCreate={onCreate} />
           <AudioMountSidebarGroup activeId={undefined} onOpen={onAudio} onOpenStore={onStore} />
           <StoreFolderSidebarGroup activeId={undefined} onOpen={onStore} />
+          <TrashSidebarItem active={false} onOpen={onTrash} />
           {auth.data?.isAdmin ? <SystemFolderSidebarGroup active={null} onOpen={(root) => onSystem({ root, path: '' })} /> : null}
         </SidebarNav>
       )}
@@ -57,7 +59,7 @@ function AudioLanding({ onAudio, onProject, onCreate, onStore, onSystem }: { onA
 }
 
 /** `?view=workspaces` without a project: open the newest one, or offer to make the first. */
-function WorkspaceLanding({ onProject, onCreate, onStore, onAudio, onSystem }: { onProject: (id: string) => void; onCreate: (() => void) | undefined; onStore: (id: string | null) => void; onAudio: (id: string) => void; onSystem: (location: SystemFolderLocation) => void }) {
+function WorkspaceLanding({ onProject, onCreate, onStore, onAudio, onTrash, onSystem }: { onProject: (id: string) => void; onCreate: (() => void) | undefined; onStore: (id: string | null) => void; onAudio: (id: string) => void; onTrash: () => void; onSystem: (location: SystemFolderLocation) => void }) {
   const { t } = useI18n()
   const auth = useAuthStatusQuery()
   const { projects, query } = useWorkspaceProjects()
@@ -72,6 +74,7 @@ function WorkspaceLanding({ onProject, onCreate, onStore, onAudio, onSystem }: {
           <WorkspaceSidebarGroup activeId={null} onOpen={onProject} onCreate={onCreate} />
           <AudioMountSidebarGroup activeId={undefined} onOpen={onAudio} onOpenStore={onStore} />
           <StoreFolderSidebarGroup activeId={undefined} onOpen={onStore} />
+          <TrashSidebarItem active={false} onOpen={onTrash} />
           {auth.data?.isAdmin ? <SystemFolderSidebarGroup active={null} onOpen={(root) => onSystem({ root, path: '' })} /> : null}
         </SidebarNav>
       )}
@@ -89,6 +92,7 @@ function WorkspaceLanding({ onProject, onCreate, onStore, onAudio, onSystem }: {
 }
 
 export function FilesPage() {
+  const { t } = useI18n()
   const [params, setParams] = useSearchParams()
   const auth = useAuthStatusQuery()
   const canCreateProject = auth.data?.permissionKeys?.includes(CONTENT_PERMISSIONS.edit) === true
@@ -96,11 +100,37 @@ export function FilesPage() {
   const openProject = (id: string) => setParams({ view: 'workspaces', workspace: id })
   const openStore = (folder: string | null) => setParams(folder ? { folder } : {})
   const openAudio = useCallback((folder: string, replace = false) => setParams({ view: 'audio', folder }, { replace }), [setParams])
-  const openSystem = (location: SystemFolderLocation) => setParams(location.path ? { system: location.root, path: location.path } : { system: location.root })
+  const openTrash = (tab?: TrashTab) => setParams(tab === 'system' ? { view: 'trash', tab: 'system' } : { view: 'trash' })
+  const openSystem = (location: SystemFolderLocation) => {
+    if (location.root === 'recycle-bin') { openTrash('system'); return }
+    setParams(location.path ? { system: location.root, path: location.path } : { system: location.root })
+  }
   const createProject = canCreateProject ? () => setCreating(true) : undefined
   const projectDialog = (
     <WorkspaceProjectDialog open={creating} project={null} canEdit={canCreateProject} onClose={() => setCreating(false)} onSaved={(project) => { setCreating(false); openProject(project.id) }} />
   )
+
+  if (params.get('view') === 'trash' || params.get('system') === 'recycle-bin') {
+    const tab: TrashTab = params.get('system') === 'recycle-bin' || params.get('tab') === 'system' ? 'system' : 'files'
+    return (
+      <>
+        <TrashBrowser
+          tab={tab}
+          onTabChange={openTrash}
+          sidebar={(
+            <SidebarNav aria-label={t({ ko: '폴더', en: 'Folders' })}>
+              <WorkspaceSidebarGroup activeId={null} onOpen={openProject} onCreate={createProject} />
+              <AudioMountSidebarGroup activeId={undefined} onOpen={openAudio} onOpenStore={openStore} />
+              <StoreFolderSidebarGroup activeId={undefined} onOpen={openStore} />
+              <TrashSidebarItem active onOpen={() => openTrash()} />
+              {auth.data?.isAdmin ? <SystemFolderSidebarGroup active={null} onOpen={(root) => openSystem({ root, path: '' })} /> : null}
+            </SidebarNav>
+          )}
+        />
+        {projectDialog}
+      </>
+    )
+  }
 
   if (params.get('view') === 'workspaces') {
     const workspace = params.get('workspace')
@@ -116,9 +146,10 @@ export function FilesPage() {
             onCreateProject={createProject}
             onStore={openStore}
             onAudio={openAudio}
+            onOpenTrash={() => openTrash()}
             onSystem={openSystem}
           />
-        ) : <WorkspaceLanding onProject={(id) => setParams({ view: 'workspaces', workspace: id }, { replace: true })} onCreate={createProject} onStore={openStore} onAudio={openAudio} onSystem={openSystem} />}
+        ) : <WorkspaceLanding onProject={(id) => setParams({ view: 'workspaces', workspace: id }, { replace: true })} onCreate={createProject} onStore={openStore} onAudio={openAudio} onTrash={() => openTrash()} onSystem={openSystem} />}
         {projectDialog}
       </>
     )
@@ -128,8 +159,8 @@ export function FilesPage() {
     return (
       <>
         {folder ? (
-          <AudioLibraryBrowser folderId={folder} onNavigate={openAudio} onStore={openStore} onSystem={openSystem} workspaces={{ onOpen: openProject, onCreate: createProject }} />
-        ) : <AudioLanding onAudio={openAudio} onProject={openProject} onCreate={createProject} onStore={openStore} onSystem={openSystem} />}
+          <AudioLibraryBrowser folderId={folder} onNavigate={openAudio} onStore={openStore} onOpenTrash={() => openTrash()} onSystem={openSystem} workspaces={{ onOpen: openProject, onCreate: createProject }} />
+        ) : <AudioLanding onAudio={openAudio} onProject={openProject} onCreate={createProject} onStore={openStore} onTrash={() => openTrash()} onSystem={openSystem} />}
         {projectDialog}
       </>
     )
@@ -147,6 +178,7 @@ export function FilesPage() {
         parentId={parentId}
         workspaces={{ onOpen: openProject, onCreate: createProject }}
         onOpenAudio={openAudio}
+        onOpenTrash={() => openTrash()}
         onNavigate={openStore}
         system={system}
         onSystemNavigate={openSystem}

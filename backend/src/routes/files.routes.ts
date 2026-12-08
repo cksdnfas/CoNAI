@@ -11,6 +11,7 @@ import { retryFileSearchIndex, searchStoredFiles } from '../services/fileStoreSe
 import { addAudioMount, listAudioMounts, listAudioTracks, removeAudioMount, retryAudioMeta } from '../services/fileStoreAudio';
 import { FileStoreRevisions } from '../services/fileStoreRevisions';
 import { ChatProfileStore } from '../services/codex-chat/chatProfiles';
+import { settingsService } from '../services/settingsService';
 import type { FileWriteSource } from '@conai/shared';
 import { getRequesterAccountId, isAdminRequest } from './requester-session-helpers';
 
@@ -130,14 +131,67 @@ router.get('/audio/tracks', (req, res) => {
 /** POST /api/files/audio/reindex {folderId?} — probe failed files again (below folderId, or everywhere). */
 router.post('/audio/reindex', requireEdit, (req, res) => res.json({ success: true, data: retryAudioMeta(req.body?.folderId) }));
 
+const sendInlineView = (req: Request, res: Response, next: NextFunction, resolve: (store: string, fileId: string) => { entry: ReturnType<typeof FileStoreService.get>; filePath: string }) =>
+  asyncHandler(async (_req, response, handleNext) => {
+    const { entry, filePath } = resolve(owner(req), id(req));
+    const mime = await filePreviewMime(entry, filePath);
+    if (!mime) throw new FileStoreError('미리 볼 수 없는 형식이야.', 415);
+    response.setHeader('Content-Type', mime);
+    response.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(entry.name)}`);
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Content-Security-Policy', 'sandbox');
+    // Revalidated (ETag/304) instead of no-store, so reopening a video or image does not download it again.
+    response.setHeader('Cache-Control', 'private, no-cache');
+    response.sendFile(filePath, { dotfiles: 'allow' }, (error) => {
+      if (!error || response.headersSent) return;
+      if ((error as { status?: number }).status === 416) {
+        response.setHeader('Content-Range', `bytes */${entry.size}`);
+        response.status(416).end();
+      } else handleNext(error);
+    });
+  })(req, res, next);
+
 router.post('/move', requireEdit, (req, res) => {
   FileStoreService.move(owner(req), req.body?.ids, parseFileId(req.body?.parentId, true));
   res.json({ success: true });
 });
 router.post('/delete', requireDelete, (req, res) => {
-  FileStoreService.delete(owner(req), req.body?.ids);
-  res.json({ success: true });
+  const trash = settingsService.loadSettings().general.deleteProtection.enabled;
+  res.json({ success: true, data: FileStoreService.delete(owner(req), req.body?.ids, { trash }) });
 });
+
+// File-store trash (before /:id routes, which would take `trash` as an ID).
+router.get('/trash', requireDelete, (req, res) => {
+  res.json({ success: true, data: FileStoreService.listTrash(owner(req), Number(req.query.offset ?? 0), Number(req.query.limit ?? 100)) });
+});
+router.post('/trash/restore', requireDelete, (req, res) => {
+  const conflict = req.body?.conflict === 'rename' ? 'rename' : 'fail';
+  res.json({ success: true, data: FileStoreService.restoreTrash(owner(req), req.body?.ids, conflict) });
+});
+router.post('/trash/delete', requireDelete, (req, res) => {
+  res.json({ success: true, data: FileStoreService.deleteTrashPermanently(owner(req), req.body?.ids) });
+});
+router.post('/trash/empty', requireDelete, (req, res) => {
+  res.json({ success: true, data: FileStoreService.emptyTrash(owner(req)) });
+});
+router.get('/trash/:id/view', requireDelete, (req, res, next) => sendInlineView(req, res, next, (store, fileId) => FileStoreService.resolveTrashedFile(store, fileId)));
+router.get('/trash/:id/thumbnail', requireDelete, asyncHandler(async (req, res) => {
+  const store = owner(req);
+  const fileId = id(req);
+  const { entry, filePath } = FileStoreService.resolveTrashedFile(store, fileId);
+  const cached = await getFileThumbnail(store, entry, filePath, () => FileStoreService.resolveTrashedFile(store, fileId));
+  res.setHeader('Content-Type', 'image/webp');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-cache');
+  res.sendFile(cached, { dotfiles: 'allow' });
+}));
+router.get('/trash/:id/download', requireDelete, asyncHandler(async (req, res, next) => {
+  const { entry, filePath } = FileStoreService.resolveTrashedFile(owner(req), id(req));
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.download(filePath, entry.name, { dotfiles: 'allow' }, (error) => { if (error && !res.headersSent) next(error); });
+}));
 router.patch('/:id', requireEdit, (req, res) => {
   res.json({ success: true, data: FileStoreService.rename(owner(req), id(req), req.body?.name, allowAnyType(req)) });
 });
@@ -182,24 +236,7 @@ router.post('/:id/revisions/:revisionId/restore', requireEdit, (req, res) => {
   res.json({ success: true, data: FileStoreService.restoreRevision(owner(req), id(req), String(req.params.revisionId), { via: 'restore', accountId: getRequesterAccountId(req) }) });
 });
 /** Safe inline media and inert text; sendFile handles single byte ranges (206/416) and HEAD. */
-router.get('/:id/view', asyncHandler(async (req, res, next) => {
-  const { entry, filePath } = FileStoreService.resolveFile(owner(req), id(req));
-  const mime = await filePreviewMime(entry, filePath);
-  if (!mime) throw new FileStoreError('미리 볼 수 없는 형식이야.', 415);
-  res.setHeader('Content-Type', mime);
-  res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(entry.name)}`);
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Security-Policy', 'sandbox');
-  // Revalidated (ETag/304) instead of no-store, so reopening a video or image does not download it again.
-  res.setHeader('Cache-Control', 'private, no-cache');
-  res.sendFile(filePath, { dotfiles: 'allow' }, (error) => {
-    if (!error || res.headersSent) return;
-    if ((error as { status?: number }).status === 416) {
-      res.setHeader('Content-Range', `bytes */${entry.size}`);
-      res.status(416).end();
-    } else next(error);
-  });
-}));
+router.get('/:id/view', (req, res, next) => sendInlineView(req, res, next, (store, fileId) => FileStoreService.resolveFile(store, fileId)));
 /** GET /api/files/:id/thumbnail — cached, bounded image/video WebP for the icon view and picker. */
 router.get('/:id/thumbnail', asyncHandler(async (req, res) => {
   const store = owner(req);

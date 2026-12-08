@@ -84,25 +84,19 @@ function EntryThumb({ root, entry, className, iconClassName }: { root: SystemFol
 /** Shown name: the original file name for RecycleBin items, the plain name elsewhere. */
 const displayName = (entry: SystemFolderEntry) => entry.recycle?.originalName ?? entry.name
 
-/** Administrator-only "서버 폴더" rows under the file store's folder tree. */
+/** Administrator-only "서버 폴더" rows under the file store (read-only server directories; RecycleBin lives in TrashSidebarItem). */
 export function SystemFolderSidebarGroup({ active, onOpen }: { active: SystemFolderRootId | null; onOpen: (root: SystemFolderRootId) => void }) {
   const { t } = useI18n()
   const roots = useQuery({ queryKey: [...SYSTEM_FOLDERS_QUERY_KEY, 'roots'], queryFn: listSystemFolderRoots })
-  const binCount = useQuery({
-    queryKey: [...SYSTEM_FOLDERS_QUERY_KEY, 'list', 'recycle-bin', '', 'count'],
-    queryFn: () => listSystemFolder('recycle-bin', '', 0, 1),
-    enabled: roots.data?.some((root) => root.id === 'recycle-bin' && root.available) === true,
-  })
   const known = new Set(roots.data?.map((root) => root.id) ?? [])
   return (
     <>
       <SidebarGroupLabel>{t({ ko: '서버 폴더', en: 'Server folders' })}</SidebarGroupLabel>
-      {ROOTS.filter((root) => !roots.data || known.has(root.id)).map((root) => (
+      {ROOTS.filter((root) => root.id !== 'recycle-bin' && (!roots.data || known.has(root.id))).map((root) => (
         <SidebarItem
           key={root.id}
           icon={root.icon}
           label={t(root.label)}
-          count={root.id === 'recycle-bin' && binCount.data ? binCount.data.total.toLocaleString() : undefined}
           active={active === root.id}
           onClick={() => onOpen(root.id)}
         />

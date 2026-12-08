@@ -38,6 +38,7 @@ import { FileSortMenu } from './file-sort-menu'
 import { clearCutItems, cutItems, forgetCutItems, useCutItems, workspaceCutScope } from './cut-items'
 import { StoreFolderSidebarGroup } from './store-folders'
 import { SystemFolderSidebarGroup, type SystemFolderLocation } from './system-folder-browser'
+import { TrashSidebarItem } from './trash-browser'
 import { TextDocumentEditor, type TextDocumentStore } from './text-document-editor'
 import { useEntryDrop } from './use-entry-drop'
 import { WorkspaceChangesDialog, WorkspaceProjectDialog } from './workspace-dialogs'
@@ -59,7 +60,7 @@ type WorkspaceDocument = { id: string; name: string; size: number }
  * A project workspace in the files page: the same toolbar, list, selection bar, dialogs and document editor as the
  * file store, on the project's own folders. Guidelines open from the toolbar; deletes need the delete right.
  */
-export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCreateProject, onStore, onAudio, onSystem }: {
+export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCreateProject, onStore, onAudio, onOpenTrash, onSystem }: {
   projectId: string
   dir: string
   onNavigate: (dir: string) => void
@@ -67,6 +68,7 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
   onCreateProject?: () => void
   onStore: (folderId: string | null) => void
   onAudio: (folderId: string) => void
+  onOpenTrash: () => void
   onSystem: (location: SystemFolderLocation) => void
 }) {
   const { t } = useI18n()
@@ -369,6 +371,7 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
       />
       <AudioMountSidebarGroup activeId={undefined} onOpen={onAudio} onOpenStore={onStore} />
       <StoreFolderSidebarGroup activeId={undefined} onOpen={onStore} />
+      <TrashSidebarItem active={false} onOpen={onOpenTrash} />
       {auth.data?.isAdmin ? <SystemFolderSidebarGroup active={null} onOpen={(root) => onSystem({ root, path: '' })} /> : null}
     </SidebarNav>
   )

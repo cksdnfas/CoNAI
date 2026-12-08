@@ -5,7 +5,7 @@ import { publishRuntimeEvent } from './runtime-events/runtimeEventBus';
 import fs from 'fs';
 import { DOCUMENT_EXTENSIONS } from './fileDocumentExtraction';
 import path from 'path';
-import type { FileStoreListing, FileStoreSortKey, FileWriteSource, StoredFileEntry, StoredFileText } from '@conai/shared';
+import type { FileStoreDeleteResult, FileStoreListing, FileStoreSortKey, FileStoreTrashBatchResult, FileStoreTrashListing, FileWriteSource, StoredFileEntry, StoredFileText, StoredFileTrashEntry } from '@conai/shared';
 import { getUserSettingsDb } from '../database/userSettingsDb';
 import { ensureFileOwnerDirectory, ensureFileStoreDirectories, fileStoreIncoming, migrateFileStoreLayout, storedFilePath, fileStoreThumbnailPath } from './fileStorePaths';
 import { FileStoreRevisions } from './fileStoreRevisions';
@@ -18,7 +18,11 @@ export class FileStoreError extends Error {
 export type FileRow = {
   id: string; owner_key: string; parent_id: string | null; name: string; name_key: string;
   kind: 'file' | 'folder'; mime_type: string | null; size: number; created_at: string; updated_at: string;
+  deleted_at?: string | null;
   chat_owner_key?: string | null;
+  trash_root_id?: string | null;
+  trash_original_parent_id?: string | null;
+  trash_original_path?: string | null;
 };
 
 export const TEXT_EXTENSIONS = new Set(['.txt', '.md', '.markdown', '.json', '.jsonl', '.csv', '.tsv', '.yaml', '.yml', '.xml', '.html', '.htm', '.svg', '.css', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.sh', '.sql', '.log', '.ini', '.toml', '.srt', '.vtt']);
@@ -60,9 +64,27 @@ export function assertFileTypeAllowed(name: string, allowAnyType: boolean): void
   }
 }
 
+const utcTimestamp = (value: string) => `${value.replace(' ', 'T')}Z`;
+
 export function toEntry(row: FileRow): StoredFileEntry {
   return { id: row.id, ...(row.chat_owner_key ? { chatAttachment: true as const } : {}), parentId: row.parent_id, name: row.name, kind: row.kind, mimeType: row.mime_type,
-    size: row.size, createdAt: `${row.created_at.replace(' ', 'T')}Z`, updatedAt: `${row.updated_at.replace(' ', 'T')}Z` };
+    size: row.size, createdAt: utcTimestamp(row.created_at), updatedAt: utcTimestamp(row.updated_at) };
+}
+
+function freeRestoreName(owner: string, parentId: string | null, originalName: string, kind: FileRow['kind']): string {
+  const dot = kind === 'file' ? originalName.lastIndexOf('.') : -1;
+  const extension = dot > 0 && Buffer.byteLength(originalName.slice(dot), 'utf8') < 64 ? originalName.slice(dot) : '';
+  const stem = extension ? originalName.slice(0, dot) : originalName;
+  for (let index = 1; index < 1000; index += 1) {
+    const suffix = ` (복원 ${index})`;
+    let trimmed = stem;
+    while (trimmed.length > 1 && Buffer.byteLength(trimmed + suffix + extension, 'utf8') > 240) {
+      trimmed = Array.from(trimmed).slice(0, -1).join('');
+    }
+    const candidate = trimmed + suffix + extension;
+    if (!FileStoreService.findChild(owner, parentId, candidate)) return candidate;
+  }
+  throw new FileStoreError('복원할 이름을 정하지 못했어.', 409);
 }
 
 export type TextEdit = { old_text: string; new_text: string; replace_all?: boolean };
@@ -178,6 +200,23 @@ function assertUnique(owner: string, parentId: string | null, name: string, exce
   }
 }
 
+function assertNoneReferenced(rows: Array<Pick<FileRow, 'id' | 'kind' | 'name'>>) {
+  const files = rows.filter((row) => row.kind === 'file');
+  if (files.length === 0) return;
+  const db = getUserSettingsDb();
+  const ids = JSON.stringify(files.map((row) => row.id));
+  const byId = new Map(files.map((row) => [row.id, row.name]));
+  const attachment = db.prepare('SELECT file_id AS id FROM chat_file_attachments WHERE file_id IN (SELECT value FROM json_each(?)) LIMIT 1').get(ids) as { id: string } | undefined;
+  if (attachment) throw new FileStoreError(`채팅에서 참조 중인 파일은 삭제할 수 없어: ${byId.get(attachment.id)}`, 409);
+  const reference = db.prepare(`SELECT ref AS id FROM post_media_refs WHERE kind = 'file' AND ref IN (SELECT value FROM json_each(?))
+    UNION ALL SELECT ref AS id FROM post_knowledge_media_refs WHERE kind = 'file' AND ref IN (SELECT value FROM json_each(?)) LIMIT 1`).get(ids, ids) as { id: string } | undefined;
+  if (reference) throw new FileStoreError(`게시물에서 쓰는 파일은 삭제할 수 없어: ${byId.get(reference.id)}`, 409);
+  for (const [table, copyOwner] of OWNED_COPY_TABLES) {
+    const copy = db.prepare(`SELECT file_id AS id FROM ${table} WHERE file_id IN (SELECT value FROM json_each(?)) LIMIT 1`).get(ids) as { id: string } | undefined;
+    if (copy) throw new FileStoreError(`${copyOwner}에서 쓰는 파일은 삭제할 수 없어: ${byId.get(copy.id)}`, 409);
+  }
+}
+
 function assertUnreferenced(file: Pick<FileRow, 'id' | 'name'>, action: '삭제할' | '덮어쓸') {
   const db = getUserSettingsDb();
   if (db.prepare('SELECT 1 FROM chat_file_attachments WHERE file_id = ?').get(file.id)) {
@@ -247,7 +286,7 @@ function notifyChange(change: FileStoreChange) {
 }
 
 function publishChange(change: FileStoreChange) {
-  publishRuntimeEvent({ name: 'files.changed', topic: 'files', visibility: 'all', payload: { action: change.action, ids: change.entries.map(entry => entry.id) } });
+  publishRuntimeEvent({ name: 'files.changed', topic: 'files', visibility: 'all', payload: { action: change.action, ids: change.entries.slice(0, 200).map(entry => entry.id) } });
   for (const listener of changeListeners) {
     try { listener(change); }
     catch (error) { console.warn('[file-store] Change hook failed:', error instanceof Error ? error.message : error); }
@@ -472,25 +511,265 @@ export const FileStoreService = {
     if (rename) notifyChange({ owner, action: 'rename', entries: moved.filter(entry => entry.previousName !== entry.name) });
   },
 
-  /** Empty folders only. Attachments protect their originals; deleting a chat releases the reference. */
-  delete(owner: string, value: unknown) {
+  /**
+   * Delete files and folders (with everything inside each folder, unless `emptyFoldersOnly` is set).
+   * With `trash: true`, items stay in the file-store trash for restore/purge instead of purging blobs immediately.
+   * Protected references (chat attachments, posts, RefMod, art styles) refuse the whole batch atomically.
+   */
+  delete(owner: string, value: unknown, options: { emptyFoldersOnly?: boolean; silent?: boolean; trash?: boolean } = {}): FileStoreDeleteResult {
+    const ids = idsInput(value);
+    const useTrash = options.trash === true && !isChatAttachmentOwner(owner);
+    const db = getUserSettingsDb();
+    const result = db.transaction(() => {
+      const roots = ids.map((id) => requireRow(owner, id));
+      if (options.emptyFoldersOnly) {
+        for (const row of roots) {
+          if (row.kind === 'folder' && db.prepare('SELECT 1 FROM stored_file_entries WHERE parent_id = ? AND deleted_at IS NULL').get(row.id)) {
+            throw new FileStoreError('폴더를 비운 다음 삭제해줘.', 409);
+          }
+        }
+      }
+      if (useTrash) {
+        // Deduplicate overlapping selections (e.g. a folder and its child) so each deleted subtree becomes one trash item.
+        const folderIds = new Set(roots.filter((row) => row.kind === 'folder').map((row) => row.id));
+        const nestedParents = new Map<string, boolean>();
+        const topRoots = folderIds.size === 0 ? roots : roots.filter(({ parent_id }) => {
+          if (parent_id === null) return true;
+          if (!nestedParents.has(parent_id)) {
+            nestedParents.set(parent_id, folderIds.has(parent_id) || ancestors(owner, parent_id).some((entry) => folderIds.has(entry.id)));
+          }
+          return !nestedParents.get(parent_id);
+        });
+        const subtreeQuery = db.prepare(`WITH RECURSIVE tree(id) AS (
+          SELECT ?
+          UNION
+          SELECT e.id FROM stored_file_entries e JOIN tree ON e.parent_id = tree.id
+          WHERE e.deleted_at IS NULL AND e.chat_owner_key IS NULL
+        ) SELECT s.id, s.kind, s.name, s.parent_id FROM stored_file_entries s JOIN tree ON s.id = tree.id`);
+        const groups = topRoots.map((root) => {
+          const chain = ancestors(owner, root.parent_id);
+          const originalPath = chain.length > 0 ? `/${chain.map((entry) => entry.name).join('/')}` : '/';
+          const members = root.kind === 'folder' && !options.emptyFoldersOnly
+            ? subtreeQuery.all(root.id) as Array<Pick<FileRow, 'id' | 'kind' | 'name' | 'parent_id'>>
+            : [root];
+          return { root, originalPath, members };
+        });
+        const allRows = groups.flatMap((group) => group.members);
+        assertNoneReferenced(allRows);
+        const now = (db.prepare('SELECT CURRENT_TIMESTAMP AS now').get() as { now: string }).now;
+        const markMembers = db.prepare('UPDATE stored_file_entries SET deleted_at = ?, trash_root_id = ? WHERE id IN (SELECT value FROM json_each(?))');
+        // Detach the trashed root from its former parent so deleting/purging that parent later never hits parent_id RESTRICT.
+        const detachRoot = db.prepare('UPDATE stored_file_entries SET parent_id = NULL, trash_original_parent_id = ?, trash_original_path = ? WHERE id = ?');
+        for (const group of groups) {
+          markMembers.run(now, group.root.id, JSON.stringify(group.members.map((row) => row.id)));
+          detachRoot.run(group.root.parent_id, group.originalPath, group.root.id);
+        }
+        return { rows: allRows, trashedIds: topRoots.map((row) => row.id) };
+      }
+
+      let rows: Array<Pick<FileRow, 'id' | 'kind' | 'name' | 'parent_id'>>;
+      if (options.emptyFoldersOnly) {
+        rows = roots;
+      } else if (roots.some((row) => row.kind === 'folder')) {
+        // UNION deduplicates overlapping selections (e.g. a folder and its child) and stops on any cycle.
+        rows = db.prepare(`WITH RECURSIVE tree(id) AS (
+          SELECT value FROM json_each(?)
+          UNION
+          SELECT e.id FROM stored_file_entries e JOIN tree ON e.parent_id = tree.id
+          WHERE e.deleted_at IS NULL AND e.chat_owner_key IS NULL
+        ) SELECT s.id, s.kind, s.name, s.parent_id FROM stored_file_entries s JOIN tree ON s.id = tree.id`)
+          .all(JSON.stringify(ids)) as Array<Pick<FileRow, 'id' | 'kind' | 'name' | 'parent_id'>>;
+      } else {
+        rows = roots;
+      }
+      assertNoneReferenced(rows);
+      db.prepare('UPDATE stored_file_entries SET deleted_at = CURRENT_TIMESTAMP, trash_root_id = NULL, trash_original_parent_id = NULL, trash_original_path = NULL WHERE id IN (SELECT value FROM json_each(?))')
+        .run(JSON.stringify(rows.map((row) => row.id)));
+      return { rows, trashedIds: [] as string[] };
+    }).immediate();
+    if (!useTrash) {
+      // Tombstones hide deleted trees immediately; purge small deletes inline and drain larger trees in batches.
+      afterFileStoreCommit(result.rows.length <= 32 ? () => this.purgeDeleted(32) : scheduleDeletedFilePurge);
+    }
+    if (!options.silent) notifyChange({ owner, action: 'delete', entries: result.rows.map((row) => changedEntry(row)) });
+    return { deleted: result.rows.length, trashed: useTrash, trashedIds: result.trashedIds };
+  },
+
+  /** Top-level items in the shared file-store trash, newest deleted first. */
+  listTrash(_owner: string, offset = 0, limit = 100): FileStoreTrashListing {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new FileStoreError('잘못된 목록 범위야.');
+    const db = getUserSettingsDb();
+    const roots = db.prepare(`SELECT id, name, kind, mime_type, size, trash_original_parent_id, trash_original_path, deleted_at
+      FROM stored_file_entries
+      WHERE trash_root_id = id AND deleted_at IS NOT NULL AND chat_owner_key IS NULL
+      ORDER BY deleted_at DESC, id DESC LIMIT ? OFFSET ?`).all(limit, offset) as Array<Pick<FileRow, 'id' | 'name' | 'kind' | 'mime_type' | 'size' | 'trash_original_parent_id' | 'trash_original_path'> & { deleted_at: string }>;
+    const { total } = db.prepare('SELECT COUNT(*) AS total FROM stored_file_entries WHERE trash_root_id = id AND deleted_at IS NOT NULL AND chat_owner_key IS NULL').get() as { total: number };
+    const folderIds = roots.filter((row) => row.kind === 'folder').map((row) => row.id);
+    const stats = new Map<string, { itemCount: number; totalSize: number }>();
+    if (folderIds.length > 0) {
+      const summaries = db.prepare(`SELECT trash_root_id AS root_id, COUNT(*) - 1 AS item_count, COALESCE(SUM(CASE WHEN kind = 'file' THEN size ELSE 0 END), 0) AS total_size
+        FROM stored_file_entries WHERE trash_root_id IN (SELECT value FROM json_each(?)) GROUP BY trash_root_id`).all(JSON.stringify(folderIds)) as Array<{ root_id: string; item_count: number; total_size: number }>;
+      for (const row of summaries) stats.set(row.root_id, { itemCount: row.item_count, totalSize: row.total_size });
+    }
+    const entries: StoredFileTrashEntry[] = roots.map((row) => {
+      const summary = stats.get(row.id);
+      return {
+        id: row.id,
+        name: row.name,
+        kind: row.kind,
+        mimeType: row.mime_type,
+        size: row.kind === 'folder' ? (summary?.totalSize ?? 0) : row.size,
+        itemCount: row.kind === 'folder' ? (summary?.itemCount ?? 0) : 0,
+        originalParentId: row.trash_original_parent_id ?? null,
+        originalPath: row.trash_original_path ?? '/',
+        deletedAt: utcTimestamp(row.deleted_at),
+      };
+    });
+    return { entries, total, offset, limit };
+  },
+
+  /** Resolve a top-level trashed shared file for trash preview/download/thumbnail. */
+  resolveTrashedFile(owner: string, id: string) {
+    parseFileId(id);
+    const row = getUserSettingsDb().prepare(`SELECT * FROM stored_file_entries
+      WHERE id = ? AND trash_root_id = id AND deleted_at IS NOT NULL AND chat_owner_key IS NULL`).get(id) as FileRow | undefined;
+    if (!row) throw new FileStoreError('휴지통에서 파일을 찾을 수 없어.', 404);
+    if (row.kind !== 'file') throw new FileStoreError('파일을 선택해줘.');
+    ensureFileStoreDirectories();
+    const filePath = storedFilePath(owner, row.id);
+    if (!fs.existsSync(filePath)) throw new FileStoreError('원본 파일을 찾을 수 없어.', 404);
+    return { entry: toEntry(row), filePath };
+  },
+
+  /**
+   * Restore top-level trashed items back to their original folder (or the store root when that folder is gone).
+   * Name collisions fail the item with `code: 'conflict'`, or pick a free ` (복원 N)` name when `conflict === 'rename'`.
+   */
+  restoreTrash(owner: string, value: unknown, conflict: 'fail' | 'rename' = 'fail'): FileStoreTrashBatchResult {
     const ids = idsInput(value);
     const db = getUserSettingsDb();
-    const removed = db.transaction(() => {
-      const rows: FileRow[] = [];
-      for (const id of ids) {
-        const row = requireRow(owner, id);
-        if (row.kind === 'folder' && db.prepare('SELECT 1 FROM stored_file_entries WHERE parent_id = ? AND deleted_at IS NULL').get(id)) {
-          throw new FileStoreError('폴더를 비운 다음 삭제해줘.', 409);
+    const result: FileStoreTrashBatchResult = { done: [], failed: [] };
+    const restoredAll: Array<Pick<FileRow, 'id' | 'kind' | 'name' | 'parent_id'>> = [];
+    const subtreeDepth = db.prepare(`WITH RECURSIVE tree(id, depth) AS (
+      SELECT ?, 1 UNION ALL
+      SELECT e.id, tree.depth + 1 FROM stored_file_entries e JOIN tree ON e.parent_id = tree.id WHERE e.trash_root_id = ? AND tree.depth < ${MAX_DEPTH + 1}
+    ) SELECT MAX(depth) AS depth FROM tree`);
+
+    for (const id of ids) {
+      try {
+        const restored = db.transaction(() => {
+          const root = db.prepare(`SELECT * FROM stored_file_entries
+            WHERE id = ? AND trash_root_id = id AND deleted_at IS NOT NULL AND chat_owner_key IS NULL`).get(id) as FileRow | undefined;
+          if (!root) return { ok: false as const, error: '휴지통에서 항목을 찾을 수 없어.', code: 'not-found' as const };
+          const originalParent = root.trash_original_parent_id ?? null;
+          const parentLive = originalParent !== null && Boolean(db.prepare(`SELECT 1 FROM stored_file_entries
+            WHERE id = ? AND kind = 'folder' AND deleted_at IS NULL AND chat_owner_key IS NULL`).get(originalParent));
+          const targetParentId = parentLive ? originalParent : null;
+          const restoredToRoot = originalParent !== null && !parentLive;
+          const depth = root.kind === 'folder' ? ((subtreeDepth.get(root.id, root.id) as { depth: number } | undefined)?.depth ?? 1) : 1;
+          if (ancestors(owner, targetParentId).length + depth > MAX_DEPTH) {
+            return { ok: false as const, error: '폴더가 최대 64단계를 넘어 복원할 수 없어.', code: 'depth-limit' as const };
+          }
+          let name = root.name;
+          if (this.findChild(owner, targetParentId, name)) {
+            if (conflict !== 'rename') return { ok: false as const, error: '원래 위치에 같은 이름의 항목이 있어.', code: 'conflict' as const };
+            name = freeRestoreName(owner, targetParentId, name, root.kind);
+          }
+          const members = db.prepare('SELECT id, kind, name, parent_id FROM stored_file_entries WHERE trash_root_id = ?').all(root.id) as Array<Pick<FileRow, 'id' | 'kind' | 'name' | 'parent_id'>>;
+          db.prepare(`UPDATE stored_file_entries
+            SET parent_id = ?, name = ?, name_key = ?, deleted_at = NULL, trash_root_id = NULL, trash_original_parent_id = NULL, trash_original_path = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?`).run(targetParentId, name, name.toLowerCase(), root.id);
+          db.prepare('UPDATE stored_file_entries SET deleted_at = NULL, trash_root_id = NULL WHERE trash_root_id = ?').run(root.id);
+          const entries = members.map((member) => (member.id === root.id ? { ...member, name, parent_id: targetParentId } : member));
+          return { ok: true as const, done: { id: root.id, name, parentId: targetParentId, ...(restoredToRoot ? { restoredToRoot: true } : {}) }, entries };
+        }).immediate();
+        if (!restored.ok) {
+          result.failed.push({ id, error: restored.error, code: restored.code });
+        } else {
+          result.done.push(restored.done);
+          restoredAll.push(...restored.entries);
         }
-        assertUnreferenced(row, '삭제할');
-        rows.push(row);
+      } catch (error) {
+        result.failed.push({ id, error: error instanceof Error ? error.message : '복원하지 못했어.' });
       }
-      for (const id of ids) db.prepare('UPDATE stored_file_entries SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?').run(id);
-      return rows;
+    }
+    if (restoredAll.length > 0) {
+      notifyChange({ owner, action: 'write', entries: restoredAll.map((row) => changedEntry(row)) });
+    }
+    return result;
+  },
+
+  /** Permanently delete selected top-level items from the file-store trash. */
+  deleteTrashPermanently(owner: string, value: unknown): { deleted: number; failed: Array<{ id: string; error: string }> } {
+    const ids = idsInput(value);
+    const db = getUserSettingsDb();
+    const failed: Array<{ id: string; error: string }> = [];
+    const removedIds: string[] = [];
+    const count = db.transaction(() => {
+      let total = 0;
+      const findRoot = db.prepare('SELECT id FROM stored_file_entries WHERE id = ? AND trash_root_id = id AND deleted_at IS NOT NULL AND chat_owner_key IS NULL');
+      const unmark = db.prepare('UPDATE stored_file_entries SET trash_root_id = NULL, trash_original_parent_id = NULL, trash_original_path = NULL WHERE trash_root_id = ?');
+      for (const id of ids) {
+        if (!findRoot.get(id)) {
+          failed.push({ id, error: '휴지통에서 항목을 찾을 수 없어.' });
+          continue;
+        }
+        total += unmark.run(id).changes;
+        removedIds.push(id);
+      }
+      return total;
     }).immediate();
-    afterFileStoreCommit(() => this.purgeDeleted());
-    notifyChange({ owner, action: 'delete', entries: removed.map((row) => changedEntry(row)) });
+    if (count > 0) {
+      afterFileStoreCommit(count <= 32 ? () => this.purgeDeleted(32) : scheduleDeletedFilePurge);
+      afterFileStoreCommit(() => publishRuntimeEvent({ name: 'files.changed', topic: 'files', visibility: 'all', payload: { action: 'delete', ids: removedIds.slice(0, 200) } }));
+    }
+    return { deleted: count, failed };
+  },
+
+  /** Permanently delete every item currently in the shared file-store trash. */
+  emptyTrash(_owner: string): { deletedRoots: number; deletedEntries: number } {
+    const db = getUserSettingsDb();
+    const summary = db.transaction(() => {
+      const counts = db.prepare(`SELECT
+        COALESCE(SUM(CASE WHEN trash_root_id = id THEN 1 ELSE 0 END), 0) AS roots,
+        COUNT(*) AS entries
+        FROM stored_file_entries WHERE trash_root_id IS NOT NULL AND deleted_at IS NOT NULL AND chat_owner_key IS NULL`).get() as { roots: number; entries: number };
+      if (counts.entries > 0) {
+        db.prepare(`UPDATE stored_file_entries
+          SET trash_root_id = NULL, trash_original_parent_id = NULL, trash_original_path = NULL
+          WHERE trash_root_id IS NOT NULL AND deleted_at IS NOT NULL AND chat_owner_key IS NULL`).run();
+      }
+      return { deletedRoots: counts.roots, deletedEntries: counts.entries };
+    }).immediate();
+    if (summary.deletedEntries > 0) {
+      afterFileStoreCommit(scheduleDeletedFilePurge);
+      afterFileStoreCommit(() => publishRuntimeEvent({ name: 'files.changed', topic: 'files', visibility: 'all', payload: { action: 'delete', ids: [] } }));
+    }
+    return summary;
+  },
+
+  /** Permanently purge file-store trash items deleted more than `retentionDays` ago. */
+  purgeExpiredTrash(retentionDays: number, now = new Date()): { trashedRoots: number; deletedEntries: number; deletedBytes: number } {
+    if (!Number.isInteger(retentionDays) || retentionDays <= 0) return { trashedRoots: 0, deletedEntries: 0, deletedBytes: 0 };
+    const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+    const db = getUserSettingsDb();
+    const summary = db.transaction(() => {
+      const expired = db.prepare(`SELECT id FROM stored_file_entries
+        WHERE trash_root_id = id AND deleted_at IS NOT NULL AND chat_owner_key IS NULL AND deleted_at < ?`).all(cutoff) as Array<{ id: string }>;
+      if (expired.length === 0) return { trashedRoots: 0, deletedEntries: 0, deletedBytes: 0 };
+      const rootIds = JSON.stringify(expired.map((row) => row.id));
+      const stats = db.prepare(`SELECT COUNT(*) AS entries, COALESCE(SUM(CASE WHEN kind = 'file' THEN size ELSE 0 END), 0) AS bytes
+        FROM stored_file_entries WHERE trash_root_id IN (SELECT value FROM json_each(?))`).get(rootIds) as { entries: number; bytes: number };
+      db.prepare(`UPDATE stored_file_entries
+        SET trash_root_id = NULL, trash_original_parent_id = NULL, trash_original_path = NULL
+        WHERE trash_root_id IN (SELECT value FROM json_each(?))`).run(rootIds);
+      return { trashedRoots: expired.length, deletedEntries: stats.entries, deletedBytes: stats.bytes };
+    }).immediate();
+    if (summary.deletedEntries > 0) {
+      afterFileStoreCommit(scheduleDeletedFilePurge);
+      afterFileStoreCommit(() => publishRuntimeEvent({ name: 'files.changed', topic: 'files', visibility: 'all', payload: { action: 'delete', ids: [] } }));
+    }
+    return summary;
   },
 
   /** Listen to writes, renames, moves and deletes (see FileStoreChange). Returns the unsubscribe. */
@@ -697,31 +976,10 @@ export const FileStoreService = {
     }
   },
 
-  /** A folder and everything under it. Files a chat message attaches are refused, as with delete. */
+  /** A folder and everything under it. Protected references are refused, as with delete. */
   deleteTree(owner: string, folderId: string, options: { silent?: boolean } = {}) {
-    const db = getUserSettingsDb();
-    const removed = db.transaction(() => {
-      if (requireRow(owner, folderId).kind !== 'folder') throw new FileStoreError('대상은 폴더여야 해.');
-      const rows = db.prepare(`WITH RECURSIVE tree(id, depth) AS (
-        SELECT ?, 0 UNION ALL
-        SELECT e.id, tree.depth + 1 FROM stored_file_entries e JOIN tree ON e.parent_id = tree.id WHERE e.deleted_at IS NULL AND tree.depth < ${MAX_DEPTH}
-      ) SELECT s.id,s.kind,s.name,s.parent_id FROM stored_file_entries s JOIN tree ON s.id = tree.id WHERE 1 = 1`).all(folderId) as Array<Pick<FileRow, 'id' | 'kind' | 'name' | 'parent_id'>>;
-      const ids = JSON.stringify(rows.map(row => row.id));
-      const attachment = db.prepare(`SELECT file_id AS id FROM chat_file_attachments WHERE file_id IN (SELECT value FROM json_each(?)) LIMIT 1`).get(ids) as { id: string } | undefined;
-      if (attachment) throw new FileStoreError(`채팅에서 참조 중인 파일은 삭제할 수 없어: ${rows.find(row => row.id === attachment.id)!.name}`, 409);
-      const reference = db.prepare(`SELECT ref AS id FROM post_media_refs WHERE kind='file' AND ref IN (SELECT value FROM json_each(?))
-        UNION ALL SELECT ref AS id FROM post_knowledge_media_refs WHERE kind='file' AND ref IN (SELECT value FROM json_each(?)) LIMIT 1`).get(ids, ids) as { id: string } | undefined;
-      if (reference) throw new FileStoreError(`게시물에서 쓰는 파일은 삭제할 수 없어: ${rows.find(row => row.id === reference.id)!.name}`, 409);
-      for (const [table, copyOwner] of OWNED_COPY_TABLES) {
-        const copy = db.prepare(`SELECT file_id AS id FROM ${table} WHERE file_id IN (SELECT value FROM json_each(?)) LIMIT 1`).get(ids) as { id: string } | undefined;
-        if (copy) throw new FileStoreError(`${copyOwner}에서 쓰는 파일은 삭제할 수 없어: ${rows.find(row => row.id === copy.id)!.name}`, 409);
-      }
-      db.prepare('UPDATE stored_file_entries SET deleted_at = CURRENT_TIMESTAMP WHERE id IN (SELECT value FROM json_each(?))').run(ids);
-      return rows;
-    }).immediate();
-    // Tombstones hide the whole tree immediately; physical removal yields between small batches.
-    afterFileStoreCommit(scheduleDeletedFilePurge);
-    if (!options.silent) notifyChange({ owner, action: 'delete', entries: removed.map((row) => changedEntry(row)) });
+    if (requireRow(owner, folderId).kind !== 'folder') throw new FileStoreError('대상은 폴더여야 해.');
+    return this.delete(owner, [folderId], options);
   },
 
   /** `a/b/c`: the names from below `ancestorId` down to `id`, or null when `id` is not (live) inside that folder. */
@@ -761,7 +1019,7 @@ export const FileStoreService = {
       AND NOT EXISTS (SELECT 1 FROM chat_file_attachments a WHERE a.file_id = stored_file_entries.id)`).run();
     // Settle a dead writer before removing committed tombstones; a later replay must not resurrect their bytes.
     const removed = withFileStoreWrites(() => {
-      const rows = db.prepare(`SELECT id, kind, owner_key FROM stored_file_entries e WHERE deleted_at IS NOT NULL
+      const rows = db.prepare(`SELECT id, kind, owner_key FROM stored_file_entries e WHERE deleted_at IS NOT NULL AND trash_root_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM stored_file_entries child WHERE child.parent_id=e.id) LIMIT ?`).all(limit) as Array<{ id: string; kind: string; owner_key: string }>;
       let count = 0;
       for (const row of rows) {
@@ -771,7 +1029,8 @@ export const FileStoreService = {
             fs.rmSync(fileStoreThumbnailPath(row.id), { force: true });
             FileStoreRevisions.purge(row.owner_key, row.id);
           }
-          count += db.prepare('DELETE FROM stored_file_entries WHERE id = ? AND NOT EXISTS (SELECT 1 FROM stored_file_entries WHERE parent_id = ?)').run(row.id, row.id).changes;
+          count += db.prepare('DELETE FROM stored_file_entries WHERE id = ? AND deleted_at IS NOT NULL AND trash_root_id IS NULL AND NOT EXISTS (SELECT 1 FROM stored_file_entries WHERE parent_id = ?)').run(row.id, row.id).changes;
+          if (row.kind === 'folder') db.prepare('DELETE FROM stored_audio_mounts WHERE folder_id = ?').run(row.id);
           db.prepare("DELETE FROM search_db.search_documents WHERE source = 'file' AND source_id = ?").run(row.id);
         } catch (error) {
           console.warn('[file-store] Deletion will retry:', row.id, error instanceof Error ? error.message : error);

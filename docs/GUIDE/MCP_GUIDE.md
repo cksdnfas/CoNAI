@@ -465,7 +465,9 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `create_file_folder` | 폴더 만들기 | `organize` |
 | `rename_file` | 이름 바꾸기 | `organize` |
 | `move_files` | 폴더로 옮기기 (폴더는 내용과 함께) | `organize` |
-| `delete_files` | 파일·빈 폴더 삭제 (채팅에 첨부된 파일은 보호) | `delete` |
+| `delete_files` | 파일·폴더 삭제 (폴더는 하위 항목 포함, 휴지통 보호가 켜져 있으면 휴지통으로 이동 후 `trashed_ids` 반환; 채팅·게시물·RefMod·그림 스타일 참조 파일은 보호) | `delete` |
+| `list_deleted_files` | 파일함 휴지통의 최상위 삭제 파일·폴더 목록 조회 (원래 위치·삭제 시각·하위 항목 수 포함) | `delete` |
+| `restore_deleted_files` | 파일함 휴지통의 파일·폴더 복원 (`conflict: "rename"`이면 이름 충돌 시 `(복원 N)`으로 복원) | `delete` |
 | `restore_file_version` | 이전 버전으로 되돌리기 (지금 내용은 버전으로 남음) | `organize` |
 | `get_file_download` | 보관함 파일의 로그인 필요 다운로드 경로 조회 (공개 링크 아님) | `read` |
 | `write_binary_file` | base64 `data_url`을 어떤 MIME이든 보관함에 저장. 저장 MIME과 허용 확장자 정책은 `name`의 확장자로 정하며 웹 업로드와 같은 크기 한도. `overwrite`면 같은 ID로 교체하되 채팅 첨부·게시글이 참조하는 파일은 거부 | `organize` |

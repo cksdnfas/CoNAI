@@ -26,6 +26,7 @@ import { AuthAccessControlService } from '../../services/authAccessControlServic
 import { validateUploadedMediaFile } from '../../routes/images/uploadSecurity';
 import { extractedAiMetadata } from '../../routes/images/uploadRouteHelpers';
 import { ImageProcessor } from '../../services/imageProcessor';
+import { settingsService } from '../../services/settingsService';
 import { MCP_GROUP_PATH_DESCRIPTION, mcpGroupPathSchema, resolveMcpTargetGroup } from './mcpTargetGroup';
 
 function fitDocument(text: string) {
@@ -241,7 +242,19 @@ export function registerFileStoreTools(server: McpServer, context: McpRequestCon
   server.registerTool('move_files', { description: 'Move shared files/folders, including folder contents; returns moved count. On a destination conflict inspect list_files before choosing another target.', inputSchema: z.object({
     file_ids: z.array(fileId).min(1).max(200), parent_id: fileId.nullable().describe('Destination folder; null means top level.'),
   }) }, ({ file_ids, parent_id }) => manage('organize', async (owner) => { await FileStoreService.move(owner, file_ids, parent_id); return { moved: file_ids.length }; }));
-  server.registerTool('delete_files', { description: 'Delete shared files or empty folders permanently. Files attached to chats are protected. Ask the user to confirm first.', inputSchema: z.object({
+  server.registerTool('delete_files', { description: 'Delete shared files or folders (including all subfolders and files inside them). Moves them to the file-store trash when recycle-bin protection is on (returns trashed_ids for restore_deleted_files), otherwise deletes permanently. Files referenced by chats, posts, RefMod or art styles block deletion. Ask the user to confirm first.', inputSchema: z.object({
     file_ids: z.array(fileId).min(1).max(200),
-  }) }, ({ file_ids }) => manage('delete', async (owner) => { await FileStoreService.delete(owner, file_ids); return { deleted: file_ids.length }; }));
+  }) }, ({ file_ids }) => manage('delete', async (owner) => {
+    const trash = settingsService.loadSettings().general.deleteProtection.enabled;
+    const removed = FileStoreService.delete(owner, file_ids, { trash });
+    return { deleted: removed.deleted, trashed: removed.trashed, ...(removed.trashed ? { trashed_ids: removed.trashedIds } : {}) };
+  }));
+  server.registerTool('list_deleted_files', { description: 'List top-level files and folders currently in the shared file-store trash, newest first, with originalPath and deletedAt. Use IDs from here or delete_files with restore_deleted_files.', inputSchema: z.object({
+    offset: z.number().int().min(0).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  }) }, ({ offset, limit }) => manage('delete', (owner) => FileStoreService.listTrash(owner, offset ?? 0, limit ?? 50)));
+  server.registerTool('restore_deleted_files', { description: 'Restore trashed shared files or folders (including folder contents) back to their original folder (or top level if that folder is gone). Set conflict: "rename" to keep both when the original name is taken.', inputSchema: z.object({
+    file_ids: z.array(fileId).min(1).max(200),
+    conflict: z.enum(['fail', 'rename']).optional().describe('"fail" (default) reports name conflicts; "rename" restores with a free "(복원 N)" name.'),
+  }) }, ({ file_ids, conflict }) => manage('delete', (owner) => FileStoreService.restoreTrash(owner, file_ids, conflict ?? 'fail')));
 }

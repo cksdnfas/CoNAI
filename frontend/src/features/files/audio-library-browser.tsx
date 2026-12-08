@@ -35,6 +35,7 @@ import { useI18n } from '@/i18n'
 import { triggerBrowserDownload } from '@/lib/api-client'
 import { FILES_QUERY_KEY, deleteStoredFiles, listAudioTracks, moveStoredFiles, reindexAudioFiles, renameStoredFile, storedFileDownloadUrl } from '@/lib/api-files'
 import { getErrorMessage } from '@/lib/error-message'
+import { getAppSettings } from '@/lib/api-settings-general'
 import { formatFileSize } from '@/lib/format-size'
 import { hasOpenDialog } from '@/lib/keyboard-shortcut'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
@@ -45,6 +46,7 @@ import { FileListSurface } from './file-list-surface'
 import { entriesFromPickedFolder, runTreeUpload, startTreeUpload, treeUploadRunning, useTreeUploadProgress, type UploadEntry } from './folder-upload'
 import { StoreFolderSidebarGroup, useStoreFolders } from './store-folders'
 import { SystemFolderSidebarGroup, type SystemFolderLocation } from './system-folder-browser'
+import { TrashSidebarItem } from './trash-browser'
 import { TreeUploadStatus } from './tree-upload-status'
 import { useEntryDrop } from './use-entry-drop'
 import { WorkspaceSidebarGroup } from './workspace-projects'
@@ -106,10 +108,11 @@ function TrackRow({ track, index, checked, onCheck, onPlay, menu, actions, focus
  * virtual list with tags, a quick filter per subfolder, a queue over the same listing (the shell's mini player), and the
  * file store's rename / move / delete / upload. A folder need not be mounted; the sidebar lists the mounted ones.
  */
-export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onSystem, workspaces }: {
+export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash, onSystem, workspaces }: {
   folderId: string
   onNavigate: (folderId: string) => void
   onStore: (folderId: string | null) => void
+  onOpenTrash: () => void
   onSystem: (location: SystemFolderLocation) => void
   workspaces: { onOpen: (id: string) => void; onCreate?: () => void }
 }) {
@@ -122,6 +125,12 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onSystem, w
   const canViewFiles = permissions.includes(CONTENT_PERMISSIONS.read)
   const canOrganize = permissions.includes(CONTENT_PERMISSIONS.edit)
   const canDelete = permissions.includes(CONTENT_PERMISSIONS.delete)
+  const protectedDelete = useQuery({
+    queryKey: ['app-settings'],
+    queryFn: getAppSettings,
+    enabled: (query) => canDelete && auth.data?.isAdmin === true && query.state.data === undefined,
+    retry: false,
+  }).data?.general.deleteProtection.enabled
   const canUploadAny = auth.data?.isAdmin === true || auth.data?.hasCredentials === false
   const accountKey = auth.data?.accountId ?? (auth.data?.hasCredentials ? 'anonymous' : 'bootstrap')
   const canSendAudio = useCanSendToAudio()
@@ -208,11 +217,19 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onSystem, w
   })
   const saveName = (draft: NonNullable<NameDraft>) => mutation.mutateAsync(() => renameStoredFile(draft.id, draft.name.trim()))
   const moveItems = (ids: string[], target: string) => mutation.mutateAsync(() => moveStoredFiles(ids, target || null))
-  const deleteItems = (ids: string[]) => mutation.mutateAsync(() => deleteStoredFiles(ids))
+  const deleteItems = (ids: string[]) => mutation.mutateAsync(async () => {
+    const result = await deleteStoredFiles(ids)
+    if (result?.trashed) showSnackbar({ tone: 'info', message: t({ ko: '휴지통으로 보냈어.', en: 'Moved to the recycle bin.' }) })
+  })
   const remove = async (ids: string[]) => {
+    const description = protectedDelete === true
+      ? t({ ko: '선택한 파일을 휴지통으로 보내고 나중에 복원할 수 있어. 채팅·게시물 등에서 쓰는 파일은 이동되지 않아.', en: 'Move selected files to the recycle bin where they can be restored. Files used in chats, posts, or saved assets cannot be deleted.' })
+      : protectedDelete === false
+        ? t({ ko: '선택한 파일과 원본을 영구 삭제해. 채팅·게시물 등에서 쓰는 파일은 삭제되지 않아. 삭제한 항목은 되돌릴 수 없어.', en: 'Permanently delete selected files and their originals. Files used in chats, posts, or saved assets cannot be deleted. This cannot be undone.' })
+        : t({ ko: '선택한 파일을 삭제해. 보호 설정에 따라 휴지통으로 가거나 영구 삭제될 수 있고, 채팅·게시물 등에서 쓰는 파일은 삭제되지 않아.', en: 'Delete selected files. Files move to the recycle bin or are deleted permanently depending on the protection setting; files used in chats, posts, or saved assets cannot be deleted.' })
     const confirmed = await confirm({
-      title: t({ ko: '선택한 항목을 삭제할까?', en: 'Delete selected items?' }),
-      description: t({ ko: '선택한 파일과 원본을 삭제해. 채팅에서 쓰는 파일은 남겨. 삭제한 항목은 되돌릴 수 없어.', en: 'Delete the selected files and their originals, keeping files used in chats. Deleted items cannot be restored.' }),
+      title: protectedDelete === true ? t({ ko: '선택한 항목을 휴지통으로 보낼까?', en: 'Move selected items to the recycle bin?' }) : t({ ko: '선택한 항목을 삭제할까?', en: 'Delete selected items?' }),
+      description,
       tone: 'destructive',
     })
     if (confirmed) await deleteItems(ids).catch(() => undefined)
@@ -390,6 +407,7 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onSystem, w
       {canViewFiles ? <WorkspaceSidebarGroup activeId={null} onOpen={workspaces.onOpen} onCreate={workspaces.onCreate} /> : null}
       <AudioMountSidebarGroup activeId={activeMountId} onOpen={onNavigate} onOpenStore={onStore} />
       <StoreFolderSidebarGroup activeId={undefined} onOpen={onStore} />
+      <TrashSidebarItem active={false} onOpen={onOpenTrash} />
       {auth.data?.isAdmin ? <SystemFolderSidebarGroup active={null} onOpen={(root) => onSystem({ root, path: '' })} /> : null}
     </SidebarNav>
   )

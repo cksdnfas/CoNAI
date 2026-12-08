@@ -284,6 +284,8 @@ const TOOL_SCOPES: Record<string, McpHttpScope> = {
   rename_file: 'organize',
   move_files: 'organize',
   delete_files: 'delete',
+  list_deleted_files: 'delete',
+  restore_deleted_files: 'delete',
   restore_file_version: 'organize',
   list_workflows: 'read',
   list_comfyui_servers: 'read',

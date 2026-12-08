@@ -37,6 +37,7 @@ import { triggerBrowserDownload } from '@/lib/api-client'
 import { FILES_QUERY_KEY, MAX_TEXT_DOCUMENT_BYTES, TEXT_FILE_PATTERN, createStoredFolder, deleteStoredFiles, listStoredFileRevisions, listStoredFiles, moveStoredFiles, renameStoredFile, restoreStoredFileRevision, searchStoredFiles, retryStoredFileIndex, storedFileDownloadUrl, storedFileRevisionsQueryKey, storedFileThumbnailUrl, uploadStoredFiles } from '@/lib/api-files'
 import { formatFileSize } from '@/lib/format-size'
 import { getErrorMessage } from '@/lib/error-message'
+import { getAppSettings } from '@/lib/api-settings-general'
 import { FilePreview } from './file-preview'
 import { FileEntryIcon as EntryIcon, fileMediaKind as mediaKind } from './file-preview-shared'
 import { FileTextEditor } from './file-text-editor'
@@ -48,6 +49,7 @@ import { nextFileSort, useFileSort, useFileViewMode, type FileSort, type FileVie
 import { FileSortMenu } from './file-sort-menu'
 import { clearCutItems, cutItems, forgetCutItems, STORE_CUT_SCOPE, useCutItems } from './cut-items'
 import { SystemFolderBrowser, SystemFolderSidebarGroup, type SystemFolderLocation } from './system-folder-browser'
+import { TrashSidebarItem } from './trash-browser'
 import { HighlightText } from '@/components/common/highlight-text'
 import { fileExtension } from '@/lib/file-extension'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
@@ -143,11 +145,13 @@ export interface FileBrowserPicker {
 }
 
 /** Shared file store, also used as a file/folder picker. */
-export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolders = false, accept, refuse, refuseReason, picked, system = null, onSystemNavigate, workspaces, onOpenAudio }: Partial<FileBrowserPicker> & {
+export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolders = false, accept, refuse, refuseReason, picked, system = null, onSystemNavigate, workspaces, onOpenAudio, onOpenTrash }: Partial<FileBrowserPicker> & {
   /** The files page: project workspaces as the first sidebar group. */
   workspaces?: { onOpen: (id: string) => void; onCreate?: () => void }
   /** The files page: the 오디오 sidebar group, and folders open in the audio view. */
   onOpenAudio?: (folderId: string) => void
+  /** The files page: unified Recycle Bin sidebar entry. */
+  onOpenTrash?: () => void
   parentId: string | null
   onNavigate: (id: string | null) => void
   /** Server folder shown instead of the store (administrators); null shows the store. */
@@ -172,6 +176,12 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const canUploadAny = auth.data?.isAdmin === true || auth.data?.hasCredentials === false
   const canBrowseSystem = !isPicker && onSystemNavigate !== undefined && auth.data?.isAdmin === true
   const browsingSystem = canBrowseSystem && system !== null
+  const protectedDelete = useQuery({
+    queryKey: ['app-settings'],
+    queryFn: getAppSettings,
+    enabled: (query) => !isPicker && canDelete && auth.data?.isAdmin === true && query.state.data === undefined,
+    retry: false,
+  }).data?.general.deleteProtection.enabled
   const accountKey = auth.data?.accountId ?? (auth.data?.hasCredentials ? 'anonymous' : 'bootstrap')
   const [offset, setOffset] = useState(0)
   const [marked, setSelected] = useState<string[]>([])
@@ -255,7 +265,15 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const forgetCut = (changed: string[]) => forgetCutItems(STORE_CUT_SCOPE, (cut) => cut.ids.some((id) => changed.includes(id)) || isInsideFolders(folderById, cut.from, changed))
   const saveName = (dialog: NonNullable<NameDialog>) => mutation.mutateAsync(() => (dialog.id ? renameStoredFile(dialog.id, dialog.name) : createStoredFolder(dialog.parent === undefined ? parentId : dialog.parent, dialog.name))).then(() => { if (dialog.id) forgetCut([dialog.id]) })
   const moveItems = (ids: string[], folderId: string) => mutation.mutateAsync(() => moveStoredFiles(ids, folderId || null)).then(() => forgetCut(ids))
-  const deleteItems = (ids: string[]) => mutation.mutateAsync(() => deleteStoredFiles(ids)).then(() => forgetCut(ids))
+  const deleteItems = (ids: string[], nextParent?: string | null) => mutation.mutateAsync(async () => {
+    const result = await deleteStoredFiles(ids)
+    forgetCut(ids)
+    if (result?.trashed) showSnackbar({ tone: 'info', message: t({ ko: '휴지통으로 보냈어.', en: 'Moved to the recycle bin.' }) })
+    if (nextParent !== undefined) {
+      navigate(nextParent)
+      void refresh()
+    }
+  })
   const writerName = (source: { via?: string; profileName?: string } | null) => (source ? [source.via, source.profileName].filter(Boolean).join(' · ') : null)
 
   useChatPageRegistration(chatPage ? {
@@ -287,7 +305,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
         ...(selection.length ? [pageAction('files.move', t({ ko: '이동 창 열기', en: 'Open move dialog' }), t({ ko: 'moveTarget을 고르고 files.move_save', en: 'pick moveTarget, then files.move_save' }))] : []),
         ...(moveOpen && selection.length ? [pageAction('files.move_save', t({ ko: '선택 항목 이동', en: 'Move selection' }), '', undefined, 'save')] : []),
       ] : []),
-      ...(canDelete && selection.length ? [pageAction('files.delete', t({ ko: '선택 항목 삭제', en: 'Delete selection' }), '', undefined, 'save')] : []),
+      ...(canDelete && selection.length ? [pageAction('files.delete', t({ ko: '선택 항목 삭제', en: 'Delete selection' }), selection.some((entry) => entry.kind === 'folder') ? t({ ko: '폴더는 안의 하위 항목까지 함께 삭제해.', en: 'Folders are deleted with everything inside them.' }) : '', undefined, 'save')] : []),
       ...(canUpload ? [pageAction('files.new_document', t({ ko: '새 문서 쓰기', en: 'New document' }), '')] : []),
       ...(canUpload && editableDocuments.length ? [pageAction('files.edit_document', t({ ko: '텍스트 문서 열기', en: 'Open text document' }), t({ ko: '열린 문서만 읽고 고칠 수 있어', en: 'only an open document can be read and edited' }), pageObject({ id: pageText(32) }, ['id']))] : []),
       ...(canOrganize && versions.length ? [pageAction('files.restore_version', t({ ko: '이전 버전 되돌리기', en: 'Restore earlier version' }), t({ ko: 'data.previewVersions의 id', en: 'an id in data.previewVersions' }), pageObject({ versionId: pageText(32) }, ['versionId']), 'save')] : []),
@@ -371,21 +389,31 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
     onUploadTree: isPicker ? undefined : (entries, folderId) => uploadTree(entries, folderId || null),
   })
   /** True once the person confirmed and the server deleted. */
-  const remove = async (ids: string[] = selected) => {
+  const remove = async (ids: string[] = selected, nextParent?: string | null) => {
+    const hasFolder = ids.some((id) => byId.get(id)?.kind === 'folder' || folderById.has(id))
+    const description = protectedDelete === true
+      ? (hasFolder
+        ? t({ ko: '선택한 폴더와 안의 하위 항목을 휴지통으로 보내고 나중에 복원할 수 있어. 채팅·게시물 등에서 쓰는 파일이 들어 있으면 이동되지 않아.', en: 'Move selected folders and everything inside them to the recycle bin where they can be restored. Nothing moves if any file is used in chats, posts, or saved assets.' })
+        : t({ ko: '선택한 항목을 휴지통으로 보내고 나중에 복원할 수 있어. 채팅·게시물 등에서 쓰는 파일은 이동되지 않아.', en: 'Move selected items to the recycle bin where they can be restored. Files used in chats, posts, or saved assets cannot be deleted.' }))
+      : protectedDelete === false
+        ? (hasFolder
+          ? t({ ko: '선택한 폴더와 안의 하위 폴더·파일까지 영구 삭제해. 채팅·게시물 등에서 쓰는 파일이 들어 있으면 삭제되지 않아. 삭제한 항목은 되돌릴 수 없어.', en: 'Permanently delete selected folders and all subfolders and files inside them. Nothing is deleted if any file is used in chats, posts, or saved assets. This cannot be undone.' })
+          : t({ ko: '선택한 항목과 원본 파일을 영구 삭제해. 채팅·게시물 등에서 쓰는 파일은 삭제되지 않아. 삭제한 항목은 되돌릴 수 없어.', en: 'Permanently delete selected items and original files. Files used in chats, posts, or saved assets cannot be deleted. This cannot be undone.' }))
+        : (hasFolder
+          ? t({ ko: '선택한 폴더와 안의 하위 항목을 삭제해. 보호 설정에 따라 휴지통으로 가거나 영구 삭제될 수 있고, 채팅·게시물 등에서 쓰는 파일이 들어 있으면 삭제되지 않아.', en: 'Delete selected folders and everything inside them. Items move to the recycle bin or are deleted permanently depending on the protection setting; files used in chats, posts, or saved assets block deletion.' })
+          : t({ ko: '선택한 항목을 삭제해. 보호 설정에 따라 휴지통으로 가거나 영구 삭제될 수 있고, 채팅·게시물 등에서 쓰는 파일은 삭제되지 않아.', en: 'Delete selected items. Items move to the recycle bin or are deleted permanently depending on the protection setting; files used in chats, posts, or saved assets cannot be deleted.' }))
     const confirmed = await confirm({
-      title: t({ ko: '선택한 항목을 삭제할까?', en: 'Delete selected items?' }),
-      description: t({ ko: '선택한 항목과 원본 파일을 삭제해. 빈 폴더가 아니거나 채팅에서 쓰는 파일은 남겨. 삭제한 항목은 되돌릴 수 없어.', en: 'Delete selected items and original files, keeping non-empty folders and files used in chats. Deleted items cannot be restored.' }),
+      title: protectedDelete === true ? t({ ko: '선택한 항목을 휴지통으로 보낼까?', en: 'Move selected items to the recycle bin?' }) : t({ ko: '선택한 항목을 삭제할까?', en: 'Delete selected items?' }),
+      description,
       tone: 'destructive',
     })
     if (!confirmed) return false
-    return deleteItems(ids).then(() => true, () => false)
+    return deleteItems(ids, nextParent).then(() => true, () => false)
   }
-  /** A sidebar folder, deleted like a listed one; when it held the open folder and is really gone (the server keeps a non-empty one), the view steps out of it. */
+  /** A sidebar folder, deleted like a listed one; when it held the open folder, the view steps out of it. */
   const removeFolder = async (folder: StoredFileEntry) => {
     const viewing = parentId !== null && isInsideFolders(folderById, parentId, [folder.id])
-    if (!await remove([folder.id]) || !viewing) return
-    const remaining = queryClient.getQueryData<StoredFileEntry[]>([...FILES_QUERY_KEY, accountKey, 'folders'])
-    if (remaining && !remaining.some((entry) => entry.id === folder.id)) navigate(folder.parentId)
+    await remove([folder.id], viewing ? folder.parentId : undefined)
   }
   const download = (entry: StoredFileEntry) => {
     triggerBrowserDownload(storedFileDownloadUrl(entry.id), entry.name)
@@ -494,6 +522,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
       {workspaces && canViewFiles ? <WorkspaceSidebarGroup activeId={null} onOpen={workspaces.onOpen} onCreate={workspaces.onCreate} /> : null}
       {onOpenAudio && canViewFiles ? <AudioMountSidebarGroup activeId={undefined} onOpen={onOpenAudio} onOpenStore={navigate} /> : null}
       <StoreFolderSidebarGroup labelled={workspaces !== undefined} activeId={browsingSystem ? undefined : parentId} onOpen={navigate} dropTarget={browsingSystem ? undefined : drop} getFolderMenu={browsingSystem ? undefined : folderMenu} />
+      {onOpenTrash ? <TrashSidebarItem active={false} onOpen={onOpenTrash} /> : null}
       {canBrowseSystem ? <SystemFolderSidebarGroup active={browsingSystem ? system.root : null} onOpen={(root) => onSystemNavigate({ root, path: '' })} /> : null}
     </SidebarNav>
   )

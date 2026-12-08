@@ -175,7 +175,7 @@ export function releaseOwnedFolder(kind: OwnedFileKind, owner: string, folderId:
       if (folder.kind !== 'folder') return;
       parentId = folder.parentId;
       if (folder.name === kind.rootFolder && parentId === null) return;
-      FileStoreService.delete(owner, [current]);
+      FileStoreService.delete(owner, [current], { emptyFoldersOnly: true });
     } catch {
       return;
     }
