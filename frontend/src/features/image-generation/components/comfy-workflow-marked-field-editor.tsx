@@ -73,6 +73,25 @@ const FIELD_TYPE_OPTIONS: Array<{ value: WorkflowMarkedField['type'], ko: string
   { value: 'node', ko: '노드', en: 'Node' },
 ]
 
+/** Field role names: the full one for the editor's select, a short one for the field list badge. */
+const ROLE_LABELS: Record<WorkflowFieldRole, { ko: string, en: string, shortKo: string, shortEn: string }> = {
+  positive: { ko: '긍정·대표 프롬프트', en: 'Positive / main prompt', shortKo: '프롬프트', shortEn: 'Prompt' },
+  negative: { ko: '부정 프롬프트', en: 'Negative prompt', shortKo: '부정', shortEn: 'Negative' },
+  lyrics: { ko: '가사', en: 'Lyrics', shortKo: '가사', shortEn: 'Lyrics' },
+  seed: { ko: '시드', en: 'Seed', shortKo: '시드', shortEn: 'Seed' },
+  duration: { ko: '길이(초)', en: 'Length (s)', shortKo: '길이', shortEn: 'Length' },
+  reference_image: { ko: '기준 이미지', en: 'Reference image', shortKo: '기준 이미지', shortEn: 'Ref image' },
+  video_input: { ko: '영상 입력', en: 'Video input', shortKo: '영상 입력', shortEn: 'Video in' },
+  reference_audio: { ko: '참조 음성', en: 'Reference audio', shortKo: '참조 음성', shortEn: 'Ref audio' },
+  custom: { ko: '일반 입력 · 추론 제외', en: 'Plain input · not inferred', shortKo: '일반', shortEn: 'Plain' },
+}
+
+/** Short role name for the field list badge. */
+export function useMarkedFieldRoleBadgeLabel() {
+  const { t } = useI18n()
+  return (role: WorkflowFieldRole) => t({ ko: ROLE_LABELS[role].shortKo, en: ROLE_LABELS[role].shortEn })
+}
+
 /** Readable name of a marked field type, shared by the field list. */
 export function useMarkedFieldTypeLabel() {
   const { t } = useI18n()
@@ -246,17 +265,6 @@ export function ComfyWorkflowMarkedFieldEditor({ field, dropdownLists, inputChoi
   }
   const missingListName = field.type === 'select' && field.dropdown_list_name && !dropdownListByName.has(field.dropdown_list_name) ? field.dropdown_list_name : null
   const listGroups = partitionDropdownListsByValue(dropdownLists, field.default_value)
-  const roleLabels: Record<WorkflowFieldRole, string> = {
-    positive: t({ ko: '긍정·대표 프롬프트', en: 'Positive / main prompt' }),
-    negative: t({ ko: '부정 프롬프트', en: 'Negative prompt' }),
-    lyrics: t({ ko: '가사', en: 'Lyrics' }),
-    seed: t({ ko: '시드', en: 'Seed' }),
-    duration: t({ ko: '길이(초)', en: 'Length (s)' }),
-    reference_image: t({ ko: '기준 이미지', en: 'Reference image' }),
-    video_input: t({ ko: '영상 입력', en: 'Video input' }),
-    reference_audio: t({ ko: '참조 음성', en: 'Reference audio' }),
-    custom: t({ ko: '일반 입력 · 추론 제외', en: 'Plain input · not inferred' }),
-  }
 
   return (
     <div className="space-y-3">
@@ -296,14 +304,14 @@ export function ComfyWorkflowMarkedFieldEditor({ field, dropdownLists, inputChoi
       </Field>
 
       {!isHidden ? (
-        <Field label={t({ ko: '필드 역할', en: 'Field role' })} info={t({ ko: '프롬프트·시드·길이·참조 미디어처럼 기능이 이 필드를 어떻게 채울지. 자동은 필드 이름과 노드로 추론하고, 일반 입력은 추론과 시드 롤링에서 빠져.', en: 'How features fill this field (prompt, seed, length, reference media). Auto infers it from the field name and node; a plain input is left out of inference and seed rolling.' })}>
+        <Field label={t({ ko: '필드 역할', en: 'Field role' })} info={t({ ko: '자동은 이름·노드로 추론하고, 일반 입력은 추론과 시드 롤링에서 빠져.', en: 'Auto infers from name and node; plain input skips inference and seed rolling.' })}>
           <Select
             variant="settings"
             value={field.role ?? ''}
             onChange={(event) => onPatch({ role: (event.target.value || undefined) as WorkflowFieldRole | undefined })}
           >
             <option value="">{t({ ko: '자동', en: 'Auto' })}</option>
-            {workflowFieldRolesForType(field.type).map((role) => <option key={role} value={role}>{roleLabels[role]}</option>)}
+            {workflowFieldRolesForType(field.type).map((role) => <option key={role} value={role}>{t({ ko: ROLE_LABELS[role].ko, en: ROLE_LABELS[role].en })}</option>)}
           </Select>
         </Field>
       ) : null}

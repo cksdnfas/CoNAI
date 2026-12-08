@@ -21,7 +21,7 @@ function PopoverClose(props: React.ComponentProps<typeof PopoverPrimitive.Close>
 }
 
 /** Render a floating panel in a body portal (above modals) on a raised tonal surface. */
-function PopoverContent({ className, padding = 'lg', align = 'center', sideOffset = 6, onClick, ...props }: React.ComponentProps<typeof PopoverPrimitive.Content> & { padding?: 'none' | 'sm' | 'md' | 'lg' }) {
+function PopoverContent({ className, padding = 'lg', align = 'center', sideOffset = 6, collisionPadding = 12, onClick, ...props }: React.ComponentProps<typeof PopoverPrimitive.Content> & { padding?: 'none' | 'sm' | 'md' | 'lg' }) {
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
@@ -29,6 +29,7 @@ function PopoverContent({ className, padding = 'lg', align = 'center', sideOffse
         data-surface="high"
         align={align}
         sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
         className={cn(
           floatingSurfaceClassName,
           floatingMotionClassName,

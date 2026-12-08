@@ -70,6 +70,11 @@ Midnight / Paper light 프리셋도 같은 L* 단계를 따른다. custom 팔레
 - 미디어 피드, 지식 목록, 채팅, 설정은 같은 토큰을 쓰되 작업에 맞는 밀도를 선택한다.
 - 가상 목록·키보드 입력·모바일 조작을 우선하고 불필요한 애니메이션과 무거운 장식을 줄인다.
 
+### 5. Quiet Copy (불필요한 설명 금지)
+- 숙달된 사용자에게 매번 보이는 설명·안내 문구를 넣지 않는다. 라벨과 버튼만으로 의도가 드러나게 한다.
+- 예외(오류·차단·되돌릴 수 없는 결과·비용/보안)와 ⓘ 툴팁 위치는 [Helper text](#helper-text), 아이콘과 문구 분리는
+  [Icon or words, never both](#button-variants)를 따른다.
+
 ---
 
 ## Typography
@@ -536,8 +541,10 @@ Do not restyle buttons with `bg-*`, `border`, `rounded-*` or `shadow-*` override
   shared file) instead of copying the class string.
 
 ### Helper text
-No explanatory line under a title, a section, a group, a setting, a menu item or an empty state: the label is the
-explanation, and a label that needs a sentence gets a better label. Write visible text only when the user cannot act
+No explanatory line under a title, a section, a group, a setting, a menu item, an empty state, or inside a popover, chip
+or inline picker: the label is the explanation, and a label that needs a sentence gets a better label. Never restate in a
+standing sentence what the adjacent buttons or labels already say (`라이브러리` · `파일 업로드` need no "고르거나 올려줘"
+line): an experienced user reads it as noise every time. Write visible text only when the user cannot act
 correctly without it: an irreversible, cost or security consequence (what is deleted, what stays, Anlas use, a key shown
 once), an error or a blocked or filtered state and its reason, a validation that stops saving, progress and counts, a
 conditional warning about the input itself, or a setup step in another app. Background for one control goes in its ⓘ
@@ -667,6 +674,7 @@ use `Shuffle`; the page of every page (`/access`, 전체) uses `LayoutGrid`. Pag
 - 섹션마다 상자(border든 톤이든) 씌우지 않는다, 상자 안에 상자 금지
 - orange를 장식처럼 남발하지 않는다
 - 모든 화면을 동일 밀도의 폼 UI처럼 만들지 않는다
+- 숙달된 사용자에게 매번 노출되는 당연한 설명·안내 문구를 팝오버·설정·빈 상태에 넣지 않는다
 
 ---
 

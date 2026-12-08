@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAudioOrderFieldType } from '@conai/shared'
 import { useNavigate } from 'react-router-dom'
-import { AudioLines, ChevronDown, Dices, ExternalLink, Library, ListPlus, LoaderCircle, Lock, Pause, Play, Plus, RefreshCw, RotateCcw, Server, SlidersHorizontal, Upload, Wand, X } from 'lucide-react'
+import { AudioLines, ChevronDown, Dices, ExternalLink, ListPlus, LoaderCircle, Lock, Pause, Play, Plus, RefreshCw, RotateCcw, Server, SlidersHorizontal, Wand, X } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Chip } from '@/components/ui/chip'
 import { CountBadge } from '@/components/ui/count-badge'
-import { Field } from '@/components/ui/field'
+import { Field, FieldInfo } from '@/components/ui/field'
 import { IconButton } from '@/components/ui/icon-button'
 import { Input } from '@/components/ui/input'
 import { Panel } from '@/components/ui/panel'
@@ -326,7 +327,7 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
   const references = useQueries({ queries: referenceIds.map((id) => ({ queryKey: [AUDIO_QUERY_KEY, 'candidate', id], queryFn: () => getAudioCandidate(id), enabled: id !== '', retry: false, staleTime: 60_000 })) })
   const referenceMissing = referenceIds.map((id, index) => id !== '' && (references[index].isError || Boolean(references[index].data?.deleted_at)))
   audioFields.forEach((field, index) => {
-    if (referenceMissing[index]) issues[field.id] = t({ ko: '참조 음성을 찾을 수 없어. 빼고 다시 골라줘.', en: 'The reference sound is gone. Remove it and pick another.' })
+    if (referenceMissing[index]) issues[field.id] = t({ ko: '참조 음성을 찾을 수 없어.', en: 'Reference sound not found.' })
   })
   const inlineFields = customFields.filter(isInlineAudioField)
   const popoverFields = customFields.filter((field) => !isInlineAudioField(field) && field.type !== 'audio')
@@ -549,79 +550,81 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
             ))}
           </div>
         )}
-        <div className="flex items-center gap-0.5">
-          {secondsField ? (
+        <div className="flex items-end gap-1.5">
+          <div className="flex min-h-8 min-w-0 flex-1 flex-wrap items-center gap-x-0.5 gap-y-1">
+            {secondsField ? (
+              <ParamChip
+                tip={lengthTip}
+                ariaLabel={t({ ko: '길이 {value}초', en: 'Length {value} s' }, { value: secondsText })}
+                invalid={secondsInvalid}
+                value={<>{secondsText}<span className="text-muted-foreground">{t({ ko: '초', en: 's' })}</span></>}
+              >
+                <NumberStepperInput autoFocus mono controlSize="compact" className="w-32" min={secondsMin} max={secondsMax ?? undefined} precision={1} aria-label={t({ ko: '길이(초)', en: 'Length (s)' })} value={secondsText} aria-invalid={secondsInvalid || undefined} onValueCommit={(value) => set({ seconds: value })} />
+              </ParamChip>
+            ) : null}
             <ParamChip
-              tip={lengthTip}
-              ariaLabel={t({ ko: '길이 {value}초', en: 'Length {value} s' }, { value: secondsText })}
-              invalid={secondsInvalid}
-              value={<>{secondsText}<span className="text-muted-foreground">{t({ ko: '초', en: 's' })}</span></>}
+              tip={t({ ko: '개수: 한 번에 만들 후보 수 (1–50)', en: 'Count: candidates per run (1–50)' })}
+              ariaLabel={t({ ko: '개수 {value}', en: 'Count {value}' }, { value: prefs.count })}
+              value={<><span className="text-muted-foreground">×</span>{prefs.count}</>}
             >
-              <NumberStepperInput autoFocus mono controlSize="compact" className="w-32" min={secondsMin} max={secondsMax ?? undefined} precision={1} aria-label={t({ ko: '길이(초)', en: 'Length (s)' })} value={secondsText} aria-invalid={secondsInvalid || undefined} onValueCommit={(value) => set({ seconds: value })} />
+              <NumberStepperInput autoFocus mono controlSize="compact" className="w-32" min={1} max={50} precision={0} aria-label={t({ ko: '개수', en: 'Count' })} value={prefs.count} onValueCommit={(value) => set({ count: value })} />
             </ParamChip>
-          ) : null}
-          <ParamChip
-            tip={t({ ko: '개수: 한 번에 만들 후보 수 (1–50)', en: 'Count: candidates per run (1–50)' })}
-            ariaLabel={t({ ko: '개수 {value}', en: 'Count {value}' }, { value: prefs.count })}
-            value={<><span className="text-muted-foreground">×</span>{prefs.count}</>}
-          >
-            <NumberStepperInput autoFocus mono controlSize="compact" className="w-32" min={1} max={50} precision={0} aria-label={t({ ko: '개수', en: 'Count' })} value={prefs.count} onValueCommit={(value) => set({ count: value })} />
-          </ParamChip>
-          {hasSeed ? (
-            <ParamChip
-              tip={t({ ko: 'seed: 비워두면 매번 랜덤', en: 'Seed: leave empty for a random one each time' })}
-              ariaLabel={seedText ? `seed ${seedText}` : t({ ko: 'seed 랜덤', en: 'seed: random' })}
-              invalid={seedInvalid}
-              value={<><Dices className="size-3.5 text-muted-foreground" />{seedText ? <span className="max-w-20 truncate">{seedText}</span> : null}</>}
-            >
-              <Input autoFocus mono controlSize="compact" className="w-36" inputMode="numeric" aria-label="seed" placeholder={t({ ko: 'seed 랜덤', en: 'seed: random' })} value={prefs.seed} onChange={(event) => set({ seed: event.target.value })} />
-            </ParamChip>
-          ) : null}
-          {audioFields.map((field, index) => (
-            <ReferenceAudioChip
-              key={field.id}
-              field={field}
-              candidateId={referenceIds[index]}
-              candidate={references[index].data ?? null}
-              missing={referenceMissing[index]}
-              invalid={Boolean(issues[field.id])}
-              onChange={(candidateId) => setCustomValue(field.id, candidateId)}
-            />
-          ))}
-          {popoverFields.length > 0 && workflow ? (
-            <Popover onOpenChange={(open) => { if (!open) void saveInputs() }}>
-              <Tip content={t({ ko: '추가 입력: 이 워크플로의 다른 입력값', en: 'More inputs: this workflow\'s other inputs' })}>
-                <PopoverTrigger asChild>
-                  <Button type="button" variant={popoverInvalid ? 'destructive-ghost' : 'ghost'} size="xs" aria-invalid={popoverInvalid || undefined} className="shrink-0">
-                    <ListPlus className="text-muted-foreground" aria-hidden />
-                    <span className="hidden sm:inline">{t({ ko: '추가 입력', en: 'More inputs' })}</span>
-                    <CountBadge count={popoverFields.length} size="xs" tone={popoverInvalid ? 'destructive' : 'primary'} />
-                  </Button>
-                </PopoverTrigger>
-              </Tip>
-              <PopoverContent align="start" padding="md" className="max-h-(--radix-popover-content-available-height) w-80 space-y-2 overflow-y-auto overscroll-contain">
-                <div className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate text-sm font-semibold">{t({ ko: '추가 입력', en: 'More inputs' })}</span>
-                  <Button type="button" variant="ghost" size="xs" onClick={() => resetCustomValues(popoverFields.map((field) => field.id))}>
-                    <RotateCcw aria-hidden />
-                    {t({ ko: '초기화', en: 'Reset' })}
-                  </Button>
-                </div>
-                <WorkflowFieldGroupList
-                  fields={popoverFields}
-                  values={customValues}
-                  fieldIssues={issues}
-                  onChange={(fieldId, value) => setCustomValue(fieldId, typeof value === 'string' ? value : Array.isArray(value) ? value.join('') : '')}
-                  onImageChange={() => undefined}
-                />
-              </PopoverContent>
-            </Popover>
-          ) : null}
-          <div className="flex min-w-0 flex-1 items-center gap-1">
-            {chip}
-            {fix}
+            {hasSeed ? (
+              <ParamChip
+                tip={t({ ko: 'seed: 비워두면 매번 랜덤', en: 'Seed: leave empty for a random one each time' })}
+                ariaLabel={seedText ? `seed ${seedText}` : t({ ko: 'seed 랜덤', en: 'seed: random' })}
+                invalid={seedInvalid}
+                value={<><Dices className="size-3.5 text-muted-foreground" />{seedText ? <span className="max-w-20 truncate">{seedText}</span> : null}</>}
+              >
+                <Input autoFocus mono controlSize="compact" className="w-36" inputMode="numeric" aria-label="seed" placeholder={t({ ko: 'seed 랜덤', en: 'seed: random' })} value={prefs.seed} onChange={(event) => set({ seed: event.target.value })} />
+              </ParamChip>
+            ) : null}
+            {audioFields.map((field, index) => (
+              <ReferenceAudioChip
+                key={field.id}
+                field={field}
+                candidateId={referenceIds[index]}
+                candidate={references[index].data ?? null}
+                missing={referenceMissing[index]}
+                invalid={Boolean(issues[field.id])}
+                onChange={(candidateId) => setCustomValue(field.id, candidateId)}
+              />
+            ))}
+            {popoverFields.length > 0 && workflow ? (
+              <Popover onOpenChange={(open) => { if (!open) void saveInputs() }}>
+                <Tip content={t({ ko: '추가 입력', en: 'More inputs' })}>
+                  <PopoverTrigger asChild>
+                    <Button type="button" variant={popoverInvalid ? 'destructive-ghost' : 'ghost'} size="xs" aria-invalid={popoverInvalid || undefined} className="shrink-0">
+                      <ListPlus className="text-muted-foreground" aria-hidden />
+                      <span className="hidden sm:inline">{t({ ko: '추가 입력', en: 'More inputs' })}</span>
+                      <CountBadge count={popoverFields.length} size="xs" tone={popoverInvalid ? 'destructive' : 'primary'} />
+                    </Button>
+                  </PopoverTrigger>
+                </Tip>
+                {/* Focus the panel, not its first key: an auto-focused icon key would pop its tooltip on every open. */}
+                <PopoverContent align="start" padding="md" className="max-h-(--radix-popover-content-available-height) w-80 space-y-2 overflow-y-auto overscroll-contain" onOpenAutoFocus={(event) => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }}>
+                  <div className="flex items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate text-sm font-semibold">{t({ ko: '추가 입력', en: 'More inputs' })}</span>
+                    <IconButton type="button" variant="ghost" size="icon-xs" label={t({ ko: '초기화', en: 'Reset' })} onClick={() => resetCustomValues(popoverFields.map((field) => field.id))}>
+                      <RotateCcw />
+                    </IconButton>
+                  </div>
+                  <WorkflowFieldGroupList
+                    fields={popoverFields}
+                    values={customValues}
+                    fieldIssues={issues}
+                    onChange={(fieldId, value) => setCustomValue(fieldId, typeof value === 'string' ? value : Array.isArray(value) ? value.join('') : '')}
+                    onImageChange={() => undefined}
+                  />
+                </PopoverContent>
+              </Popover>
+            ) : null}
+            <div className="flex max-w-full min-w-0 items-center gap-1">
+              {chip}
+              {fix}
+            </div>
           </div>
-          <IconButton type="submit" size="icon-sm" label={t({ ko: '{count}개 생성', en: 'Generate {count}' }, { count: Number.isInteger(count) && count > 0 ? count : 0 })} disabled={!runnable || !valid || busy !== null}>
+          <IconButton type="submit" size="icon-sm" className="shrink-0" label={t({ ko: '{count}개 생성', en: 'Generate {count}' }, { count: Number.isInteger(count) && count > 0 ? count : 0 })} disabled={!runnable || !valid || busy !== null}>
             <Wand />
           </IconButton>
         </div>
@@ -698,24 +701,27 @@ function ReferenceAudioChip({ field, candidateId, candidate, missing, invalid, o
           <PopoverTrigger asChild>
             <Button type="button" variant={invalid ? 'destructive-ghost' : 'ghost'} size="xs" aria-label={candidateId ? `${label}: ${name}` : label} aria-invalid={invalid || undefined} className="min-w-0 shrink">
               {uploading ? <LoaderCircle className="animate-spin" aria-hidden /> : <AudioLines className={invalid ? undefined : 'text-muted-foreground'} aria-hidden />}
-              {candidateId ? <span className="max-w-24 truncate sm:max-w-36">{name}</span> : <span className="hidden truncate sm:inline">{label}</span>}
+              <span className="max-w-24 truncate sm:max-w-36">{candidateId ? name : label}</span>
             </Button>
           </PopoverTrigger>
         </Tip>
-        <PopoverContent align="start" padding="md" className="w-80 space-y-3">
-          <div className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-sm font-semibold">{label}</span>
+        <PopoverContent align="start" padding="md" className="w-72 space-y-3" onOpenAutoFocus={(event) => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }}>
+          <div className="flex min-h-6 items-center gap-2">
+            <span className="min-w-0 truncate text-sm font-semibold">{label}</span>
+            {field.description ? <FieldInfo>{field.description}</FieldInfo> : null}
+            {field.required && !candidateId ? (
+              <Badge variant="destructive" size="sm" casing="sentence">{t({ ko: '필수', en: 'Required' })}</Badge>
+            ) : null}
             {candidateId ? (
-              <Button type="button" variant="ghost" size="xs" onClick={() => onChange('')}>
-                <X aria-hidden />
-                {t({ ko: '빼기', en: 'Remove' })}
-              </Button>
+              <IconButton type="button" variant="ghost" size="icon-xs" className="ml-auto" label={t({ ko: '빼기', en: 'Remove' })} onClick={() => onChange('')}>
+                <X />
+              </IconButton>
             ) : null}
           </div>
           {missing ? (
-            <p className="text-xs text-destructive">{t({ ko: '이 음성은 지워졌거나 열 수 없어. 빼고 다시 골라줘.', en: 'This sound was removed or cannot be opened. Remove it and pick another.' })}</p>
+            <p className="text-xs text-destructive">{t({ ko: '음성을 찾을 수 없어.', en: 'Sound not found.' })}</p>
           ) : candidateId ? (
-            <div className="space-y-1">
+            <div className="space-y-1 rounded-md bg-surface-low/60 px-2.5 py-2">
               <div className="flex items-baseline gap-2 text-sm">
                 <span className="min-w-0 flex-1 truncate">{candidate?.name ?? '…'}</span>
                 <span className="shrink-0 font-mono text-2xs text-muted-foreground">{formatSeconds(candidate?.file.duration)}</span>
@@ -730,15 +736,14 @@ function ReferenceAudioChip({ field, candidateId, candidate, missing, invalid, o
               </div>
             </div>
           ) : null}
-          <div className="grid gap-1.5">
+          <div className={cn('grid gap-1.5', canBrowseLibrary && 'grid-cols-2')}>
             {canBrowseLibrary ? (
               <Button type="button" variant="secondary" size="sm" onClick={() => { setOpen(false); setPicking(true) }}>
-                <Library aria-hidden />
-                {t({ ko: '라이브러리에서 고르기', en: 'From library' })}
+                {t({ ko: '라이브러리', en: 'Library' })}
               </Button>
             ) : null}
             <Button type="button" variant="secondary" size="sm" disabled={uploading} aria-busy={uploading || undefined} onClick={() => fileInput.current?.click()}>
-              {uploading ? <LoaderCircle className="animate-spin" aria-hidden /> : <Upload aria-hidden />}
+              {uploading ? <LoaderCircle className="animate-spin" aria-hidden /> : null}
               {t({ ko: '파일 업로드', en: 'Upload file' })}
             </Button>
           </div>

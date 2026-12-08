@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { EyeOff, GripVertical, ListPlus, Search, TriangleAlert, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Chip } from '@/components/ui/chip'
 import { IconButton } from '@/components/ui/icon-button'
 import { SearchField } from '@/components/common/search-field'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -12,7 +13,7 @@ import { cn } from '@/lib/utils'
 import { groupWorkflowMarkedFieldsByNode } from '../workflow-marked-field-groups'
 import { isHiddenWorkflowField } from '../workflow-field-choices'
 import { markedFieldMatchesQuery } from './comfy-workflow-marked-field-utils'
-import { useMarkedFieldTypeLabel } from './comfy-workflow-marked-field-editor'
+import { useMarkedFieldRoleBadgeLabel, useMarkedFieldTypeLabel } from './comfy-workflow-marked-field-editor'
 
 type ComfyWorkflowMarkedFieldListProps = {
   markedFields: WorkflowMarkedField[]
@@ -45,6 +46,7 @@ export function ComfyWorkflowMarkedFieldList({
 }: ComfyWorkflowMarkedFieldListProps) {
   const { t } = useI18n()
   const formatType = useMarkedFieldTypeLabel()
+  const formatRole = useMarkedFieldRoleBadgeLabel()
   const [isSearchOpen, setIsSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [dragState, setDragState] = useState<DragState | null>(null)
@@ -227,7 +229,14 @@ export function ComfyWorkflowMarkedFieldList({
                         </span>
                       </Tip>
                     ) : null}
-                    <span className="ml-auto shrink-0 text-xs text-muted-foreground">{formatType(field.type)}</span>
+                    <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                      {!isHidden && field.role ? (
+                        <Chip tone="muted" size="sm" className="max-w-24">
+                          <span className="truncate">{formatRole(field.role)}</span>
+                        </Chip>
+                      ) : null}
+                      <span className="text-xs text-muted-foreground">{formatType(field.type)}</span>
+                    </span>
                   </Button>
                 </div>
               )
