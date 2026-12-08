@@ -116,17 +116,27 @@ function uploadedName(value: string): string {
 function uploadFolders(value: unknown, files: Express.Multer.File[]): string[][] {
   if (!Array.isArray(value) || value.length !== files.length) throw new FileStoreError('업로드 경로는 파일마다 하나씩 보내줘.');
   return value.map((item, index) => {
-    if (typeof item !== 'string') throw new FileStoreError('업로드 경로는 문자열이어야 해.');
-    const segments = item.split('/');
-    if (segments.length > MAX_DEPTH + 1) throw new FileStoreError('폴더는 최대 64단계까지 만들 수 있어.');
-    if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
-      throw new FileStoreError(`잘못된 업로드 경로야: ${item}. 대상 폴더 기준의 a/b/파일 형식으로 보내줘.`);
-    }
-    const names = segments.map(normalizeName);
+    const names = uploadPathNames(item);
     if (names.pop() !== uploadedName(files[index].originalname)) throw new FileStoreError(`업로드 경로의 마지막 이름이 파일 이름과 달라: ${item}`);
     return names;
   });
 }
+
+/** One upload path's names (folders, then the file), each checked as the store checks any name. */
+function uploadPathNames(item: unknown): string[] {
+  if (typeof item !== 'string') throw new FileStoreError('업로드 경로는 문자열이어야 해.');
+  const segments = item.split('/');
+  if (segments.length > MAX_DEPTH + 1) throw new FileStoreError('폴더는 최대 64단계까지 만들 수 있어.');
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    throw new FileStoreError(`잘못된 업로드 경로야: ${item}. 대상 폴더 기준의 a/b/파일 형식으로 보내줘.`);
+  }
+  return segments.map(normalizeName);
+}
+
+/** Paths one check-existing request may ask about. */
+export const MAX_UPLOAD_PATH_CHECKS = 1000;
+/** What an upload with `onConflict` does with a file whose name is taken by a file: refuse the batch, or leave it out. */
+export type UploadConflict = 'fail' | 'skip';
 
 /** SQL column per listing order; the requested key is looked up here, never interpolated. */
 type ListColumn = 'name_key' | 'updated_at' | 'size';
@@ -337,11 +347,13 @@ export const FileStoreService = {
   /**
    * The caller owns staged files; failed transactions remove all newly allocated blobs and created folders. `paths`
    * (a folder upload, refused with `replace`): one `a/b/name.ext` per file below `parentId` (see uploadFolders); missing
-   * folders are created once per call by ensureFolder.
+   * folders are created once per call by ensureFolder. `onConflict: 'skip'` leaves out each file whose destination already
+   * holds a live file (a folder there still fails the batch); the result then lists only what was created.
    */
-  upload(owner: string, parentId: string | null, files: Express.Multer.File[], allowAnyType = false, replace?: { id: string; source?: FileWriteSource | null }, paths?: unknown) {
+  upload(owner: string, parentId: string | null, files: Express.Multer.File[], allowAnyType = false, replace?: { id: string; source?: FileWriteSource | null }, paths?: unknown, onConflict: UploadConflict = 'fail') {
     if (replace && files.length !== 1) throw new FileStoreError('교체할 파일 하나만 선택해줘.');
     if (replace && paths !== undefined) throw new FileStoreError('교체 업로드에는 폴더 경로를 붙일 수 없어.');
+    if (onConflict === 'skip' && (replace || isChatAttachmentOwner(owner))) throw new FileStoreError('교체 업로드와 채팅 첨부는 건너뛰기를 쓸 수 없어.');
     const folders = paths === undefined ? null : uploadFolders(paths, files);
     ensureFileStoreDirectories();
     ensureFileOwnerDirectory(owner);
@@ -361,7 +373,7 @@ export const FileStoreService = {
     };
     let kept: string | null = null;
     return withFileStoreWrites(() => {
-      const entries = files.map((file, index) => {
+      const entries = files.flatMap((file, index) => {
         const name = uploadedName(file.originalname);
         assertFileTypeAllowed(name, allowAnyType);
         const size = fs.statSync(file.path).size;
@@ -382,16 +394,18 @@ export const FileStoreService = {
             .run(size, /^[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+$/.test(file.mimetype) ? file.mimetype : 'application/octet-stream', previous.id);
           getUserSettingsDb().prepare("DELETE FROM search_db.search_documents WHERE source = 'file' AND source_id = ?").run(previous.id);
           installStoredBlob(file.path, previous.id, true);
-          return toEntry(requireRow(owner, previous.id));
+          return [toEntry(requireRow(owner, previous.id))];
         }
+        const folderId = folders ? folderOf(folders[index]) : parentId;
+        if (onConflict === 'skip' && this.findChild(owner, folderId, name)?.kind === 'file') return [];
         const id = crypto.randomBytes(16).toString('hex');
-        const entry = insert(owner, folders ? folderOf(folders[index]) : parentId, name, 'file', id, size,
+        const entry = insert(owner, folderId, name, 'file', id, size,
           /^[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+$/.test(file.mimetype) ? file.mimetype : 'application/octet-stream');
         const target = storedFilePath(owner, id);
         // The DB ID is reserved in this transaction, and staging shares the destination volume.
         if (fs.existsSync(target)) throw new FileStoreError('파일 저장 ID가 충돌했어. 다시 시도해줘.', 409);
         installStoredBlob(file.path, id, false);
-        return entry;
+        return [entry];
       });
       if (replace) {
         FileStoreRevisions.setWriter(replace.id, replace.source ?? null);
@@ -487,9 +501,48 @@ export const FileStoreService = {
 
   /** The live entry named `name` directly under `parentId`, or null. */
   findChild(owner: string, parentId: string | null, name: string): StoredFileEntry | null {
-    const row = getUserSettingsDb().prepare('SELECT * FROM stored_file_entries WHERE parent_id IS ? AND name_key = ? AND deleted_at IS NULL AND chat_owner_key IS NULL')
-      .get(parentId, name.normalize('NFC').toLowerCase()) as FileRow | undefined;
+    // Written as idx_stored_files_shared_name's expression so the lookup uses that index.
+    const row = getUserSettingsDb().prepare("SELECT * FROM stored_file_entries WHERE COALESCE(parent_id, '') = ? AND name_key = ? AND deleted_at IS NULL AND chat_owner_key IS NULL")
+      .get(parentId ?? '', name.normalize('NFC').toLowerCase()) as FileRow | undefined;
     return row ? toEntry(row) : null;
+  },
+
+  /**
+   * Before a folder upload (see upload's `paths`; read only): indexes into `paths` whose destination below `parentId`
+   * already holds a live file (`existing`), and those that cannot be uploaded there (`invalid`: a bad path, too deep,
+   * or a file where a folder must be or a folder where the file goes).
+   */
+  existingUploadPaths(owner: string, parentId: string | null, paths: unknown): { existing: number[]; invalid: number[] } {
+    if (!Array.isArray(paths) || paths.length > MAX_UPLOAD_PATH_CHECKS) throw new FileStoreError(`확인할 경로는 ${MAX_UPLOAD_PATH_CHECKS}개까지 배열로 보내줘.`);
+    requireFolder(owner, parentId);
+    const room = MAX_DEPTH - ancestors(owner, parentId).length;
+    // Lowercased path below parentId → the live entry there (null: none); paths share their folders.
+    const seen = new Map<string, StoredFileEntry | null>();
+    const existing: number[] = [];
+    const invalid: number[] = [];
+    paths.forEach((item, index) => {
+      let names: string[];
+      try { names = uploadPathNames(item); }
+      catch (error) {
+        if (!(error instanceof FileStoreError)) throw error;
+        invalid.push(index);
+        return;
+      }
+      if (names.length - 1 >= room) { invalid.push(index); return; }
+      let at = parentId;
+      let key = '';
+      for (const [depth, name] of names.entries()) {
+        key += `/${name.toLowerCase()}`;
+        let child = seen.get(key);
+        if (child === undefined) seen.set(key, child = this.findChild(owner, at, name));
+        if (child === null) return;
+        const last = depth === names.length - 1;
+        if (child.kind !== (last ? 'file' : 'folder')) { invalid.push(index); return; }
+        if (last) existing.push(index);
+        else at = child.id;
+      }
+    });
+    return { existing, invalid };
   },
 
   /** The folder `name` under `parentId`, created when missing (and then added to `created`). A file of that name is a conflict. */

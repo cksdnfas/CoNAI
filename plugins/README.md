@@ -229,10 +229,11 @@ The MCP app-call JSON cap remains 256 KiB. Binary uploads use multipart native r
 | Native feature | Existing endpoint examples |
 | --- | --- |
 | Images | `POST /api/images/upload`, `POST /api/images/upload-multiple`, `PATCH /api/images/:hash/metadata`, `DELETE /api/images/:hash` |
-| Files | `POST /api/files/upload`, `PUT /api/files/:id/text`, `GET /api/files/:id/download` |
+| Files | `POST /api/files/upload` (`?onConflict=skip` leaves out files already there), `POST /api/files/upload/check-existing`, `PUT /api/files/:id/text`, `GET /api/files/:id/download` |
+| Audio library | `GET/POST /api/files/audio/mounts`, `DELETE /api/files/audio/mounts/:folderId`, `GET /api/files/audio/tracks?folderId=` (`StoredAudioListing`), `POST /api/files/audio/reindex`; covers via `GET /api/files/:id/thumbnail`; a post's embedded audio file (`GET /api/posts/:id/files/:fileId`) adds `audio: { duration, hasCover }` |
 | Audio | `/api/audio/projects`, `/api/audio/candidates/:id/review`, `/api/audio/groups/:id/comments` |
 | Prompts and wildcards | `/api/prompt-presets`, `/api/prompt-groups`, `/api/wildcards` |
-| Workflows | `/api/workflows`, `/api/graph-workflows`, `/api/workflow-input-assets` |
+| Workflows | `/api/workflows`, `/api/graph-workflows`, `/api/workflow-input-assets`; `POST /api/graph-workflows/input-media/file` `{ file_id }` copies a stored sound into the audio library as `{ audio_candidate_id }` (`content.read`, no public-workflow scope) |
 | Profiles and display blocks | `/api/codex-chat/admin/profiles`, `/api/codex-chat/admin/blocks`; existing admin checks apply |
 | Chats, tools and streamed replies | `/api/codex-chat/threads`; existing thread ownership and native chat execution apply |
 | Appearance and wallpaper layouts | `/api/runtime-appearance`, `/api/settings/appearance`, `/api/page-settings/:scope` |
@@ -323,7 +324,7 @@ The document runs with `sandbox allow-scripts`, may use inline scripts and style
 const settings = await api.storage.get('preferences'); // { key, value, revision }, nulls when absent
 await api.storage.set('preferences', { zoom: 2 }, settings.revision);
 // api.storage.delete(key, revision); stale revisions return HTTP 409.
-const unsubscribe = api.events.on('files.changed', event => refreshVisibleFiles(event.payload));
+const unsubscribe = api.events.on('files.changed', event => refreshVisibleFiles(event.payload)); // payload { action: 'write'|'rename'|'move'|'delete'|'audio', ids }
 // 'job.status', 'audio.changed', 'posts.changed', queue/history/workflow events, 'resync', 'connection', or '*'.
 await api.navigation.open('/files'); // native navigation and unsaved-draft guard; an image page opened this way goes back to this plugin page
 ```

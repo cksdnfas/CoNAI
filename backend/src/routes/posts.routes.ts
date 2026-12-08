@@ -3,6 +3,7 @@ import { requireAdmin, requireEdit, requireRead } from '../middleware/authMiddle
 import { asyncHandler, cancellableAsyncHandler } from '../middleware/asyncHandler';
 import { FileStoreError, FileStoreService, parseFileId } from '../services/fileStoreService';
 import { filePreviewMime, getFileThumbnail } from '../services/fileStorePreview';
+import { getStoredFileAudioMeta, isAudioFileName } from '../services/fileStoreAudio';
 import { PostError, actorFromRequest } from '../services/posts/postActor';
 import { PostBotRuns } from '../services/posts/postBotRuns';
 import { PostCategoryStore, PostCommentStore, PostStore, PostTagStore } from '../services/posts/postStore';
@@ -152,7 +153,9 @@ function embeddedFile(req: Request) {
 
 router.get('/:id/files/:fileId', (req, res) => {
   const { entry } = embeddedFile(req);
-  res.json({ success: true, data: entry });
+  // Audio files carry their probed length and cover flag, so the inline player needs no file-store request.
+  const meta = isAudioFileName(entry.name) ? getStoredFileAudioMeta(entry.id) : undefined;
+  res.json({ success: true, data: meta === undefined ? entry : { ...entry, audio: { duration: meta?.duration ?? null, hasCover: meta?.hasCover === true } } });
 });
 router.get('/:id/files/:fileId/view', asyncHandler(async (req, res, next) => {
   const { entry, filePath } = embeddedFile(req);

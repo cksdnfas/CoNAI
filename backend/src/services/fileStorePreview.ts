@@ -6,6 +6,9 @@ import type { StoredFileEntry } from '@conai/shared'
 import { FileStoreError, FileStoreService, TEXT_EXTENSIONS } from './fileStoreService'
 import { fileStoreThumbnailPath } from './fileStorePaths'
 import { VideoFrameExtractor } from './videoFrameExtractor'
+import { VideoProcessor } from './videoProcessor'
+import { runMediaProcess } from '../utils/mediaProcess'
+import { getStoredFileAudioMeta } from './fileStoreAudio'
 
 /** Never use the uploader's MIME for an inline response. Active document extensions are always inert. */
 export async function filePreviewMime(entry: StoredFileEntry, filePath: string): Promise<string | null> {
@@ -61,13 +64,26 @@ export async function renderPreviewWebp(filePath: string, mime: string, output: 
   }
 }
 
+/** An audio file's embedded cover, written by ffmpeg straight to `output` (no -ss: a cover is a single still frame). */
+async function renderAudioCoverWebp(filePath: string, output: string): Promise<void> {
+  const release = await acquireDecoder()
+  try {
+    await runMediaProcess(VideoProcessor.listFFmpegPaths(), ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-i', filePath, '-an', '-map', '0:v:0', '-frames:v', '1',
+      '-vf', 'scale=320:320:force_original_aspect_ratio=decrease', '-c:v', 'libwebp', '-quality', '78', '-y', output], { timeoutMs: 30_000, captureStdout: false })
+  } finally {
+    release()
+  }
+}
+
 /** Deduplicate concurrent requests; publish atomically and recheck ownership/existence after slow decoding. */
 export function getFileThumbnail(owner: string, entry: StoredFileEntry, filePath: string): Promise<string> {
   const pending = thumbnails.get(entry.id)
   if (pending) return pending
   const work = (async () => {
     const mime = await filePreviewMime(entry, filePath)
-    if (!mime?.startsWith('image/') && !mime?.startsWith('video/')) throw new FileStoreError('No thumbnail', 404)
+    const audio = Boolean(mime?.startsWith('audio/'))
+    // Only covers the background probe found; chat attachments are never probed.
+    if (audio ? !getStoredFileAudioMeta(entry.id)?.hasCover : !mime?.startsWith('image/') && !mime?.startsWith('video/')) throw new FileStoreError('No thumbnail', 404)
     const cached = fileStoreThumbnailPath(entry.id)
     const directory = path.dirname(cached)
     // Every icon in a file list lands here: no synchronous filesystem calls on the cache-hit path.
@@ -79,7 +95,8 @@ export function getFileThumbnail(owner: string, entry: StoredFileEntry, filePath
     const temporary = path.join(directory, `${entry.id}-${crypto.randomUUID()}.webp`)
     try {
       FileStoreService.resolveFile(owner, entry.id)
-      await renderPreviewWebp(filePath, mime, temporary)
+      if (audio) await renderAudioCoverWebp(filePath, temporary)
+      else await renderPreviewWebp(filePath, mime!, temporary)
       FileStoreService.resolveFile(owner, entry.id)
       await fs.promises.rename(temporary, cached)
       return cached

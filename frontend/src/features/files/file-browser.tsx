@@ -3,7 +3,7 @@ import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useNavigate } from 'react-router-dom'
 import { useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AudioLines, ClipboardPaste, Download, FilePlus, Folder, FolderUp, FolderInput, FolderPlus, LayoutGrid, List, Pencil, Puzzle, RefreshCw, Reply, Scissors, Search, Trash2, Upload } from 'lucide-react'
+import { AudioLines, ClipboardPaste, Download, FilePlus, Folder, FolderUp, FolderInput, FolderPlus, LayoutGrid, List, Music, Pencil, Puzzle, RefreshCw, Reply, Scissors, Search, Trash2, Unlink, Upload } from 'lucide-react'
 import type { FileSearchStatus, StoredFileEntry, StoredFileSearchHit } from '@conai/shared'
 import { PageWithSidebar } from '@/components/common/page-with-sidebar'
 import { PageToolbar } from '@/components/common/page-toolbar'
@@ -34,7 +34,7 @@ import { useChatPageDataPermissions } from '@/features/codex-chat/use-chat-page-
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useI18n } from '@/i18n'
 import { triggerBrowserDownload } from '@/lib/api-client'
-import { FILES_QUERY_KEY, MAX_TEXT_DOCUMENT_BYTES, TEXT_FILE_PATTERN, createStoredFolder, deleteStoredFiles, isRestrictedFileName, listStoredFileRevisions, listStoredFiles, moveStoredFiles, renameStoredFile, restoreStoredFileRevision, searchStoredFiles, retryStoredFileIndex, storedFileDownloadUrl, storedFileRevisionsQueryKey, storedFileThumbnailUrl, uploadStoredFiles } from '@/lib/api-files'
+import { FILES_QUERY_KEY, MAX_TEXT_DOCUMENT_BYTES, TEXT_FILE_PATTERN, createStoredFolder, deleteStoredFiles, listStoredFileRevisions, listStoredFiles, moveStoredFiles, renameStoredFile, restoreStoredFileRevision, searchStoredFiles, retryStoredFileIndex, storedFileDownloadUrl, storedFileRevisionsQueryKey, storedFileThumbnailUrl, uploadStoredFiles } from '@/lib/api-files'
 import { formatFileSize } from '@/lib/format-size'
 import { getErrorMessage } from '@/lib/error-message'
 import { FilePreview } from './file-preview'
@@ -42,6 +42,7 @@ import { FileEntryIcon as EntryIcon, fileMediaKind as mediaKind } from './file-p
 import { FileTextEditor } from './file-text-editor'
 import { FileEntryView, type EntryItem } from './file-entry-views'
 import { WorkspaceSidebarGroup } from './workspace-projects'
+import { AudioMountSidebarGroup, useAudioMountChange, useAudioMounts } from './audio-mounts-sidebar'
 import { isInsideFolders, StoreFolderSidebarGroup, useStoreFolders } from './store-folders'
 import { nextFileSort, useFileSort, useFileViewMode, type FileSort, type FileViewMode } from './file-view-mode'
 import { FileSortMenu } from './file-sort-menu'
@@ -51,9 +52,8 @@ import { HighlightText } from '@/components/common/highlight-text'
 import { fileExtension } from '@/lib/file-extension'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
 import { FileListSurface } from './file-list-surface'
-import { advanceTreeUpload, entriesFromPickedFolder, finishTreeUpload, startTreeUpload, treeUploadRunning, treeUploadStopping, uploadBatches, useTreeUploadProgress, type UploadEntry } from './folder-upload'
+import { entriesFromPickedFolder, runTreeUpload, startTreeUpload, treeUploadRunning, useTreeUploadProgress, type UploadEntry } from './folder-upload'
 import { TreeUploadStatus } from './tree-upload-status'
-import { UPLOAD_LIMITS } from '@/lib/upload-limits'
 import { useEntryDrop } from './use-entry-drop'
 
 const FILE_DRAG_TYPE = 'application/x-conai-file-ids'
@@ -143,9 +143,11 @@ export interface FileBrowserPicker {
 }
 
 /** Shared file store, also used as a file/folder picker. */
-export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolders = false, accept, refuse, refuseReason, picked, system = null, onSystemNavigate, workspaces }: Partial<FileBrowserPicker> & {
+export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolders = false, accept, refuse, refuseReason, picked, system = null, onSystemNavigate, workspaces, onOpenAudio }: Partial<FileBrowserPicker> & {
   /** The files page: project workspaces as the first sidebar group. */
   workspaces?: { onOpen: (id: string) => void; onCreate?: () => void }
+  /** The files page: the 오디오 sidebar group, and folders open in the audio view. */
+  onOpenAudio?: (folderId: string) => void
   parentId: string | null
   onNavigate: (id: string | null) => void
   /** Server folder shown instead of the store (administrators); null shows the store. */
@@ -184,6 +186,8 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const [editor, setEditor] = useState<{ entry: StoredFileEntry | null } | null>(null)
   const [audioSend, setAudioSend] = useState<StoredFileEntry[] | null>(null)
   const canSendAudio = useCanSendToAudio()
+  const { mounts: audioMounts } = useAudioMounts(onOpenAudio !== undefined)
+  const audioMountChange = useAudioMountChange()
   const [viewMode, changeViewMode] = useFileViewMode()
   const uploadInput = useRef<HTMLInputElement>(null)
   const folderInput = useRef<HTMLInputElement>(null)
@@ -344,35 +348,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const uploadTree = (source: Promise<UploadEntry[]> | UploadEntry[], target: string | null) => {
     if (!canUpload || busy || treeUploadRunning()) return
     startTreeUpload()
-    void mutation.mutateAsync(async () => {
-      try {
-        const entries = await source
-        if (entries.length === 0) {
-          showSnackbar({ tone: 'info', message: t({ ko: '올릴 파일이 없어.', en: 'No files to upload.' }) })
-          return
-        }
-        const restricted = canUploadAny ? undefined : entries.find((entry) => isRestrictedFileName(entry.file.name))
-        if (restricted) throw new Error(t({ ko: '이 형식은 올릴 수 없어: {name}', en: 'Restricted file type: {name}' }, { name: restricted.file.name }))
-        const oversized = entries.find((entry) => entry.file.size > UPLOAD_LIMITS.maxFileBytes)
-        if (oversized) throw new Error(t({ ko: '파일 하나는 {limit}까지 올릴 수 있어: {name}', en: 'A file can be up to {limit}: {name}' }, { limit: formatFileSize(UPLOAD_LIMITS.maxFileBytes), name: oversized.file.name }))
-        const folders = entries.some((entry) => entry.path.includes('/'))
-        let done = 0
-        try {
-          for (const batch of uploadBatches(entries, UPLOAD_LIMITS.maxFilesPerRequest, UPLOAD_LIMITS.maxRequestBytes)) {
-            if (treeUploadStopping()) break
-            advanceTreeUpload(done, entries.length)
-            await uploadStoredFiles(target, batch.map((entry) => entry.file), { allowAnyType: canUploadAny, relativePaths: folders ? batch.map((entry) => entry.path) : undefined })
-            done += batch.length
-          }
-        } catch (error) {
-          await refresh()
-          throw new Error(`${t({ ko: '{done}개 올리고 {rest}개는 올리지 못했어.', en: 'Uploaded {done}; {rest} were not uploaded.' }, { done, rest: entries.length - done })} ${getErrorMessage(error, '')}`.trim(), { cause: error })
-        }
-        if (done < entries.length) showSnackbar({ tone: 'info', message: t({ ko: '업로드를 멈췄어. {done}개 올리고 {rest}개는 올리지 않았어.', en: 'Upload stopped. Uploaded {done}; {rest} were not uploaded.' }, { done, rest: entries.length - done }) })
-      } finally {
-        finishTreeUpload()
-      }
-    }).catch(() => undefined)
+    void mutation.mutateAsync(() => runTreeUpload(source, target, { allowAnyType: canUploadAny, t, notify: (message) => showSnackbar({ tone: 'info', message }), refresh })).catch(() => undefined)
   }
   const move = (ids: string[], folderId: string) => { void moveItems(ids, folderId).catch(() => undefined) }
   // Cut marks items; a paste in another folder moves them through the same move as a drag does.
@@ -433,9 +409,18 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
     canOrganize && { key: 'new-folder', label: t({ ko: '새 폴더', en: 'New folder' }), icon: FolderPlus, disabled: busy, onSelect: () => setNameDialog({ name: '', parent: folder?.id ?? null }) },
     folder && canOrganize && { key: 'rename', label: t({ ko: '이름 변경', en: 'Rename' }), icon: Pencil, disabled: busy, onSelect: () => setNameDialog({ id: folder.id, name: folder.name }) },
     canPasteInto(folder?.id ?? '') && { key: 'paste', label: t({ ko: '붙여넣기', en: 'Paste' }), icon: ClipboardPaste, onSelect: () => paste(folder?.id ?? '') },
+    ...(folder && onOpenAudio ? audioFolderEntries(folder.id, onOpenAudio) : []),
     '-',
     folder && canDelete && { key: 'delete', label: t({ ko: '삭제', en: 'Delete' }), icon: Trash2, destructive: true, disabled: busy, onSelect: () => void removeFolder(folder) },
   ]
+  /** A folder's audio entries: open a mounted one in the audio view or unmount it; mount (and open) any other. */
+  const audioFolderEntries = (folderId: string, openAudio: (id: string) => void): ActionMenuEntry[] => audioMounts.some((mount) => mount.folderId === folderId)
+    ? [
+      '-',
+      { key: 'audio-open', label: t({ ko: '오디오 보기로 열기', en: 'Open in audio view' }), icon: Music, onSelect: () => openAudio(folderId) },
+      canOrganize && { key: 'audio-unmount', label: t({ ko: '오디오 마운트 해제', en: 'Unmount audio folder' }), icon: Unlink, disabled: audioMountChange.isPending, onSelect: () => audioMountChange.mutate({ folderId, mount: false }) },
+    ]
+    : ['-', canOrganize && { key: 'audio-mount', label: t({ ko: '오디오로 마운트', en: 'Mount as audio' }), icon: Music, disabled: audioMountChange.isPending, onSelect: () => audioMountChange.mutate({ folderId, mount: true }, { onSuccess: () => openAudio(folderId) }) }]
   /** Right-click on empty list space: the ways to add something to the open folder. */
   const emptySpaceMenu: ActionMenuEntry[] = [
     canOrganize && { key: 'new-folder', label: t({ ko: '새 폴더', en: 'New folder' }), icon: FolderPlus, disabled: busy, onSelect: () => setNameDialog({ name: '' }) },
@@ -475,6 +460,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
           !isPicker && !browsingSystem && { key: 'plugin', label: t({ ko: '플러그인으로 열기', en: 'Open with plugin' }), icon: Puzzle, disabled: busy || selected.length > 20 || selection.some((entry) => entry.kind !== 'file'), onSelect: () => navigateToExtension(`/extensions${selected.length ? `?files=${encodeURIComponent(selected.join(','))}` : ''}`) },
           canUpload && !isPicker && { key: 'new-document', label: t({ ko: '새 문서', en: 'New document' }), icon: FilePlus, disabled: busy, onSelect: () => setEditor({ entry: null }) },
           canUpload && !isPicker && { key: 'upload-folder', label: t({ ko: '폴더 업로드', en: 'Upload folder' }), icon: FolderUp, disabled: busy, onSelect: () => folderInput.current?.click() },
+          !isPicker && onOpenAudio !== undefined && parentId !== null && { key: 'audio-view', label: t({ ko: '오디오 보기로 열기', en: 'Open in audio view' }), icon: Music, onSelect: () => onOpenAudio(parentId) },
           { key: 'refresh', label: t({ ko: '새로고침', en: 'Refresh' }), icon: RefreshCw, disabled: busy, onSelect: () => void refresh() },
         ]}
       />
@@ -506,6 +492,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const sidebar = (
     <SidebarNav aria-label={t({ ko: '폴더', en: 'Folders' })} {...(browsingSystem ? undefined : drop.containerProps)}>
       {workspaces && canViewFiles ? <WorkspaceSidebarGroup activeId={null} onOpen={workspaces.onOpen} onCreate={workspaces.onCreate} /> : null}
+      {onOpenAudio && canViewFiles ? <AudioMountSidebarGroup activeId={undefined} onOpen={onOpenAudio} onOpenStore={navigate} /> : null}
       <StoreFolderSidebarGroup labelled={workspaces !== undefined} activeId={browsingSystem ? undefined : parentId} onOpen={navigate} dropTarget={browsingSystem ? undefined : drop} getFolderMenu={browsingSystem ? undefined : folderMenu} />
       {canBrowseSystem ? <SystemFolderSidebarGroup active={browsingSystem ? system.root : null} onOpen={(root) => onSystemNavigate({ root, path: '' })} /> : null}
     </SidebarNav>

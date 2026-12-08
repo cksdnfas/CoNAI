@@ -20,7 +20,7 @@ import type { SelectedImageDraft } from '@/features/image-generation/image-gener
 import { InlineMediaPreview } from '@/features/images/components/inline-media-preview'
 import { AttachAudioTab } from '@/features/posts/post-attach-audio-tab'
 import { useI18n } from '@/i18n'
-import { uploadWorkflowInputMedia } from '@/lib/api-module-graph'
+import { importWorkflowInputAudioFromFile, uploadWorkflowInputMedia, WORKFLOW_INPUT_AUDIO_EXTENSIONS } from '@/lib/api-module-graph'
 import { getImageValueSrc, isLibraryAudioRef, isLibraryImageRef } from '@/lib/library-image-ref'
 import { cn } from '@/lib/utils'
 import type { PromptTypeFilter } from '@/types/prompt'
@@ -119,11 +119,11 @@ function MediaRefInput({ kind, value, onChange, title, removable, compact, class
     onChange(ref)
     setOpen(false)
   }
-  const upload = async (file?: File) => {
-    if (!file) return
+  // An uploaded file, or (audio) a stored one, both land in the library as the value.
+  const store = async (load: () => Promise<unknown>) => {
     setBusy(true)
     try {
-      pick(await uploadWorkflowInputMedia(file, kind))
+      pick(await load())
     } catch (error) {
       showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '파일을 올리지 못했어.', en: 'Could not upload the file.' }), tone: 'error' })
     } finally {
@@ -159,7 +159,8 @@ function MediaRefInput({ kind, value, onChange, title, removable, compact, class
         <AttachModal
           title={title ?? kindLabel}
           busy={busy}
-          upload={{ accept: `${kind}/*`, onPick: (files) => void upload(files[0]) }}
+          upload={{ accept: `${kind}/*`, onPick: ([file]) => { if (file) void store(() => uploadWorkflowInputMedia(file, kind)) } }}
+          files={kind === 'audio' ? { accept: WORKFLOW_INPUT_AUDIO_EXTENSIONS, onPick: ([entry]) => { if (entry) void store(() => importWorkflowInputAudioFromFile(entry.id)) } } : undefined}
           library={kind === 'video' ? {
             maxCount: 1,
             mediaKind: 'video',

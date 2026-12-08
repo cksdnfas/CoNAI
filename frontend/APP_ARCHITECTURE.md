@@ -36,7 +36,7 @@ current screen state. See `components/layout/app-shell.tsx`; these providers are
 | `/chat/routines` | `features/codex-chat` (루틴) | `page.chat.view` + `page.settings.view` |
 | `/chat/llm` (keeps `group`), `/chat/judge` | redirects to `/settings?section=llm` and `/settings?section=chat&group=judge` (`resolveChatWorkspaceLegacyLocation`, route in `app/router.tsx`) | `page.settings.view` |
 | `/chat/mine` | `features/codex-chat` reuses `ChatSettingsMine` (내 설정) | `page.chat.view` |
-| `/files` | `features/files` | `page.files.view` |
+| `/files` (`?view=audio&folder=<id>`: audio library view, `audio-library-browser.tsx`; playback order lives in `audio-queue.ts` over the shared `audioPlayer`, keys `file:<id>`) | `features/files` | `page.files.view` |
 | `/posts` | `features/posts` (board and knowledge) | `page.posts.view` |
 | `/audio` | `features/audio` | `page.audio.view` |
 | `/sprite` | `features/sprite` | `page.sprite.view` |

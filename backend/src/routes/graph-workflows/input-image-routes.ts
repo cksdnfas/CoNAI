@@ -1,15 +1,17 @@
 import fs from 'fs'
 import multer from 'multer'
-import { requireAttachOrLibrary } from '../../middleware/authMiddleware';
+import { requireAttachOrLibrary, requireRead } from '../../middleware/authMiddleware';
 import { resolveUploadsPath, runtimePaths } from '../../config/runtimePaths'
 import { createUploadStorage, wrapUploadMiddleware } from '../../middleware/upload'
-import { storeWorkflowInputAudio } from '../../services/audio/audioGenerationOutputs'
+import { importWorkflowInputAudioFromFileStore, storeWorkflowInputAudio } from '../../services/audio/audioGenerationOutputs'
 import { AudioServiceError } from '../../services/audio/audioService'
 import { AudioStoreError } from '../../services/audio/audioStore'
 import { requesterHasRight } from '../../middleware/featureAccess'
 import { orPublicWorkflow } from '../../middleware/publicWorkflowScope'
+import { requireFileStoreOwner } from '../../services/fileStoreAccess'
+import { FileStoreError, parseFileId } from '../../services/fileStoreService'
 import { ImageUploadService } from '../../services/imageUploadService'
-import { getRequester, getRequesterAccountId } from '../requester-session-helpers'
+import { getRequester, getRequesterAccountId, getRequesterAccountType } from '../requester-session-helpers'
 import { Router, type Request, type Response } from 'express'
 import { asyncHandler } from '../../middleware/asyncHandler'
 import { sendRouteBadRequest } from '../routeValidation'
@@ -53,6 +55,24 @@ export function createGraphWorkflowInputImageRoutes() {
       return res.status(500).json({ success: false, error: 'Failed to save the file' } as ModuleGraphResponse)
     } finally {
       await fs.promises.rm(upload.path, { force: true }).catch(() => undefined)
+    }
+  }))
+
+  // A sound from the shared file store ({ file_id }), copied like an upload. Readers only: public-workflow guests get no
+  // file-store access, and requireFileStoreOwner's owner key never resolves private chat attachments.
+  router.post('/input-media/file', requireRead, asyncHandler(async (req: Request, res: Response) => {
+    try {
+      const fileId = parseFileId(req.body?.file_id) as string
+      const accountId = getRequesterAccountId(req)
+      const owner = requireFileStoreOwner({ accountId, accountType: getRequesterAccountType(req) })
+      const candidate = await importWorkflowInputAudioFromFileStore(owner, fileId, accountId)
+      return res.status(201).json({ success: true, data: { audio_candidate_id: candidate.id } } as ModuleGraphResponse)
+    } catch (error) {
+      if (error instanceof FileStoreError || error instanceof AudioStoreError || error instanceof AudioServiceError) {
+        return res.status(error.status).json({ success: false, error: error.message } as ModuleGraphResponse)
+      }
+      console.error('Error importing workflow input audio:', error)
+      return res.status(500).json({ success: false, error: 'Failed to import the file' } as ModuleGraphResponse)
     }
   }))
 

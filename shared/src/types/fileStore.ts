@@ -14,6 +14,72 @@ export interface StoredFileEntry {
   revision?: string;
 }
 
+/** Probed tags and stream facts of a shared audio file (`error`: ffprobe could not read it; every field is then null). */
+export interface StoredFileAudioMeta {
+  status: 'ready' | 'error';
+  duration: number | null;
+  codec: string | null;
+  sampleRate: number | null;
+  channels: number | null;
+  bitrate: number | null;
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  albumArtist: string | null;
+  genre: string | null;
+  trackNumber: number | null;
+  year: number | null;
+  /** An embedded cover picture; GET /api/files/:id/thumbnail serves it as WebP. */
+  hasCover: boolean;
+}
+
+/** A shared folder pinned as an audio library root. `pendingCount`: audio files below it not probed yet. */
+export interface StoredAudioMount {
+  folderId: string;
+  name: string;
+  /** Folder path from the store root, e.g. `/음악/앨범`. */
+  path: string;
+  audioCount: number;
+  pendingCount: number;
+  createdAt: string;
+}
+
+/** A direct child folder of an audio listing with its recursive audio file count. */
+export interface StoredAudioSubfolder {
+  id: string;
+  name: string;
+  audioCount: number;
+}
+
+/** Track order; name and ID settle ties. `duration`, `artist` and `album` put unknown values last. */
+export type StoredAudioTrackSortKey = 'name' | 'path' | 'duration' | 'artist' | 'album' | 'modified' | 'size';
+
+export interface StoredAudioTrack {
+  id: string;
+  parentId: string | null;
+  /** Folder path below the listed folder (`''` directly in it, `a/b` deeper). */
+  folderPath: string;
+  name: string;
+  ext: string;
+  size: number;
+  createdAt: string;
+  updatedAt: string;
+  /** null: not probed yet. */
+  audio: StoredFileAudioMeta | null;
+}
+
+/** `total`, `pendingCount` and `subfolders` are filled only for the first page (`offset` 0). */
+export interface StoredAudioListing {
+  folder: StoredFileEntry;
+  breadcrumbs: StoredFileEntry[];
+  subfolders: StoredAudioSubfolder[];
+  tracks: StoredAudioTrack[];
+  total: number | null;
+  pendingCount: number | null;
+  offset: number;
+  limit: number;
+}
+
 export interface FileStoreListing {
   entries: StoredFileEntry[];
   breadcrumbs: StoredFileEntry[];

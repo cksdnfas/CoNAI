@@ -182,7 +182,9 @@ export const listPostBotRuns = (postId: number) => requestApiData<PostBotRun[]>(
 
 /** A file store file a post embeds, served through the post. */
 const postFileVersionQuery = (knowledgeContentVersion?: number) => knowledgeContentVersion === undefined ? '' : `?contentVersion=${knowledgeContentVersion}`
-export const getPostFile = (postId: number, fileId: string, knowledgeContentVersion?: number) => requestApiData<StoredFileEntry>(`/api/posts/${postId}/files/${encodeURIComponent(fileId)}${postFileVersionQuery(knowledgeContentVersion)}`)
+/** An embedded file; audio files add their probed length and whether they hold a cover (null/false until probed). */
+export type PostFileEntry = StoredFileEntry & { audio?: { duration: number | null; hasCover: boolean } }
+export const getPostFile = (postId: number, fileId: string, knowledgeContentVersion?: number) => requestApiData<PostFileEntry>(`/api/posts/${postId}/files/${encodeURIComponent(fileId)}${postFileVersionQuery(knowledgeContentVersion)}`)
 export const postFileUrl = (postId: number, fileId: string, kind: 'view' | 'thumbnail' | 'download', knowledgeContentVersion?: number) =>
   buildApiUrl(`/api/posts/${postId}/files/${encodeURIComponent(fileId)}/${kind}${postFileVersionQuery(knowledgeContentVersion)}`)
 

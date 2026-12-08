@@ -60,7 +60,7 @@ async function readIndexText(owner: string, row: Pick<FileRow, 'id' | 'name'>): 
   const extension = path.extname(row.name).toLowerCase();
   const empty = (state: ExtractedDocument['state'], note: string | null): ExtractedDocument => ({ body: '', sections: [], state, note });
   if (DOCUMENT_EXTENSIONS.has(extension)) return extractDocument(storedFilePath(owner, row.id), row.name);
-  if (!TEXT_EXTENSIONS.has(extension)) return empty('unsupported', 'Content search is not supported for this file type.');
+  if (!TEXT_EXTENSIONS.has(extension)) return empty('unsupported', UNSUPPORTED_NOTE);
   try {
     const handle = await fs.promises.open(storedFilePath(owner, row.id), 'r');
     let data: Buffer;
@@ -104,6 +104,47 @@ function pendingExtractions(owner: string, onlyId?: string, limit = 8, force = f
       ${force ? '' : `AND (t.source_id IS NULL OR t.revision <> ${FILE_REVISION}
         OR (t.extraction_state = 'error' AND t.retryable = 1 AND t.retry_after <= @now))`}
     ORDER BY e.updated_at ASC, e.id LIMIT @limit`).all({ owner, now: Date.now(), limit, ...(onlyId ? { id: onlyId } : {}) }) as PendingFile[];
+}
+
+const UNSUPPORTED_NOTE = 'Content search is not supported for this file type.';
+const UNSUPPORTED_BATCH = 500;
+const SEARCHABLE_EXTENSIONS = JSON.stringify([...TEXT_EXTENSIONS, ...DOCUMENT_EXTENSIONS]);
+const EMPTY_BODY_HASH = createHash('sha1').update('').digest('hex');
+
+/**
+ * Shared files whose type has no text to extract (audio, video, images…) are recorded as unsupported in one
+ * transaction, the same row refreshOne writes for them, instead of one maintenance pass each. `more`: a full batch was
+ * scanned, so another pass may find more.
+ */
+function markUnsupportedFiles(): { more: boolean } {
+  const db = getUserSettingsDb();
+  const marked = db.transaction(() => {
+    // The name-suffix test only narrows the scan; readIndexText's extension rule makes the final call.
+    const candidates = db.prepare(`SELECT e.id, e.name, e.owner_key, ${FILE_REVISION} AS revision
+      FROM stored_file_entries e LEFT JOIN search_db.search_documents t ON t.source = 'file' AND t.source_id = e.id
+      WHERE e.kind = 'file' AND e.deleted_at IS NULL AND e.chat_owner_key IS NULL
+        -- One term, so the extension list is only scanned for rows still missing their current search row.
+        AND CASE WHEN t.source_id IS NULL OR t.revision <> ${FILE_REVISION}
+          THEN NOT EXISTS (SELECT 1 FROM json_each(@extensions) x WHERE substr(lower(e.name), -length(x.value)) = x.value) ELSE 0 END
+      LIMIT @limit`).all({ extensions: SEARCHABLE_EXTENSIONS, limit: UNSUPPORTED_BATCH }) as Array<Pick<PendingFile, 'id' | 'name' | 'owner_key' | 'revision'>>;
+    const rows = candidates.filter(row => { const extension = path.extname(row.name).toLowerCase(); return !TEXT_EXTENSIONS.has(extension) && !DOCUMENT_EXTENSIONS.has(extension); });
+    const upsert = db.prepare(`INSERT INTO search_db.search_documents
+      (source, source_id, owner_key, revision, body, extraction_state, extraction_note, sections, content_hash, body_bytes, retry_count, retry_after, retryable, last_attempt)
+      VALUES ('file', ?, ?, ?, '', 'unsupported', ?, '[]', ?, 0, 0, NULL, 0, ?)
+      ON CONFLICT(source, source_id) DO UPDATE SET owner_key = excluded.owner_key, revision = excluded.revision,
+      body = excluded.body, extraction_state = excluded.extraction_state, extraction_note = excluded.extraction_note,
+      sections = excluded.sections, content_hash = excluded.content_hash, body_bytes = excluded.body_bytes,
+      retry_count = excluded.retry_count, retry_after = excluded.retry_after, retryable = excluded.retryable, last_attempt = excluded.last_attempt`);
+    const dropChunks = db.prepare("DELETE FROM search_db.document_chunks WHERE source = 'file' AND source_id = ?");
+    const now = Date.now();
+    for (const row of rows) {
+      upsert.run(row.id, row.owner_key, row.revision, UNSUPPORTED_NOTE, EMPTY_BODY_HASH, now);
+      dropChunks.run(row.id);
+    }
+    return { marked: rows.length, more: candidates.length === UNSUPPORTED_BATCH };
+  })();
+  if (marked.marked > 0) notifySemanticChange('file');
+  return { more: marked.more };
 }
 
 function armMaintenance() {
@@ -198,9 +239,10 @@ export async function refreshFileSearchIndex(owner: string, onlyId?: string, opt
   const db = getUserSettingsDb();
   if (!db.open) return;
   const limit = options.limit ?? 8;
+  const unsupported = onlyId || options.force ? { more: false } : markUnsupportedFiles();
   const rows = pendingExtractions(owner, onlyId, limit, options.force);
   for (const row of rows) await refreshOne(row, Boolean(options.force));
-  if (!onlyId && db.open && rows.length === limit) queueFileSearchRefresh(owner);
+  if (!onlyId && db.open && (rows.length === limit || unsupported.more)) queueFileSearchRefresh(owner);
   if (db.open) {
     // Immediate passes must not consume this owner's later retry deadline.
     const retry = db.prepare(`SELECT MIN(t.retry_after) AS due FROM search_db.search_documents t

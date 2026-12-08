@@ -34,7 +34,7 @@ import {
   type AudioWorkflowRole,
 } from '@/lib/api-audio'
 import type { WorkflowMarkedField } from '@/lib/api-image-generation-types'
-import { uploadWorkflowInputMedia } from '@/lib/api-module-graph'
+import { importWorkflowInputAudioFromFile, uploadWorkflowInputMedia, WORKFLOW_INPUT_AUDIO_EXTENSIONS } from '@/lib/api-module-graph'
 import { isLibraryAudioRef } from '@/lib/library-image-ref'
 import { AttachModal } from '@/features/attach/attach-modal'
 import { useAttachAccess } from '@/features/attach/use-attach-access'
@@ -678,11 +678,11 @@ function ReferenceAudioChip({ field, candidateId, candidate, missing, invalid, o
     onChange(id)
     setPicking(false)
   }
-  const upload = async (file?: File) => {
-    if (!file) return
+  // An uploaded file or a stored one both land in the "워크플로 입력" audio project as a new take.
+  const store = async (load: () => Promise<unknown>) => {
     setUploading(true)
     try {
-      const ref = await uploadWorkflowInputMedia(file, 'audio')
+      const ref = await load()
       if (!isLibraryAudioRef(ref)) throw new Error(t({ ko: '오디오 파일이 아니야.', en: 'Not an audio file.' }))
       pick(ref.audio_candidate_id)
     } catch (error) {
@@ -691,6 +691,7 @@ function ReferenceAudioChip({ field, candidateId, candidate, missing, invalid, o
       setUploading(false)
     }
   }
+  const upload = (file?: File) => file ? store(() => uploadWorkflowInputMedia(file, 'audio')) : undefined
   const progress = player.key === candidateId && player.duration > 0 ? player.currentTime / player.duration : undefined
   const name = missing ? t({ ko: '없는 음성', en: 'Missing sound' }) : candidate?.name ?? (candidateId ? '…' : '')
 
@@ -765,6 +766,7 @@ function ReferenceAudioChip({ field, candidateId, candidate, missing, invalid, o
           title={label}
           busy={uploading}
           upload={{ accept: 'audio/*', onPick: (files) => void upload(files[0]) }}
+          files={{ accept: WORKFLOW_INPUT_AUDIO_EXTENSIONS, onPick: ([entry]) => { if (entry) void store(() => importWorkflowInputAudioFromFile(entry.id)) } }}
           extraTabs={canBrowseLibrary ? [{
             value: 'audio',
             label: t({ ko: '오디오', en: 'Audio' }),

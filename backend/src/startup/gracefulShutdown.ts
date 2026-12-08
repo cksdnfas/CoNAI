@@ -141,7 +141,8 @@ export function createProductionGracefulShutdownDependencies(): GracefulShutdown
       const { semanticIndexer } = await import('../services/embeddings/semanticIndex');
       const drained = semanticIndexer.stop();
       const { textWorker } = await import('../services/aiWorker/textEmbeddingService');
-      await Promise.all([drained, textWorker.stop()]);
+      const { stopFileStoreAudioIndexing } = await import('../services/fileStoreAudio');
+      await Promise.all([drained, textWorker.stop(), stopFileStoreAudioIndexing()]);
     },
     shutdownRuntimeJobs: async () => {
       const { RuntimeJobRunner } = await import('../services/runtimeJobs/runtimeJobRunner');

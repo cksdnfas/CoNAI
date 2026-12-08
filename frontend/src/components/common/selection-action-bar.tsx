@@ -66,7 +66,8 @@ export function SelectionActionBar({
 
   return (
     // Above header/floating page controls, below modal bottom drawers (z-drawer = 84) and clear of the docked chat panel.
-    <div className="pointer-events-none fixed left-0 right-[var(--chat-dock-width,0px)] bottom-[max(1.5rem,env(safe-area-inset-bottom),calc(var(--shell-bottom-inset)+1rem))] z-[calc(var(--z-index-header)+20)] flex justify-center px-4">
+    // --selection-bar-lift (set by a page with its own bottom bar, e.g. the audio player) raises it above that bar.
+    <div className="pointer-events-none fixed left-0 right-[var(--chat-dock-width,0px)] bottom-[calc(max(1.5rem,env(safe-area-inset-bottom),calc(var(--shell-bottom-inset)+1rem))+var(--selection-bar-lift,0px))] z-[calc(var(--z-index-header)+20)] flex justify-center px-4">
       <div
         className={cn(
           'theme-floating-panel theme-selection-bar pointer-events-auto flex max-w-full flex-wrap items-center gap-3 text-sm text-foreground',

@@ -105,6 +105,21 @@ export function ensureFileStoreSchema(db: Database.Database): void {
             AND e.chat_owner_key = 'chat-attachment:' || CASE WHEN t.account_id IS NULL THEN 'bootstrap' ELSE 'account:' || t.account_id END
         ) THEN RAISE(ABORT, 'Private attachment owner mismatch') END;
       END;
+    CREATE TABLE IF NOT EXISTS stored_file_audio_meta (
+      file_id TEXT PRIMARY KEY REFERENCES stored_file_entries(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK(status IN ('ready', 'error')),
+      duration REAL, codec TEXT, sample_rate INTEGER, channels INTEGER, bitrate INTEGER,
+      title TEXT, artist TEXT, album TEXT, album_artist TEXT, genre TEXT, track_number INTEGER, year INTEGER,
+      has_cover INTEGER NOT NULL DEFAULT 0 CHECK(has_cover IN (0, 1)),
+      error TEXT, probed_at TEXT NOT NULL
+    );
+    -- No FK: a later table rebuild must not cascade away the pins; reads join live shared folders.
+    CREATE TABLE IF NOT EXISTS stored_audio_mounts (
+      folder_id TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_stored_files_shared_folders ON stored_file_entries(parent_id)
+      WHERE kind = 'folder' AND deleted_at IS NULL AND chat_owner_key IS NULL;
     CREATE TRIGGER IF NOT EXISTS chat_attachment_release AFTER DELETE ON chat_file_attachments BEGIN
       UPDATE stored_file_entries SET deleted_at = CURRENT_TIMESTAMP
         WHERE id = OLD.file_id AND chat_owner_key IS NOT NULL

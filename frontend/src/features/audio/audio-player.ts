@@ -21,6 +21,7 @@ const listeners = new Set<() => void>()
 let stopAt: number | null = null
 let onEnded: (() => void) | null = null
 let playAttempt = 0
+let volume = 1
 
 function emit(next: Partial<AudioPlayerState>) {
   if ((Object.keys(next) as Array<keyof AudioPlayerState>).every((key) => state[key] === next[key])) return
@@ -32,6 +33,7 @@ function audio(): HTMLAudioElement {
   if (element) return element
   element = new Audio()
   element.preload = 'auto'
+  element.volume = volume
   // Events from the previous source may already be queued; read the element's current state.
   const syncPlaying = () => emit({ playing: state.key !== null && !element!.paused })
   element.addEventListener('play', syncPlaying)
@@ -132,6 +134,12 @@ export const audioPlayer = {
     if (state.key === key && state.playing) audioPlayer.seek(seconds)
     else audioPlayer.play(key, { ...options, start: seconds })
   },
+  /** 0–1, kept for the element made later. */
+  setVolume(value: number) {
+    if (!Number.isFinite(value)) return
+    volume = Math.max(0, Math.min(1, value))
+    if (element) element.volume = volume
+  },
   get state() {
     return state
   },
@@ -144,6 +152,11 @@ function subscribe(listener: () => void) {
 
 export function useAudioPlayer(): AudioPlayerState {
   return useSyncExternalStore(subscribe, () => state, () => state)
+}
+
+/** Only the loaded key: re-renders when another sound loads, not on every time update. */
+export function useAudioPlayerKey(): string | null {
+  return useSyncExternalStore(subscribe, () => state.key, () => state.key)
 }
 
 /** Inactive rows share one snapshot, so another track's time updates do not re-render them. */

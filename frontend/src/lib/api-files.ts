@@ -1,4 +1,4 @@
-import type { FileStoreListOrder, FileStoreListing, FileWriteSource, StoredFileEntry, StoredFileRevision, StoredFileSearchResult, StoredFileText } from '@conai/shared'
+import type { FileStoreListOrder, FileStoreListing, FileStoreSortDirection, FileWriteSource, StoredAudioListing, StoredAudioMount, StoredAudioTrackSortKey, StoredFileEntry, StoredFileRevision, StoredFileSearchResult, StoredFileText } from '@conai/shared'
 import { requestApiData } from './api-request'
 import { buildApiUrl } from './api-url'
 import { UPLOAD_LIMITS } from './upload-limits'
@@ -71,7 +71,7 @@ export function isRestrictedFileName(name: string) {
  * `relativePaths` (a folder upload): one `a/b/name.ext` per file, in the same order, relative to `parentId` (what
  * `File.webkitRelativePath` holds); the server creates the missing folders. Larger trees go in 20-file batches.
  */
-export async function uploadStoredFiles(parentId: string | null, files: File[], options: { allowAnyType?: boolean; chatThreadId?: number; relativePaths?: string[] } = {}) {
+export async function uploadStoredFiles(parentId: string | null, files: File[], options: { allowAnyType?: boolean; chatThreadId?: number; relativePaths?: string[]; onConflict?: 'fail' | 'skip' } = {}) {
   if (files.length === 0 || files.length > UPLOAD_LIMITS.maxFilesPerRequest) throw new Error('한 번에 1~20개 파일을 업로드할 수 있어. / Upload 1–20 files at a time.')
   if (options.relativePaths && options.relativePaths.length !== files.length) throw new Error('파일마다 경로가 하나씩 필요해. / Each file needs one relative path.')
   if (options.relativePaths && options.chatThreadId !== undefined) throw new Error('채팅 첨부로는 폴더를 올릴 수 없어. / Folders cannot be chat attachments.')
@@ -84,8 +84,30 @@ export async function uploadStoredFiles(parentId: string | null, files: File[], 
   const body = new FormData()
   if (options.relativePaths) body.append('paths', JSON.stringify(options.relativePaths))
   for (const file of files) body.append('files', file)
-  return requestApiData<StoredFileEntry[]>(options.chatThreadId !== undefined ? `/api/codex-chat/attachments/upload?threadId=${options.chatThreadId}` : `/api/files/upload?parentId=${parentId ?? ''}`, { method: 'POST', body })
+  // `skip`: files whose name is taken by a file are left out; the result lists only the created ones.
+  return requestApiData<StoredFileEntry[]>(options.chatThreadId !== undefined ? `/api/codex-chat/attachments/upload?threadId=${options.chatThreadId}` : `/api/files/upload?parentId=${parentId ?? ''}${options.onConflict ? `&onConflict=${options.onConflict}` : ''}`, { method: 'POST', body })
 }
+
+/** Which folder-upload `paths` (as `relativePaths`, at most 1,000) already hold a file below `parentId`, and which cannot be uploaded; indexes into `paths`. */
+export const checkExistingStoredPaths = (parentId: string | null, paths: string[], signal?: AbortSignal) =>
+  requestApiData<{ existing: number[]; invalid: number[] }>(`/api/files/upload/check-existing`, { method: 'POST', headers, body: JSON.stringify({ parentId, paths }), signal })
+
+/** Shared folders pinned as audio libraries, with their audio and not-yet-probed counts. */
+export const listAudioMounts = (signal?: AbortSignal) => requestApiData<StoredAudioMount[]>(`/api/files/audio/mounts`, { signal })
+/** Pin a shared folder as an audio library (idempotent); resolves the mounts. */
+export const addAudioMount = (folderId: string) => requestApiData<StoredAudioMount[]>(`/api/files/audio/mounts`, { method: 'POST', headers, body: JSON.stringify({ folderId }) })
+/** Unpin a folder; its files stay. */
+export const removeAudioMount = (folderId: string) => requestApiData<StoredAudioMount[]>(`/api/files/audio/mounts/${encodeURIComponent(folderId)}`, { method: 'DELETE' })
+export type AudioTrackQuery = { folderId: string; recursive?: boolean; q?: string; ext?: string; sort?: StoredAudioTrackSortKey; direction?: FileStoreSortDirection; offset?: number; limit?: number }
+/** One page of audio files below a folder; `total`, `pendingCount` and `subfolders` come only with offset 0. */
+export const listAudioTracks = ({ folderId, recursive = true, q = '', ext = '', sort = 'name', direction = 'asc', offset = 0, limit = 100 }: AudioTrackQuery, signal?: AbortSignal) => {
+  const params = new URLSearchParams({ folderId, recursive: String(recursive), sort, direction, offset: String(offset), limit: String(limit) })
+  if (q) params.set('q', q)
+  if (ext) params.set('ext', ext)
+  return requestApiData<StoredAudioListing>(`/api/files/audio/tracks?${params}`, { signal })
+}
+/** Probe failed audio files again (below `folderId`, or everywhere). */
+export const reindexAudioFiles = (folderId?: string) => requestApiData<{ cleared: number }>(`/api/files/audio/reindex`, { method: 'POST', headers, body: JSON.stringify(folderId ? { folderId } : {}) })
 
 /** Retry derived content extraction without modifying the original file. */
 export const retryStoredFileIndex = (id: string) => requestApiData<{ fileId: string }>(`/api/files/${id}/reindex`, { method: 'POST' })

@@ -4,10 +4,11 @@ import multer from 'multer';
 import { requireRead, requireEdit, requireDelete } from '../middleware/authMiddleware';
 import { createUploadStorage, wrapUploadMiddleware, MAX_UPLOAD_FILE_SIZE_BYTES, MAX_MULTIPLE_UPLOAD_FILES, MAX_MULTIPLE_UPLOAD_TOTAL_BYTES } from '../middleware/upload';
 import { asyncHandler, cancellableAsyncHandler } from '../middleware/asyncHandler';
-import { FileStoreError, FileStoreService, MAX_TEXT_DOCUMENT_BYTES, assertFileTypeAllowed, fileOwnerKey, parseFileId } from '../services/fileStoreService';
+import { FileStoreError, FileStoreService, MAX_TEXT_DOCUMENT_BYTES, assertFileTypeAllowed, fileOwnerKey, parseFileId, type UploadConflict } from '../services/fileStoreService';
 import { ensureFileStoreDirectories, fileStoreIncoming } from '../services/fileStorePaths';
 import { filePreviewMime, getFileThumbnail } from '../services/fileStorePreview';
 import { retryFileSearchIndex, searchStoredFiles } from '../services/fileStoreSearch';
+import { addAudioMount, listAudioMounts, listAudioTracks, removeAudioMount, retryAudioMeta } from '../services/fileStoreAudio';
 import { FileStoreRevisions } from '../services/fileStoreRevisions';
 import { ChatProfileStore } from '../services/codex-chat/chatProfiles';
 import type { FileWriteSource } from '@conai/shared';
@@ -78,9 +79,24 @@ const uploadPaths = (value: unknown): unknown => {
   throw new FileStoreError('업로드 경로는 파일마다 하나씩 담은 JSON 배열로 보내줘.');
 };
 
-/** POST /api/files/upload?parentId= — `files` (1~20); optional `paths` recreates a folder tree under parentId. */
+/** `onConflict` query value of an upload (default fail); the multipart body carries no field for it. */
+const uploadConflict = (value: unknown): UploadConflict => {
+  if (value === undefined || value === 'fail' || value === 'skip') return value ?? 'fail';
+  throw new FileStoreError('onConflict는 fail 또는 skip이어야 해.');
+};
+
+/** POST /api/files/upload/check-existing {parentId, paths} — which folder-upload paths (≤1000) already hold a file; read only. */
+router.post('/upload/check-existing', (req, res) => {
+  res.json({ success: true, data: FileStoreService.existingUploadPaths(owner(req), parseFileId(req.body?.parentId, true), req.body?.paths) });
+});
+
+/**
+ * POST /api/files/upload?parentId=&onConflict=fail|skip — `files` (1~20); optional `paths` recreates a folder tree under
+ * parentId. `skip` leaves out files whose name is taken by a file and returns only the created entries (possibly none).
+ */
 router.post('/upload', requireEdit, (req, res, next) => {
   // Validate the destination before receiving bytes, then recheck it inside the commit transaction.
+  res.locals.onConflict = uploadConflict(req.query.onConflict);
   FileStoreService.list(owner(req), parseFileId(req.query.parentId, true), 0, 1);
   ensureFileStoreDirectories();
   res.locals.allowAnyType = allowAnyType(req);
@@ -89,13 +105,30 @@ router.post('/upload', requireEdit, (req, res, next) => {
   const files = Array.isArray(req.files) ? req.files : [];
   try {
     if (files.length === 0) throw new FileStoreError('파일을 선택해줘.');
-    const data = FileStoreService.upload(owner(req), parseFileId(req.query.parentId, true), files, res.locals.allowAnyType === true, undefined, uploadPaths(req.body?.paths));
+    const data = FileStoreService.upload(owner(req), parseFileId(req.query.parentId, true), files, res.locals.allowAnyType === true, undefined, uploadPaths(req.body?.paths), res.locals.onConflict as UploadConflict);
     FileStoreService.purgeDeleted();
     res.status(201).json({ success: true, data });
   } finally {
     await Promise.all(files.map((file) => fs.promises.rm(file.path, { force: true }).catch(() => undefined)));
   }
 }));
+
+// Audio library (before /:id routes, which would take `audio` as an ID). Reads are covered by router.use(requireRead).
+/** GET /api/files/audio/mounts — pinned shared folders with audio and pending-probe counts. */
+router.get('/audio/mounts', (_req, res) => res.json({ success: true, data: listAudioMounts() }));
+/** POST /api/files/audio/mounts {folderId} — pin a shared folder (idempotent); returns the mounts. */
+router.post('/audio/mounts', requireEdit, (req, res) => res.json({ success: true, data: addAudioMount(req.body?.folderId) }));
+router.delete('/audio/mounts/:folderId', requireEdit, (req, res) => res.json({ success: true, data: removeAudioMount(req.params.folderId) }));
+/** GET /api/files/audio/tracks?folderId=&recursive=&q=&ext=&sort=&direction=&offset=&limit= — see StoredAudioListing. */
+router.get('/audio/tracks', (req, res) => {
+  const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
+  res.json({ success: true, data: listAudioTracks({
+    folderId: req.query.folderId, recursive: req.query.recursive !== 'false', q: text(req.query.q), ext: text(req.query.ext),
+    sort: text(req.query.sort), direction: text(req.query.direction), offset: Number(req.query.offset ?? 0), limit: Number(req.query.limit ?? 100),
+  }) });
+});
+/** POST /api/files/audio/reindex {folderId?} — probe failed files again (below folderId, or everywhere). */
+router.post('/audio/reindex', requireEdit, (req, res) => res.json({ success: true, data: retryAudioMeta(req.body?.folderId) }));
 
 router.post('/move', requireEdit, (req, res) => {
   FileStoreService.move(owner(req), req.body?.ids, parseFileId(req.body?.parentId, true));

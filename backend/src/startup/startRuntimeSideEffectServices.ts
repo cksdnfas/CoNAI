@@ -145,6 +145,9 @@ export async function startRuntimeSideEffectServices(
   // Text embeddings for chat recall, lore and search: a slow background pass, idle while embeddings are off.
   const { semanticIndexer } = await import('../services/embeddings/semanticIndex')
   semanticIndexer.start()
+  // Shared audio files without metadata are probed in the background, two at a time.
+  const { startFileStoreAudioIndexing } = await import('../services/fileStoreAudio')
+  startFileStoreAudioIndexing()
 
   try {
     const { TempImageCleanupScheduler } = await import('../cron/tempImageCleanup')

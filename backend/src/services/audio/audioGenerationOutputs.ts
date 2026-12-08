@@ -1,7 +1,7 @@
 import path from 'path';
 import { ingestAudioCopy, ingestAudioFile } from './audioStore';
 import { ensureNamedAudioProjectInbox } from './audioMaintenance';
-import { importAudioUpload, registerGeneratedAudioCandidate, type AudioCandidate } from './audioService';
+import { importAudioFromFileStore, importAudioUpload, registerGeneratedAudioCandidate, type AudioCandidate } from './audioService';
 import type { ComfyCollectedOutputFile } from '../comfyGenerationExecutor';
 
 /** Audio project whose 받은 파일 collects the sounds of generation-tab (image workflow) runs. */
@@ -98,4 +98,9 @@ export const WORKFLOW_INPUT_AUDIO_PROJECT_NAME = '워크플로 입력';
 /** A sound uploaded as a node workflow's input: kept apart from generated sounds. The staged file is consumed. */
 export function storeWorkflowInputAudio(stagedPath: string, originalName: string, accountId: number | null): Promise<AudioCandidate> {
   return importAudioUpload({ groupId: ensureNamedAudioProjectInbox(WORKFLOW_INPUT_AUDIO_PROJECT_NAME) }, stagedPath, originalName, accountId);
+}
+
+/** A shared file-store sound copied into the same project as uploaded inputs. `owner` comes from requireFileStoreOwner. */
+export function importWorkflowInputAudioFromFileStore(owner: string, fileId: string, accountId: number | null): Promise<AudioCandidate> {
+  return importAudioFromFileStore({ groupId: ensureNamedAudioProjectInbox(WORKFLOW_INPUT_AUDIO_PROJECT_NAME) }, owner, fileId, accountId);
 }

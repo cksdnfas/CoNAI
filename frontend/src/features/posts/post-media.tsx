@@ -5,15 +5,17 @@ import type { PostMediaRef } from '@conai/shared'
 import { Download, ExternalLink, File as FileIcon, FileText, ImageOff, Lock, Music, Pause, Play } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { Badge } from '@/components/ui/badge'
+import { Slider } from '@/components/ui/slider'
 import { useImageViewModal } from '@/features/images/components/detail/image-view-modal-context'
 import { WaveformThumb } from '@/features/audio/audio-waveform'
-import { audioPlayer, useAudioPlayer } from '@/features/audio/audio-player'
+import { audioPlayer, useAudioPlayer, useAudioPlayerFor } from '@/features/audio/audio-player'
+import { formatTrackTime } from '@/features/files/audio-library-player-bar'
 import { useI18n } from '@/i18n'
 import { getAudioCandidate } from '@/lib/api-audio'
 import { getGroup, getGroupImages } from '@/lib/api-groups'
 import { getImagesBatch, IMAGE_BATCH_MAX_COUNT } from '@/lib/api-images'
 import { formatFileSize } from '@/lib/format-size'
-import { getPost, getPostFile, POSTS_QUERY_KEY, postFileUrl } from '@/lib/api-posts'
+import { getPost, getPostFile, POSTS_QUERY_KEY, postFileUrl, type PostFileEntry } from '@/lib/api-posts'
 import { buildApiUrl } from '@/lib/api-url'
 import { useInView } from '@/lib/use-in-view'
 import { cn } from '@/lib/utils'
@@ -281,6 +283,7 @@ export function FileEmbed({ fileId, caption }: { fileId: string; caption?: strin
   if (postId === null) return <MediaPlaceholder icon={<FileIcon className="size-4" />} label={t({ ko: '저장하면 파일이 보여', en: 'The file shows once saved' })} className="my-3 min-h-14 py-3" />
   if (query.isError) return <MediaPlaceholder icon={<FileIcon className="size-4" />} label={t({ ko: '지워졌거나 볼 수 없는 파일이야', en: 'File removed or unavailable' })} className="my-3 min-h-14 py-3" />
   const entry = query.data
+  if (entry && INLINE_AUDIO_FILE.test(entry.name)) return <FileAudioEmbed postId={postId} fileId={fileId} entry={entry} caption={caption} knowledgeContentVersion={knowledgeContentVersion} />
   const media = entry?.mimeType?.startsWith('image/') || entry?.mimeType?.startsWith('video/')
   return (
     <div className="my-3 flex items-center gap-3 border-y border-line py-2.5">
@@ -296,6 +299,55 @@ export function FileEmbed({ fileId, caption }: { fileId: string; caption?: strin
       <IconButton asChild variant="ghost" size="icon-sm" label={t({ ko: '새 탭에서 열기', en: 'Open in new tab' })}>
         <a href={postFileUrl(postId, fileId, 'view', knowledgeContentVersion)} target="_blank" rel="noreferrer noopener"><ExternalLink /></a>
       </IconButton>
+      <IconButton asChild variant="ghost" size="icon-sm" label={t({ ko: '다운로드', en: 'Download' })}>
+        <a href={postFileUrl(postId, fileId, 'download', knowledgeContentVersion)} download><Download /></a>
+      </IconButton>
+    </div>
+  )
+}
+
+/** Sounds the view route streams inline (by name: the stored mimeType is the uploader's); ADTS .aac stays a download card. */
+const INLINE_AUDIO_FILE = /\.(?:mp3|wav|flac|ogg|oga|opus|m4a|weba)$/i
+
+/** An embedded file-store sound: play, cover (when probed), name and size, a plain seek bar, download. No waveform decode. */
+function FileAudioEmbed({ postId, fileId, entry, caption, knowledgeContentVersion }: {
+  postId: number; fileId: string; entry: PostFileEntry; caption?: string; knowledgeContentVersion?: number
+}) {
+  const { t } = useI18n()
+  const key = `post-file:${postId}:${knowledgeContentVersion ?? 'current'}:${fileId}`
+  const player = useAudioPlayerFor(key)
+  const [coverFailed, setCoverFailed] = useState(false)
+  const src = postFileUrl(postId, fileId, 'view', knowledgeContentVersion)
+  const duration = player.duration || entry.audio?.duration || 0
+  const seek = (seconds: number) => player.key === key ? audioPlayer.seek(seconds) : audioPlayer.play(key, { src, start: seconds })
+  return (
+    <div className="my-3 flex items-center gap-3 border-y border-line py-2.5">
+      <IconButton variant={player.playing ? 'default' : 'secondary'} size="icon" label={player.playing ? t({ ko: '일시정지', en: 'Pause' }) : t({ ko: '재생', en: 'Play' })} onClick={() => audioPlayer.toggle(key, { src })}>
+        {player.playing ? <Pause /> : <Play />}
+      </IconButton>
+      {entry.audio?.hasCover && !coverFailed ? (
+        <img src={postFileUrl(postId, fileId, 'thumbnail', knowledgeContentVersion)} alt="" loading="lazy" draggable={false} onError={() => setCoverFailed(true)} className="size-10 shrink-0 rounded-sm object-cover" />
+      ) : null}
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <span className="truncate text-sm font-medium">{caption || entry.name}</span>
+          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatFileSize(entry.size)}</span>
+        </div>
+        <div className="flex items-center gap-2 text-2xs tabular-nums text-muted-foreground">
+          <span className="w-9">{formatTrackTime(player.currentTime)}</span>
+          <Slider
+            aria-label={t({ ko: '재생 위치', en: 'Position' })}
+            min={0}
+            max={duration > 0 ? duration : 1}
+            step={0.1}
+            disabled={duration <= 0}
+            value={[Math.min(player.currentTime, duration)]}
+            onValueChange={([seconds]) => seek(seconds)}
+            className="flex-1"
+          />
+          <span className="w-9 text-right">{formatTrackTime(duration || null)}</span>
+        </div>
+      </div>
       <IconButton asChild variant="ghost" size="icon-sm" label={t({ ko: '다운로드', en: 'Download' })}>
         <a href={postFileUrl(postId, fileId, 'download', knowledgeContentVersion)} download><Download /></a>
       </IconButton>

@@ -43,6 +43,7 @@ import { useEntryDrop } from './use-entry-drop'
 import { WorkspaceChangesDialog, WorkspaceProjectDialog } from './workspace-dialogs'
 import { baseName, join, parentOf, useWorkspaceFolders, workspaceTreeReservesToggle, WorkspaceFolderTree } from './workspace-folders'
 import { WorkspaceSidebarGroup } from './workspace-projects'
+import { AudioMountSidebarGroup } from './audio-mounts-sidebar'
 import { HighlightText } from '@/components/common/highlight-text'
 import { fileExtension } from '@/lib/file-extension'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
@@ -58,13 +59,14 @@ type WorkspaceDocument = { id: string; name: string; size: number }
  * A project workspace in the files page: the same toolbar, list, selection bar, dialogs and document editor as the
  * file store, on the project's own folders. Guidelines open from the toolbar; deletes need the delete right.
  */
-export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCreateProject, onStore, onSystem }: {
+export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCreateProject, onStore, onAudio, onSystem }: {
   projectId: string
   dir: string
   onNavigate: (dir: string) => void
   onProject: (id: string) => void
   onCreateProject?: () => void
   onStore: (folderId: string | null) => void
+  onAudio: (folderId: string) => void
   onSystem: (location: SystemFolderLocation) => void
 }) {
   const { t } = useI18n()
@@ -365,6 +367,7 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
         rowDepth={workspaceTreeReservesToggle(folders) ? 1 : 0}
         tree={{ atTop: dir === '', topAttributes: drop.getTargetAttributes(''), children: <WorkspaceFolderTree folders={folders} dir={dir} onOpen={openFolder} dropTarget={drop} /> }}
       />
+      <AudioMountSidebarGroup activeId={undefined} onOpen={onAudio} onOpenStore={onStore} />
       <StoreFolderSidebarGroup activeId={undefined} onOpen={onStore} />
       {auth.data?.isAdmin ? <SystemFolderSidebarGroup active={null} onOpen={(root) => onSystem({ root, path: '' })} /> : null}
     </SidebarNav>
