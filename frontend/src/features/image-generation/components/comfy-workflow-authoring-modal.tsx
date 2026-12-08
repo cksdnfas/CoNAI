@@ -378,7 +378,6 @@ export function ComfyWorkflowAuthoringModal({
           <ComfyWorkflowMarkedFieldEditor
             key={selectedField.id}
             field={selectedField}
-            workflowKind={draft.kind}
             dropdownLists={dropdownLists}
             inputChoices={selectedFieldInputChoices}
             canLocate={Boolean(parsedGraph && selectedFieldNodeId)}

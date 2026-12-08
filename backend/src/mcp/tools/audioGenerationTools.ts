@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { isAudioOrderFieldType } from '@conai/shared';
 import { isChatMcpSource, type McpRequestContext } from '../context';
 import { runToolResult as run } from '../toolResults';
 import { requireMcpResourceOwner } from '../toolAccess';
@@ -67,14 +68,14 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export function registerAudioGenerationTools(server: McpServer, context: McpRequestContext): void {
   const chat = isChatMcpSource(context.source);
 
-  server.registerTool('list_audio_workflows', { description: 'List audio-only ComfyUI workflows for order_audio: IDs/names, active/default/usable flags, role fields (prompt/seconds/seed; null = not supported), custom input count and last compatibility check with maximum seconds. Pass workflow_id to also get its custom input fields for order_audio inputs. If unusable or incompatible, follow unusable_reason or have an administrator check the workflow/servers.', inputSchema: z.object({
+  server.registerTool('list_audio_workflows', { description: 'List audio-only ComfyUI workflows for order_audio: IDs/names, active/default/usable flags, role fields (prompt/seconds/seed; null = not supported), custom input count and last compatibility check with maximum seconds. Pass workflow_id to also get its custom input fields for order_audio inputs (audio fields take { audio_candidate_id }). If unusable or incompatible, follow unusable_reason or have an administrator check the workflow/servers.', inputSchema: z.object({
     workflow_id: z.number().int().positive().optional().describe('Also list this workflow\'s custom input fields'),
   }) }, ({ workflow_id }) => run(() => {
     const listed = listAudioWorkflows().filter((workflow) => workflow_id === undefined || workflow.id === workflow_id);
     if (workflow_id !== undefined && listed.length === 0) throw new Error(`Audio workflow ${workflow_id} not found`);
     return listed.map((workflow) => {
       const roleIds = new Set(Object.values(workflow.roles));
-      const customFieldCount = workflow.fields.filter((field) => ['text', 'textarea', 'number', 'select'].includes(field.type) && !roleIds.has(field.id)).length;
+      const customFieldCount = workflow.fields.filter((field) => isAudioOrderFieldType(field.type) && !roleIds.has(field.id)).length;
       return {
         workflow_id: workflow.id,
         name: workflow.name,
@@ -88,7 +89,12 @@ export function registerAudioGenerationTools(server: McpServer, context: McpRequ
         compatible: workflow.compat?.ok ?? null,
         seconds_max: workflow.compat?.seconds_max ?? null,
         compat_checked_at: workflow.compat_checked_at,
-        ...(workflow_id !== undefined ? { custom_fields: getAudioWorkflowCustomFields(workflow.id).map(describeMcpMarkedField) } : {}),
+        ...(workflow_id !== undefined ? {
+          custom_fields: getAudioWorkflowCustomFields(workflow.id).map((field) => ({
+            ...describeMcpMarkedField(field),
+            ...(field.type === 'audio' ? { value_format: { audio_candidate_id: '<audio candidate uuid>' } } : {}),
+          })),
+        } : {}),
       };
     });
   }));
@@ -102,7 +108,7 @@ export function registerAudioGenerationTools(server: McpServer, context: McpRequ
     workflow_id: z.number().int().positive().optional().describe('Audio workflow; omit for the default one'),
     server_tag: z.string().trim().min(1).max(64).optional().describe('Route to servers with this exact routing tag'),
     request_key: z.string().trim().min(8).max(128).optional().describe('Retry key: the same key and request return the original order; a different request conflicts'),
-    inputs: z.record(z.string(), z.unknown()).optional().describe('Custom scalar fields by id (list_audio_workflows with workflow_id), e.g. lyrics or bpm; not the prompt/seconds/seed fields'),
+    inputs: z.record(z.string(), z.unknown()).optional().describe('Custom fields by id (list_audio_workflows with workflow_id), e.g. lyrics or bpm; a reference-audio field takes { audio_candidate_id } of a sound in the audio workspace; not the prompt/seconds/seed fields'),
   }) }, ({ audio_group_id, text, seconds, count, seed, workflow_id, server_tag, request_key, inputs }) => run(async () => orderSummary(await createAudioOrder({
     group_id: audio_group_id, text, seconds, count, seed, workflow_id, server_tag, request_key, inputs,
   }, actorOf(context, 'order_audio')))));

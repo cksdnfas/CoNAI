@@ -1,6 +1,7 @@
 import { getAudioDb } from '../../database/audioDb';
 import { WorkflowModel } from '../../models/Workflow';
-import type { AudioWorkflowFieldRole, AudioWorkflowRole, MarkedField, WorkflowRecord } from '../../types/workflow';
+import { isAudioOrderFieldType, isComfySeedField, validateWorkflowFieldRoles, WORKFLOW_FIELD_ROLE_TYPES, type WorkflowFieldRole } from '@conai/shared';
+import type { AudioWorkflowRole, MarkedField, WorkflowRecord } from '../../types/workflow';
 import { getGenerationRoutingServers } from '../generation-queue/generationJobRouting';
 import { isMissingRequiredWorkflowInput } from '../comfyui/comfyWorkflowInputs';
 import { fetchComfyNodeInfo, specOf, specOptions, type ComfyObjectInfoNode } from '../comfyui/uiWorkflowConversion';
@@ -9,19 +10,22 @@ import { AudioServiceError } from './audioService';
 
 /**
  * Audio workflows are ordinary generation-side workflows (user.db `workflows`, kind = 'audio'). Every active one is
- * offered in the audio tab without a separate binding: its marked fields carry the roles (`audio_role`: prompt,
- * seconds, seed), and a field without one is inferred. Seconds and seed are optional; every other visible scalar field
- * is a custom input (lyrics, bpm, ...). audio.db only keeps the default workflow and the last server check
- * (`audio_settings`).
+ * offered in the audio tab without a separate binding: its marked fields carry the shared roles (`role`: positive,
+ * duration, seed — the audio tab's prompt, seconds and seed), and a field without one is inferred. Seconds and seed are
+ * optional; every other visible field an order can fill (text, numbers, choices, reference audio) is a custom input
+ * (lyrics, bpm, ...). audio.db only keeps the default workflow and the last server check (`audio_settings`).
  */
 
-export type { AudioWorkflowRole, AudioWorkflowFieldRole } from '../../types/workflow';
+export type { AudioWorkflowRole } from '../../types/workflow';
 
 export const AUDIO_WORKFLOW_ROLES: readonly AudioWorkflowRole[] = ['prompt', 'seconds', 'seed'];
-const FIELD_ROLES: readonly AudioWorkflowFieldRole[] = [...AUDIO_WORKFLOW_ROLES, 'custom'];
-const ROLE_TYPES: Record<AudioWorkflowRole, readonly MarkedField['type'][]> = { prompt: ['text', 'textarea'], seconds: ['number'], seed: ['number'] };
-/** Field types the audio tab can fill (first scope); media and node fields run from the generation tab. */
-const SCALAR_TYPES: ReadonlySet<MarkedField['type']> = new Set(['text', 'textarea', 'number', 'select']);
+/** The shared field role behind each audio tab role. */
+const FIELD_ROLE_OF: Record<AudioWorkflowRole, WorkflowFieldRole> = { prompt: 'positive', seconds: 'duration', seed: 'seed' };
+const ROLE_TYPES: Record<AudioWorkflowRole, readonly MarkedField['type'][]> = {
+  prompt: WORKFLOW_FIELD_ROLE_TYPES.positive, seconds: WORKFLOW_FIELD_ROLE_TYPES.duration, seed: WORKFLOW_FIELD_ROLE_TYPES.seed,
+};
+/** Roles the audio tab reads (or 'custom'), stripped when only inference is wanted. */
+const AUDIO_FIELD_ROLES: ReadonlySet<WorkflowFieldRole | undefined> = new Set<WorkflowFieldRole>(['positive', 'duration', 'seed', 'custom']);
 
 export type AudioWorkflowRoles = Record<AudioWorkflowRole, string | null>;
 export type AudioWorkflowRoleSources = Partial<Record<AudioWorkflowRole, 'explicit' | 'auto'>>;
@@ -67,7 +71,7 @@ export interface AudioWorkflowField {
   source_node_title?: string;
   node_class_type: string | null;
   node_editor?: MarkedField['node_editor'];
-  audio_role?: AudioWorkflowFieldRole;
+  role?: WorkflowFieldRole;
 }
 
 /** Former manual-binding shape, kept while the frontend moves to `roles` (null when the workflow is not usable). */
@@ -147,9 +151,9 @@ export const DEFAULT_STABLE_AUDIO_GRAPH: Record<string, unknown> = {
 };
 
 export const DEFAULT_STABLE_AUDIO_FIELDS: MarkedField[] = [
-  { id: 'prompt', label: '효과음 설명', jsonPath: '3.inputs.text', type: 'textarea', required: true, default_value: '', source_node_id: '3', node_class_type: 'CLIPTextEncode', audio_role: 'prompt' },
-  { id: 'seconds', label: '길이(초)', jsonPath: '5.inputs.seconds', type: 'number', default_value: 3, min: 0.1, max: 47, step: 0.1, source_node_id: '5', node_class_type: 'EmptyLatentAudio', audio_role: 'seconds' },
-  { id: 'seed', label: 'seed', jsonPath: '9.inputs.seed', type: 'number', default_value: 0, min: 0, max: 1125899906842624, step: 1, source_node_id: '9', node_class_type: 'Seed (rgthree)', audio_role: 'seed' },
+  { id: 'prompt', label: '효과음 설명', jsonPath: '3.inputs.text', type: 'textarea', required: true, default_value: '', source_node_id: '3', node_class_type: 'CLIPTextEncode', role: 'positive' },
+  { id: 'seconds', label: '길이(초)', jsonPath: '5.inputs.seconds', type: 'number', default_value: 3, min: 0.1, max: 47, step: 0.1, source_node_id: '5', node_class_type: 'EmptyLatentAudio', role: 'duration' },
+  { id: 'seed', label: 'seed', jsonPath: '9.inputs.seed', type: 'number', default_value: 0, min: 0, max: 1125899906842624, step: 1, source_node_id: '9', node_class_type: 'Seed (rgthree)', role: 'seed' },
 ];
 
 /* ---------------------------------------------------------------------------------------------- reading */
@@ -187,30 +191,8 @@ function fieldClassType(field: MarkedField, graph: Graph): string | null {
 
 /* ---------------------------------------------------------------------------------------------- roles */
 
-/** Workflow save check (POST/PUT /api/workflows): known roles, visible fields, matching types, one field per role. */
-export function validateWorkflowAudioRoles(markedFields: unknown): string | null {
-  if (!Array.isArray(markedFields)) return null;
-  const taken = new Map<AudioWorkflowRole, string>();
-  for (const candidate of markedFields) {
-    if (!candidate || typeof candidate !== 'object') continue;
-    const field = candidate as MarkedField;
-    const role = field.audio_role as unknown;
-    if (role === undefined || role === null) continue;
-    if (!FIELD_ROLES.includes(role as AudioWorkflowFieldRole)) return `필드 ${field.id}: audio_role은 ${FIELD_ROLES.join(', ')} 중 하나여야 해.`;
-    if (role === 'custom') continue;
-    const audioRole = role as AudioWorkflowRole;
-    if (field.hidden === true) return `필드 ${field.id}: 숨긴 필드에는 오디오 ${audioRole} 역할을 줄 수 없어.`;
-    if (!ROLE_TYPES[audioRole].includes(field.type)) return `필드 ${field.id}: 오디오 ${audioRole} 역할은 ${ROLE_TYPES[audioRole].join('/')} 필드만 가능해 (지금: ${field.type}).`;
-    const other = taken.get(audioRole);
-    if (other !== undefined) return `오디오 ${audioRole} 역할이 ${other}, ${field.id} 두 필드에 있어. 하나만 골라줘.`;
-    taken.set(audioRole, field.id);
-  }
-  return null;
-}
-
 const NOT_A_PROMPT = /neg(ative)?|lyric|네거티브|부정|가사/i;
 const SECONDS_PATH = /\.(seconds|duration|audio_duration|length_seconds|clip_length)$/i;
-const SEED_PATH = /\.inputs\.(noise_)?seed$/;
 
 /** Node ids wired into some node's `positive` / `negative` input. */
 function conditioningNodes(graph: Graph, input: 'positive' | 'negative'): Set<string> {
@@ -223,19 +205,20 @@ function conditioningNodes(graph: Graph, input: 'positive' | 'negative'): Set<st
 }
 
 /**
- * Roles of a workflow's visible marked fields: an explicit `audio_role` wins, the rest are inferred among fields with
- * no role ('custom' fields never are). The prompt skips negative / lyrics text; a marked `.seed` field becomes the seed
- * so count > 1 never runs every job with its fixed default.
+ * Roles of a workflow's visible marked fields: an explicit role wins (positive / duration / seed; of several seed
+ * fields the first marked), the rest are inferred among fields with no role (any role — 'custom', 'negative', 'lyrics',
+ * ... — keeps a field out). The prompt skips negative / lyrics text; a marked `.seed` field becomes the seed so
+ * count > 1 never runs every job with its fixed default.
  */
 export function resolveAudioWorkflowRoles(fields: MarkedField[], graph: Graph): { roles: AudioWorkflowRoles; role_sources: AudioWorkflowRoleSources } {
   const visible = fields.filter((field) => field.hidden !== true);
   const roles: AudioWorkflowRoles = { prompt: null, seconds: null, seed: null };
   const sources: AudioWorkflowRoleSources = {};
   for (const role of AUDIO_WORKFLOW_ROLES) {
-    const explicit = visible.find((field) => field.audio_role === role && ROLE_TYPES[role].includes(field.type));
+    const explicit = visible.find((field) => field.role === FIELD_ROLE_OF[role] && ROLE_TYPES[role].includes(field.type));
     if (explicit) { roles[role] = explicit.id; sources[role] = 'explicit'; }
   }
-  const free = () => visible.filter((field) => (field.audio_role === undefined || field.audio_role === null) && !Object.values(roles).includes(field.id));
+  const free = () => visible.filter((field) => (field.role === undefined || field.role === null) && !Object.values(roles).includes(field.id));
   const pick = (role: AudioWorkflowRole, field: MarkedField | undefined) => {
     if (roles[role] !== null || !field) return;
     roles[role] = field.id;
@@ -256,26 +239,22 @@ export function resolveAudioWorkflowRoles(fields: MarkedField[], graph: Graph): 
   const numbers = () => free().filter((field) => field.type === 'number');
   pick('seconds', numbers().find((field) => SECONDS_PATH.test(field.jsonPath))
     ?? numbers().find((field) => /seconds|duration/i.test(`${field.id} ${field.label ?? ''}`)));
-  const seeds = numbers().filter((field) => SEED_PATH.test(field.jsonPath));
+  const seeds = numbers().filter(isComfySeedField);
   pick('seed', seeds.find((field) => fieldClassType(field, graph) === 'Seed (rgthree)') ?? seeds[0]);
   return { roles, role_sources: sources };
 }
 
-/** Visible scalar fields that are no role: what an order's `inputs` may fill. */
+/** Visible fields an order can fill that are no role (other seed fields included): what an order's `inputs` may fill. */
 export function audioCustomFields(fields: MarkedField[], roles: AudioWorkflowRoles): MarkedField[] {
   const roleIds = new Set(Object.values(roles));
-  return fields.filter((field) => field.hidden !== true && SCALAR_TYPES.has(field.type) && !roleIds.has(field.id));
-}
-
-export function isAudioScalarField(field: MarkedField): boolean {
-  return SCALAR_TYPES.has(field.type);
+  return fields.filter((field) => field.hidden !== true && isAudioOrderFieldType(field.type) && !roleIds.has(field.id));
 }
 
 function usabilityOf(fields: MarkedField[], roles: AudioWorkflowRoles): { usable: boolean; unusable_reason: string | null } {
   if (!roles.prompt) {
     return { usable: false, unusable_reason: '프롬프트로 쓸 텍스트 필드가 없어. 워크플로 편집에서 text/textarea 필드를 마킹해줘.' };
   }
-  const blocking = fields.filter((field) => !SCALAR_TYPES.has(field.type) && isMissingRequiredWorkflowInput(field, field.default_value));
+  const blocking = fields.filter((field) => !isAudioOrderFieldType(field.type) && isMissingRequiredWorkflowInput(field, field.default_value));
   if (blocking.length > 0) {
     return { usable: false, unusable_reason: `필수 입력 ${blocking.map((field) => field.label || field.id).join(', ')}(${[...new Set(blocking.map((field) => field.type))].join('/')})은 오디오 탭에서 채울 수 없어. 생성 탭에서 실행해줘.` };
   }
@@ -299,9 +278,9 @@ function stateOf(workflow: WorkflowRecord): AudioWorkflowState {
   return { workflow, fields, graph, roles, role_sources, ...usabilityOf(fields, roles) };
 }
 
-/** Pick a likely field for each role from the marked fields alone (explicit roles ignored). */
+/** Pick a likely field for each role from the marked fields alone (explicit audio roles ignored; negative / lyrics / media roles kept). */
 export function suggestAudioWorkflowRoles(workflow: Pick<WorkflowRecord, 'marked_fields' | 'workflow_json'>): Partial<Record<AudioWorkflowRole, string>> {
-  const fields = parseFields(workflow).map(({ audio_role: _role, ...field }) => field as MarkedField);
+  const fields = parseFields(workflow).map(({ role, ...field }) => (AUDIO_FIELD_ROLES.has(role) ? field : { ...field, role }) as MarkedField);
   const { roles } = resolveAudioWorkflowRoles(fields, parseGraph(workflow));
   return Object.fromEntries(Object.entries(roles).filter(([, id]) => id !== null)) as Partial<Record<AudioWorkflowRole, string>>;
 }
@@ -320,16 +299,16 @@ export function migrateAudioWorkflowBindings(): void {
     const workflow = WorkflowModel.findById(row.workflow_id);
     if (!workflow) continue;
     const fields = parseFields(workflow);
-    if (!fields.some((field) => field.audio_role)) {
+    if (!fields.some((field) => field.role)) {
       const bound: Record<AudioWorkflowRole, string> = { prompt: row.prompt_field_id, seconds: row.seconds_field_id, seed: row.seed_field_id };
       let changed = false;
       const next = fields.map((field) => {
         const role = AUDIO_WORKFLOW_ROLES.find((entry) => bound[entry] === field.id && ROLE_TYPES[entry].includes(field.type) && field.hidden !== true);
         if (!role) return field;
         changed = true;
-        return { ...field, audio_role: role };
+        return { ...field, role: FIELD_ROLE_OF[role] };
       });
-      if (changed && validateWorkflowAudioRoles(next) === null) WorkflowModel.update(workflow.id, { marked_fields: next });
+      if (changed && validateWorkflowFieldRoles(next) === null) WorkflowModel.update(workflow.id, { marked_fields: next });
     }
     if (row.is_default === 1 && !getSetting(DEFAULT_WORKFLOW_KEY)) setSetting(DEFAULT_WORKFLOW_KEY, String(row.workflow_id));
   }
@@ -370,7 +349,7 @@ function toField(field: MarkedField, graph: Graph): AudioWorkflowField {
     default_value: field.default_value, placeholder: field.placeholder, options: field.options, dropdown_list_name: field.dropdown_list_name,
     required: field.required, min: field.min, max: field.max, step: field.step, default_collapsed: field.default_collapsed,
     source_node_id: field.source_node_id, source_node_title: field.source_node_title, node_class_type: fieldClassType(field, graph),
-    node_editor: field.node_editor, audio_role: field.audio_role,
+    node_editor: field.node_editor, role: field.role,
   };
 }
 
@@ -476,23 +455,25 @@ export async function saveAudioWorkflowRoles(workflowId: number, input: AudioWor
   const picked = Object.values(assign).filter((id): id is string => typeof id === 'string');
   if (new Set(picked).size !== picked.length) throw new AudioServiceError('역할마다 서로 다른 필드를 골라줘.');
 
-  let next = fields.map((field) => {
-    let role = field.audio_role;
+  let next = fields.map((field, index) => {
+    let role = field.role;
     for (const [entry, id] of Object.entries(assign) as Array<[AudioWorkflowRole, string | null]>) {
-      if (field.id === id) role = entry;
-      else if (role === entry) role = undefined;
+      // Several fields may be seeds: only the ones marked before the picked seed lose it, so the picked one comes first.
+      const keepsSeed = entry === 'seed' && id !== null && index > fields.findIndex((other) => other.id === id);
+      if (field.id === id) role = FIELD_ROLE_OF[entry];
+      else if (role === FIELD_ROLE_OF[entry] && !keepsSeed) role = undefined;
     }
-    const { audio_role: _old, ...rest } = field;
-    return role ? { ...rest, audio_role: role } : rest as MarkedField;
+    const { role: _old, ...rest } = field;
+    return role ? { ...rest, role } : rest as MarkedField;
   });
   for (const [role, id] of Object.entries(assign) as Array<[AudioWorkflowRole, string | null]>) {
     if (id !== null) continue;
     for (let auto = resolveAudioWorkflowRoles(next, graph).roles[role]; auto !== null; auto = resolveAudioWorkflowRoles(next, graph).roles[role]) {
       const target = auto;
-      next = next.map((field) => (field.id === target ? { ...field, audio_role: 'custom' } : field));
+      next = next.map((field) => (field.id === target ? { ...field, role: 'custom' } : field));
     }
   }
-  const error = validateWorkflowAudioRoles(next);
+  const error = validateWorkflowFieldRoles(next);
   if (error) throw new AudioServiceError(error);
   if (JSON.stringify(next) !== JSON.stringify(fields)) WorkflowModel.update(workflowId, { marked_fields: next });
 

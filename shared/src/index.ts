@@ -55,3 +55,10 @@ export * from './constants/naiPromptPresets';
 export * from './constants/naiModels';
 export * from './constants/imageApi';
 export * from './utils/naiEnhance';
+export * from './types/workflowFieldRole';
+// Named on its own as well (see TOPIC_EVALUATION_LIMITS).
+export {
+  WORKFLOW_FIELD_ROLES, WORKFLOW_FIELD_ROLE_TYPES, UNIQUE_WORKFLOW_FIELD_ROLES, AUDIO_ORDER_FIELD_TYPES,
+  isWorkflowFieldRole, workflowFieldRolesForType, isAudioOrderFieldType, normalizeLegacyWorkflowFieldRole,
+  normalizeLegacyWorkflowFieldRoles, validateWorkflowFieldRoles, isComfySeedField,
+} from './types/workflowFieldRole';

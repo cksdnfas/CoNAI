@@ -4,12 +4,11 @@ import { WorkflowModel, normalizePublicQueueMaxCount, normalizePublicQueueRoleLi
 import { WorkflowResponse, WorkflowCreateData, WorkflowUpdateData, normalizeWorkflowKind, type WorkflowKind } from '../../types/workflow';
 import { asyncHandler } from '../../middleware/asyncHandler';
 import { getWorkflowNumericFieldDefinitionError } from '../../services/workflowNumericFieldPolicy';
-import { validateWorkflowAudioRoles } from '../../services/audio/audioWorkflows';
 import { requireRead, requireEdit, requireDelete } from '../../middleware/authMiddleware';
 import { requesterHasRight } from '../../middleware/featureAccess';
 import { getRequester } from '../requester-session-helpers';
 import { visibleWorkflowFields } from '../../services/workflowHiddenFieldPolicy';
-import { hasMiniMaxH3RefModExportNode } from '@conai/shared';
+import { hasMiniMaxH3RefModExportNode, normalizeLegacyWorkflowFieldRoles, validateWorkflowFieldRoles } from '@conai/shared';
 import { nativeEditRevision, requireNativeEditRevision } from '../../services/nativeEditRevision';
 import { isPublicSlugTaken, normalizePublicSlug } from '../../services/publicWorkflows';
 import { getUserSettingsDb } from '../../database/userSettingsDb';
@@ -194,6 +193,20 @@ router.post('/import', requireEdit, asyncHandler(async (req: Request, res: Respo
     res.status(400).json({ success: false, error: 'Invalid workflow_json: must be valid JSON' });
     return;
   }
+  let importedMarkedFields: unknown;
+  try {
+    importedMarkedFields = normalizeLegacyWorkflowFieldRoles(Array.isArray(definition.marked_fields)
+      ? definition.marked_fields
+      : typeof definition.marked_fields === 'string' ? JSON.parse(definition.marked_fields) : []);
+  } catch {
+    res.status(400).json({ success: false, error: 'Invalid marked_fields: must be valid JSON' });
+    return;
+  }
+  const importedFieldError = validateWorkflowFieldRoles(importedMarkedFields);
+  if (importedFieldError) {
+    res.status(400).json({ success: false, error: importedFieldError });
+    return;
+  }
   const importedWorkflowJson = await readApiWorkflowJson(res, definition.workflow_json);
   if (importedWorkflowJson === null) return;
   if (WorkflowModel.existsByName(definition.name)) {
@@ -204,11 +217,7 @@ router.post('/import', requireEdit, asyncHandler(async (req: Request, res: Respo
     name: definition.name,
     description: definition.description,
     workflow_json: importedWorkflowJson,
-    marked_fields: Array.isArray(definition.marked_fields)
-      ? definition.marked_fields
-      : typeof definition.marked_fields === 'string'
-        ? JSON.parse(definition.marked_fields)
-        : [],
+    marked_fields: importedMarkedFields as WorkflowCreateData['marked_fields'],
     api_endpoint: definition.api_endpoint,
     is_active: definition.is_active !== false,
     color: definition.color,
@@ -276,7 +285,9 @@ router.post('/:id/restore', requireEdit, asyncHandler(async (req: Request, res: 
 }));
 
 router.post('/', requireEdit, asyncHandler(async (req: Request, res: Response) => {
-  const { name, description, workflow_json, marked_fields, api_endpoint, is_active, is_public_page, public_slug, public_queue_max_count, public_queue_role_limits, result_view_mode, artifact_root_path, artifact_directory_mode, color } = req.body;
+  const { name, description, workflow_json, marked_fields: rawMarkedFields, api_endpoint, is_active, is_public_page, public_slug, public_queue_max_count, public_queue_role_limits, result_view_mode, artifact_root_path, artifact_directory_mode, color } = req.body;
+  // Fields saved by an older editor still carry audio_role: moved to the shared role before the checks.
+  const marked_fields = normalizeLegacyWorkflowFieldRoles(rawMarkedFields);
   const kind = readWorkflowKindInput(req.body?.kind);
   if (kind === 'invalid') {
     return res.status(400).json({ success: false, error: "kind must be 'image' or 'audio'" } as WorkflowResponse);
@@ -289,7 +300,7 @@ router.post('/', requireEdit, asyncHandler(async (req: Request, res: Response) =
     } as WorkflowResponse);
   }
 
-  const markedFieldError = getWorkflowNumericFieldDefinitionError(marked_fields) ?? validateWorkflowAudioRoles(marked_fields);
+  const markedFieldError = getWorkflowNumericFieldDefinitionError(marked_fields) ?? validateWorkflowFieldRoles(marked_fields);
   if (markedFieldError) {
     return res.status(400).json({ success: false, error: markedFieldError } as WorkflowResponse);
   }
@@ -378,7 +389,9 @@ router.post('/', requireEdit, asyncHandler(async (req: Request, res: Response) =
  */
 router.put('/:id', requireEdit, asyncHandler(async (req: Request, res: Response) => {
   const id = parseInt(routeParam(req.params.id));
-  const { name, description, workflow_json, marked_fields, api_endpoint, is_active, is_public_page, public_slug, public_queue_max_count, public_queue_role_limits, result_view_mode, artifact_root_path, artifact_directory_mode, color } = req.body;
+  const { name, description, workflow_json, marked_fields: rawMarkedFields, api_endpoint, is_active, is_public_page, public_slug, public_queue_max_count, public_queue_role_limits, result_view_mode, artifact_root_path, artifact_directory_mode, color } = req.body;
+  // Fields saved by an older editor still carry audio_role: moved to the shared role before the checks.
+  const marked_fields = normalizeLegacyWorkflowFieldRoles(rawMarkedFields);
   const kind = readWorkflowKindInput(req.body?.kind);
 
   if (kind === 'invalid') {
@@ -392,7 +405,7 @@ router.put('/:id', requireEdit, asyncHandler(async (req: Request, res: Response)
     } as WorkflowResponse);
   }
 
-  const markedFieldError = getWorkflowNumericFieldDefinitionError(marked_fields) ?? validateWorkflowAudioRoles(marked_fields);
+  const markedFieldError = getWorkflowNumericFieldDefinitionError(marked_fields) ?? validateWorkflowFieldRoles(marked_fields);
   if (markedFieldError) {
     return res.status(400).json({ success: false, error: markedFieldError } as WorkflowResponse);
   }

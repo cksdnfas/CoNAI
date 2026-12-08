@@ -5,7 +5,7 @@ import path from 'path'
 import { WorkflowModel } from '../../models/Workflow'
 import { GraphWorkflowModel } from '../../models/GraphWorkflow'
 import type { GraphWorkflowDocument, GraphWorkflowExposedInput, GraphWorkflowRecord } from '../../types/moduleGraph'
-import { CHAT_SKILL_LIMITS, isNaiV5Model, NAI_CHARACTER_REFERENCE_TYPES, normalizeSkillSectionPath, type ImageApiProvider, type NaiCharacterReference, type NaiCharacterReferenceType } from '@conai/shared'
+import { CHAT_SKILL_LIMITS, isComfySeedField, isNaiV5Model, NAI_CHARACTER_REFERENCE_TYPES, normalizeSkillSectionPath, type ImageApiProvider, type NaiCharacterReference, type NaiCharacterReferenceType } from '@conai/shared'
 import { parseImageApiGenerationRequest } from '../imageApi/imageApiRequest'
 import { FileStoreService } from '../fileStoreService'
 import { ChatProfileError } from './chatProfileError'
@@ -335,24 +335,28 @@ function workflowMarkedFields(workflowId: number): MarkedField[] {
 }
 
 const isTextField = (field: MarkedField) => field.type === 'text' || field.type === 'textarea'
-const isSeedField = (field: MarkedField) => field.type === 'number' && /(?:^|[._])(?:noise_seed|seed)$/.test(field.jsonPath)
 
 /**
- * The fields a ComfyUI preset uses for character assets. The reference goes into the chosen image field, or the
- * only image field there is; the slot prompt into the chosen text field, or the only exposed one, or the one named
- * like a positive prompt. `promptChoices` lists the text fields when that is not clear.
+ * The fields a ComfyUI preset uses for character assets. The reference goes into the chosen image field, else the
+ * only `reference_image` field, else the only image field there is; the slot prompt into the chosen text field, else
+ * the `positive` one, else (among texts without a negative / lyrics / custom role) the only exposed one, or the one
+ * named like a positive prompt. `promptChoices` lists the text fields when that is not clear.
  */
 export function comfyAssetFields(config: ChatComfyPresetConfig, fields: MarkedField[]) {
   const images = fields.filter((field) => field.type === 'image')
+  const references = images.filter((field) => field.role === 'reference_image')
   const referenceField = config.referenceField && images.some((field) => field.id === config.referenceField)
     ? config.referenceField
-    : images.length === 1 ? images[0].id : null
+    : references.length === 1 ? references[0].id : images.length === 1 ? images[0].id : null
   // A hidden text field is a fixed value, so the slot prompt never goes there.
   const texts = fields.filter((field) => isTextField(field) && !isHiddenWorkflowField(field))
+  const inferable = texts.filter((field) => field.role !== 'negative' && field.role !== 'lyrics' && field.role !== 'custom')
   const named = (list: MarkedField[]) => list.filter((field) => /positive|prompt|프롬프트|긍정/i.test(`${field.id} ${field.label}`) && !/negative|neg_|부정|undesired/i.test(`${field.id} ${field.label}`))
-  const exposed = texts.filter((field) => config.exposedFieldIds.includes(field.id))
-  const pick = [exposed, named(exposed), named(texts), texts].find((list) => list.length === 1)
-  const promptField = config.promptField && texts.some((field) => field.id === config.promptField) ? config.promptField : pick?.[0].id ?? null
+  const exposed = inferable.filter((field) => config.exposedFieldIds.includes(field.id))
+  const pick = [exposed, named(exposed), named(inferable), inferable].find((list) => list.length === 1)
+  const promptField = config.promptField && texts.some((field) => field.id === config.promptField)
+    ? config.promptField
+    : texts.find((field) => field.role === 'positive')?.id ?? pick?.[0].id ?? null
   return {
     referenceField,
     /** Several image fields and none chosen: the reference has nowhere to go until one is picked. */
@@ -360,7 +364,7 @@ export function comfyAssetFields(config: ChatComfyPresetConfig, fields: MarkedFi
     promptField,
     promptChoices: texts.map((field) => ({ id: field.id, label: field.label })),
     imageChoices: images.map((field) => ({ id: field.id, label: field.label })),
-    hasSeed: fields.some(isSeedField),
+    hasSeed: fields.some(isComfySeedField),
   }
 }
 

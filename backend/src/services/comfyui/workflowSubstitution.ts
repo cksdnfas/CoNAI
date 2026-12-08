@@ -4,7 +4,7 @@ import { isEmptyHiddenWorkflowFieldValue } from '../workflowHiddenFieldPolicy';
 import { randomizeComfyWorkflowSeeds } from './seedControl';
 import { parseJsonRecord } from '../../utils/json';
 import { randomUUID } from 'node:crypto';
-import { MINIMAX_H3_REFMOD_EXPORT_CLASS_TYPE, SNAPREF_SIMPLE_EDITABLE_KEYS, SNAPREF_SIMPLE_NODE_EDITOR } from '@conai/shared';
+import { isComfySeedField, MINIMAX_H3_REFMOD_EXPORT_CLASS_TYPE, SNAPREF_SIMPLE_EDITABLE_KEYS, SNAPREF_SIMPLE_NODE_EDITOR } from '@conai/shared';
 import { getMiniMaxDirectorActiveItems } from '../prepareComfyPromptData';
 
 const MINIMAX_DIRECTOR_MODES = new Set([
@@ -270,7 +270,10 @@ export function substituteComfyPromptData(
 
   configureMiniMaxDirectorPostprocess(workflow);
   pruneMiniMaxDirectorModeOutputs(workflow);
-  randomizeComfyWorkflowSeeds(workflow, pinnedJsonPaths);
+  randomizeComfyWorkflowSeeds(workflow, pinnedJsonPaths, {
+    seedFields: markedFields.filter(isComfySeedField).map((field) => ({ jsonPath: field.jsonPath, max: field.max })),
+    excludedJsonPaths: new Set(markedFields.filter((field) => field.role !== undefined && field.role !== null && !isComfySeedField(field)).map((field) => field.jsonPath)),
+  });
   wireMiniMaxH3RefModExports(workflow);
 
   return workflow;

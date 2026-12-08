@@ -12,6 +12,7 @@ import {
 import { migrateLlmConnectionGenerationDefaults } from './llmConnectionDefaultsMigration';
 import { migrateLlmModelRows } from './llmModelRowsMigration';
 import { migrateWorkflowLlmNodes } from './workflowLlmNodeMigration';
+import { migrateWorkflowFieldRoles } from './workflowFieldRoleMigration';
 import { migrateLlmModelRoutes } from './llmModelRoutesMigration';
 import { DEFAULT_JUDGE_PRESETS } from '../services/codex-chat/chatJudgeDefaults';
 import { splitExampleDialogue } from '@conai/shared';
@@ -1639,6 +1640,8 @@ export function createUserSettingsSchema(db: Database.Database): void {
   migrateLlmModelRows(db);
   // Saved LLM nodes that name a connection pick its model row instead (no-op once none does).
   migrateWorkflowLlmNodes(db);
+  // Marked fields move from the audio tab's audio_role to the shared role (no-op once none holds audio_role).
+  migrateWorkflowFieldRoles(db);
   // The built-in representative models take over the ★ / ⚖ defaults (no-op once they exist).
   migrateLlmModelRoutes(db);
 

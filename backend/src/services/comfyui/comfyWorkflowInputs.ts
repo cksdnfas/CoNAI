@@ -5,13 +5,13 @@ import { ComfyUIService } from '../comfyuiService'
 import { normalizeComparableModelOption, reconcileComfyModelSelectionValues } from '../comfyModelSelectionResolver'
 import { ComfyInputValidationError, prepareComfyPromptData, validateComfyPromptData } from '../prepareComfyPromptData'
 import { DROPDOWN_RANDOM_OPTION_VALUE, resolveWorkflowPromptValues, workflowDropdownChoices } from '../workflowPromptValueResolver'
-import { isComfySeedJsonPath } from './seedControl'
 import { isHiddenWorkflowField, visibleWorkflowFields } from '../workflowHiddenFieldPolicy'
 import { isChatMcpSource, type McpRequestContext } from '../../mcp/context'
 import { validateMcpToolArguments } from '../../mcp/requestSecurity'
 import { requireContextPermission, requireRequesterRight } from '../../middleware/featureAccess'
 import {
   findUnresolvedMiniMaxH3RefModSlots,
+  isComfySeedField,
   isProtectedWorkflowKey,
   MINIMAX_H3_REFMOD_MAX_SLOTS,
   normalizeMiniMaxH3RefModRows,
@@ -666,7 +666,8 @@ export function describeMcpMarkedField(field: MarkedField) {
     maximum: field.max,
     step: field.step,
     json_path: field.jsonPath,
-    ...(isComfySeedJsonPath(field.jsonPath) ? { seed_rule: 'Empty or -1 rolls a new seed every run; a value of 0 or more keeps that seed for this run.' } : {}),
+    ...(field.role ? { role: field.role } : {}),
+    ...(isComfySeedField(field) ? { seed_rule: 'Empty or -1 rolls a new seed every run; a value of 0 or more keeps that seed for this run.' } : {}),
     node_class_type: field.node_class_type,
     node_editor: field.node_editor,
     value_schema: field.type === 'node' && field.node_editor === MINIMAX_DIRECTOR_EDITOR

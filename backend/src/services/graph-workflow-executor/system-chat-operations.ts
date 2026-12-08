@@ -1,7 +1,7 @@
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
-import { characterOutfitIndex, composeCharacterAppearance } from '@conai/shared'
+import { characterOutfitIndex, composeCharacterAppearance, isComfySeedField } from '@conai/shared'
 import { parseMcpMarkedFields, normalizeMcpWorkflowInputs } from '../comfyui/comfyWorkflowInputs'
 import { resolveMcpGenerationRoutingInput } from '../generation-queue/generationJobRouting'
 import { hasConfiguredAuth } from '../auth/sessionAccess'
@@ -48,7 +48,6 @@ import {
 } from './shared'
 
 const STILL_IMAGE_HASH = /^[a-f0-9]{48}$/
-const SEED_FIELD = /(?:^|[._])(?:noise_seed|seed)$/
 const LORE_MAX_ENTRIES_LIMIT = 50
 const NO_MAKER_MESSAGE = '워크플로를 저장한 계정이 기록되지 않았어. 한 번 다시 저장해줘.'
 
@@ -266,7 +265,7 @@ export async function executeGenerateWithChatPresetNode(
     job.inputs[promptField] = [String(config.fixedInputs[promptField] ?? ''), fullPrompt].filter(Boolean).join(', ')
     // A run makes a new picture: every seed is drawn again (NAI already randomizes its omitted seed).
     for (const field of markedFields) {
-      if (field.type === 'number' && SEED_FIELD.test(field.jsonPath)) job.inputs[field.id] = crypto.randomInt(1, 4294967288)
+      if (isComfySeedField(field)) job.inputs[field.id] = crypto.randomInt(1, 4294967288)
     }
     await runComfyPresetJob(context, node, moduleDefinition, job, workflow, markedFields)
   }

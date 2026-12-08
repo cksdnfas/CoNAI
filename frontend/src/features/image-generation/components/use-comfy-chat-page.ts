@@ -1,4 +1,4 @@
-import { CHAT_PAGE_LIMITS, isPrivateChatPageKey, isSnapRefSimplePictureSet, SNAPREF_SIMPLE_MAX_REFERENCES, SNAPREF_SIMPLE_NODE_EDITOR, SNAPREF_SIMPLE_STRENGTH, type ChatPageData, type ChatPageField } from '@conai/shared'
+import { CHAT_PAGE_LIMITS, isComfySeedField, isPrivateChatPageKey, isSnapRefSimplePictureSet, SNAPREF_SIMPLE_MAX_REFERENCES, SNAPREF_SIMPLE_NODE_EDITOR, SNAPREF_SIMPLE_STRENGTH, type ChatPageData, type ChatPageField } from '@conai/shared'
 import { useI18n } from '@/i18n'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
 import { useChatPageMedia } from '@/features/codex-chat/use-chat-page-media'
@@ -28,7 +28,6 @@ type Options = { enabled?: boolean; workflows?: Array<{ id: number; name: string
   route?: string
   /** The workflow only saves a RefMod: its Director needs no model connection. */
   refModExportOnly?: boolean }
-const SEED_JSON_PATH = /\.inputs\.(seed|noise_seed)$/
 const protectedField = (field: WorkflowMarkedField) => isPrivateChatPageKey(`${field.id}.${field.label}.${field.jsonPath}`)
 function mediaName(value: WorkflowFieldDraftValue | undefined) { return value && typeof value === 'object' && !Array.isArray(value) && 'fileName' in value ? readableUploadName(String(value.fileName)) : '' }
 function nodeRunSummary(value: ChatPageData): ChatPageData {
@@ -85,7 +84,7 @@ export function useComfyChatPage(workflow: { id: number; name: string; assistant
   })
   const workflowChoices = options.workflows?.slice(0, 512) ?? []
   // Seeds the backend rolls per run unless this field gives one (backend comfyui/seedControl): empty or -1 = new seed each run.
-  const seedFields = safe.filter((field) => field.type === 'number' && SEED_JSON_PATH.test(field.jsonPath))
+  const seedFields = safe.filter(isComfySeedField)
   // Read-only view of the RefMod library the Director panel already loaded for this route (never fetched here).
   const refModServerId = options.route?.startsWith('server:') ? Number(options.route.slice('server:'.length)) : undefined
   const refModLibrary = useQuery({ queryKey: comfyRefModLibraryQueryKey(refModServerId), queryFn: () => getComfyRefModLibrary({ serverId: refModServerId }), enabled: false, staleTime: Infinity }).data

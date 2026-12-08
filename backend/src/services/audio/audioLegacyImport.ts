@@ -681,9 +681,9 @@ export async function registerLegacyAudioWorkflow(legacyId: unknown): Promise<Au
   const value = (target: { nodeId: string; input: string }) => nodeOf(target).inputs?.[target.input];
   const seedNode = nodeOf(roles.seed!);
   const fields: MarkedField[] = [
-    { id: 'prompt', label: '효과음 설명', jsonPath: `${roles.prompt!.nodeId}.inputs.${roles.prompt!.input}`, type: 'textarea', required: true, default_value: '', source_node_id: roles.prompt!.nodeId, node_class_type: nodeOf(roles.prompt!).class_type, audio_role: 'prompt' },
-    { id: 'seconds', label: '길이(초)', jsonPath: `${roles.seconds!.nodeId}.inputs.${roles.seconds!.input}`, type: 'number', default_value: typeof value(roles.seconds!) === 'number' ? value(roles.seconds!) as number : 3, min: 0.1, step: 0.1, source_node_id: roles.seconds!.nodeId, node_class_type: nodeOf(roles.seconds!).class_type, audio_role: 'seconds' },
-    { id: 'seed', label: 'seed', jsonPath: `${roles.seed!.nodeId}.inputs.${roles.seed!.input}`, type: 'number', default_value: 0, min: 0, max: seedNode.class_type === 'Seed (rgthree)' ? 1125899906842624 : Number.MAX_SAFE_INTEGER, step: 1, source_node_id: roles.seed!.nodeId, node_class_type: seedNode.class_type, audio_role: 'seed' },
+    { id: 'prompt', label: '효과음 설명', jsonPath: `${roles.prompt!.nodeId}.inputs.${roles.prompt!.input}`, type: 'textarea', required: true, default_value: '', source_node_id: roles.prompt!.nodeId, node_class_type: nodeOf(roles.prompt!).class_type, role: 'positive' },
+    { id: 'seconds', label: '길이(초)', jsonPath: `${roles.seconds!.nodeId}.inputs.${roles.seconds!.input}`, type: 'number', default_value: typeof value(roles.seconds!) === 'number' ? value(roles.seconds!) as number : 3, min: 0.1, step: 0.1, source_node_id: roles.seconds!.nodeId, node_class_type: nodeOf(roles.seconds!).class_type, role: 'duration' },
+    { id: 'seed', label: 'seed', jsonPath: `${roles.seed!.nodeId}.inputs.${roles.seed!.input}`, type: 'number', default_value: 0, min: 0, max: seedNode.class_type === 'Seed (rgthree)' ? 1125899906842624 : Number.MAX_SAFE_INTEGER, step: 1, source_node_id: roles.seed!.nodeId, node_class_type: seedNode.class_type, role: 'seed' },
   ];
   const base = `${row.name} v${row.version}`;
   let name = base;

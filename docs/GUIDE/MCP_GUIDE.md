@@ -218,7 +218,7 @@ stdio:
 | `list_workflows` | 등록된 ComfyUI 워크플로우 조회 (기본은 이미지 워크플로, `kind: "audio"`·`"all"`로 음향 포함) |
 | `list_comfyui_servers` | 등록된 ComfyUI 서버 조회 |
 | `list_comfy_refmods` | 서버의 `models/refmods` RefMod 목록 조회(`workflow_id`·`server_id` 선택). 이름을 MiniMax H3 Director 입력의 `refmods[].name`에 사용 (REF2VA 전용, DaSiWa 팩 미설치 서버는 오류) |
-| `get_workflow_details` | 워크플로우 상세와 marked fields 조회 (시드 필드에는 `seed_rule` 표시). 드롭다운 필드는 받을 수 있는 값을 `options`로, 항목이 많은 드롭다운 목록은 `options_list`(`list_name`, `total`)로 알려 주며 후자는 `search_custom_dropdown_items`로 찾습니다. 노드 편집기 필드 중 MiniMax H3 Director(`minimax_h3_director_dasiwa`)와 SnapRef(`snapref_simple`)는 입력 형식을 `value_schema`로 알려 줍니다 |
+| `get_workflow_details` | 워크플로우 상세와 marked fields 조회 (필드 역할이 있으면 `role`, 시드 필드(`role: 'seed'` 또는 역할 없는 `seed`/`noise_seed` 입력)에는 `seed_rule` 표시). 드롭다운 필드는 받을 수 있는 값을 `options`로, 항목이 많은 드롭다운 목록은 `options_list`(`list_name`, `total`)로 알려 주며 후자는 `search_custom_dropdown_items`로 찾습니다. 노드 편집기 필드 중 MiniMax H3 Director(`minimax_h3_director_dasiwa`)와 SnapRef(`snapref_simple`)는 입력 형식을 `value_schema`로 알려 줍니다 |
 | `check_comfy_workflow` | 등록된 워크플로(`workflow_id`)나 초안(`workflow_json`, 일반 workflow는 먼저 API 형식으로 변환)을 저장·실행 없이 서버 검사 |
 | `generate_comfyui` | 특정 ComfyUI 서버에서 생성 |
 | `generate_comfyui_all_servers` | 활성 ComfyUI 서버 전체에서 병렬 생성 |
@@ -234,7 +234,7 @@ ComfyUI 이미지 입력은 라이브러리 `composite_hash`(이미지 조회 �
 
 워크플로 편집기에서 숨긴 marked field(고정값)는 `list_workflows`·`get_workflow_details`와 입력 템플릿에 나오지 않습니다. 그 필드 이름으로 값을 보내도 무시하고 고정값으로 실행합니다.
 
-ComfyUI 시드(`seed`·`noise_seed`)는 실행마다 새로 뽑힙니다. marked field로 0 이상의 값을 넘기거나, 워크플로 노드의 `_meta.conai_fixed_seeds`에 들어 있는 시드만 그대로 유지됩니다. `import_workflow_definition`은 ComfyUI 편집기 workflow도 받아 API 형식으로 바꿔 등록합니다(fixed였던 시드는 고정 유지).
+ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `role: 'seed'`인 숫자 필드)는 실행마다 새로 뽑힙니다(`role: 'custom'` 등 다른 역할 필드는 제외). marked field로 0 이상의 값을 넘기거나, 워크플로 노드의 `_meta.conai_fixed_seeds`에 들어 있는 시드만 그대로 유지됩니다. `import_workflow_definition`은 ComfyUI 편집기 workflow도 받아 API 형식으로 바꿔 등록합니다(fixed였던 시드는 고정 유지).
 
 ### 그래프(노드) 워크플로
 

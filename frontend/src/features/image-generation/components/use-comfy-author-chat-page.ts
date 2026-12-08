@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { copyChatPageData, isPrivateChatPageKey, type ChatPageData } from '@conai/shared'
+import { copyChatPageData, isPrivateChatPageKey, validateWorkflowFieldRoles, WORKFLOW_FIELD_ROLES, type ChatPageData } from '@conai/shared'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
 import { useChatDraftTransaction } from '@/features/codex-chat/use-chat-draft-transaction'
 import { pageAction, pageArray, pageChoice, pageNumber, pageObject, pageRecord, pageText } from '@/features/codex-chat/page-action-helpers'
@@ -14,7 +14,7 @@ export type ComfyAuthorDraft = { name: string; description: string; workflowJson
 /** The editor's server check as the chat reads it: the result for the current JSON, still running, or failed. */
 export type ComfyAuthorCheck = { result: ComfyWorkflowCheckResult | null; pending: boolean; error: string | null }
 const numericBounds = Object.fromEntries(['resolution_mp', 'width', 'height', 'duration', 'frame_rate'].map((key) => [key, pageObject({ min: pageNumber(), max: pageNumber() })]))
-const fieldConfig = pageObject({ label: pageText(160), description: pageText(), type: pageChoice(['text', 'textarea', 'number', 'select', 'image', 'audio', 'video', 'node']), required: { type: 'boolean' }, min: pageNumber(), max: pageNumber(), step: pageNumber(0.000001), placeholder: pageText(300), options: pageArray(pageText(300), 512), dropdown_list_name: pageText(200), model_preview_folder: pageChoice(['', 'checkpoints', 'loras', 'diffusion_models', 'unet_gguf']), default_value: pageText(), default_collapsed: { type: 'boolean' }, hidden: { type: 'boolean' }, simple_upload_only: { type: 'boolean' }, node_visible_fields: pageArray(pageChoice(['mode', 'width', 'height', 'duration', 'frame_rate', 'ref_image_size', 'timeline_data', 'prompt']), 8), node_hidden_controls: pageArray(pageChoice(['resolution', 'resolution.input_scaling', 'postprocess.simple', 'postprocess.model', 'postprocess.model.model_name', 'postprocess.rtx', 'refmods']), 7), node_numeric_bounds: pageObject(numericBounds), node_items: pageArray(pageObject({ key: pageText(100), label: pageText(160), lora: pageText(300) }, ['key', 'label']), 64) })
+const fieldConfig = pageObject({ label: pageText(160), description: pageText(), type: pageChoice(['text', 'textarea', 'number', 'select', 'image', 'audio', 'video', 'node']), required: { type: 'boolean' }, min: pageNumber(), max: pageNumber(), step: pageNumber(0.000001), placeholder: pageText(300), options: pageArray(pageText(300), 512), dropdown_list_name: pageText(200), model_preview_folder: pageChoice(['', 'checkpoints', 'loras', 'diffusion_models', 'unet_gguf']), default_value: pageText(), default_collapsed: { type: 'boolean' }, hidden: { type: 'boolean' }, simple_upload_only: { type: 'boolean' }, role: pageChoice(['', ...WORKFLOW_FIELD_ROLES]), node_visible_fields: pageArray(pageChoice(['mode', 'width', 'height', 'duration', 'frame_rate', 'ref_image_size', 'timeline_data', 'prompt']), 8), node_hidden_controls: pageArray(pageChoice(['resolution', 'resolution.input_scaling', 'postprocess.simple', 'postprocess.model', 'postprocess.model.model_name', 'postprocess.rtx', 'refmods']), 7), node_numeric_bounds: pageObject(numericBounds), node_items: pageArray(pageObject({ key: pageText(100), label: pageText(160), lora: pageText(300) }, ['key', 'label']), 64) })
 /** Seed inputs the backend rolls per run (backend comfyui/seedControl COMFY_SEED_INPUT_NAMES) and the `_meta` key that keeps one. */
 const SEED_INPUT_KEYS = ['seed', 'noise_seed']
 const FIXED_SEEDS_META_KEY = 'conai_fixed_seeds'
@@ -29,6 +29,8 @@ type WorkflowNode = { class_type?: string; inputs?: Record<string, unknown>; _me
 function configureField(field: WorkflowMarkedField, input: ChatPageData) {
   const config = pageRecord(input)
   const next = { ...field, ...config } as WorkflowMarkedField
+  // '' = back to the inferred role.
+  if ((next.role as string | undefined) === '') delete next.role
   if (config.default_value !== undefined && next.type === 'node') {
     const value: unknown = JSON.parse(String(config.default_value))
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('노드 기본값은 JSON 객체로 입력해줘.')
@@ -206,6 +208,8 @@ export function useComfyAuthorChatPage(input: { enabled: boolean; dirty?: boolea
       if (next.markedFields.length > 128) throw new Error('marked field는 최대 128개까지 편집할 수 있어.')
       if (args.fieldOrder) { const order = args.fieldOrder as string[]; if (order.length !== next.markedFields.length || new Set(order).size !== order.length || order.some((id) => !next.markedFields.some((field) => field.id === id))) throw new Error('표시 순서는 현재 모든 marked field ID를 한 번씩 입력해줘.'); next.markedFields = order.map((id) => next.markedFields.find((field) => field.id === id)!) }
       for (const field of next.markedFields) if ((field.min !== undefined && field.max !== undefined && field.min > field.max) || (field.step !== undefined && field.step <= 0)) throw new Error('marked field 숫자 범위를 확인해줘.')
+      const roleError = validateWorkflowFieldRoles(next.markedFields)
+      if (roleError) throw new Error(roleError)
       assertCurrent()
       return commit(next)
     },

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { WORKFLOW_FIELD_ROLE_TYPES } from '@conai/shared'
 import { useNavigate } from 'react-router-dom'
 import { Check, CircleAlert, ExternalLink, FileOutput, Keyboard, Plus, RotateCcw, Workflow } from 'lucide-react'
 import { TextTabs, type TextTabItem } from '@/components/common/text-tabs'
@@ -66,7 +67,7 @@ export function AudioSettingsDialog({ open, onClose, canManage, focusWorkflowId 
 /* ------------------------------------------------------------------------------------------------ workflows */
 
 const ROLES: AudioWorkflowRole[] = ['prompt', 'seconds', 'seed']
-const ROLE_TYPES: Record<AudioWorkflowRole, readonly string[]> = { prompt: ['text', 'textarea'], seconds: ['number'], seed: ['number'] }
+const ROLE_TYPES: Record<AudioWorkflowRole, readonly string[]> = { prompt: WORKFLOW_FIELD_ROLE_TYPES.positive, seconds: WORKFLOW_FIELD_ROLE_TYPES.duration, seed: WORKFLOW_FIELD_ROLE_TYPES.seed }
 
 function WorkflowTab({ focusWorkflowId }: { focusWorkflowId: number | null }) {
   const { t } = useI18n()
@@ -99,6 +100,7 @@ function WorkflowTab({ focusWorkflowId }: { focusWorkflowId: number | null }) {
   const complete = Boolean(roles.prompt) && new Set(picked).size === picked.length
   const customFields = workflow ? audioCustomFields(workflow.fields, { prompt: roles.prompt || null, seconds: roles.seconds || null, seed: roles.seed || null }) : []
   const placement = (field: (typeof customFields)[number]) => isInlineAudioField(field) ? t({ ko: '인라인', en: 'inline' })
+    : field.type === 'audio' ? t({ ko: '칩', en: 'chip' })
     : field.type === 'textarea' ? t({ ko: '접힘', en: 'collapsed' })
     : t({ ko: '팝오버', en: 'popover' })
   const fail = (error: unknown) => showSnackbar({ message: getErrorMessage(error, t({ ko: '실패했어.', en: 'Failed.' })), tone: 'error' })

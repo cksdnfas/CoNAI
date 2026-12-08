@@ -12,12 +12,15 @@ import { GenerationQueueService } from '../generationQueueService';
 import { enqueueGenerationJobs } from '../generation-queue/queueEnqueue';
 import { linkChatGeneration } from '../codex-chat/chatReplyRegistry';
 import { ingestGeneratedAudioOutputs } from './audioGenerationOutputs';
-import { AudioServiceError, getAudioGroupInfo } from './audioService';
+import { AudioServiceError, audioCandidateFile, getAudioGroupInfo } from './audioService';
+import { audioBlobPath } from './audioStore';
+import { isLibraryAudioRef, type LibraryAudioRef } from '../workflowInputImages';
+import { discardUnclaimedWorkflowInputAssetCopies, storeWorkflowInputAssetCopy, type WorkflowInputAssetRef } from '../workflowInputAssetStore';
+import { isAudioOrderFieldType } from '@conai/shared';
 import {
   AUDIO_SEED_LIMIT,
   audioCustomFields,
   freshAudioWorkflowCompatibility,
-  isAudioScalarField,
   requireAudioWorkflow,
   requireRunnableAudioWorkflow,
   type AudioWorkflowRoles,
@@ -95,7 +98,7 @@ export interface AudioOrderInput {
   request_key?: unknown;
   server_id?: unknown;
   server_tag?: unknown;
-  /** Custom scalar fields of the workflow by marked-field id (not the prompt / seconds / seed fields). */
+  /** Custom fields of the workflow by marked-field id (not the prompt / seconds / seed fields); audio fields take `{ audio_candidate_id }`. */
   inputs?: unknown;
 }
 
@@ -149,9 +152,17 @@ function parseSnapshot(row: Pick<OrderRow, 'inputs_json'>): OrderInputsSnapshot 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
   && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 
+/** A reference sound an order may use: an existing audio candidate that is not deleted. */
+function referenceAudioFile(ref: LibraryAudioRef, key: string) {
+  const found = audioCandidateFile(ref.audio_candidate_id);
+  if (found.candidate.deleted_at) throw new AudioServiceError(`${key}: 삭제된 오디오 후보야.`, 404);
+  return found;
+}
+
 /**
- * Shape check of an order's custom inputs: a flat object of the workflow's visible scalar non-role fields with plain
- * values. null drops a key (the field's default runs). Full value rules (required, dropdown, numbers) come after.
+ * Shape check of an order's custom inputs: a flat object of the workflow's visible non-role fields an order can fill,
+ * with plain values; an audio field takes `{ audio_candidate_id }` of an existing sound (kept as just that ref). null
+ * drops a key (the field's default runs). Full value rules (required, dropdown, numbers) come after.
  */
 function readCustomInputs(value: unknown, fields: MarkedField[], roles: AudioWorkflowRoles): Record<string, unknown> {
   if (value === undefined || value === null) return {};
@@ -163,11 +174,17 @@ function readCustomInputs(value: unknown, fields: MarkedField[], roles: AudioWor
     const entry = value[key];
     if (roleIds.has(key)) throw new AudioServiceError(`${key}는 역할 필드야. inputs 대신 text / seconds / seed로 보내줘.`);
     const field = fields.find((candidate) => candidate.id === key);
-    if (field && field.hidden !== true && !isAudioScalarField(field)) {
+    if (field && field.hidden !== true && !isAudioOrderFieldType(field.type)) {
       throw new AudioServiceError(`${field.label || key}(${field.type}) 입력은 오디오 탭에서 채울 수 없어. 생성 탭에서 실행해줘.`);
     }
     if (!custom.has(key)) throw new AudioServiceError(`inputs에 이 워크플로의 입력이 아닌 필드가 있어: ${key}`);
     if (entry === null) continue;
+    if (custom.get(key)!.type === 'audio') {
+      if (!isLibraryAudioRef(entry)) throw new AudioServiceError(`${key}: 참조 음성은 오디오 후보 { audio_candidate_id }로 보내줘.`);
+      referenceAudioFile(entry, key);
+      result[key] = { audio_candidate_id: entry.audio_candidate_id };
+      continue;
+    }
     if (typeof entry === 'string') {
       if (/^\s*data:/i.test(entry)) throw new AudioServiceError(`${key}: 데이터 URL은 보낼 수 없어.`);
       if (entry.length > AUDIO_ORDER_INPUT_MAX_CHARS) throw new AudioServiceError(`${key}는 ${AUDIO_ORDER_INPUT_MAX_CHARS}자 이하여야 해.`);
@@ -280,7 +297,16 @@ export async function createAudioOrder(input: AudioOrderInput, actor: AudioOrder
 
   const id = crypto.randomUUID();
   const at = now();
+  // Reference sounds run from their own input copies (claimed by the queue jobs), made only for an order that is stored.
+  const copies: WorkflowInputAssetRef[] = [];
   try {
+    for (const [key, value] of Object.entries(custom)) {
+      if (!isLibraryAudioRef(value)) continue;
+      const { candidate, file } = referenceAudioFile(value, key);
+      const copy = await storeWorkflowInputAssetCopy(audioBlobPath(file.hash, file.ext), { fileName: `${candidate.name}.${file.ext}`, mimeType: candidate.file.mime_type });
+      copies.push(copy);
+      promptDataBase[key] = copy;
+    }
     db().transaction(() => {
       db().prepare(`
         INSERT INTO audio_orders (id, request_scope, request_key, request_hash, group_id, workflow_id, text, seconds, count, base_seed,
@@ -292,6 +318,7 @@ export async function createAudioOrder(input: AudioOrderInput, actor: AudioOrder
       for (let idx = 0; idx < count; idx += 1) insertRow.run(id, idx, roles.seed ? baseSeed + idx : AUDIO_NO_SEED, at);
     }).immediate();
   } catch (error) {
+    discardUnclaimedWorkflowInputAssetCopies(copies);
     // A concurrent request with the same key won the insert: answer like a repeat.
     const winner = db().prepare('SELECT id, request_hash FROM audio_orders WHERE request_scope = ? AND request_key = ?')
       .get(actor.scope, requestKey) as { id: string; request_hash: string } | undefined;
@@ -342,12 +369,14 @@ function queuePendingRows(orderId: string, options: { chat?: AudioOrderActor['ch
   try {
     const plan = orderPromptData(order);
     const group = getAudioGroupInfo(order.group_id);
+    const usesImages = Object.values(parseSnapshot(order)?.custom ?? {}).some(isLibraryAudioRef);
     for (const row of rows) {
       const payload: Record<string, unknown> = {
         prompt_data: plan.promptFor(row.seed),
         __conaiAudioOrder: { order_id: orderId, idx: row.idx, attempt: row.attempt },
       };
-      if (options.chat) payload.__conaiChatGrant = { toolName: options.chat.toolName, context: options.chat.context, usesImages: false };
+      // A reference sound is library content: the queue checks the chat's read right again when it runs.
+      if (options.chat) payload.__conaiChatGrant = { toolName: options.chat.toolName, context: options.chat.context, usesImages };
       const routing = resolveMcpGenerationRoutingInput({ serviceType: 'comfyui', workflowId: order.workflow_id, serverId: order.server_id, serverTag: order.server_tag });
       const key = `audio:${orderId}:${row.idx}:${row.attempt}`;
       // The row points at its job before the job is announced, so the created event already carries its audio scope.

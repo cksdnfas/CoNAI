@@ -12,7 +12,8 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import type { CustomDropdownList, WorkflowKind, WorkflowMarkedField, WorkflowNodeNumericBounds } from '@/lib/api-image-generation-types'
+import { workflowFieldRolesForType, type WorkflowFieldRole } from '@conai/shared'
+import type { CustomDropdownList, WorkflowMarkedField, WorkflowNodeNumericBounds } from '@/lib/api-image-generation-types'
 import {
   canHideWorkflowField,
   findWorkflowFieldChoice,
@@ -215,8 +216,6 @@ function MarkedFieldOptionsEditor({ options, importChoices, onChange }: { option
 
 type ComfyWorkflowMarkedFieldEditorProps = {
   field: WorkflowMarkedField
-  /** An audio workflow's text and number fields can take an audio tab role. */
-  workflowKind?: WorkflowKind
   dropdownLists: CustomDropdownList[]
   /** The node's choices for this input on the ComfyUI server (the editor's server check); absent when unknown. */
   inputChoices?: string[]
@@ -227,7 +226,7 @@ type ComfyWorkflowMarkedFieldEditorProps = {
 }
 
 /** Edit the one marked field selected in the field panel. */
-export function ComfyWorkflowMarkedFieldEditor({ field, workflowKind, dropdownLists, inputChoices, canLocate, onPatch, onRemove, onLocate }: ComfyWorkflowMarkedFieldEditorProps) {
+export function ComfyWorkflowMarkedFieldEditor({ field, dropdownLists, inputChoices, canLocate, onPatch, onRemove, onLocate }: ComfyWorkflowMarkedFieldEditorProps) {
   const { t } = useI18n()
   const noneLabel = t({ ko: '없음', en: 'None' })
   const isDirectorNode = field.type === 'node' && field.node_editor === 'minimax_h3_director_dasiwa'
@@ -247,10 +246,17 @@ export function ComfyWorkflowMarkedFieldEditor({ field, workflowKind, dropdownLi
   }
   const missingListName = field.type === 'select' && field.dropdown_list_name && !dropdownListByName.has(field.dropdown_list_name) ? field.dropdown_list_name : null
   const listGroups = partitionDropdownListsByValue(dropdownLists, field.default_value)
-  const audioRoleOptions = workflowKind !== 'audio' || isHidden ? []
-    : field.type === 'text' || field.type === 'textarea' ? [{ value: 'prompt', label: t({ ko: '대표 프롬프트', en: 'Representative prompt' }) }]
-    : field.type === 'number' ? [{ value: 'seconds', label: t({ ko: '길이(초)', en: 'Length (s)' }) }, { value: 'seed', label: t({ ko: '시드', en: 'Seed' }) }]
-    : []
+  const roleLabels: Record<WorkflowFieldRole, string> = {
+    positive: t({ ko: '긍정·대표 프롬프트', en: 'Positive / main prompt' }),
+    negative: t({ ko: '부정 프롬프트', en: 'Negative prompt' }),
+    lyrics: t({ ko: '가사', en: 'Lyrics' }),
+    seed: t({ ko: '시드', en: 'Seed' }),
+    duration: t({ ko: '길이(초)', en: 'Length (s)' }),
+    reference_image: t({ ko: '기준 이미지', en: 'Reference image' }),
+    video_input: t({ ko: '영상 입력', en: 'Video input' }),
+    reference_audio: t({ ko: '참조 음성', en: 'Reference audio' }),
+    custom: t({ ko: '일반 입력 · 추론 제외', en: 'Plain input · not inferred' }),
+  }
 
   return (
     <div className="space-y-3">
@@ -289,16 +295,15 @@ export function ComfyWorkflowMarkedFieldEditor({ field, workflowKind, dropdownLi
         <Input variant="settings" value={field.description ?? ''} onChange={(event) => onPatch({ description: event.target.value })} />
       </Field>
 
-      {audioRoleOptions.length > 0 ? (
-        <Field label={t({ ko: '오디오 역할', en: 'Audio role' })} info={t({ ko: '오디오 탭에서 이 필드를 어떻게 쓸지. 자동은 필드 이름과 노드로 추론해.', en: 'How the audio tab uses this field. Auto infers it from the field name and node.' })}>
+      {!isHidden ? (
+        <Field label={t({ ko: '필드 역할', en: 'Field role' })} info={t({ ko: '프롬프트·시드·길이·참조 미디어처럼 기능이 이 필드를 어떻게 채울지. 자동은 필드 이름과 노드로 추론하고, 일반 입력은 추론과 시드 롤링에서 빠져.', en: 'How features fill this field (prompt, seed, length, reference media). Auto infers it from the field name and node; a plain input is left out of inference and seed rolling.' })}>
           <Select
             variant="settings"
-            value={field.audio_role ?? ''}
-            onChange={(event) => onPatch({ audio_role: (event.target.value || undefined) as WorkflowMarkedField['audio_role'] })}
+            value={field.role ?? ''}
+            onChange={(event) => onPatch({ role: (event.target.value || undefined) as WorkflowFieldRole | undefined })}
           >
             <option value="">{t({ ko: '자동', en: 'Auto' })}</option>
-            {audioRoleOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            <option value="custom">{t({ ko: '일반 커스텀 필드', en: 'Plain custom field' })}</option>
+            {workflowFieldRolesForType(field.type).map((role) => <option key={role} value={role}>{roleLabels[role]}</option>)}
           </Select>
         </Field>
       ) : null}

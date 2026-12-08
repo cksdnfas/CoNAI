@@ -764,28 +764,32 @@ export function profilePublication(profile) {
 }
 // Field rows come from get_workflow_details (json_path/seed_rule) or a stored workflow (jsonPath).
 const isDirectorField = field => field.type === 'node' && field.node_editor === 'minimax_h3_director_dasiwa'
-const isSeedField = field => field.type === 'number' && Boolean(field.seed_rule || /(?:^|\.)(?:seed|noise_seed)$/.test(field.json_path ?? field.jsonPath ?? ''))
+// A field's role (workflowFieldRole) decides first: 'seed' is a seed whatever its input is called, any other role never is.
+const isSeedField = field => field.type === 'number' && (field.role === 'seed' || (!field.role && Boolean(field.seed_rule || /(?:^|\.)(?:seed|noise_seed)$/.test(field.json_path ?? field.jsonPath ?? ''))))
 const simpleTypes = ['text', 'textarea', 'number', 'select']
 const cutKeys = ['mode', 'duration', 'media', 'assets', 'timeline_data', 'refmods', 'builder_state', 'prompt', 'simple_prompt']
 const isTextField = field => field.type === 'text' || field.type === 'textarea'
 /**
  * Roles a generic workflow profile leaves unset, by the app generation preset's rule (chatGenerationPresets comfyAssetFields):
- * the prompt is the only exposed text field, else the one named like a positive prompt, else the only text field; the seed
- * is the seed-marked number field; input images are the image fields not fixed.
+ * the prompt is the `positive` field, else (among texts without a negative / lyrics / custom role) the only exposed text
+ * field, the one named like a positive prompt, or the only text field; the seed is the first seed field; input images are
+ * the image fields not fixed.
  */
 function generatorRoles(fields, given = {}) {
-  const texts = fields.filter(isTextField), describe = field => `${field.id} ${field.label ?? ''}`
+  const texts = fields.filter(field => isTextField(field) && !['negative', 'lyrics', 'custom'].includes(field.role)), describe = field => `${field.id} ${field.label ?? ''}`
   const named = list => list.filter(field => /positive|prompt|프롬프트|긍정/i.test(describe(field)) && !/negative|neg_|부정|undesired/i.test(describe(field)))
   const exposed = texts.filter(field => (given.exposedFieldIds ?? []).includes(field.id))
   const pick = [exposed, named(exposed), named(texts), texts].find(list => list.length === 1)
   return {
-    promptFieldId: given.promptFieldId !== undefined ? given.promptFieldId : pick?.[0].id ?? null,
+    promptFieldId: given.promptFieldId !== undefined ? given.promptFieldId : fields.find(field => isTextField(field) && field.role === 'positive')?.id ?? pick?.[0].id ?? null,
     seedFieldId: given.seedFieldId !== undefined ? given.seedFieldId : fields.find(isSeedField)?.id ?? null,
     imageFieldIds: given.imageFieldIds ?? fields.filter(field => field.type === 'image' && field.id !== given.videoFieldId && !(record(given.fixedInputs) && own(given.fixedInputs, field.id))).map(field => field.id),
   }
 }
-// An image-type marked field that loads a video: its node class says video, or it fills a node's `video` input.
-const isVideoField = field => field.type === 'image' && (/video/i.test(field.node_class_type ?? '') || String(field.json_path ?? field.jsonPath ?? '').split('.').at(-1) === 'video')
+// A marked field that loads a video: role 'video_input' (image or video type), else an image field whose node class says
+// video or that fills a node's `video` input. A 'custom' role opts out.
+const isVideoField = field => field.role === 'video_input' ? ['image', 'video'].includes(field.type)
+  : field.role !== 'custom' && field.type === 'image' && (/video/i.test(field.node_class_type ?? '') || String(field.json_path ?? field.jsonPath ?? '').split('.').at(-1) === 'video')
 // A profile given as just a workflow takes the workflow name and its own Director and seed fields; one with an output, its generic roles.
 export function completeProfile(profile, details) {
   if (!record(profile)) fail('프로필 이름과 워크플로를 골라줘.')

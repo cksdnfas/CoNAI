@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { UNIQUE_WORKFLOW_FIELD_ROLES } from '@conai/shared'
 import type { ReactFlowInstance } from '@xyflow/react'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { DEFAULT_APPEARANCE_SETTINGS } from '@/lib/appearance'
@@ -457,13 +458,13 @@ export function useComfyWorkflowAuthoringController({
     if (nodeId) centerGraphOnNode(nodeId)
   }
   const handleFieldPatch = (fieldId: string, patch: Partial<WorkflowMarkedField>) => setDraft((current) => {
-    // prompt / seconds / seed belong to one field each: taking one releases it from the field that had it.
-    const takenRole = patch.audio_role && patch.audio_role !== 'custom' ? patch.audio_role : null
+    // A unique role (positive, duration) belongs to one field: taking it releases it from the field that had it.
+    const takenRole = patch.role && UNIQUE_WORKFLOW_FIELD_ROLES.has(patch.role) ? patch.role : null
     return {
       ...current,
       markedFields: current.markedFields.map((field) => {
         if (field.id === fieldId) return applyMarkedFieldPatch(field, patch)
-        return takenRole && field.audio_role === takenRole ? { ...field, audio_role: undefined } : field
+        return takenRole && field.role === takenRole ? { ...field, role: undefined } : field
       }),
     }
   })

@@ -1,6 +1,6 @@
 import crypto from 'crypto'
 import { z } from 'zod'
-import type { ChatAssetOwner, ChatAssetBatch, ChatAssetBatchInput, ChatAssetApplyInput, ChatAssetApplyResult, ChatAssetKind, ChatAssetAttempt, ChatAssetCandidate, CharacterSettingPatch } from '@conai/shared'
+import { isComfySeedField, type ChatAssetOwner, type ChatAssetBatch, type ChatAssetBatchInput, type ChatAssetApplyInput, type ChatAssetApplyResult, type ChatAssetKind, type ChatAssetAttempt, type ChatAssetCandidate, type CharacterSettingPatch } from '@conai/shared'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
 import type { McpRequester } from '../../mcp/context'
 import { enqueueProfileAssetGenerationJob } from '../../mcp/tools/generationJobTools'
@@ -226,7 +226,7 @@ async function submitSlot(requester: McpRequester, row: BatchRow, slot: SlotRow,
   if (preset.comfyui && 'inputs' in input && input.inputs) {
     const { workflow } = resolvePresetWorkflow(preset.comfyui)
     for (const field of parseMcpMarkedFields(workflow!)) {
-      if (field.type === 'number' && /(?:^|[._])(?:noise_seed|seed)$/.test(field.jsonPath)) input.inputs[field.id] = crypto.randomInt(1, 4294967288)
+      if (isComfySeedField(field)) input.inputs[field.id] = crypto.randomInt(1, 4294967288)
     }
   }
   const destination = owner.kind === 'setting' ? { group_id: ensureCharacterGroups(owner.id).candidateGroupId, group_path: undefined } : { group_path: snapshot.groupPath }

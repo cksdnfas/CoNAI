@@ -1,4 +1,4 @@
-import { applyMiniMaxDirectorResolutionBounds } from '@conai/shared'
+import { applyMiniMaxDirectorResolutionBounds, isComfySeedField } from '@conai/shared'
 import { isEmptyHiddenWorkflowFieldValue, withoutHiddenWorkflowFieldValues } from './workflowHiddenFieldPolicy'
 
 export type WorkflowNumericFieldLike = {
@@ -12,6 +12,8 @@ export type WorkflowNumericFieldLike = {
   node_editor?: string
   node_numeric_bounds?: unknown
   hidden?: unknown
+  role?: unknown
+  jsonPath?: unknown
 }
 
 const MINIMAX_H3_DIRECTOR_EDITOR = 'minimax_h3_director_dasiwa'
@@ -291,6 +293,10 @@ export function clampWorkflowNumericPromptValues<T extends Record<string, any>>(
 
     const rawValue = normalizedPromptData[field.id] ?? field.default_value
     if (rawValue === undefined || rawValue === null || isEmptyHiddenWorkflowFieldValue(field, rawValue)) {
+      continue
+    }
+    // A negative seed (-1) means "roll a new one": kept as it is so substitution rolls it instead of clamping to min.
+    if (isComfySeedField(field) && Number(rawValue) < 0) {
       continue
     }
 

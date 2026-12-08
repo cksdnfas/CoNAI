@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { isAudioOrderFieldType } from '@conai/shared'
 import { useNavigate } from 'react-router-dom'
-import { ChevronDown, Dices, ExternalLink, ListPlus, Lock, Plus, RefreshCw, RotateCcw, Server, SlidersHorizontal, Wand } from 'lucide-react'
+import { AudioLines, ChevronDown, Dices, ExternalLink, Library, ListPlus, LoaderCircle, Lock, Pause, Play, Plus, RefreshCw, RotateCcw, Server, SlidersHorizontal, Upload, Wand, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Chip } from '@/components/ui/chip'
 import { CountBadge } from '@/components/ui/count-badge'
@@ -21,14 +22,22 @@ import {
   addDefaultAudioWorkflow,
   checkAudioWorkflow,
   createAudioOrder,
+  getAudioCandidate,
   listAudioWorkflows,
   updateAudioGroup,
+  type AudioCandidate,
   type AudioGroup,
   type AudioOrder,
+  type AudioOrderInputValue,
   type AudioWorkflowField,
   type AudioWorkflowRole,
 } from '@/lib/api-audio'
 import type { WorkflowMarkedField } from '@/lib/api-image-generation-types'
+import { uploadWorkflowInputMedia } from '@/lib/api-module-graph'
+import { isLibraryAudioRef } from '@/lib/library-image-ref'
+import { AttachModal } from '@/features/attach/attach-modal'
+import { useAttachAccess } from '@/features/attach/use-attach-access'
+import { AttachAudioTab } from '@/features/posts/post-attach-audio-tab'
 import { comfyUIServersQueryKey, getGenerationComfyUIServers, getGenerationCustomDropdownLists } from '@/lib/api-image-generation-workflows'
 import { WorkflowFieldGroupList } from '@/features/image-generation/components/workflow-field-group-list'
 import { formatWorkflowFieldLabel } from '@/features/image-generation/components/workflow-field-disclosure-card'
@@ -38,13 +47,15 @@ import { getErrorMessage } from '@/lib/error-message'
 import { createRandomUuid } from '@/lib/random-uuid'
 import { cn } from '@/lib/utils'
 import { CompatLine } from './audio-settings-dialog'
+import { formatSeconds } from './audio-candidate-list'
+import { audioPlayer, useAudioPlayerFor } from './audio-player'
+import { WaveformThumb } from './audio-waveform'
 
 const GLOBAL_PREFS_KEY = 'conai:audio:generate'
 const GENERATION_PREFS_KEY = 'conai:audio:generate:parameters'
 const legacyGroupPrefsKey = (groupId: string) => `conai:audio:generate:${groupId}`
-/** Number and select custom inputs, per workflow, so one model's steps / BPM never leak into another. */
+/** Number, select and reference audio (candidate id) custom inputs, per workflow, so one model's steps / BPM never leak into another. */
 const workflowPrefsKey = (workflowId: number) => `conai:audio:generate:wf:${workflowId}`
-const SCALAR_FIELD_TYPES: ReadonlySet<string> = new Set(['text', 'textarea', 'number', 'select'])
 
 interface GenerationPrefs { seconds: string; count: string; seed: string }
 interface GlobalPrefs { workflowId: number | null; route: string }
@@ -73,11 +84,11 @@ const isTextField = (field: Pick<WorkflowMarkedField, 'type'>) => field.type ===
 const defaultText = (field: Pick<WorkflowMarkedField, 'default_value'>) =>
   field.default_value === undefined || field.default_value === null || typeof field.default_value === 'object' ? '' : String(field.default_value)
 
-/** A workflow's visible scalar fields that hold no role (lyrics, bpm, ...), as generation-form fields. */
+/** A workflow's visible fields an order can fill that hold no role (lyrics, bpm, reference audio, ...), as generation-form fields. */
 export function audioCustomFields(fields: AudioWorkflowField[], roles: Record<AudioWorkflowRole, string | null>): WorkflowMarkedField[] {
   const roleIds = new Set(Object.values(roles))
   return fields
-    .filter((field) => SCALAR_FIELD_TYPES.has(field.type) && !roleIds.has(field.id))
+    .filter((field) => isAudioOrderFieldType(field.type) && !roleIds.has(field.id))
     .map(({ json_path: jsonPath, node_class_type: classType, ...field }) => ({ ...field, jsonPath, node_class_type: classType ?? undefined }))
 }
 
@@ -157,7 +168,7 @@ export function useAudioGenerateDraft(group: AudioGroup | null, active: boolean)
   if (textsChanged) setTexts({ groupId, entries: nextEntries })
   const textEntries = textsChanged ? nextEntries : texts.entries
 
-  // Number and select inputs: remembered per workflow in this browser.
+  // Number, select and reference audio inputs: remembered per workflow in this browser.
   const [workflowPrefs, setWorkflowPrefs] = useState<{ workflowId: number | null; values: Record<string, string> }>({ workflowId: null, values: {} })
   if (workflowPrefs.workflowId !== workflowId) setWorkflowPrefs({ workflowId, values: workflowId === null ? {} : readPrefs<Record<string, string>>(workflowPrefsKey(workflowId), {}) })
   const prefValues = workflowPrefs.workflowId === workflowId ? workflowPrefs.values : workflowId === null ? {} : readPrefs<Record<string, string>>(workflowPrefsKey(workflowId), {})
@@ -309,8 +320,16 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
   const secondsInvalid = secondsField !== null && !(seconds >= secondsMin && (secondsMax === null || seconds <= secondsMax))
   const seedInvalid = hasSeed && prefs.seed.trim() !== '' && !/^\d+$/.test(prefs.seed.trim())
   const issues = customFieldIssues(customFields, customValues, t)
+  // Reference sounds: each audio field is a chip holding an audio candidate id; a removed sound blocks the run.
+  const audioFields = customFields.filter((field) => field.type === 'audio')
+  const referenceIds = audioFields.map((field) => customValues[field.id] ?? '')
+  const references = useQueries({ queries: referenceIds.map((id) => ({ queryKey: [AUDIO_QUERY_KEY, 'candidate', id], queryFn: () => getAudioCandidate(id), enabled: id !== '', retry: false, staleTime: 60_000 })) })
+  const referenceMissing = referenceIds.map((id, index) => id !== '' && (references[index].isError || Boolean(references[index].data?.deleted_at)))
+  audioFields.forEach((field, index) => {
+    if (referenceMissing[index]) issues[field.id] = t({ ko: '참조 음성을 찾을 수 없어. 빼고 다시 골라줘.', en: 'The reference sound is gone. Remove it and pick another.' })
+  })
   const inlineFields = customFields.filter(isInlineAudioField)
-  const popoverFields = customFields.filter((field) => !isInlineAudioField(field))
+  const popoverFields = customFields.filter((field) => !isInlineAudioField(field) && field.type !== 'audio')
   const popoverInvalid = popoverFields.some((field) => issues[field.id])
   const valid = text.trim().length > 0 && !secondsInvalid && !seedInvalid && Number.isInteger(count) && count >= 1 && count <= 50 && Object.keys(issues).length === 0
   const runnable = workflow !== null && (readiness.kind === 'ready' || (readiness.kind === 'servers' && !readiness.blocked))
@@ -358,7 +377,8 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
         markInputsSaved(inputsPatch)
         onPromptSaved()
       }
-      const inputs = buildWorkflowPromptData(customFields, customValues)
+      const inputs = buildWorkflowPromptData(customFields.filter((field) => field.type !== 'audio'), customValues) as Record<string, AudioOrderInputValue>
+      for (const field of audioFields) if (customValues[field.id]) inputs[field.id] = { audio_candidate_id: customValues[field.id] }
       onOrdered(await createAudioOrder({
         group_id: group.id,
         workflow_id: workflow.id,
@@ -557,6 +577,17 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
               <Input autoFocus mono controlSize="compact" className="w-36" inputMode="numeric" aria-label="seed" placeholder={t({ ko: 'seed 랜덤', en: 'seed: random' })} value={prefs.seed} onChange={(event) => set({ seed: event.target.value })} />
             </ParamChip>
           ) : null}
+          {audioFields.map((field, index) => (
+            <ReferenceAudioChip
+              key={field.id}
+              field={field}
+              candidateId={referenceIds[index]}
+              candidate={references[index].data ?? null}
+              missing={referenceMissing[index]}
+              invalid={Boolean(issues[field.id])}
+              onChange={(candidateId) => setCustomValue(field.id, candidateId)}
+            />
+          ))}
           {popoverFields.length > 0 && workflow ? (
             <Popover onOpenChange={(open) => { if (!open) void saveInputs() }}>
               <Tip content={t({ ko: '추가 입력: 이 워크플로의 다른 입력값', en: 'More inputs: this workflow\'s other inputs' })}>
@@ -614,6 +645,135 @@ function ParamChip({ tip, ariaLabel, invalid = false, value, children }: { tip: 
         {children}
       </PopoverContent>
     </Popover>
+  )
+}
+
+/**
+ * A reference sound input (an audio field) as a parameter chip: the picked take's name, or the field's label while
+ * empty. Its popover previews the take and picks another from the audio library or from an uploaded file (stored in
+ * the "워크플로 입력" audio project).
+ */
+function ReferenceAudioChip({ field, candidateId, candidate, missing, invalid, onChange }: {
+  field: WorkflowMarkedField
+  /** '' = none picked. */
+  candidateId: string
+  candidate: AudioCandidate | null
+  missing: boolean
+  invalid: boolean
+  onChange: (candidateId: string) => void
+}) {
+  const { t } = useI18n()
+  const { showSnackbar } = useSnackbar()
+  const { canBrowseLibrary } = useAttachAccess()
+  const player = useAudioPlayerFor(candidateId)
+  const [open, setOpen] = useState(false)
+  const [picking, setPicking] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const label = formatWorkflowFieldLabel(field)
+  const pick = (id: string) => {
+    onChange(id)
+    setPicking(false)
+  }
+  const upload = async (file?: File) => {
+    if (!file) return
+    setUploading(true)
+    try {
+      const ref = await uploadWorkflowInputMedia(file, 'audio')
+      if (!isLibraryAudioRef(ref)) throw new Error(t({ ko: '오디오 파일이 아니야.', en: 'Not an audio file.' }))
+      pick(ref.audio_candidate_id)
+    } catch (error) {
+      showSnackbar({ message: getErrorMessage(error, t({ ko: '파일을 올리지 못했어.', en: 'Could not upload the file.' })), tone: 'error' })
+    } finally {
+      setUploading(false)
+    }
+  }
+  const progress = player.key === candidateId && player.duration > 0 ? player.currentTime / player.duration : undefined
+  const name = missing ? t({ ko: '없는 음성', en: 'Missing sound' }) : candidate?.name ?? (candidateId ? '…' : '')
+
+  return (
+    <>
+      <Popover open={open} onOpenChange={setOpen}>
+        <Tip content={invalid && candidateId === '' ? t({ ko: '{label}: 필수 입력이야', en: '{label}: required' }, { label }) : label}>
+          <PopoverTrigger asChild>
+            <Button type="button" variant={invalid ? 'destructive-ghost' : 'ghost'} size="xs" aria-label={candidateId ? `${label}: ${name}` : label} aria-invalid={invalid || undefined} className="min-w-0 shrink">
+              {uploading ? <LoaderCircle className="animate-spin" aria-hidden /> : <AudioLines className={invalid ? undefined : 'text-muted-foreground'} aria-hidden />}
+              {candidateId ? <span className="max-w-24 truncate sm:max-w-36">{name}</span> : <span className="hidden truncate sm:inline">{label}</span>}
+            </Button>
+          </PopoverTrigger>
+        </Tip>
+        <PopoverContent align="start" padding="md" className="w-80 space-y-3">
+          <div className="flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-sm font-semibold">{label}</span>
+            {candidateId ? (
+              <Button type="button" variant="ghost" size="xs" onClick={() => onChange('')}>
+                <X aria-hidden />
+                {t({ ko: '빼기', en: 'Remove' })}
+              </Button>
+            ) : null}
+          </div>
+          {missing ? (
+            <p className="text-xs text-destructive">{t({ ko: '이 음성은 지워졌거나 열 수 없어. 빼고 다시 골라줘.', en: 'This sound was removed or cannot be opened. Remove it and pick another.' })}</p>
+          ) : candidateId ? (
+            <div className="space-y-1">
+              <div className="flex items-baseline gap-2 text-sm">
+                <span className="min-w-0 flex-1 truncate">{candidate?.name ?? '…'}</span>
+                <span className="shrink-0 font-mono text-2xs text-muted-foreground">{formatSeconds(candidate?.file.duration)}</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <IconButton variant="ghost" size="icon-sm" disabled={!candidate} label={player.playing ? t({ ko: '일시정지', en: 'Pause' }) : t({ ko: '재생', en: 'Play' })} onClick={() => audioPlayer.toggle(candidateId)}>
+                  {player.playing ? <Pause /> : <Play />}
+                </IconButton>
+                {candidate ? (
+                  <WaveformThumb candidateId={candidateId} fileHash={candidate.file_hash} progress={progress} duration={player.duration > 0 ? player.duration : candidate.file.duration ?? 0} onToggle={() => audioPlayer.toggle(candidateId)} onSeek={(seconds) => audioPlayer.seekOrPlay(candidateId, seconds)} className="h-8 min-w-0 flex-1" />
+                ) : <span className="h-8 min-w-0 flex-1 animate-pulse rounded-sm bg-surface-low" />}
+              </div>
+            </div>
+          ) : null}
+          <div className="grid gap-1.5">
+            {canBrowseLibrary ? (
+              <Button type="button" variant="secondary" size="sm" onClick={() => { setOpen(false); setPicking(true) }}>
+                <Library aria-hidden />
+                {t({ ko: '라이브러리에서 고르기', en: 'From library' })}
+              </Button>
+            ) : null}
+            <Button type="button" variant="secondary" size="sm" disabled={uploading} aria-busy={uploading || undefined} onClick={() => fileInput.current?.click()}>
+              {uploading ? <LoaderCircle className="animate-spin" aria-hidden /> : <Upload aria-hidden />}
+              {t({ ko: '파일 업로드', en: 'Upload file' })}
+            </Button>
+          </div>
+        </PopoverContent>
+      </Popover>
+      <input
+        ref={fileInput}
+        type="file"
+        accept="audio/*"
+        hidden
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          void upload(file)
+        }}
+      />
+      {picking ? (
+        <AttachModal
+          title={label}
+          busy={uploading}
+          upload={{ accept: 'audio/*', onPick: (files) => void upload(files[0]) }}
+          extraTabs={canBrowseLibrary ? [{
+            value: 'audio',
+            label: t({ ko: '오디오', en: 'Audio' }),
+            leading: true,
+            // A take is picked by clicking it: the tab adds it to an empty selection.
+            content: <AttachAudioTab selected={[]} setSelected={(action) => {
+              const [item] = typeof action === 'function' ? action([]) : action
+              if (item?.kind === 'audio') pick(item.id)
+            }} />,
+          }] : []}
+          onClose={() => setPicking(false)}
+        />
+      ) : null}
+    </>
   )
 }
 

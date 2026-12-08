@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { normalizeLegacyWorkflowFieldRoles, validateWorkflowFieldRoles } from '@conai/shared';
 import { WorkflowModel } from '../../models/Workflow';
 import { HistoryQueryRepository } from '../../repositories/history/HistoryQueryRepository';
 import { ComfyUiWorkflowConversionError, describeComfyUiWorkflowConversionFailure, resolveApiWorkflowJson } from '../../services/comfyui/uiWorkflowConversion';
@@ -35,11 +36,13 @@ export function registerWorkflowTransferTools(server: McpServer): void {
           throw error instanceof ComfyUiWorkflowConversionError ? new Error(describeComfyUiWorkflowConversionFailure(error)) : error;
         });
         if (WorkflowModel.existsByName(name)) throw new Error('Workflow name already exists');
-        const markedFields = Array.isArray(workflow.marked_fields)
+        const markedFields = normalizeLegacyWorkflowFieldRoles(Array.isArray(workflow.marked_fields)
           ? workflow.marked_fields
           : typeof workflow.marked_fields === 'string'
             ? JSON.parse(workflow.marked_fields)
-            : [];
+            : []);
+        const roleError = validateWorkflowFieldRoles(markedFields);
+        if (roleError) throw new Error(roleError);
         const id = WorkflowModel.create({
           name,
           description: typeof workflow.description === 'string' ? workflow.description : undefined,

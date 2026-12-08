@@ -591,6 +591,8 @@ function AudioPageContent() {
     .slice(0, 32)
     .map((field) => {
       const select = field.type === 'select' && !!field.options?.length && field.options.length <= CHAT_PAGE_LIMITS.options
+      // A reference sound is held as its audio candidate id (the bar orders it as { audio_candidate_id }).
+      if (field.type === 'audio') return { id: `input:${field.id}`, label: formatWorkflowFieldLabel(field), type: 'text' as const, value: generateDraft.customValues[field.id] ?? '', hint: 'Audio candidate UUID (from data.takes or list_audio_candidates); empty clears it.' }
       return {
         id: `input:${field.id}`,
         label: formatWorkflowFieldLabel(field),
@@ -649,7 +651,7 @@ function AudioPageContent() {
       if (Object.keys(prefs).length) generateDraft.setPrefs(prefs)
       if ('workflowId' in patch) generateDraft.setGlobal({ workflowId: Number(patch.workflowId) })
       if ('route' in patch) generateDraft.setGlobal({ route: String(patch.route) })
-      // Text inputs go to the effect's draft (saved on generate), numbers and selects to the workflow's prefs.
+      // Text inputs go to the effect's draft (saved on generate), numbers, selects and reference sound ids to the workflow's prefs.
       for (const [key, value] of Object.entries(patch)) if (key.startsWith('input:')) generateDraft.setCustomValue(key.slice(6), value === null || value === undefined ? '' : String(value))
     },
     applyAction: async (id, args, assertCurrent) => {

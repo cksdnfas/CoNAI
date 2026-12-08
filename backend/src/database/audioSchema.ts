@@ -99,7 +99,7 @@ export function ensureAudioSchema(db: Database.Database): void {
     );
 
     -- Generation. The workflow itself lives on the generation side (user.db workflows, kind = 'audio'); roles live on
-    -- its marked fields (audio_role). This table is the former manual binding, read once by the role migration.
+    -- its marked fields (role). This table is the former manual binding, read once by the role migration.
     CREATE TABLE IF NOT EXISTS audio_workflow_bindings (
       workflow_id INTEGER PRIMARY KEY,
       prompt_field_id TEXT NOT NULL,

@@ -128,7 +128,7 @@ export interface AudioOrder {
   server_tag: string | null
   created_at: string
   /** Custom workflow inputs as ordered (role fields excluded). */
-  inputs: Record<string, unknown>
+  inputs: Record<string, AudioOrderInputValue>
   /** False when the workflow had no seed role: base_seed and job seeds are -1. */
   has_seed: boolean
   status: 'active' | 'completed' | 'partial' | 'failed' | 'cancelled'
@@ -165,8 +165,9 @@ export interface AudioWorkflowField extends Omit<WorkflowMarkedField, 'jsonPath'
 }
 
 /**
- * Every active audio-kind workflow, without a separate binding: the roles come from the fields' `audio_role` or are
- * inferred. Seconds and seed are optional; every other visible scalar field is a custom input.
+ * Every active audio-kind workflow, without a separate binding: the roles come from the fields' shared `role`
+ * (positive / duration / seed) or are inferred. Seconds and seed are optional; every other visible field an order can
+ * fill (text, numbers, choices, reference audio) is a custom input.
  */
 export interface AudioWorkflowSummary {
   id: number
@@ -313,7 +314,9 @@ export const saveAudioWorkflowBinding = (workflowId: number, input: { prompt_fie
   requestApiData<AudioWorkflowSummary>(`/api/audio/workflows/${workflowId}/binding`, body(input, 'PUT'), { timeoutMs: 60_000 })
 export const checkAudioWorkflow = (workflowId: number) => requestApiData<AudioWorkflowCompat>(`/api/audio/workflows/${workflowId}/check`, { method: 'POST' }, { timeoutMs: 60_000 })
 export const addDefaultAudioWorkflow = () => requestApiData<unknown>('/api/audio/workflows/default', { method: 'POST' }, { timeoutMs: 60_000 })
-export interface AudioOrderInput { group_id: string; text: string; seconds?: number | null; count: number; seed?: number | null; inputs?: Record<string, unknown>; workflow_id?: number; request_key: string; server_id?: number | null; server_tag?: string | null }
+/** A custom input of an order: a plain value, or a reference sound (an audio candidate) for an audio field; null = the field default. */
+export type AudioOrderInputValue = string | number | boolean | null | { audio_candidate_id: string }
+export interface AudioOrderInput { group_id: string; text: string; seconds?: number | null; count: number; seed?: number | null; inputs?: Record<string, AudioOrderInputValue>; workflow_id?: number; request_key: string; server_id?: number | null; server_tag?: string | null }
 export const createAudioOrder = (input: AudioOrderInput) => requestApiData<AudioOrder>('/api/audio/orders', body(input), { timeoutMs: 60_000 })
 export const listAudioOrders = (groupId: string) => requestApiData<{ items: AudioOrder[]; total: number }>(`/api/audio/orders?group_id=${enc(groupId)}&limit=20`)
 export const cancelAudioOrder = (orderId: string) => requestApiData<AudioOrder>(`/api/audio/orders/${enc(orderId)}/cancel`, { method: 'POST' })
