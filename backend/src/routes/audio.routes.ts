@@ -77,7 +77,7 @@ import {
   addDefaultStableAudioWorkflow,
   checkAudioWorkflowCompatibility,
   listAudioWorkflows,
-  saveAudioWorkflowBinding,
+  saveAudioWorkflowRoles,
 } from '../services/audio/audioWorkflows';
 import {
   audioOrderOwner,
@@ -264,10 +264,11 @@ const workflowId = (req: Request) => {
   return id;
 };
 
-/** GET /api/audio/workflows — audio-kind workflows with their role binding, suggestion and last compatibility check. */
+/** GET /api/audio/workflows — audio-kind workflows with their fields, roles, usability, default flag and last compatibility check. */
 router.get('/workflows', (_req, res) => res.json({ success: true, data: listAudioWorkflows() }));
+/** PUT { prompt_field_id, seconds_field_id?, seed_field_id?, is_default? } — writes the roles onto the workflow's marked fields. */
 router.put('/workflows/:workflowId/binding', edit, asyncHandler(async (req, res) => {
-  res.json({ success: true, data: await saveAudioWorkflowBinding(workflowId(req), req.body ?? {}) });
+  res.json({ success: true, data: await saveAudioWorkflowRoles(workflowId(req), req.body ?? {}) });
 }));
 router.post('/workflows/:workflowId/check', edit, asyncHandler(async (req, res) => {
   res.json({ success: true, data: await checkAudioWorkflowCompatibility(workflowId(req), { force: true }) });
@@ -277,7 +278,7 @@ router.post('/workflows/default', edit, asyncHandler(async (_req, res) => {
   res.status(201).json({ success: true, data: await addDefaultStableAudioWorkflow() });
 }));
 
-/** POST /api/audio/orders { group_id, text, seconds, count, seed?, workflow_id?, request_key?, server_id?, server_tag? } */
+/** POST /api/audio/orders { group_id, text, seconds?, count, seed?, inputs?, workflow_id?, request_key?, server_id?, server_tag? } */
 // Orders are generating: signed in with the read right (router level). Cancel and retry: the owner, or edit.
 router.post('/orders', asyncHandler(async (req, res) => {
   const order = await createAudioOrder(req.body ?? {}, {

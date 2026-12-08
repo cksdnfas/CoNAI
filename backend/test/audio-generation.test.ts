@@ -62,9 +62,10 @@ test('audio generation: workflows, orders, queue sink, REST, MCP and chat refere
   const sharp = (await import('sharp')).default
   const pngBytes = await sharp({ create: { width: 16, height: 12, channels: 3, background: { r: 200, g: 40, b: 40 } } }).png().toBuffer()
 
-  type Prompt = { id: string; graph: Record<string, { class_type: string; inputs: Record<string, unknown> }>; done: boolean; releaseAt: number }
+  type Prompt = { id: string; graph: Record<string, { class_type: string; inputs: Record<string, unknown> }>; done: boolean; releaseAt: number; noAudio?: boolean }
   const prompts = new Map<string, Prompt>()
   const received: Prompt[] = []
+  let failOnceUsed = false
   const objectInfo = (models: string[]): Record<string, unknown> => ({
     CheckpointLoaderSimple: { input: { required: { ckpt_name: [models] } } },
     CLIPLoader: { input: { required: { clip_name: [['t5gemma_b_b_ul2.safetensors']], type: [['stable_audio', 'sd3']] }, optional: { device: [['default', 'cpu']] } } },
@@ -94,7 +95,10 @@ test('audio generation: workflows, orders, queue sink, REST, MCP and chat refere
         req.on('end', () => {
           const parsed = JSON.parse(body) as { prompt: Prompt['graph'] }
           const text = JSON.stringify(parsed.prompt)
-          const prompt: Prompt = { id: crypto.randomUUID(), graph: parsed.prompt, done: false, releaseAt: text.includes('SLOW') ? Date.now() + 60_000 : 0 }
+          // FAILONCE: the first such prompt returns no sound, later ones do (a retry with the very same inputs succeeds).
+          const noAudio = text.includes('FAILONCE') && !failOnceUsed
+          if (noAudio) failOnceUsed = true
+          const prompt: Prompt = { id: crypto.randomUUID(), graph: parsed.prompt, done: false, releaseAt: text.includes('SLOW') ? Date.now() + 60_000 : 0, noAudio }
           prompts.set(prompt.id, prompt)
           received.push(prompt)
           json(200, { prompt_id: prompt.id, number: received.length, node_errors: {} })
@@ -106,7 +110,7 @@ test('audio generation: workflows, orders, queue sink, REST, MCP and chat refere
         if (!prompt || Date.now() < prompt.releaseAt) return json(200, {})
         const text = JSON.stringify(prompt.graph)
         const isAudio = Object.values(prompt.graph).some((node) => node.class_type === 'SaveAudioAdvanced')
-        const outputs = text.includes('NOAUDIO') ? { 6: { images: [] } }
+        const outputs = text.includes('NOAUDIO') || prompt.noAudio ? { 6: { images: [] } }
           : text.includes('MIXED') ? {
             1: { images: [{ filename: `img_${prompt.id.slice(0, 6)}.png`, subfolder: '', type: 'output' }] },
             8: { audio: [{ filename: `mix_${prompt.id.slice(0, 6)}.flac`, subfolder: 'audio', type: 'output' }] },
@@ -162,8 +166,12 @@ test('audio generation: workflows, orders, queue sink, REST, MCP and chat refere
     assert.deepEqual(WorkflowModel.findAllSummaries(false, 'audio').map((row) => row.id), [defaultWorkflow.id])
     assert.equal(WorkflowModel.findAllSummaries(false).length, 2)
     assert.deepEqual(defaultWorkflow.suggested, { prompt: 'prompt', seconds: 'seconds', seed: 'seed' })
-    assert.equal(defaultWorkflow.binding?.is_default, true)
+    assert.deepEqual(defaultWorkflow.roles, { prompt: 'prompt', seconds: 'seconds', seed: 'seed' })
+    assert.deepEqual(defaultWorkflow.role_sources, { prompt: 'explicit', seconds: 'explicit', seed: 'explicit' }, 'the default fields carry their roles')
+    assert.equal(defaultWorkflow.usable, true)
+    assert.equal(defaultWorkflow.is_default, true, 'the only usable audio workflow is the default without any binding row')
     assert.equal(defaultWorkflow.binding?.prompt_field_id, 'prompt')
+    assert.equal(audioDb.prepare('SELECT count(*) FROM audio_workflow_bindings').pluck().get(), 0)
   })
 
   await t.test('roles are suggested from marked fields by node and path', () => {
@@ -180,15 +188,48 @@ test('audio generation: workflows, orders, queue sink, REST, MCP and chat refere
     assert.deepEqual(suggested, { prompt: 'pos', seconds: 'len', seed: 'rg' })
   })
 
-  await t.test('binding validation: field types, distinct roles, audio kind only', async () => {
-    await assert.rejects(workflows.saveAudioWorkflowBinding(defaultWorkflow.id, { prompt_field_id: 'seconds', seconds_field_id: 'seconds', seed_field_id: 'seed' }), /prompt/)
-    await assert.rejects(workflows.saveAudioWorkflowBinding(defaultWorkflow.id, { prompt_field_id: 'prompt', seconds_field_id: 'missing', seed_field_id: 'seed' }), /없어/)
-    await assert.rejects(workflows.saveAudioWorkflowBinding(defaultWorkflow.id, { prompt_field_id: 'prompt', seconds_field_id: 'seed', seed_field_id: 'seed' }), /서로 다른/)
-    await assert.rejects(workflows.saveAudioWorkflowBinding(imageWorkflowId, { prompt_field_id: 'a', seconds_field_id: 'b', seed_field_id: 'c' }), /오디오 종류/)
+  await t.test('role saving validation: field types, distinct roles, audio kind only', async () => {
+    await assert.rejects(workflows.saveAudioWorkflowRoles(defaultWorkflow.id, { prompt_field_id: 'seconds', seconds_field_id: 'seconds', seed_field_id: 'seed' }), /prompt/)
+    await assert.rejects(workflows.saveAudioWorkflowRoles(defaultWorkflow.id, { prompt_field_id: 'prompt', seconds_field_id: 'missing', seed_field_id: 'seed' }), /없어/)
+    await assert.rejects(workflows.saveAudioWorkflowRoles(defaultWorkflow.id, { prompt_field_id: 'prompt', seconds_field_id: 'seed', seed_field_id: 'seed' }), /서로 다른/)
+    await assert.rejects(workflows.saveAudioWorkflowRoles(imageWorkflowId, { prompt_field_id: 'a', seconds_field_id: 'b', seed_field_id: 'c' }), /오디오 종류/)
+    const saved = await workflows.saveAudioWorkflowRoles(defaultWorkflow.id, { prompt_field_id: 'prompt', is_default: true })
+    assert.deepEqual(saved.roles, { prompt: 'prompt', seconds: 'seconds', seed: 'seed' }, 'omitted roles stay')
+    assert.equal(saved.is_default, true)
+  })
+
+  await t.test('audio_role validation on workflow save: unknown role, hidden field, type mismatch, duplicates', () => {
+    const field = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, label: id, jsonPath: `1.inputs.${id}`, type, ...extra })
+    assert.equal(workflows.validateWorkflowAudioRoles([field('p', 'text', { audio_role: 'prompt' }), field('n', 'number', { audio_role: 'custom' }), field('x', 'text')]), null)
+    assert.match(String(workflows.validateWorkflowAudioRoles([field('p', 'text', { audio_role: 'lyrics' })])), /audio_role/)
+    assert.match(String(workflows.validateWorkflowAudioRoles([field('p', 'text', { audio_role: 'prompt', hidden: true })])), /숨긴/)
+    assert.match(String(workflows.validateWorkflowAudioRoles([field('p', 'number', { audio_role: 'prompt' })])), /text\/textarea/)
+    assert.match(String(workflows.validateWorkflowAudioRoles([field('s', 'text', { audio_role: 'seed' })])), /number/)
+    assert.match(String(workflows.validateWorkflowAudioRoles([field('a', 'text', { audio_role: 'prompt' }), field('b', 'textarea', { audio_role: 'prompt' })])), /두 필드/)
+  })
+
+  await t.test('role inference: positive conditioning first, negative and lyrics skipped, marked seeds mapped, custom excluded', () => {
+    const graph = {
+      3: { class_type: 'CLIPTextEncode', inputs: { text: '' } }, 4: { class_type: 'CLIPTextEncode', inputs: { text: '' } }, 10: { class_type: 'CLIPTextEncode', inputs: { text: '' } },
+      6: { class_type: 'KSampler', inputs: { positive: ['3', 0], negative: ['4', 0] } }, 7: { class_type: 'SamplerCustom', inputs: { noise_seed: 0 } },
+    }
+    const fields = [
+      { id: 'lyrics', label: '가사', jsonPath: '10.inputs.text', type: 'textarea' },
+      { id: 'cond_b', label: 'b', jsonPath: '4.inputs.text', type: 'text' },
+      { id: 'cond_a', label: 'a', jsonPath: '3.inputs.text', type: 'text' },
+      { id: 'noise', label: 'noise', jsonPath: '7.inputs.noise_seed', type: 'number' },
+      { id: 'length', label: 'Duration', jsonPath: '5.inputs.frames', type: 'number' },
+    ] as never[]
+    const resolved = workflows.resolveAudioWorkflowRoles(fields, graph)
+    assert.deepEqual(resolved.roles, { prompt: 'cond_a', seconds: 'length', seed: 'noise' }, 'positive-linked text wins over the negative-linked one; lyrics never')
+    assert.deepEqual(resolved.role_sources, { prompt: 'auto', seconds: 'auto', seed: 'auto' })
+    const custom = workflows.resolveAudioWorkflowRoles(fields.map((entry: { id: string }) => (entry.id === 'noise' ? { ...entry, audio_role: 'custom' } : entry)) as never[], graph)
+    assert.equal(custom.roles.seed, null, "a 'custom' field is never inferred")
+    const explicit = workflows.resolveAudioWorkflowRoles(fields.map((entry: { id: string }) => (entry.id === 'lyrics' ? { ...entry, audio_role: 'prompt' } : entry)) as never[], graph)
+    assert.deepEqual([explicit.roles.prompt, explicit.role_sources.prompt], ['lyrics', 'explicit'], 'an explicit role wins')
   })
 
   await t.test('compatibility: ok, incompatible model list and unreachable server are told apart', async () => {
-    workflows.clearAudioObjectInfoCache()
     const compat = await workflows.checkAudioWorkflowCompatibility(defaultWorkflow.id, { force: true })
     const byId = new Map(compat.servers.map((entry) => [entry.server_id, entry]))
     assert.equal(byId.get(goodServerId)?.status, 'ok', JSON.stringify(byId.get(goodServerId)))
@@ -198,7 +239,7 @@ test('audio generation: workflows, orders, queue sink, REST, MCP and chat refere
     assert.equal(byId.get(deadServerId)?.status, 'unreachable')
     assert.equal(compat.ok, true)
     assert.equal(compat.seconds_max, 47.6)
-    assert.equal(workflows.getAudioWorkflowBinding(defaultWorkflow.id)?.compat?.seconds_max, 47.6, 'stored on the binding')
+    assert.equal(workflows.listAudioWorkflows().find((entry) => entry.id === defaultWorkflow.id)?.compat?.seconds_max, 47.6, 'remembered in audio settings')
     // Only the good server takes part in the rest of the test.
     ComfyUIServerModel.update(badServerId, { is_active: false })
     ComfyUIServerModel.update(deadServerId, { is_active: false })
@@ -215,7 +256,6 @@ test('audio generation: workflows, orders, queue sink, REST, MCP and chat refere
     const okId = comboWorkflow('SFX')
     const badId = comboWorkflow('Speech')
     try {
-      workflows.clearAudioObjectInfoCache()
       const ok = await workflows.checkAudioWorkflowCompatibility(okId, { force: true })
       assert.equal(ok.servers[0]?.status, 'ok', JSON.stringify(ok.servers))
       const bad = await workflows.checkAudioWorkflowCompatibility(badId, { force: true })
@@ -300,7 +340,7 @@ test('audio generation: workflows, orders, queue sink, REST, MCP and chat refere
     const oldJobId = failed.jobs[0].job_id
 
     // Change the prompt by editing the order row, so the retry produces audio this time.
-    audioDb.prepare("UPDATE audio_orders SET text = 'retried take' WHERE id = ?").run(order.id)
+    audioDb.prepare("UPDATE audio_orders SET text = 'retried take', inputs_json = json_set(inputs_json, '$.prompt_data_base.prompt', 'retried take') WHERE id = ?").run(order.id)
     const retried = orders.retryAudioOrderJob(order.id, 0)
     assert.equal(retried.jobs[0].attempt, 2)
     assert.notEqual(retried.jobs[0].job_id, oldJobId)
@@ -356,6 +396,181 @@ test('audio generation: workflows, orders, queue sink, REST, MCP and chat refere
     assert.equal(done.audio_candidate_ids.length, 0)
   })
 
+
+  // ---------------------------------------------------------------- automatic registration, custom inputs, optional roles
+  const songGraph = {
+    1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'stable_audio_3_medium_base.safetensors' } },
+    2: { class_type: 'CLIPLoader', inputs: { clip_name: 't5gemma_b_b_ul2.safetensors', type: 'stable_audio', device: 'default' } },
+    3: { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    4: { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    10: { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    5: { class_type: 'EmptyLatentAudio', inputs: { seconds: 3, batch_size: 1 } },
+    6: { class_type: 'KSampler', inputs: { model: ['1', 0], seed: 0, steps: 50, cfg: 7, sampler_name: 'lcm', scheduler: 'simple', positive: ['3', 0], negative: ['4', 0], latent_image: ['5', 0], denoise: 1 } },
+    7: { class_type: 'VAEDecodeAudio', inputs: { samples: ['6', 0], vae: ['1', 2] } },
+    8: { class_type: 'SaveAudioAdvanced', inputs: { audio: ['7', 0], filename_prefix: 'song', format: 'flac' } },
+  }
+  // No seconds and no seed field: ComfyUI rolls the sampler seed per run and the latent keeps its own length.
+  const songFields = [
+    { id: 'negative', label: 'Negative', jsonPath: '4.inputs.text', type: 'text', default_value: '' },
+    { id: 'lyrics', label: '가사', jsonPath: '10.inputs.text', type: 'textarea', required: true },
+    { id: 'tags', label: 'Tags', jsonPath: '3.inputs.text', type: 'textarea' },
+    { id: 'bpm', label: 'BPM', jsonPath: '6.inputs.steps', type: 'number', default_value: 50, min: 1, max: 200 },
+    { id: 'sampler', label: 'Sampler', jsonPath: '6.inputs.sampler_name', type: 'select', options: ['euler', 'lcm'], default_value: 'lcm' },
+  ] as never[]
+  const songWorkflowId = WorkflowModel.create({ name: 'song wf', workflow_json: JSON.stringify(songGraph), marked_fields: songFields, kind: 'audio' })
+  const songOf = () => workflows.listAudioWorkflows().find((entry) => entry.id === songWorkflowId)!
+  const song = service.createAudioGroup(project.id, { name: '노래', label: 'song_[00]' })
+
+  await t.test('an audio workflow is usable at once: roles inferred, no binding row; workflows needing media are not', async () => {
+    const summary = songOf()
+    assert.equal(summary.usable, true, String(summary.unusable_reason))
+    assert.deepEqual(summary.roles, { prompt: 'tags', seconds: null, seed: null })
+    assert.deepEqual(summary.role_sources, { prompt: 'auto' })
+    assert.equal(summary.is_default, false, 'the stored default stays')
+    assert.deepEqual(summary.fields.map((field) => field.id), ['negative', 'lyrics', 'tags', 'bpm', 'sampler'])
+    assert.deepEqual(summary.fields.find((field) => field.id === 'sampler')?.options, ['euler', 'lcm'], 'the renderer gets the field metadata')
+    assert.equal(summary.binding?.seconds_field_id, null)
+    const { NODE_OPTION_SOURCES } = await import('../src/services/graph-workflow-executor/node-option-sources')
+    const options = await NODE_OPTION_SOURCES.audio_workflows({ accountId: null })
+    assert.ok(options.some((option) => option.value === String(songWorkflowId)))
+    assert.equal(options.find((option) => option.is_default)?.value, String(defaultWorkflow.id))
+
+    const mediaId = WorkflowModel.create({ name: 'needs a picture', workflow_json: JSON.stringify(songGraph), kind: 'audio', marked_fields: [
+      { id: 'tags', label: 'Tags', jsonPath: '3.inputs.text', type: 'textarea' },
+      { id: 'cover', label: 'Cover', jsonPath: '1.inputs.image', type: 'image', required: true },
+    ] as never[] })
+    const textless = WorkflowModel.create({ name: 'no text', workflow_json: JSON.stringify(songGraph), kind: 'audio', marked_fields: [] })
+    try {
+      const listed = workflows.listAudioWorkflows()
+      const media = listed.find((entry) => entry.id === mediaId)!
+      assert.equal(media.usable, false)
+      assert.match(String(media.unusable_reason), /생성 탭/)
+      assert.equal(media.binding, null)
+      assert.equal(listed.find((entry) => entry.id === textless)?.usable, false)
+      await assert.rejects(orders.createAudioOrder({ group_id: song.id, text: 'x', workflow_id: mediaId }, actor), /생성 탭/)
+      assert.ok(!(await NODE_OPTION_SOURCES.audio_workflows({ accountId: null })).some((option) => option.value === String(mediaId)))
+    } finally {
+      WorkflowModel.delete(mediaId)
+      WorkflowModel.delete(textless)
+    }
+  })
+
+  await t.test('former bindings move onto the marked fields once, with the default', async () => {
+    const legacyId = WorkflowModel.create({ name: 'legacy bound', workflow_json: JSON.stringify(songGraph), kind: 'audio', marked_fields: [
+      { id: 'first_text', label: 'a', jsonPath: '3.inputs.text', type: 'text' },
+      { id: 'chosen_text', label: 'b', jsonPath: '10.inputs.text', type: 'text' },
+      { id: 'len', label: 'len', jsonPath: '5.inputs.seconds', type: 'number' },
+      { id: 'steps', label: 'steps', jsonPath: '6.inputs.steps', type: 'number' },
+      { id: 'sampler_seed', label: 's', jsonPath: '6.inputs.seed', type: 'number' },
+    ] as never[] })
+    try {
+      audioDb.prepare("INSERT INTO audio_workflow_bindings (workflow_id, prompt_field_id, seconds_field_id, seed_field_id, is_default, updated_at) VALUES (?, 'chosen_text', 'steps', 'sampler_seed', 1, 'x')").run(legacyId)
+      audioDb.prepare("DELETE FROM audio_settings WHERE key IN ('audio_workflow_bindings_migrated', 'default_workflow_id')").run()
+      workflows.migrateAudioWorkflowBindings()
+      const fields = JSON.parse(WorkflowModel.findById(legacyId)!.marked_fields!) as Array<{ id: string; audio_role?: string }>
+      assert.deepEqual(Object.fromEntries(fields.map((field) => [field.id, field.audio_role ?? null])),
+        { first_text: null, chosen_text: 'prompt', len: null, steps: 'seconds', sampler_seed: 'seed' })
+      const migrated = workflows.listAudioWorkflows().find((entry) => entry.id === legacyId)!
+      assert.deepEqual(migrated.roles, { prompt: 'chosen_text', seconds: 'steps', seed: 'sampler_seed' })
+      assert.equal(migrated.is_default, true, 'the bound default became the stored default')
+      const before = WorkflowModel.findById(legacyId)!.marked_fields
+      workflows.migrateAudioWorkflowBindings()
+      assert.equal(WorkflowModel.findById(legacyId)!.marked_fields, before, 'a second call does nothing')
+
+      // "None" sticks: the field inference would pick again is marked custom.
+      const none = await workflows.saveAudioWorkflowRoles(legacyId, { prompt_field_id: 'chosen_text', seconds_field_id: null, seed_field_id: '' })
+      assert.deepEqual(none.roles, { prompt: 'chosen_text', seconds: null, seed: null })
+      assert.equal(none.fields.find((field) => field.id === 'sampler_seed')?.audio_role, 'custom')
+      assert.equal(none.fields.find((field) => field.id === 'len')?.audio_role, 'custom')
+      const back = await workflows.saveAudioWorkflowRoles(legacyId, { prompt_field_id: 'chosen_text', seed_field_id: 'sampler_seed', is_default: false })
+      assert.deepEqual([back.roles.seed, back.role_sources.seed, back.roles.seconds], ['sampler_seed', 'explicit', null])
+    } finally {
+      WorkflowModel.delete(legacyId)
+      await workflows.saveAudioWorkflowRoles(defaultWorkflow.id, { prompt_field_id: 'prompt', is_default: true })
+    }
+  })
+
+  await t.test('custom inputs are checked before anything is stored (no zombie order)', async () => {
+    const rows = () => audioDb.prepare('SELECT count(*) FROM audio_orders').pluck().get() as number
+    const before = rows()
+    const order = (inputs: unknown) => orders.createAudioOrder({ group_id: song.id, text: 'checked song', workflow_id: songWorkflowId, inputs }, actor)
+    await assert.rejects(order({}), (error: unknown) => (error as { status?: number }).status === 400 && /lyrics/.test(String(error)), 'a required custom field is missing')
+    await assert.rejects(order({ lyrics: 'la', sampler: 'dpm' }), /choice/)
+    await assert.rejects(order({ lyrics: 'la', tags: 'x' }), /역할 필드/)
+    await assert.rejects(order({ lyrics: 'la', nope: 'x' }), /nope/)
+    await assert.rejects(order({ lyrics: 'data:audio/wav;base64,AAAA' }), /데이터 URL/)
+    await assert.rejects(order({ lyrics: 'x'.repeat(16001) }), /16000/)
+    await assert.rejects(order(['la']), /객체/)
+    await assert.rejects(order({ lyrics: { nested: true } }), /문자열/)
+    assert.equal(rows(), before, 'refused orders left no row')
+  })
+
+  await t.test('custom inputs reach ComfyUI, without seconds or seed roles, count 2, and stay on the order', async () => {
+    const body = { group_id: song.id, text: 'upbeat chiptune', seconds: 9, count: 2, workflow_id: songWorkflowId, inputs: { lyrics: 'la la SONG', bpm: 120, sampler: 'euler' }, request_key: 'song-key-0001' }
+    const order = await orders.createAudioOrder(body, actor)
+    assert.equal(order.seconds, null, 'no seconds role: the given seconds are ignored')
+    assert.equal(order.has_seed, false)
+    assert.equal(order.base_seed, -1)
+    assert.deepEqual(order.jobs.map((job) => job.seed), [-1, -1])
+    assert.deepEqual(order.inputs, { bpm: 120, lyrics: 'la la SONG', sampler: 'euler' })
+    assert.equal((await orders.createAudioOrder(body, actor)).id, order.id, 'same key + same inputs = same order')
+    await assert.rejects(orders.createAudioOrder({ ...body, inputs: { ...body.inputs, lyrics: 'other words' } }, actor), (error: unknown) => (error as { status?: number }).status === 409)
+
+    const done = await waitForOrder(order.id)
+    assert.equal(done.status, 'completed', JSON.stringify(done.jobs))
+    const sent = received.filter((prompt) => prompt.graph['3']?.inputs.text === 'upbeat chiptune')
+    assert.equal(sent.length, 2)
+    for (const prompt of sent) {
+      assert.equal(prompt.graph['10'].inputs.text, 'la la SONG')
+      assert.equal(prompt.graph['6'].inputs.steps, 120)
+      assert.equal(prompt.graph['6'].inputs.sampler_name, 'euler')
+      assert.equal(prompt.graph['5'].inputs.seconds, 3, 'the latent keeps its own length')
+    }
+    const seeds = sent.map((prompt) => prompt.graph['6'].inputs.seed as number)
+    assert.ok(seeds.every((seed) => Number.isInteger(seed) && seed >= 0))
+    assert.notEqual(seeds[0], seeds[1], 'each job rolled its own seed')
+    const candidate = service.getAudioCandidate(done.audio_candidate_ids[0])
+    const provenance = candidate.provenance as Record<string, unknown>
+    assert.deepEqual(provenance.inputs, { bpm: 120, lyrics: 'la la SONG', sampler: 'euler' })
+    assert.equal(provenance.seconds, null)
+    assert.equal(provenance.seed, null)
+    assert.match(candidate.name, /노래 · #\d/)
+  })
+
+  await t.test('a retry runs the order\'s own inputs even after the workflow roles changed', async () => {
+    const order = await orders.createAudioOrder({ group_id: song.id, text: 'FAILONCE retry song', count: 1, workflow_id: songWorkflowId, inputs: { lyrics: 'keep me' } }, actor)
+    const failed = await waitForOrder(order.id)
+    assert.equal(failed.status, 'failed', JSON.stringify(failed.jobs))
+    // The prompt role moves to another field and the lyrics default changes; the stored order must not follow.
+    WorkflowModel.update(songWorkflowId, { marked_fields: (songFields as Array<Record<string, unknown>>).map((field) => (
+      field.id === 'negative' ? { ...field, audio_role: 'prompt' } : field.id === 'lyrics' ? { ...field, default_value: 'CHANGED' } : field)) as never })
+    try {
+      assert.equal(songOf().roles.prompt, 'negative')
+      orders.retryAudioOrderJob(order.id, 0)
+      const done = await waitForOrder(order.id)
+      assert.equal(done.status, 'completed', JSON.stringify(done.jobs))
+      const retried = received.filter((prompt) => prompt.graph['3']?.inputs.text === 'FAILONCE retry song')
+      assert.equal(retried.length, 2, 'first attempt and the retry')
+      assert.ok(retried.every((prompt) => prompt.graph['10'].inputs.text === 'keep me' && prompt.graph['4'].inputs.text === ''))
+    } finally {
+      WorkflowModel.update(songWorkflowId, { marked_fields: songFields })
+    }
+  })
+
+  await t.test('audio group inputs: patch merge, null resets, other workflows\' keys stay', () => {
+    const group = service.createAudioGroup(project.id, { name: '입력 기억', label: 'inputs_[00]', inputs: { lyrics: 'first', other_wf_field: 'kept' } })
+    assert.deepEqual(group.inputs, { lyrics: 'first', other_wf_field: 'kept' })
+    assert.deepEqual(service.updateAudioGroup(group.id, { inputs: { lyrics: 'second', bpm: '120' } }).inputs, { lyrics: 'second', bpm: '120', other_wf_field: 'kept' })
+    assert.deepEqual(service.updateAudioGroup(group.id, { inputs: { bpm: null, lyrics: '' } }).inputs, { lyrics: '', other_wf_field: 'kept' }, "null removes a key, '' is an intentional empty value")
+    assert.deepEqual(service.updateAudioGroup(group.id, { name: '이름만' }).inputs, { lyrics: '', other_wf_field: 'kept' }, 'no inputs in the patch: untouched')
+    assert.ok(service.listAudioGroups(project.id).items.find((entry) => entry.id === group.id)?.inputs.other_wf_field === 'kept')
+    assert.throws(() => service.updateAudioGroup(group.id, { inputs: ['x'] }), /객체/)
+    assert.throws(() => service.updateAudioGroup(group.id, { inputs: { bpm: 120 } }), /문자열/)
+    assert.throws(() => service.updateAudioGroup(group.id, { inputs: { ['k'.repeat(129)]: 'x' } }), /1~128/)
+    assert.throws(() => service.updateAudioGroup(group.id, { inputs: { lyrics: 'x'.repeat(16001) } }), /16000/)
+    assert.throws(() => service.updateAudioGroup(group.id, { inputs: Object.fromEntries(Array.from({ length: 65 }, (_, index) => [`k${index}`, 'x'])) }), /64/)
+  })
+
   // ---------------------------------------------------------------- REST
   const { invalidateConfiguredAuthCache } = await import('../src/services/auth/sessionAccess')
   const { AuthPermissionGroup } = await import('../src/models/AuthPermissionGroup')
@@ -398,7 +613,7 @@ test('audio generation: workflows, orders, queue sink, REST, MCP and chat refere
   }
 
   await t.test('REST: workflow lists by kind, binding and orders follow the read and edit rights', async () => {
-    assert.deepEqual((await call('/api/workflows?kind=audio', adminId)).json().data.map((row: { id: number }) => row.id), [defaultWorkflow.id])
+    assert.deepEqual((await call('/api/workflows?kind=audio', adminId)).json().data.map((row: { id: number }) => row.id).sort(), [defaultWorkflow.id, songWorkflowId].sort())
     assert.deepEqual((await call('/api/workflows?kind=image', adminId)).json().data.map((row: { id: number }) => row.id), [imageWorkflowId])
     assert.equal((await call('/api/workflows', adminId, { method: 'PUT' })).status, 404)
     const kindPut = await call(`/api/workflows/${imageWorkflowId}`, adminId, { method: 'PUT', body: JSON.stringify({ kind: 'video' }) })
@@ -406,7 +621,13 @@ test('audio generation: workflows, orders, queue sink, REST, MCP and chat refere
 
     const listed = await call('/api/audio/workflows', listenerId)
     assert.equal(listed.status, 200)
-    assert.equal(listed.json().data[0].binding.prompt_field_id, 'prompt')
+    assert.equal(listed.json().data.find((row: { id: number }) => row.id === defaultWorkflow.id).binding.prompt_field_id, 'prompt')
+    const badRole = await call(`/api/workflows/${defaultWorkflow.id}`, adminId, { method: 'PUT', body: JSON.stringify({ marked_fields: [
+      { id: 'prompt', label: 'p', jsonPath: '3.inputs.text', type: 'textarea', audio_role: 'prompt' },
+      { id: 'other', label: 'o', jsonPath: '4.inputs.text', type: 'text', audio_role: 'prompt' },
+    ] }) })
+    assert.equal(badRole.status, 400, badRole.text)
+    assert.equal(workflows.listAudioWorkflows().find((entry) => entry.id === defaultWorkflow.id)?.roles.prompt, 'prompt', 'the refused save changed nothing')
     assert.equal((await call(`/api/audio/workflows/${defaultWorkflow.id}/check`, listenerId, { method: 'POST' })).status, 403)
     assert.equal((await call('/api/audio/workflows/default', listenerId, { method: 'POST' })).status, 403, 'adding a workflow needs edit')
 
@@ -464,6 +685,26 @@ test('audio generation: workflows, orders, queue sink, REST, MCP and chat refere
     const finished = JSON.parse(waited.content[0].text)
     assert.equal(finished.finished, true)
     assert.equal(finished.audio_candidate_ids.length, 2)
+
+    const callJson = async (name: string, args: Record<string, unknown>) => {
+      const result = await admin.callTool({ name, arguments: args }) as { isError?: boolean; content: Array<{ text: string }> }
+      assert.notEqual(result.isError, true, result.content[0]?.text)
+      return JSON.parse(result.content[0].text)
+    }
+    const audioWorkflowRows = await callJson('list_audio_workflows', {}) as Array<Record<string, unknown>>
+    const songRow = audioWorkflowRows.find((row) => row.workflow_id === songWorkflowId)!
+    assert.deepEqual([songRow.usable, songRow.bound, songRow.custom_field_count, songRow.custom_fields], [true, true, 4, undefined])
+    assert.deepEqual(songRow.roles, { prompt: 'tags', seconds: null, seed: null })
+    const [detailed] = await callJson('list_audio_workflows', { workflow_id: songWorkflowId }) as Array<{ custom_fields: Array<{ id: string; required: boolean; options?: string[] }> }>
+    assert.deepEqual(detailed.custom_fields.map((field) => field.id), ['negative', 'lyrics', 'bpm', 'sampler'])
+    assert.equal(detailed.custom_fields.find((field) => field.id === 'lyrics')?.required, true)
+    assert.deepEqual(detailed.custom_fields.find((field) => field.id === 'sampler')?.options, ['euler', 'lcm'])
+    const songOrder = await callJson('order_audio', { audio_group_id: song.id, text: 'mcp song', count: 1, workflow_id: songWorkflowId, inputs: { lyrics: 'mcp words', bpm: 90 } })
+    assert.deepEqual(songOrder.inputs, { bpm: 90, lyrics: 'mcp words' })
+    assert.equal(songOrder.seconds, null)
+    const songDone = await callJson('wait_audio_order', { order_id: songOrder.order_id, timeout_seconds: 60 })
+    assert.equal(songDone.status, 'completed')
+    assert.equal(received.find((prompt) => prompt.graph['3']?.inputs.text === 'mcp song')?.graph['10'].inputs.text, 'mcp words')
 
     // Ownership: another account's MCP session cannot read the admin's order.
     const producer = await connect({ accountId: producerId, accountType: 'guest' })

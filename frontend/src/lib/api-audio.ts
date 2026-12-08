@@ -1,5 +1,6 @@
 import { requestApiData, type ApiEnvelope } from './api-request'
 import { buildApiUrl } from './api-url'
+import type { WorkflowMarkedField } from './api-image-generation-types'
 import type { RuntimeJobRecord } from '@/types/runtime-job'
 
 /** Query-key prefix of everything on the 오디오 page; queue events invalidate it (see the runtime event bridge). */
@@ -34,6 +35,8 @@ export interface AudioGroup {
   prompt: string
   /** Folder (그룹 in the UI); null = directly under the project. */
   folder_id: string | null
+  /** Custom workflow text inputs (lyrics, ...) remembered for this effect by marked-field id; kept across workflows. */
+  inputs: Record<string, string>
   is_inbox: boolean
   created_at: string
   updated_at: string
@@ -117,12 +120,17 @@ export interface AudioOrder {
   group_id: string
   workflow_id: number
   text: string
-  seconds: number
+  /** Null when the workflow has no seconds role. */
+  seconds: number | null
   count: number
   base_seed: number
   server_id: number | null
   server_tag: string | null
   created_at: string
+  /** Custom workflow inputs as ordered (role fields excluded). */
+  inputs: Record<string, unknown>
+  /** False when the workflow had no seed role: base_seed and job seeds are -1. */
+  has_seed: boolean
   status: 'active' | 'completed' | 'partial' | 'failed' | 'cancelled'
   counts: Partial<Record<AudioOrderJobStatus, number>>
   jobs: AudioOrderJob[]
@@ -148,27 +156,33 @@ export interface AudioWorkflowCompat {
   issues: string[]
 }
 
-export interface AudioWorkflowBinding {
-  workflow_id: number
-  prompt_field_id: string
-  seconds_field_id: string
-  seed_field_id: string
-  is_default: boolean
-  compat: AudioWorkflowCompat | null
-  compat_checked_at: string | null
-  updated_at: string
-}
-
 export type AudioWorkflowRole = 'prompt' | 'seconds' | 'seed'
 
+/** A visible marked field of an audio workflow (hidden ones are fixed values, not inputs). */
+export interface AudioWorkflowField extends Omit<WorkflowMarkedField, 'jsonPath' | 'node_class_type'> {
+  json_path: string
+  node_class_type: string | null
+}
+
+/**
+ * Every active audio-kind workflow, without a separate binding: the roles come from the fields' `audio_role` or are
+ * inferred. Seconds and seed are optional; every other visible scalar field is a custom input.
+ */
 export interface AudioWorkflowSummary {
   id: number
   name: string
   description: string | null
   is_active: boolean
   updated_date: string
-  fields: Array<{ id: string; label: string; type: string; json_path: string; node_class_type: string | null }>
-  binding: AudioWorkflowBinding | null
+  fields: AudioWorkflowField[]
+  roles: Record<AudioWorkflowRole, string | null>
+  role_sources: Partial<Record<AudioWorkflowRole, 'explicit' | 'auto'>>
+  is_default: boolean
+  usable: boolean
+  unusable_reason: string | null
+  compat: AudioWorkflowCompat | null
+  compat_checked_at: string | null
+  /** What inference alone would pick, ignoring explicit roles. */
   suggested: Partial<Record<AudioWorkflowRole, string>>
 }
 
@@ -245,8 +259,8 @@ export const deleteAudioProject = (id: string) => requestApiData<unknown>(`/api/
 export const listAudioGroups = (projectId: string, options: { search?: string; filter?: AudioGroupFilter | null } = {}) =>
   collectAudioPages((cursor) => listAudioGroupsPage(projectId, { ...options, cursor }))
 export const getAudioGroup = (id: string) => requestApiData<AudioGroup>(`/api/audio/groups/${enc(id)}`)
-export const createAudioGroup = (projectId: string, input: { name: string; label: string; description?: string; prompt?: string; folder_id?: string | null }) => requestApiData<AudioGroup>(`/api/audio/projects/${enc(projectId)}/groups`, body(input))
-export const updateAudioGroup = (id: string, input: { name?: string; label?: string; description?: string; prompt?: string; folder_id?: string | null }) => requestApiData<AudioGroup>(`/api/audio/groups/${enc(id)}`, body(input, 'PATCH'))
+export const createAudioGroup = (projectId: string, input: { name: string; label: string; description?: string; prompt?: string; folder_id?: string | null; inputs?: Record<string, string | null> }) => requestApiData<AudioGroup>(`/api/audio/projects/${enc(projectId)}/groups`, body(input))
+export const updateAudioGroup = (id: string, input: { name?: string; label?: string; description?: string; prompt?: string; folder_id?: string | null; inputs?: Record<string, string | null> }) => requestApiData<AudioGroup>(`/api/audio/groups/${enc(id)}`, body(input, 'PATCH'))
 export const deleteAudioGroup = (id: string) => requestApiData<unknown>(`/api/audio/groups/${enc(id)}`, { method: 'DELETE' })
 
 /* folders (그룹 in the UI) */
@@ -294,11 +308,12 @@ export const setAudioCommentStatus = (groupId: string, comment: AudioComment, st
 
 /* generation */
 export const listAudioWorkflows = () => requestApiData<AudioWorkflowSummary[]>('/api/audio/workflows')
-export const saveAudioWorkflowBinding = (workflowId: number, input: { prompt_field_id: string; seconds_field_id: string; seed_field_id: string; is_default: boolean }) =>
-  requestApiData<AudioWorkflowBinding>(`/api/audio/workflows/${workflowId}/binding`, body(input, 'PUT'), { timeoutMs: 60_000 })
+/** Writes the roles onto the workflow's marked fields; seconds / seed: null = none, undefined = keep. */
+export const saveAudioWorkflowBinding = (workflowId: number, input: { prompt_field_id: string; seconds_field_id?: string | null; seed_field_id?: string | null; is_default?: boolean }) =>
+  requestApiData<AudioWorkflowSummary>(`/api/audio/workflows/${workflowId}/binding`, body(input, 'PUT'), { timeoutMs: 60_000 })
 export const checkAudioWorkflow = (workflowId: number) => requestApiData<AudioWorkflowCompat>(`/api/audio/workflows/${workflowId}/check`, { method: 'POST' }, { timeoutMs: 60_000 })
 export const addDefaultAudioWorkflow = () => requestApiData<unknown>('/api/audio/workflows/default', { method: 'POST' }, { timeoutMs: 60_000 })
-export interface AudioOrderInput { group_id: string; text: string; seconds: number; count: number; seed?: number | null; workflow_id?: number; request_key: string; server_id?: number | null; server_tag?: string | null }
+export interface AudioOrderInput { group_id: string; text: string; seconds?: number | null; count: number; seed?: number | null; inputs?: Record<string, unknown>; workflow_id?: number; request_key: string; server_id?: number | null; server_tag?: string | null }
 export const createAudioOrder = (input: AudioOrderInput) => requestApiData<AudioOrder>('/api/audio/orders', body(input), { timeoutMs: 60_000 })
 export const listAudioOrders = (groupId: string) => requestApiData<{ items: AudioOrder[]; total: number }>(`/api/audio/orders?group_id=${enc(groupId)}&limit=20`)
 export const cancelAudioOrder = (orderId: string) => requestApiData<AudioOrder>(`/api/audio/orders/${enc(orderId)}/cancel`, { method: 'POST' })

@@ -61,6 +61,8 @@ export interface AudioGroup {
   prompt: string;
   /** The folder (그룹 in the UI) the effect sits in; null = directly under the project. */
   folder_id: string | null;
+  /** Custom workflow inputs remembered for this effect (lyrics, bpm, ...) by marked-field id; kept across workflows. */
+  inputs: Record<string, string>;
   is_inbox: boolean;
   created_at: string;
   updated_at: string;
@@ -195,9 +197,42 @@ export function getAudioProjectInfo(id: string): AudioProjectInfo {
 }
 
 export function getAudioGroupInfo(id: string): AudioGroupInfo {
-  const row = db().prepare('SELECT * FROM audio_groups WHERE id = ?').get(String(id)) as (Omit<AudioGroupInfo, 'is_inbox'> & { is_inbox: number }) | undefined;
+  const row = db().prepare('SELECT * FROM audio_groups WHERE id = ?').get(String(id)) as (Omit<AudioGroupInfo, 'is_inbox' | 'inputs'> & { is_inbox: number; inputs_json: string }) | undefined;
   if (!row) throw new AudioServiceError('효과음을 찾을 수 없어.', 404);
-  return { ...row, is_inbox: row.is_inbox === 1 };
+  const { inputs_json: inputs, ...rest } = row;
+  return { ...rest, inputs: parseGroupInputs(inputs), is_inbox: row.is_inbox === 1 };
+}
+
+export const AUDIO_GROUP_INPUT_MAX_KEYS = 64;
+export const AUDIO_GROUP_INPUT_MAX_CHARS = 16000;
+
+function parseGroupInputs(value: string | null | undefined): Record<string, string> {
+  try {
+    const parsed = JSON.parse(value || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Merge a patch into a group's remembered inputs: a string sets the key ('' is kept as an intentional empty value),
+ * null removes it (the workflow default applies again). Keys the patch does not name stay, including ones of other
+ * workflows.
+ */
+function mergeGroupInputs(current: Record<string, string>, patch: unknown): Record<string, string> {
+  if (patch === undefined) return current;
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new AudioServiceError('inputs는 {필드 id: 문자열 | null} 객체여야 해.');
+  const next = { ...current };
+  for (const [key, value] of Object.entries(patch)) {
+    if (key.length < 1 || key.length > 128) throw new AudioServiceError('inputs 키는 1~128자여야 해.');
+    if (value === null) { delete next[key]; continue; }
+    if (typeof value !== 'string') throw new AudioServiceError(`inputs.${key}: 값은 문자열이나 null이어야 해.`);
+    if (value.length > AUDIO_GROUP_INPUT_MAX_CHARS) throw new AudioServiceError(`inputs.${key}는 ${AUDIO_GROUP_INPUT_MAX_CHARS}자 이하여야 해.`);
+    next[key] = value;
+  }
+  if (Object.keys(next).length > AUDIO_GROUP_INPUT_MAX_KEYS) throw new AudioServiceError(`inputs는 효과음마다 ${AUDIO_GROUP_INPUT_MAX_KEYS}개까지야.`);
+  return next;
 }
 
 
@@ -304,8 +339,11 @@ const GROUP_COUNTS = `
   FROM page g JOIN audio_projects p ON p.id = g.project_id
   LEFT JOIN candidate_counts c ON c.group_id = g.id LEFT JOIN comment_counts m ON m.group_id = g.id`;
 
-type GroupRow = Omit<AudioGroup, 'is_inbox'> & { is_inbox: number };
-const toGroup = (row: GroupRow): AudioGroup => ({ ...row, is_inbox: row.is_inbox === 1 });
+type GroupRow = Omit<AudioGroup, 'is_inbox' | 'inputs'> & { is_inbox: number; inputs_json: string };
+const toGroup = (row: GroupRow): AudioGroup => {
+  const { inputs_json: inputs, ...rest } = row;
+  return { ...rest, inputs: parseGroupInputs(inputs), is_inbox: row.is_inbox === 1 };
+};
 type AudioGroupListOptions = AudioListOptions & { search?: unknown; filter?: unknown };
 
 export function listAudioGroups(projectId: string, options: AudioGroupListOptions = {}): AudioListPage<AudioGroup> {
@@ -377,18 +415,19 @@ function folderOf(projectId: string, value: unknown): string | null {
   return folder.id;
 }
 
-export function createAudioGroup(projectId: string, input: { name?: unknown; label?: unknown; description?: unknown; prompt?: unknown; folder_id?: unknown }): AudioGroup {
+export function createAudioGroup(projectId: string, input: { name?: unknown; label?: unknown; description?: unknown; prompt?: unknown; folder_id?: unknown; inputs?: unknown }): AudioGroup {
   const project = getAudioProjectInfo(projectId);
   const name = text(input.name, '효과음 이름', 120);
   const label = validateAudioLabel(text(input.label, '파일명 규칙', 120));
   const description = text(input.description, '설명', 4000, false);
   const prompt = text(input.prompt, '대표 프롬프트', 8000, false);
   const folderId = folderOf(project.id, input.folder_id);
+  const inputs = mergeGroupInputs({}, input.inputs);
   const id = newId();
   const at = now();
   try {
-    db().prepare(`INSERT INTO audio_groups (id, project_id, name, label, description, prompt, folder_id, is_inbox, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`)
-      .run(id, project.id, name, label, description, prompt, folderId, at, at);
+    db().prepare(`INSERT INTO audio_groups (id, project_id, name, label, description, prompt, folder_id, inputs_json, is_inbox, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`)
+      .run(id, project.id, name, label, description, prompt, folderId, JSON.stringify(inputs), at, at);
   } catch (error) {
     if (isUniqueViolation(error)) throw new AudioServiceError('이 프로젝트에 같은 파일명의 효과음이 이미 있어.', 409);
     throw error;
@@ -396,7 +435,7 @@ export function createAudioGroup(projectId: string, input: { name?: unknown; lab
   return getAudioGroup(id);
 }
 
-export function updateAudioGroup(id: string, input: { name?: unknown; label?: unknown; description?: unknown; prompt?: unknown; folder_id?: unknown }): AudioGroup {
+export function updateAudioGroup(id: string, input: { name?: unknown; label?: unknown; description?: unknown; prompt?: unknown; folder_id?: unknown; inputs?: unknown }): AudioGroup {
   const current = getAudioGroupInfo(id);
   if (current.is_inbox && input.label !== undefined && input.label !== null) {
     throw new AudioServiceError('받은 파일에는 파일명을 붙일 수 없어.');
@@ -409,9 +448,10 @@ export function updateAudioGroup(id: string, input: { name?: unknown; label?: un
   const description = input.description === undefined ? current.description : text(input.description, '설명', 4000, false);
   const prompt = input.prompt === undefined ? current.prompt : text(input.prompt, '대표 프롬프트', 8000, false);
   const folderId = input.folder_id === undefined ? current.folder_id : folderOf(current.project_id, input.folder_id);
+  const inputs = mergeGroupInputs(current.inputs, input.inputs);
   try {
-    db().prepare('UPDATE audio_groups SET name = ?, label = ?, description = ?, prompt = ?, folder_id = ?, updated_at = ? WHERE id = ?')
-      .run(name, label, description, prompt, folderId, now(), current.id);
+    db().prepare('UPDATE audio_groups SET name = ?, label = ?, description = ?, prompt = ?, folder_id = ?, inputs_json = ?, updated_at = ? WHERE id = ?')
+      .run(name, label, description, prompt, folderId, JSON.stringify(inputs), now(), current.id);
   } catch (error) {
     if (isUniqueViolation(error)) throw new AudioServiceError('이 프로젝트에 같은 파일명의 효과음이 이미 있어.', 409);
     throw error;

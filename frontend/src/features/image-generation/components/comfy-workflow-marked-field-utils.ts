@@ -2,6 +2,15 @@ import type { WorkflowMarkedField } from '@/lib/api-image-generation-types'
 import { canHideWorkflowField } from '../workflow-field-choices'
 
 type MarkedFieldType = WorkflowMarkedField['type']
+type AudioRole = NonNullable<WorkflowMarkedField['audio_role']>
+
+/** Field types each audio role may sit on (backend audioWorkflows ROLE_TYPES; custom = any scalar input). */
+export const AUDIO_ROLE_TYPES: Record<AudioRole, readonly MarkedFieldType[]> = {
+  prompt: ['text', 'textarea'],
+  seconds: ['number'],
+  seed: ['number'],
+  custom: ['text', 'textarea', 'number', 'select'],
+}
 
 /** Turn a default value into one the next field type can hold; drops what it cannot convert. */
 function convertDefaultValue(value: WorkflowMarkedField['default_value'], nextType: MarkedFieldType): WorkflowMarkedField['default_value'] {
@@ -23,6 +32,8 @@ function convertDefaultValue(value: WorkflowMarkedField['default_value'], nextTy
  */
 export function applyMarkedFieldPatch(field: WorkflowMarkedField, patch: Partial<WorkflowMarkedField>): WorkflowMarkedField {
   const next = { ...field, ...patch }
+  // An audio role the field can no longer hold is dropped (the server refuses it on save).
+  if (next.audio_role && (!AUDIO_ROLE_TYPES[next.audio_role].includes(next.type) || (next.hidden === true && next.audio_role !== 'custom'))) delete next.audio_role
   if (patch.type === undefined || patch.type === field.type) return next
 
   const nextType = patch.type

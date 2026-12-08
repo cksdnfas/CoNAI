@@ -3,7 +3,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { Check, CircleAlert, ExternalLink, FileOutput, Keyboard, Plus, RotateCcw, Workflow } from 'lucide-react'
 import { TextTabs, type TextTabItem } from '@/components/common/text-tabs'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Chip } from '@/components/ui/chip'
 import { EditorFooter } from '@/components/ui/editor-footer'
 import { IconButton } from '@/components/ui/icon-button'
 import { Modal } from '@/components/ui/modal'
@@ -25,6 +27,8 @@ import {
   type AudioWorkflowRole,
 } from '@/lib/api-audio'
 import { getErrorMessage } from '@/lib/error-message'
+import { formatWorkflowFieldLabel } from '@/features/image-generation/components/workflow-field-disclosure-card'
+import { audioCustomFields, isInlineAudioField } from './audio-generate-bar'
 import {
   AUDIO_SHORTCUT_ACTIONS,
   DEFAULT_AUDIO_SHORTCUTS,
@@ -38,7 +42,7 @@ import {
 
 export type AudioSettingsTab = 'workflows' | 'export' | 'shortcuts'
 
-/** `focusWorkflowId` opens the workflow tab on that workflow (the generate bar's "연결" when fields need picking). */
+/** `focusWorkflowId` opens the workflow tab on that workflow (the generate bar's settings key). */
 export function AudioSettingsDialog({ open, onClose, canManage, focusWorkflowId = null }: { open: boolean; onClose: () => void; canManage: boolean; focusWorkflowId?: number | null }) {
   const { t } = useI18n()
   const [tab, setTab] = useState<AudioSettingsTab>(canManage ? 'workflows' : 'shortcuts')
@@ -49,7 +53,7 @@ export function AudioSettingsDialog({ open, onClose, canManage, focusWorkflowId 
     ...(canManage ? [{ value: 'workflows' as const, label: t({ ko: '워크플로', en: 'Workflows' }), icon: Workflow }, { value: 'export' as const, label: t({ ko: '내보내기', en: 'Export' }), icon: FileOutput }] : []),
     { value: 'shortcuts', label: t({ ko: '단축키', en: 'Shortcuts' }), icon: Keyboard },
   ]
-  // Each tab saves its own thing (a workflow link, the export settings, shortcuts as they change), so each ends in its
+  // Each tab saves its own thing (a workflow's roles, the export settings, shortcuts as they change), so each ends in its
   // own footer; it sits at the dialog's end like every editor footer.
   return (
     <Modal open={open} title={t({ ko: '오디오 설정', en: 'Audio settings' })} onClose={onClose} size="md">
@@ -62,6 +66,7 @@ export function AudioSettingsDialog({ open, onClose, canManage, focusWorkflowId 
 /* ------------------------------------------------------------------------------------------------ workflows */
 
 const ROLES: AudioWorkflowRole[] = ['prompt', 'seconds', 'seed']
+const ROLE_TYPES: Record<AudioWorkflowRole, readonly string[]> = { prompt: ['text', 'textarea'], seconds: ['number'], seed: ['number'] }
 
 function WorkflowTab({ focusWorkflowId }: { focusWorkflowId: number | null }) {
   const { t } = useI18n()
@@ -70,6 +75,7 @@ function WorkflowTab({ focusWorkflowId }: { focusWorkflowId: number | null }) {
   const { showSnackbar } = useSnackbar()
   const workflows = useQuery({ queryKey: [AUDIO_QUERY_KEY, 'workflows'], queryFn: listAudioWorkflows })
   const [workflowId, setWorkflowId] = useState<number | null>(focusWorkflowId)
+  // '' = none (seconds / seed are optional).
   const [roles, setRoles] = useState<Record<AudioWorkflowRole, string>>({ prompt: '', seconds: '', seed: '' })
   const [isDefault, setIsDefault] = useState(false)
   const [compat, setCompat] = useState<AudioWorkflowCompat | null>(null)
@@ -78,31 +84,37 @@ function WorkflowTab({ focusWorkflowId }: { focusWorkflowId: number | null }) {
   const list = useMemo(() => workflows.data ?? [], [workflows.data])
   useEffect(() => {
     if (list.length === 0) return
-    setWorkflowId((current) => (current !== null && list.some((entry) => entry.id === current) ? current : (list.find((entry) => entry.binding?.is_default) ?? list.find((entry) => entry.binding) ?? list[0]).id))
+    setWorkflowId((current) => (current !== null && list.some((entry) => entry.id === current) ? current : (list.find((entry) => entry.is_default) ?? list[0]).id))
   }, [list])
   const workflow = list.find((entry) => entry.id === workflowId) ?? null
   useEffect(() => {
     if (!workflow) return
-    setRoles({
-      prompt: workflow.binding?.prompt_field_id ?? workflow.suggested.prompt ?? '',
-      seconds: workflow.binding?.seconds_field_id ?? workflow.suggested.seconds ?? '',
-      seed: workflow.binding?.seed_field_id ?? workflow.suggested.seed ?? '',
-    })
-    setIsDefault(workflow.binding?.is_default ?? !list.some((entry) => entry.binding))
-    setCompat(workflow.binding?.compat ?? null)
-  }, [workflow, list])
+    setRoles({ prompt: workflow.roles.prompt ?? '', seconds: workflow.roles.seconds ?? '', seed: workflow.roles.seed ?? '' })
+    setIsDefault(workflow.is_default)
+    setCompat(workflow.compat)
+  }, [workflow])
 
-  const roleLabel: Record<AudioWorkflowRole, string> = { prompt: t({ ko: '프롬프트', en: 'Prompt' }), seconds: t({ ko: '길이', en: 'Length' }), seed: 'seed' }
-  const complete = Boolean(roles.prompt && roles.seconds && roles.seed) && new Set([roles.prompt, roles.seconds, roles.seed]).size === 3
+  const roleLabel: Record<AudioWorkflowRole, string> = { prompt: t({ ko: '대표 프롬프트', en: 'Representative prompt' }), seconds: t({ ko: '길이(초)', en: 'Length (s)' }), seed: t({ ko: '시드', en: 'Seed' }) }
+  const picked = Object.values(roles).filter(Boolean)
+  const complete = Boolean(roles.prompt) && new Set(picked).size === picked.length
+  const customFields = workflow ? audioCustomFields(workflow.fields, { prompt: roles.prompt || null, seconds: roles.seconds || null, seed: roles.seed || null }) : []
+  const placement = (field: (typeof customFields)[number]) => isInlineAudioField(field) ? t({ ko: '인라인', en: 'inline' })
+    : field.type === 'textarea' ? t({ ko: '접힘', en: 'collapsed' })
+    : t({ ko: '팝오버', en: 'popover' })
   const fail = (error: unknown) => showSnackbar({ message: getErrorMessage(error, t({ ko: '실패했어.', en: 'Failed.' })), tone: 'error' })
 
   const save = async () => {
     if (!workflow || !complete) return
     setBusy(true)
     try {
-      const binding = await saveAudioWorkflowBinding(workflow.id, { prompt_field_id: roles.prompt, seconds_field_id: roles.seconds, seed_field_id: roles.seed, is_default: isDefault })
-      setCompat(binding.compat)
-      await queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'workflows'] })
+      const saved = await saveAudioWorkflowBinding(workflow.id, { prompt_field_id: roles.prompt, seconds_field_id: roles.seconds || null, seed_field_id: roles.seed || null, is_default: isDefault })
+      setCompat(saved.compat)
+      // The roles live on the workflow's marked fields, so the generation side's copy is stale too.
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'workflows'] }),
+        queryClient.invalidateQueries({ queryKey: ['image-generation-workflows'] }),
+      ])
+      showSnackbar({ message: t({ ko: '저장했어.', en: 'Saved.' }) })
     } catch (error) {
       fail(error)
     } finally {
@@ -112,10 +124,9 @@ function WorkflowTab({ focusWorkflowId }: { focusWorkflowId: number | null }) {
   const addDefault = async () => {
     setBusy(true)
     try {
-      const created = await addDefaultAudioWorkflow() as { id?: number; workflow?: { id?: number } } | null
+      const created = await addDefaultAudioWorkflow() as { id?: number } | null
       await queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'workflows'] })
-      const id = created?.workflow?.id ?? created?.id
-      if (typeof id === 'number') setWorkflowId(id)
+      if (typeof created?.id === 'number') setWorkflowId(created.id)
     } catch (error) {
       fail(error)
     } finally {
@@ -129,36 +140,47 @@ function WorkflowTab({ focusWorkflowId }: { focusWorkflowId: number | null }) {
       <div className="flex items-center gap-2">
         <Select variant="settings" className="flex-1" aria-label={t({ ko: '워크플로', en: 'Workflow' })} value={workflowId ?? ''} disabled={list.length === 0} onChange={(event) => setWorkflowId(Number(event.target.value))}>
           {list.length === 0 ? <option value="">{t({ ko: '오디오 워크플로 없음', en: 'No audio workflow' })}</option> : null}
-          {list.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}{entry.binding ? '' : ` · ${t({ ko: '미연결', en: 'not linked' })}`}</option>)}
+          {list.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}{entry.usable ? '' : ` · ${t({ ko: '사용 불가', en: 'unusable' })}`}</option>)}
         </Select>
         <IconButton variant="secondary" label={t({ ko: '생성 화면에서 편집', en: 'Edit in Generation' })} disabled={!workflow} onClick={() => workflow && navigate(`/generation?tab=comfyui&workflow=${workflow.id}`)}><ExternalLink /></IconButton>
         <IconButton variant="secondary" label={t({ ko: '기본 Stable Audio 3 추가', en: 'Add default Stable Audio 3' })} disabled={busy} onClick={() => void addDefault()}><Plus /></IconButton>
       </div>
       {workflow ? (
         <>
+          {!workflow.usable && workflow.unusable_reason ? (
+            <p className="flex items-center gap-1.5 text-sm text-destructive"><CircleAlert className="size-4 shrink-0" />{workflow.unusable_reason}</p>
+          ) : null}
           <div className="border-y border-line">
-            {ROLES.map((role) => (
-              <SettingRow key={role} label={roleLabel[role]}>
-                <Select variant="settings" className="w-52" aria-label={roleLabel[role]} value={roles[role]} onChange={(event) => setRoles((current) => ({ ...current, [role]: event.target.value }))}>
-                  <option value="">—</option>
-                  {workflow.fields.map((field) => <option key={field.id} value={field.id}>{field.label}{field.node_class_type ? ` · ${field.node_class_type}` : ''}</option>)}
-                </Select>
+            {ROLES.map((role) => {
+              const auto = workflow.role_sources[role] === 'auto' && roles[role] !== '' && roles[role] === workflow.roles[role]
+              return (
+                <SettingRow key={role} label={roleLabel[role]}>
+                  <div className="flex items-center gap-2">
+                    {auto ? <Badge variant="success" size="sm">{t({ ko: '자동', en: 'Auto' })}</Badge> : null}
+                    <Select variant="settings" className="w-52" aria-label={roleLabel[role]} value={roles[role]} onChange={(event) => setRoles((current) => ({ ...current, [role]: event.target.value }))}>
+                      <option value="">{role === 'prompt' ? '—' : t({ ko: '없음', en: 'None' })}</option>
+                      {workflow.fields.filter((field) => ROLE_TYPES[role].includes(field.type)).map((field) => <option key={field.id} value={field.id}>{field.label || field.id}{field.node_class_type ? ` · ${field.node_class_type}` : ''}</option>)}
+                    </Select>
+                  </div>
+                </SettingRow>
+              )
+            })}
+            {customFields.length > 0 ? (
+              <SettingRow label={t({ ko: '추가 커스텀 필드', en: 'Custom fields' })}>
+                <div className="flex flex-wrap justify-end gap-1">
+                  {customFields.map((field) => (
+                    <Chip key={field.id} tone="muted" size="sm">{`${formatWorkflowFieldLabel(field)} · ${placement(field)}`}</Chip>
+                  ))}
+                </div>
               </SettingRow>
-            ))}
+            ) : null}
             <SettingsSwitchRow label={t({ ko: '기본 워크플로', en: 'Default workflow' })} checked={isDefault} onCheckedChange={setIsDefault} />
           </div>
           <CompatLine compat={compat} />
         </>
       ) : null}
     </div>
-    {workflow ? (
-      <EditorFooter
-        onSave={() => void save()}
-        canSave={complete}
-        saving={busy}
-        saveLabel={workflow.binding ? t({ ko: '저장', en: 'Save' }) : t({ ko: '연결', en: 'Link' })}
-      />
-    ) : null}
+    {workflow ? <EditorFooter onSave={() => void save()} canSave={complete} saving={busy} /> : null}
     </>
   )
 }

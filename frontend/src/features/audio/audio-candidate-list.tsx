@@ -90,7 +90,7 @@ function useRowDetail() {
       return parts.join(' · ')
     }
     const seed = candidate.provenance?.seed
-    if (typeof seed === 'number') return `seed ${seed} · ${when}`
+    if (typeof seed === 'number' && seed >= 0) return `seed ${seed} · ${when}`
     if (candidate.origin === 'uploaded' || candidate.origin === 'imported') return `${t({ ko: '업로드', en: 'Upload' })} · ${when}`
     return when
   }
@@ -234,8 +234,13 @@ export function AudioOrderRow({ order, canEdit, onCancel, onRetry, onDismiss }: 
   const failed = order.jobs.filter((job) => job.status === 'failed')
   const waiting = order.jobs.filter((job) => job.status === 'pending' || job.status === 'queued').length
   const running = order.jobs.filter((job) => job.status === 'running' || job.status === 'dispatching').length
-  const seeds = order.count > 1 ? `seed ${order.base_seed}~${order.base_seed + order.count - 1}` : `seed ${order.base_seed}`
-  const meta = `${t({ ko: '주문', en: 'Order' })} #${order.id.slice(0, 4)} · ${order.seconds.toFixed(1)}${t({ ko: '초', en: 's' })} · ${seeds}`
+  // A workflow without a seconds or seed role orders neither (seconds null, seeds -1).
+  const seeds = !order.has_seed || order.base_seed < 0 ? null : order.count > 1 ? `seed ${order.base_seed}~${order.base_seed + order.count - 1}` : `seed ${order.base_seed}`
+  const meta = [
+    `${t({ ko: '주문', en: 'Order' })} #${order.id.slice(0, 4)}`,
+    order.seconds !== null ? `${order.seconds.toFixed(1)}${t({ ko: '초', en: 's' })}` : null,
+    seeds,
+  ].filter(Boolean).join(' · ')
   return (
     <div className={cn(ROW_GRID, 'min-h-14 border-b border-line py-2 pr-1')}>
       <span className="flex size-8 items-center justify-center text-muted-foreground">

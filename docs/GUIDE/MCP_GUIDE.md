@@ -516,7 +516,7 @@ ComfyUI 시드(`seed`·`noise_seed`)는 실행마다 새로 뽑힙니다. marked
 | `get_audio_candidate` | 후보 하나의 출처(프롬프트, seed, 워크플로, 서버)와 검수 메모 | `read` |
 | `list_audio_group_comments` | 그룹에 남긴 작업 요청 코멘트(리비전 포함) | `read` |
 | `get_audio_download` | 후보 파일 또는 백그라운드 내보내기 결과의 다운로드 링크 | `read` |
-| `list_audio_workflows` | 음향 생성에 연결된 워크플로, 역할 필드, 호환성 검사 결과 | `read` |
+| `list_audio_workflows` | 활성 오디오 워크플로(별도 연결 없이 자동 등록), 사용 가능 여부·이유, 역할 필드(prompt·seconds·seed, 없으면 null), 커스텀 입력 수, 호환성 검사 결과. `workflow_id`를 주면 그 워크플로의 커스텀 입력 필드 목록도 | `read` |
 | `get_audio_order` | 생성 주문의 잡별 상태와 만들어진 후보 ID | `read` |
 | `create_audio_project` / `update_audio_project` | 프로젝트 만들기(받은 파일 그룹이 같이 생김)·수정 | `organize` |
 | `create_audio_group` / `update_audio_group` | 그룹 만들기·수정(`label`이 내보내기 파일명 규칙, `folder_id`로 폴더 이동, `null`이면 폴더 밖) | `organize` |
@@ -532,7 +532,7 @@ ComfyUI 시드(`seed`·`noise_seed`)는 실행마다 새로 뽑힙니다. marked
 | `edit_audio_candidate` | 구간·음량·피치·속도·페이드 편집본을 새 후보로 저장(원본 보존) | `organize` |
 | `delete_unselected_audio_candidates` | 미채택 후보를 휴지통으로(채택 후보가 섞이면 전체 거부) | `delete` |
 | `export_audio_selected` | 채택본을 그룹 라벨 파일명으로 내보내기(WAV/OGG, 여러 개면 ZIP, 20개 초과는 백그라운드) | `organize` |
-| `order_audio` | 그룹에 생성 주문(1~50개, seed는 기준값 +1씩) | `generate` |
+| `order_audio` | 그룹에 생성 주문(1~50개, seed는 기준값 +1씩). `seconds`는 길이 역할이 있는 워크플로에서만 쓰고(생략 시 필드 기본값, 없으면 3), seed 역할이 없으면 작업마다 새 시드. 가사·BPM 같은 커스텀 스칼라 필드는 `inputs`로 보내며 필수 누락·잘못된 선택지는 주문을 저장하기 전에 거절 | `generate` |
 | `wait_audio_order` | 주문이 끝날 때까지 대기(채팅에서는 제공되지 않음) | `generate` |
 | `cancel_audio_order` | 끝나지 않은 잡 취소 | `generate` |
 | `retry_audio_order_job` | 실패·취소된 잡을 같은 seed로 다시 실행 | `generate` |

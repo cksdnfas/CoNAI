@@ -197,6 +197,8 @@ export interface WorkflowMarkedField {
   max?: number
   step?: number
   node_class_type?: string
+  /** Audio tab role (kind = 'audio' workflows); absent = inferred, 'custom' = never inferred. */
+  audio_role?: 'prompt' | 'seconds' | 'seed' | 'custom'
   node_editor?: 'power_lora_loader_rgthree' | 'minimax_h3_director_dasiwa' | 'snapref_simple'
   node_visible_fields?: string[]
   node_hidden_controls?: string[]

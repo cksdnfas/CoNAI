@@ -456,10 +456,17 @@ export function useComfyWorkflowAuthoringController({
     const nodeId = field ? resolveWorkflowMarkedFieldNodeSource(field).nodeId : null
     if (nodeId) centerGraphOnNode(nodeId)
   }
-  const handleFieldPatch = (fieldId: string, patch: Partial<WorkflowMarkedField>) => setDraft((current) => ({
-    ...current,
-    markedFields: current.markedFields.map((field) => field.id === fieldId ? applyMarkedFieldPatch(field, patch) : field),
-  }))
+  const handleFieldPatch = (fieldId: string, patch: Partial<WorkflowMarkedField>) => setDraft((current) => {
+    // prompt / seconds / seed belong to one field each: taking one releases it from the field that had it.
+    const takenRole = patch.audio_role && patch.audio_role !== 'custom' ? patch.audio_role : null
+    return {
+      ...current,
+      markedFields: current.markedFields.map((field) => {
+        if (field.id === fieldId) return applyMarkedFieldPatch(field, patch)
+        return takenRole && field.audio_role === takenRole ? { ...field, audio_role: undefined } : field
+      }),
+    }
+  })
   const handleFieldRemove = (fieldId: string) => {
     const removedPath = draft.markedFields.find((field) => field.id === fieldId)?.jsonPath
     setDraft((current) => ({ ...current, markedFields: current.markedFields.filter((field) => field.id !== fieldId) }))

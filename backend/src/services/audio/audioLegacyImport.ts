@@ -12,7 +12,7 @@ import { WorkflowModel } from '../../models/Workflow';
 import type { MarkedField } from '../../types/workflow';
 import { ingestAudioCopy, isAllowedAudioExtension, normalizeAudioExtension } from './audioStore';
 import { AudioServiceError, createAudioGroup, createAudioProject } from './audioService';
-import { listAudioWorkflows, saveAudioWorkflowBinding, getDefaultAudioWorkflowBinding, type AudioWorkflowSummary } from './audioWorkflows';
+import { checkAudioWorkflowCompatibility, listAudioWorkflows, type AudioWorkflowSummary } from './audioWorkflows';
 
 /**
  * Import from the old standalone SFX manager (stable-audio-sfx-manager): its data dir is `sfx.sqlite3` + `audio/`.
@@ -654,7 +654,7 @@ function mappingTarget(mapping: Record<string, unknown>, key: string): { nodeId:
 
 /**
  * Register one imported legacy workflow on the generation side as an audio workflow: its graph with batch size 1,
- * marked fields for the prompt / seconds / seed inputs its mapping named, and the audio binding. A second call
+ * marked fields carrying the prompt / seconds / seed roles its mapping named. A second call
  * returns the workflow registered before (while it still exists).
  */
 export async function registerLegacyAudioWorkflow(legacyId: unknown): Promise<AudioWorkflowSummary> {
@@ -681,9 +681,9 @@ export async function registerLegacyAudioWorkflow(legacyId: unknown): Promise<Au
   const value = (target: { nodeId: string; input: string }) => nodeOf(target).inputs?.[target.input];
   const seedNode = nodeOf(roles.seed!);
   const fields: MarkedField[] = [
-    { id: 'prompt', label: '효과음 설명', jsonPath: `${roles.prompt!.nodeId}.inputs.${roles.prompt!.input}`, type: 'textarea', required: true, default_value: '', source_node_id: roles.prompt!.nodeId, node_class_type: nodeOf(roles.prompt!).class_type },
-    { id: 'seconds', label: '길이(초)', jsonPath: `${roles.seconds!.nodeId}.inputs.${roles.seconds!.input}`, type: 'number', default_value: typeof value(roles.seconds!) === 'number' ? value(roles.seconds!) as number : 3, min: 0.1, step: 0.1, source_node_id: roles.seconds!.nodeId, node_class_type: nodeOf(roles.seconds!).class_type },
-    { id: 'seed', label: 'seed', jsonPath: `${roles.seed!.nodeId}.inputs.${roles.seed!.input}`, type: 'number', default_value: 0, min: 0, max: seedNode.class_type === 'Seed (rgthree)' ? 1125899906842624 : Number.MAX_SAFE_INTEGER, step: 1, source_node_id: roles.seed!.nodeId, node_class_type: seedNode.class_type },
+    { id: 'prompt', label: '효과음 설명', jsonPath: `${roles.prompt!.nodeId}.inputs.${roles.prompt!.input}`, type: 'textarea', required: true, default_value: '', source_node_id: roles.prompt!.nodeId, node_class_type: nodeOf(roles.prompt!).class_type, audio_role: 'prompt' },
+    { id: 'seconds', label: '길이(초)', jsonPath: `${roles.seconds!.nodeId}.inputs.${roles.seconds!.input}`, type: 'number', default_value: typeof value(roles.seconds!) === 'number' ? value(roles.seconds!) as number : 3, min: 0.1, step: 0.1, source_node_id: roles.seconds!.nodeId, node_class_type: nodeOf(roles.seconds!).class_type, audio_role: 'seconds' },
+    { id: 'seed', label: 'seed', jsonPath: `${roles.seed!.nodeId}.inputs.${roles.seed!.input}`, type: 'number', default_value: 0, min: 0, max: seedNode.class_type === 'Seed (rgthree)' ? 1125899906842624 : Number.MAX_SAFE_INTEGER, step: 1, source_node_id: roles.seed!.nodeId, node_class_type: seedNode.class_type, audio_role: 'seed' },
   ];
   const base = `${row.name} v${row.version}`;
   let name = base;
@@ -697,7 +697,7 @@ export async function registerLegacyAudioWorkflow(legacyId: unknown): Promise<Au
     kind: 'audio',
   });
   db().prepare('UPDATE audio_legacy_workflows SET registered_workflow_id = ? WHERE legacy_id = ?').run(id, legacyId);
-  await saveAudioWorkflowBinding(id, { prompt_field_id: 'prompt', seconds_field_id: 'seconds', seed_field_id: 'seed', is_default: !getDefaultAudioWorkflowBinding() });
+  await checkAudioWorkflowCompatibility(id, { force: true }).catch(() => undefined);
   const summary = summaryOf(id);
   if (!summary) throw new LegacyImportError('등록한 워크플로를 찾을 수 없어.', 500);
   return summary;

@@ -1,4 +1,4 @@
-import { CONTENT_PERMISSIONS } from '@conai/shared'
+import { CHAT_PAGE_LIMITS, CONTENT_PERMISSIONS, isPrivateChatPageKey, type ChatPageField } from '@conai/shared'
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
@@ -32,6 +32,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
+import { formatWorkflowFieldLabel } from '@/features/image-generation/components/workflow-field-disclosure-card'
 import { pageAction, pageChoice, pageNumber, pageObject, pageText } from '@/features/codex-chat/page-action-helpers'
 import { useStreamFallbackInterval } from '@/features/runtime-events/use-runtime-event-stream'
 import { TextTabs, type TextTabItem } from '@/components/common/text-tabs'
@@ -583,16 +584,34 @@ function AudioPageContent() {
   // A stored route the server list does not show (still loading, failed, or removed) stays visible as it is: a run sends it unchanged.
   const takeChoice = chatChoice(chatTakes.map((candidate) => candidate.id))
   const audioRoutes = [...new Set(['', generateDraft.route, ...generateDraft.tags.map((tag) => `tag:${tag}`), ...generateDraft.routeServers.map((server) => `server:${server.id}`)])]
+  const audioRoles = generateDraft.workflow?.roles
+  // The workflow's own inputs (lyrics, bpm, ...) as `input:<field id>`, so they never meet the bar's fixed ids.
+  const audioInputFields: ChatPageField[] = generateDraft.customFields
+    .filter((field) => !isPrivateChatPageKey(field.id) && (generateDraft.customValues[field.id] ?? '').length <= CHAT_PAGE_LIMITS.text)
+    .slice(0, 32)
+    .map((field) => {
+      const select = field.type === 'select' && !!field.options?.length && field.options.length <= CHAT_PAGE_LIMITS.options
+      return {
+        id: `input:${field.id}`,
+        label: formatWorkflowFieldLabel(field),
+        type: field.type === 'number' ? 'number' as const : select ? 'select' as const : 'text' as const,
+        value: generateDraft.customValues[field.id] ?? '',
+        ...(field.type === 'number' ? { min: field.min, max: field.max, integer: Number.isInteger(field.step) && (field.step ?? 0) >= 1, allowEmpty: !field.required } : {}),
+        ...(select ? { options: field.options } : {}),
+        ...(field.description ? { hint: field.description.slice(0, CHAT_PAGE_LIMITS.hint) } : {}),
+      }
+    })
   useChatPageRegistration({
     kind: 'audio',
     title: t({ ko: '오디오', en: 'Audio' }),
     resourceId: group?.id ?? null,
     fields: composing ? [
       { id: 'prompt', label: t({ ko: '대표 프롬프트', en: 'Representative prompt' }), type: 'text', value: generateDraft.text, hint: 'English generation prompt of the open effect. Saved to the effect when the user generates or leaves the field; update_audio_group saves it right away.' },
-      { id: 'seconds', label: t({ ko: '길이(초)', en: 'Length (s)' }), type: 'number', value: Number(generateDraft.prefs.seconds), min: 0.1 },
+      ...(audioRoles?.seconds ? [{ id: 'seconds', label: t({ ko: '길이(초)', en: 'Length (s)' }), type: 'number' as const, value: generateDraft.prefs.seconds.trim() === '' ? '' : Number(generateDraft.prefs.seconds), min: 0.1, allowEmpty: true, hint: 'Empty = the workflow default length.' }] : []),
       { id: 'count', label: t({ ko: '개수', en: 'Count' }), type: 'number', value: Number(generateDraft.prefs.count), min: 1, max: 50, integer: true },
-      { id: 'seed', label: 'seed', type: 'number', value: generateDraft.prefs.seed.trim() === '' ? '' : Number(generateDraft.prefs.seed), min: 0, integer: true, allowEmpty: true, hint: 'Empty = a random seed each run.' },
-      ...(generateDraft.workflow ? [{ id: 'workflowId', label: t({ ko: '워크플로', en: 'Workflow' }), type: 'select' as const, value: String(generateDraft.workflow.id), options: generateDraft.bound.map((entry) => String(entry.id)), hint: 'Linked audio workflow the run uses (names in data.audioWorkflows).' }] : []),
+      ...(audioRoles?.seed ? [{ id: 'seed', label: 'seed', type: 'number' as const, value: generateDraft.prefs.seed.trim() === '' ? '' : Number(generateDraft.prefs.seed), min: 0, integer: true, allowEmpty: true, hint: 'Empty = a random seed each run.' }] : []),
+      ...(generateDraft.workflow ? [{ id: 'workflowId', label: t({ ko: '워크플로', en: 'Workflow' }), type: 'select' as const, value: String(generateDraft.workflow.id), options: generateDraft.usable.map((entry) => String(entry.id)), hint: 'Audio workflow the run uses (names in data.audioWorkflows); its own inputs appear as input:<id> fields.' }] : []),
+      ...audioInputFields,
       ...(permissions.canGenerate ? [{ id: 'route', label: t({ ko: '서버', en: 'Server' }), type: 'select' as const, value: generateDraft.route, options: audioRoutes, hint: "'' = automatic, tag:<tag> = automatic among servers with that tag, server:<id> = that server (names in data.audioServers)." }] : []),
     ] : [],
     data: {
@@ -604,7 +623,7 @@ function AudioPageContent() {
       selectedCandidateIds: selected ? [selected.id] : [],
       groups: chatGroups.map((entry) => ({ id: entry.id, projectId: entry.project_id, name: entry.name, isInbox: entry.is_inbox })),
       takes: chatTakes.map((candidate) => ({ id: candidate.id, name: candidate.name, review: candidate.review, duration: candidate.file.duration })),
-      ...(composing && generateDraft.bound.length ? { audioWorkflows: generateDraft.bound.map((entry) => ({ id: entry.id, name: entry.name })) } : {}),
+      ...(composing && generateDraft.usable.length ? { audioWorkflows: generateDraft.usable.map((entry) => ({ id: entry.id, name: entry.name })) } : {}),
       ...(composing && generateDraft.routeServers.length ? { audioServers: generateDraft.routeServers.map((server) => ({ route: `server:${server.id}`, name: server.name })) } : {}),
       // Coarse on purpose: job progress must not change the page revision under a pending review card.
       ...(ordersQuery.data?.items.some((order) => activeJobCount(order) > 0) ? { generating: true } : {}),
@@ -621,7 +640,7 @@ function AudioPageContent() {
       ] : []),
       ...(chatTakes.length ? [pageAction('audio.export', t({ ko: '테이크 내보내기', en: 'Export take' }), t({ ko: '목록의 테이크 하나를 내보내기 설정대로 변환해 이 브라우저로 내려받아.', en: 'Convert one listed take with the export settings and download it in this browser.' }), pageObject({ candidateId: takeChoice }, ['candidateId']), 'save')] : []),
       ...(group && !group.is_inbox && permissions.canEdit ? [pageAction('audio.comment', t({ ko: '코멘트 남기기', en: 'Add comment' }), t({ ko: '열린 효과음 그룹에 코멘트를 남겨. 답 안 한 코멘트로 쌓여.', en: 'Add a comment to the open effect group; it stays pending until answered.' }), pageObject({ text: pageText(4000) }, ['text']), 'save')] : []),
-      ...(composing && permissions.canGenerate ? [pageAction('audio.generate', t({ ko: '생성', en: 'Generate' }), t({ ko: '생성 바의 지금 값(prompt·seconds·count·seed)과 워크플로로 열린 효과음을 생성해. 먼저 page_fill로 채워. 진행 중이면 data.generating, 끝나면 data.takes에 나와.', en: 'Generate the open effect with the bar\'s current values (prompt, seconds, count, seed) and workflow; fill them with page_fill first. data.generating shows a running order; finished takes appear in data.takes.' }), pageObject({}), 'save')] : []),
+      ...(composing && permissions.canGenerate ? [pageAction('audio.generate', t({ ko: '생성', en: 'Generate' }), t({ ko: '생성 바의 지금 값(prompt·count, 워크플로에 있으면 seconds·seed·input:<id>)과 워크플로로 열린 효과음을 생성해. 먼저 page_fill로 채워. 진행 중이면 data.generating, 끝나면 data.takes에 나와.', en: 'Generate the open effect with the bar\'s current values (prompt, count, and the workflow\'s seconds, seed and input:<id> fields when present) and workflow; fill them with page_fill first. data.generating shows a running order; finished takes appear in data.takes.' }), pageObject({}), 'save')] : []),
     ],
     apply: (patch) => {
       if ('prompt' in patch) generateDraft.setText(String(patch.prompt))
@@ -630,6 +649,8 @@ function AudioPageContent() {
       if (Object.keys(prefs).length) generateDraft.setPrefs(prefs)
       if ('workflowId' in patch) generateDraft.setGlobal({ workflowId: Number(patch.workflowId) })
       if ('route' in patch) generateDraft.setGlobal({ route: String(patch.route) })
+      // Text inputs go to the effect's draft (saved on generate), numbers and selects to the workflow's prefs.
+      for (const [key, value] of Object.entries(patch)) if (key.startsWith('input:')) generateDraft.setCustomValue(key.slice(6), value === null || value === undefined ? '' : String(value))
     },
     applyAction: async (id, args, assertCurrent) => {
       assertCurrent()

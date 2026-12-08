@@ -12,7 +12,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import type { CustomDropdownList, WorkflowMarkedField, WorkflowNodeNumericBounds } from '@/lib/api-image-generation-types'
+import type { CustomDropdownList, WorkflowKind, WorkflowMarkedField, WorkflowNodeNumericBounds } from '@/lib/api-image-generation-types'
 import {
   canHideWorkflowField,
   findWorkflowFieldChoice,
@@ -215,6 +215,8 @@ function MarkedFieldOptionsEditor({ options, importChoices, onChange }: { option
 
 type ComfyWorkflowMarkedFieldEditorProps = {
   field: WorkflowMarkedField
+  /** An audio workflow's text and number fields can take an audio tab role. */
+  workflowKind?: WorkflowKind
   dropdownLists: CustomDropdownList[]
   /** The node's choices for this input on the ComfyUI server (the editor's server check); absent when unknown. */
   inputChoices?: string[]
@@ -225,7 +227,7 @@ type ComfyWorkflowMarkedFieldEditorProps = {
 }
 
 /** Edit the one marked field selected in the field panel. */
-export function ComfyWorkflowMarkedFieldEditor({ field, dropdownLists, inputChoices, canLocate, onPatch, onRemove, onLocate }: ComfyWorkflowMarkedFieldEditorProps) {
+export function ComfyWorkflowMarkedFieldEditor({ field, workflowKind, dropdownLists, inputChoices, canLocate, onPatch, onRemove, onLocate }: ComfyWorkflowMarkedFieldEditorProps) {
   const { t } = useI18n()
   const noneLabel = t({ ko: '없음', en: 'None' })
   const isDirectorNode = field.type === 'node' && field.node_editor === 'minimax_h3_director_dasiwa'
@@ -245,6 +247,10 @@ export function ComfyWorkflowMarkedFieldEditor({ field, dropdownLists, inputChoi
   }
   const missingListName = field.type === 'select' && field.dropdown_list_name && !dropdownListByName.has(field.dropdown_list_name) ? field.dropdown_list_name : null
   const listGroups = partitionDropdownListsByValue(dropdownLists, field.default_value)
+  const audioRoleOptions = workflowKind !== 'audio' || isHidden ? []
+    : field.type === 'text' || field.type === 'textarea' ? [{ value: 'prompt', label: t({ ko: '대표 프롬프트', en: 'Representative prompt' }) }]
+    : field.type === 'number' ? [{ value: 'seconds', label: t({ ko: '길이(초)', en: 'Length (s)' }) }, { value: 'seed', label: t({ ko: '시드', en: 'Seed' }) }]
+    : []
 
   return (
     <div className="space-y-3">
@@ -282,6 +288,20 @@ export function ComfyWorkflowMarkedFieldEditor({ field, dropdownLists, inputChoi
       <Field label={t({ ko: '설명', en: 'Description' })}>
         <Input variant="settings" value={field.description ?? ''} onChange={(event) => onPatch({ description: event.target.value })} />
       </Field>
+
+      {audioRoleOptions.length > 0 ? (
+        <Field label={t({ ko: '오디오 역할', en: 'Audio role' })} info={t({ ko: '오디오 탭에서 이 필드를 어떻게 쓸지. 자동은 필드 이름과 노드로 추론해.', en: 'How the audio tab uses this field. Auto infers it from the field name and node.' })}>
+          <Select
+            variant="settings"
+            value={field.audio_role ?? ''}
+            onChange={(event) => onPatch({ audio_role: (event.target.value || undefined) as WorkflowMarkedField['audio_role'] })}
+          >
+            <option value="">{t({ ko: '자동', en: 'Auto' })}</option>
+            {audioRoleOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            <option value="custom">{t({ ko: '일반 커스텀 필드', en: 'Plain custom field' })}</option>
+          </Select>
+        </Field>
+      ) : null}
 
       {field.type === 'number' ? (
         <div className="grid grid-cols-2 gap-3">

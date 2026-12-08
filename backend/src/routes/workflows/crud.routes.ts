@@ -4,6 +4,7 @@ import { WorkflowModel, normalizePublicQueueMaxCount, normalizePublicQueueRoleLi
 import { WorkflowResponse, WorkflowCreateData, WorkflowUpdateData, normalizeWorkflowKind, type WorkflowKind } from '../../types/workflow';
 import { asyncHandler } from '../../middleware/asyncHandler';
 import { getWorkflowNumericFieldDefinitionError } from '../../services/workflowNumericFieldPolicy';
+import { validateWorkflowAudioRoles } from '../../services/audio/audioWorkflows';
 import { requireRead, requireEdit, requireDelete } from '../../middleware/authMiddleware';
 import { requesterHasRight } from '../../middleware/featureAccess';
 import { getRequester } from '../requester-session-helpers';
@@ -288,7 +289,7 @@ router.post('/', requireEdit, asyncHandler(async (req: Request, res: Response) =
     } as WorkflowResponse);
   }
 
-  const markedFieldError = getWorkflowNumericFieldDefinitionError(marked_fields);
+  const markedFieldError = getWorkflowNumericFieldDefinitionError(marked_fields) ?? validateWorkflowAudioRoles(marked_fields);
   if (markedFieldError) {
     return res.status(400).json({ success: false, error: markedFieldError } as WorkflowResponse);
   }
@@ -391,7 +392,7 @@ router.put('/:id', requireEdit, asyncHandler(async (req: Request, res: Response)
     } as WorkflowResponse);
   }
 
-  const markedFieldError = getWorkflowNumericFieldDefinitionError(marked_fields);
+  const markedFieldError = getWorkflowNumericFieldDefinitionError(marked_fields) ?? validateWorkflowAudioRoles(marked_fields);
   if (markedFieldError) {
     return res.status(400).json({ success: false, error: markedFieldError } as WorkflowResponse);
   }

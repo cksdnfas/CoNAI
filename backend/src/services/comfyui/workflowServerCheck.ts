@@ -33,7 +33,7 @@ export type ComfyWorkflowCheckResult = {
   input_choices: Record<string, string[]> | null;
 };
 
-type ApiNode = { class_type?: unknown; inputs?: Record<string, unknown> };
+export type ApiNode = { class_type?: unknown; inputs?: Record<string, unknown> };
 
 const MAX_CHECK_SERVERS = 6;
 /** A combo with more choices than this (model lists run to thousands) is not sent; a dropdown list covers those. */
@@ -51,7 +51,8 @@ function checkServers(workflowId?: number | null): ComfyUIServerRecord[] {
   return servers.filter((server) => server.backend_type !== 'modal').slice(0, MAX_CHECK_SERVERS);
 }
 
-function checkNodes(graph: Record<string, ApiNode>, infos: Map<string, ComfyObjectInfoNode | null>): ComfyWorkflowNodeIssue[] {
+/** Node types, combo values and numeric limits of an API graph against one server's /object_info (shared with the audio check). */
+export function checkComfyWorkflowNodes(graph: Record<string, ApiNode>, infos: Map<string, ComfyObjectInfoNode | null>): ComfyWorkflowNodeIssue[] {
   const issues: ComfyWorkflowNodeIssue[] = [];
   for (const [nodeId, node] of Object.entries(graph)) {
     const classType = typeof node.class_type === 'string' ? node.class_type : null;
@@ -143,7 +144,7 @@ export async function checkComfyWorkflowAgainst(
       result.servers.push({ server_id: server.id, server_name: server.name, status: 'unreachable', issues: [] });
       continue;
     }
-    const issues = checkNodes(graph, infos);
+    const issues = checkComfyWorkflowNodes(graph, infos);
     result.servers.push({ server_id: server.id, server_name: server.name, status: issues.length > 0 ? 'incompatible' : 'ok', issues });
     if (!result.output_node_ids) {
       result.output_node_ids = Object.keys(graph).filter((id) => infos.get(String(graph[id].class_type))?.output_node === true);

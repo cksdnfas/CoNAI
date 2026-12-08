@@ -559,11 +559,11 @@ const MAX_CONVERSION_SERVERS = 3;
 const objectInfoCache = new Map<string, { at: number; value: ComfyObjectInfoNode | null }>();
 
 /** One node's /object_info entry from one server, cached for a few minutes (null = the server has no such node). */
-export async function fetchComfyNodeInfo(endpoint: string, classType: string): Promise<ComfyObjectInfoNode | null> {
+export async function fetchComfyNodeInfo(endpoint: string, classType: string, options: { force?: boolean } = {}): Promise<ComfyObjectInfoNode | null> {
   const base = endpoint.replace(/\/+$/, '');
   const key = `${base}|${classType}`;
   const cached = objectInfoCache.get(key);
-  if (cached && Date.now() - cached.at < OBJECT_INFO_TTL_MS) return cached.value;
+  if (!options.force && cached && Date.now() - cached.at < OBJECT_INFO_TTL_MS) return cached.value;
   const response = await axios.get(`${base}/object_info/${encodeURIComponent(classType)}`, { timeout: OBJECT_INFO_TIMEOUT_MS });
   const info = isRecord(response.data) ? response.data[classType] : undefined;
   const value = isRecord(info) ? info as ComfyObjectInfoNode : null;

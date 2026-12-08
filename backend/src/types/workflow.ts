@@ -49,6 +49,10 @@ export function isWorkflowMediaFieldType(type: unknown): type is 'audio' | 'vide
   return type === 'audio' || type === 'video';
 }
 
+/** Audio tab roles a marked field can carry (kind = 'audio'); 'custom' keeps a field out of role inference. */
+export type AudioWorkflowRole = 'prompt' | 'seconds' | 'seed';
+export type AudioWorkflowFieldRole = AudioWorkflowRole | 'custom';
+
 /**
  * 워크플로우 JSON에서 마킹된 필드 정보
  */
@@ -74,6 +78,8 @@ export interface MarkedField {
   max?: number; // number 타입인 경우 최대값
   step?: number; // number 타입인 경우 증감 단위
   node_class_type?: string;
+  /** 오디오 탭 역할(오디오 워크플로 단일 원본). 없으면 자동 추론, 'custom'은 추론 제외 (audioWorkflows) */
+  audio_role?: AudioWorkflowFieldRole;
   node_editor?: 'power_lora_loader_rgthree' | 'minimax_h3_director_dasiwa' | 'snapref_simple';
   node_visible_fields?: string[];
   node_hidden_controls?: string[];

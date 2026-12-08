@@ -14,6 +14,7 @@ import {
   getGenerationWorkflow,
   getGenerationWorkflows,
 } from '@/lib/api-image-generation-workflows'
+import { AUDIO_QUERY_KEY } from '@/lib/api-audio'
 import { ApiRequestError } from '@/lib/api-request'
 import { cn } from '@/lib/utils'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
@@ -339,6 +340,8 @@ export function ComfyGenerationPanel({
 
   const handleAuthoringSaved = async (workflowId: number) => {
     void queryClient.invalidateQueries({ queryKey: workflowDetailQueryKey(workflowId) })
+    // Audio workflows (and their roles) show up in the audio tab without a link step.
+    void queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'workflows'] })
     await Promise.all([workflowsQuery.refetch(), dropdownListsQuery.refetch()])
     setWorkflowEditorState(null)
     onSelectedWorkflowChange(workflowId)

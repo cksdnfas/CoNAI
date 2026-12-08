@@ -40,7 +40,8 @@ function provenanceRows(candidate: AudioCandidate, t: ReturnType<typeof useI18n>
   const rows: Array<[string, string, boolean?]> = []
   const text = typeof p.prompt === 'string' ? p.prompt : null
   if (text) rows.push([t({ ko: '프롬프트', en: 'Prompt' }), text, true])
-  if (p.seed !== undefined && p.seed !== null) rows.push(['seed', String(p.seed)])
+  // -1: the workflow has no seed role (ComfyUI rolled its own).
+  if (p.seed !== undefined && p.seed !== null && p.seed !== -1) rows.push(['seed', String(p.seed)])
   if (typeof p.workflow_name === 'string') rows.push([t({ ko: '워크플로', en: 'Workflow' }), p.workflow_name])
   if (typeof p.server_name === 'string') rows.push([t({ ko: '서버', en: 'Server' }), p.server_name])
   if (typeof p.order_id === 'string') rows.push([t({ ko: '주문', en: 'Order' }), `#${p.order_id.slice(0, 4)}`])

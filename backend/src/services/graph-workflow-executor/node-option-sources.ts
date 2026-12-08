@@ -28,6 +28,6 @@ export const NODE_OPTION_SOURCES: Record<string, NodeOptionSource> = {
   ...ASSET_NODE_OPTION_SOURCES,
   ...IMAGE_API_NODE_OPTION_SOURCES,
   graph_workflows: () => GraphWorkflowModel.findNameEntries(true).map((workflow) => ({ value: String(workflow.id), label: workflow.name })),
-  audio_workflows: () => listAudioWorkflows().filter((workflow) => workflow.is_active && workflow.binding)
-    .map((workflow) => ({ value: String(workflow.id), label: workflow.name, ...(workflow.binding?.is_default ? { is_default: true } : {}) })),
+  audio_workflows: () => listAudioWorkflows().filter((workflow) => workflow.is_active && workflow.usable)
+    .map((workflow) => ({ value: String(workflow.id), label: workflow.name, ...(workflow.is_default ? { is_default: true } : {}) })),
 }

@@ -179,7 +179,7 @@ function ChatAudioCard({ groupId, candidates, waiting, failed }: { groupId: stri
                   onSeek={(seconds) => audioPlayer.seekOrPlay(candidate.id, seconds)}
                   className="h-5"
                 />
-                <p className="truncate font-mono text-2xs text-muted-foreground">{typeof seed === 'number' ? `seed ${seed}` : candidate.name}</p>
+                <p className="truncate font-mono text-2xs text-muted-foreground">{typeof seed === 'number' && seed >= 0 ? `seed ${seed}` : candidate.name}</p>
               </div>
               <span className="font-mono text-2xs text-muted-foreground">{formatSeconds(candidate.file.duration)}</span>
               <ReviewPill review={candidate.review} />

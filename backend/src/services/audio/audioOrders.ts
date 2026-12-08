@@ -6,20 +6,31 @@ import { GenerationQueueModel } from '../../models/GenerationQueue';
 import type { GenerationQueueJobRecord, GenerationQueueJobStatus } from '../../types/generationQueue';
 import type { McpRequestContext } from '../../mcp/context';
 import { resolveMcpGenerationRoutingInput } from '../generation-queue/generationJobRouting';
-import { normalizeMcpWorkflowInputs } from '../comfyui/comfyWorkflowInputs';
+import { normalizeMcpWorkflowInputs, requireChatWorkflowInputs } from '../comfyui/comfyWorkflowInputs';
 import { normalizeWorkflowNumericPromptValues } from '../workflowNumericFieldPolicy';
 import { GenerationQueueService } from '../generationQueueService';
 import { enqueueGenerationJobs } from '../generation-queue/queueEnqueue';
 import { linkChatGeneration } from '../codex-chat/chatReplyRegistry';
 import { ingestGeneratedAudioOutputs } from './audioGenerationOutputs';
 import { AudioServiceError, getAudioGroupInfo } from './audioService';
-import { AUDIO_SEED_LIMIT, freshAudioWorkflowCompatibility, requireBoundAudioWorkflow } from './audioWorkflows';
+import {
+  AUDIO_SEED_LIMIT,
+  audioCustomFields,
+  freshAudioWorkflowCompatibility,
+  isAudioScalarField,
+  requireAudioWorkflow,
+  requireRunnableAudioWorkflow,
+  type AudioWorkflowRoles,
+} from './audioWorkflows';
+import type { MarkedField } from '../../types/workflow';
 import type { ComfyCollectedOutputFile } from '../comfyGenerationExecutor';
 
 /**
  * Audio orders: "make `count` sounds for this group". Each sound is one ComfyUI queue job with its own seed
- * (base_seed + idx), so a failure or a retry concerns one candidate only, and every job's result lands in the audio
- * store through the queue executor's output sink (never the image library).
+ * (base_seed + idx, or a fresh random one per run when the workflow has no seed role), so a failure or a retry concerns
+ * one candidate only, and every job's result lands in the audio store through the queue executor's output sink (never
+ * the image library). Custom inputs (lyrics, bpm, ...) are validated before anything is stored, and the resolved
+ * prompt data is kept on the order (`inputs_json`) so queueing and retries run exactly what was ordered.
  *
  * Durability: the order and all its rows are written to audio.db before anything is queued; each row then gets its
  * queue job through an idempotency key `audio:<order>:<idx>:<attempt>`. A crash in between leaves rows without a
@@ -31,6 +42,9 @@ export const AUDIO_ORDER_MAX_COUNT = 50;
 export const AUDIO_ORDER_MAX_TEXT = 8000;
 /** Upper bound when no server reports one (the original app's limit). */
 export const AUDIO_ORDER_DEFAULT_MAX_SECONDS = 1200;
+export const AUDIO_ORDER_INPUT_MAX_CHARS = 16000;
+/** Seed of a job whose workflow has no seed role: ComfyUI rolls its own per run. */
+export const AUDIO_NO_SEED = -1;
 const RANDOM_SEED_SPAN = 2 ** 31;
 
 export type AudioOrderJobStatus = 'pending' | GenerationQueueJobStatus;
@@ -51,13 +65,18 @@ export interface AudioOrder {
   group_id: string;
   workflow_id: number;
   text: string;
-  seconds: number;
+  /** Null when the workflow has no seconds role. */
+  seconds: number | null;
   count: number;
   base_seed: number;
   server_id: number | null;
   server_tag: string | null;
   created_by_account_id: number | null;
   created_at: string;
+  /** Custom workflow inputs as ordered (role fields excluded). */
+  inputs: Record<string, unknown>;
+  /** False when the workflow had no seed role: base_seed and job seeds are -1. */
+  has_seed: boolean;
   status: 'active' | 'completed' | 'partial' | 'failed' | 'cancelled';
   counts: Record<AudioOrderJobStatus, number>;
   jobs: AudioOrderJob[];
@@ -76,6 +95,8 @@ export interface AudioOrderInput {
   request_key?: unknown;
   server_id?: unknown;
   server_tag?: unknown;
+  /** Custom scalar fields of the workflow by marked-field id (not the prompt / seconds / seed fields). */
+  inputs?: unknown;
 }
 
 /** Who places the order. `scope` separates idempotency keys (one account / MCP key cannot reuse another's key). */
@@ -102,7 +123,61 @@ function optionalInt(value: unknown, field: string, min: number, max: number): n
   return parsed;
 }
 
-type OrderRow = Omit<AudioOrder, 'status' | 'counts' | 'jobs' | 'job_ids' | 'audio_candidate_ids'> & { request_scope: string; request_hash: string; created_by_account_type: string | null };
+type OrderRow = Omit<AudioOrder, 'status' | 'counts' | 'jobs' | 'job_ids' | 'audio_candidate_ids' | 'inputs' | 'has_seed' | 'seconds'>
+  & { seconds: number; request_scope: string; request_hash: string; created_by_account_type: string | null; inputs_json: string | null };
+
+/** What an order stored about its inputs: queueing and retries read it instead of the workflow's current roles. */
+interface OrderInputsSnapshot {
+  custom: Record<string, unknown>;
+  /** Normalized prompt data without the seed (added per job). */
+  prompt_data_base: Record<string, unknown>;
+  prompt_field_id: string;
+  seconds_field_id: string | null;
+  seed_field_id: string | null;
+}
+
+function parseSnapshot(row: Pick<OrderRow, 'inputs_json'>): OrderInputsSnapshot | null {
+  if (!row.inputs_json) return null;
+  try {
+    const parsed = JSON.parse(row.inputs_json) as OrderInputsSnapshot;
+    return parsed && typeof parsed === 'object' && parsed.prompt_data_base && typeof parsed.prompt_field_id === 'string' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+  && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+
+/**
+ * Shape check of an order's custom inputs: a flat object of the workflow's visible scalar non-role fields with plain
+ * values. null drops a key (the field's default runs). Full value rules (required, dropdown, numbers) come after.
+ */
+function readCustomInputs(value: unknown, fields: MarkedField[], roles: AudioWorkflowRoles): Record<string, unknown> {
+  if (value === undefined || value === null) return {};
+  if (!isPlainObject(value)) throw new AudioServiceError('inputs는 {필드 id: 값} 객체여야 해.');
+  const custom = new Map(audioCustomFields(fields, roles).map((field) => [field.id, field]));
+  const roleIds = new Set(Object.values(roles).filter((id): id is string => id !== null));
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) {
+    const entry = value[key];
+    if (roleIds.has(key)) throw new AudioServiceError(`${key}는 역할 필드야. inputs 대신 text / seconds / seed로 보내줘.`);
+    const field = fields.find((candidate) => candidate.id === key);
+    if (field && field.hidden !== true && !isAudioScalarField(field)) {
+      throw new AudioServiceError(`${field.label || key}(${field.type}) 입력은 오디오 탭에서 채울 수 없어. 생성 탭에서 실행해줘.`);
+    }
+    if (!custom.has(key)) throw new AudioServiceError(`inputs에 이 워크플로의 입력이 아닌 필드가 있어: ${key}`);
+    if (entry === null) continue;
+    if (typeof entry === 'string') {
+      if (/^\s*data:/i.test(entry)) throw new AudioServiceError(`${key}: 데이터 URL은 보낼 수 없어.`);
+      if (entry.length > AUDIO_ORDER_INPUT_MAX_CHARS) throw new AudioServiceError(`${key}는 ${AUDIO_ORDER_INPUT_MAX_CHARS}자 이하여야 해.`);
+    } else if (!(typeof entry === 'number' && Number.isFinite(entry)) && typeof entry !== 'boolean') {
+      throw new AudioServiceError(`${key}: 값은 문자열이나 숫자여야 해.`);
+    }
+    result[key] = entry;
+  }
+  return result;
+}
 type OrderJobRow = { order_id: string; idx: number; seed: number; attempt: number; job_id: number | null; status_cache: string; candidate_id: string | null; error: string | null; updated_at: string };
 
 function findOrderRow(id: string): OrderRow {
@@ -123,8 +198,6 @@ export async function createAudioOrder(input: AudioOrderInput, actor: AudioOrder
   const group = getAudioGroupInfo(input.group_id);
   const text = typeof input.text === 'string' ? input.text.trim() : '';
   if (!text || [...text].length > AUDIO_ORDER_MAX_TEXT) throw new AudioServiceError(`text는 1~${AUDIO_ORDER_MAX_TEXT}자여야 해.`);
-  const seconds = Number(input.seconds ?? 3);
-  if (!Number.isFinite(seconds) || seconds < 0.1) throw new AudioServiceError('seconds는 0.1 이상이어야 해.');
   const count = optionalInt(input.count ?? 1, 'count', 1, AUDIO_ORDER_MAX_COUNT) ?? 1;
   const requestedSeed = input.seed === -1 || input.seed === '-1' ? null : optionalInt(input.seed, 'seed', 0, AUDIO_SEED_LIMIT);
   const workflowId = optionalInt(input.workflow_id, 'workflow_id', 1, Number.MAX_SAFE_INTEGER);
@@ -136,9 +209,21 @@ export async function createAudioOrder(input: AudioOrderInput, actor: AudioOrder
     : crypto.randomUUID();
   if (requestKey.length < 8 || requestKey.length > 128) throw new AudioServiceError('request_key는 8~128자여야 해.');
 
-  const { workflow, binding, fields } = requireBoundAudioWorkflow(workflowId);
+  const { workflow, fields, roles } = requireAudioWorkflow(workflowId);
+  const custom = readCustomInputs(input.inputs, fields, roles);
+  if (actor.chat) {
+    try { requireChatWorkflowInputs(actor.chat.context, fields, custom); } catch (error) { throw new AudioServiceError((error as Error).message); }
+  }
+  // Seconds only exist when the workflow has a seconds role; graph nodes always send one, so without a role it is ignored.
+  const secondsField = roles.seconds ? fields.find((field) => field.id === roles.seconds) ?? null : null;
+  let seconds: number | null = null;
+  if (secondsField) {
+    seconds = Number(input.seconds ?? (typeof secondsField.default_value === 'number' ? secondsField.default_value : 3));
+    if (!Number.isFinite(seconds) || seconds < 0.1) throw new AudioServiceError('seconds는 0.1 이상이어야 해.');
+  }
   const requestHash = orderRequestHash({
     group_id: group.id, workflow_id: workflow.id, text, seconds, count, seed: requestedSeed, server_id: serverId, server_tag: serverTag,
+    ...(Object.keys(custom).length > 0 ? { inputs: custom } : {}),
   });
   const existing = db().prepare('SELECT id, request_hash FROM audio_orders WHERE request_scope = ? AND request_key = ?')
     .get(actor.scope, requestKey) as { id: string; request_hash: string } | undefined;
@@ -158,22 +243,40 @@ export async function createAudioOrder(input: AudioOrderInput, actor: AudioOrder
   if (scopedServers.length > 0 && scopedServers.every((entry) => entry.status === 'incompatible')) {
     throw new AudioServiceError(`이 워크플로를 돌릴 수 있는 서버가 없어: ${scopedServers.flatMap((entry) => entry.issues).slice(0, 3).join(' / ')}`, 409);
   }
-  const secondsMax = compat.seconds_max ?? AUDIO_ORDER_DEFAULT_MAX_SECONDS;
-  if (seconds > secondsMax) throw new AudioServiceError(`seconds는 ${secondsMax} 이하여야 해 (서버 한도).`);
-  // The queue clamps numeric fields to their marked min/max at run time, so the marked max bounds the seed too.
-  const seedFieldMax = fields.find((field) => field.id === binding.seed_field_id)?.max;
-  const fieldMax = typeof seedFieldMax === 'number' && Number.isFinite(seedFieldMax) ? seedFieldMax : AUDIO_SEED_LIMIT;
-  const secondsField = fields.find((field) => field.id === binding.seconds_field_id);
-  if (typeof secondsField?.max === 'number' && seconds > secondsField.max) throw new AudioServiceError(`seconds는 ${secondsField.max} 이하여야 해 (워크플로 필드 한도).`);
-  if (typeof secondsField?.min === 'number' && seconds < secondsField.min) throw new AudioServiceError(`seconds는 ${secondsField.min} 이상이어야 해 (워크플로 필드 한도).`);
-  const seedMax = Math.min(compat.seed_max ?? AUDIO_SEED_LIMIT, fieldMax, AUDIO_SEED_LIMIT);
-  let baseSeed: number;
-  if (requestedSeed === null) {
-    baseSeed = crypto.randomInt(0, Math.max(1, Math.min(RANDOM_SEED_SPAN, seedMax + 1) - count + 1));
-  } else {
-    if (requestedSeed + count - 1 > seedMax) throw new AudioServiceError(`seed + count - 1이 seed 최대값 ${seedMax}을 넘어.`);
-    baseSeed = requestedSeed;
+  if (secondsField && seconds !== null) {
+    const secondsMax = compat.seconds_max ?? AUDIO_ORDER_DEFAULT_MAX_SECONDS;
+    if (seconds > secondsMax) throw new AudioServiceError(`seconds는 ${secondsMax} 이하여야 해 (서버 한도).`);
+    if (typeof secondsField.max === 'number' && seconds > secondsField.max) throw new AudioServiceError(`seconds는 ${secondsField.max} 이하여야 해 (워크플로 필드 한도).`);
+    if (typeof secondsField.min === 'number' && seconds < secondsField.min) throw new AudioServiceError(`seconds는 ${secondsField.min} 이상이어야 해 (워크플로 필드 한도).`);
   }
+  let baseSeed = AUDIO_NO_SEED;
+  if (roles.seed) {
+    // The queue clamps numeric fields to their marked min/max at run time, so the marked max bounds the seed too.
+    const seedFieldMax = fields.find((field) => field.id === roles.seed)?.max;
+    const fieldMax = typeof seedFieldMax === 'number' && Number.isFinite(seedFieldMax) ? seedFieldMax : AUDIO_SEED_LIMIT;
+    const seedMax = Math.min(compat.seed_max ?? AUDIO_SEED_LIMIT, fieldMax, AUDIO_SEED_LIMIT);
+    if (requestedSeed === null) {
+      baseSeed = crypto.randomInt(0, Math.max(1, Math.min(RANDOM_SEED_SPAN, seedMax + 1) - count + 1));
+    } else {
+      if (requestedSeed + count - 1 > seedMax) throw new AudioServiceError(`seed + count - 1이 seed 최대값 ${seedMax}을 넘어.`);
+      baseSeed = requestedSeed;
+    }
+  }
+
+  // Every input rule (required custom fields, dropdown choices, types) is checked here, before anything is stored.
+  const supplied: Record<string, unknown> = { ...custom, [roles.prompt!]: text };
+  if (roles.seconds) supplied[roles.seconds] = seconds;
+  if (roles.seed) supplied[roles.seed] = baseSeed;
+  let promptDataBase: Record<string, unknown>;
+  try {
+    promptDataBase = normalizeMcpWorkflowInputs(fields, normalizeWorkflowNumericPromptValues(fields, supplied));
+  } catch (error) {
+    throw new AudioServiceError((error as Error).message);
+  }
+  if (roles.seed) delete promptDataBase[roles.seed];
+  const snapshot: OrderInputsSnapshot = {
+    custom, prompt_data_base: promptDataBase, prompt_field_id: roles.prompt!, seconds_field_id: roles.seconds, seed_field_id: roles.seed,
+  };
 
   const id = crypto.randomUUID();
   const at = now();
@@ -181,12 +284,12 @@ export async function createAudioOrder(input: AudioOrderInput, actor: AudioOrder
     db().transaction(() => {
       db().prepare(`
         INSERT INTO audio_orders (id, request_scope, request_key, request_hash, group_id, workflow_id, text, seconds, count, base_seed,
-          server_id, server_tag, created_by_account_id, created_by_account_type, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, actor.scope, requestKey, requestHash, group.id, workflow.id, text, seconds, count, baseSeed,
-        serverId, serverTag, actor.accountId, actor.accountType, at);
+          server_id, server_tag, created_by_account_id, created_by_account_type, created_at, inputs_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, actor.scope, requestKey, requestHash, group.id, workflow.id, text, seconds ?? 0, count, baseSeed,
+        serverId, serverTag, actor.accountId, actor.accountType, at, JSON.stringify(snapshot));
       const insertRow = db().prepare(`INSERT INTO audio_order_jobs (order_id, idx, seed, attempt, status_cache, updated_at) VALUES (?, ?, ?, 1, 'pending', ?)`);
-      for (let idx = 0; idx < count; idx += 1) insertRow.run(id, idx, baseSeed + idx, at);
+      for (let idx = 0; idx < count; idx += 1) insertRow.run(id, idx, roles.seed ? baseSeed + idx : AUDIO_NO_SEED, at);
     }).immediate();
   } catch (error) {
     // A concurrent request with the same key won the insert: answer like a repeat.
@@ -196,69 +299,87 @@ export async function createAudioOrder(input: AudioOrderInput, actor: AudioOrder
     throw error;
   }
 
-  queuePendingRows(id, { binding, chat: actor.chat });
+  queuePendingRows(id, { chat: actor.chat });
   return getAudioOrder(id);
 }
 
 /* ------------------------------------------------------------------------------------------------ queueing */
 
-/** Queue every row of an order that has no job yet. Safe to repeat: the idempotency key returns the same job. */
-function queuePendingRows(orderId: string, options: { binding?: ReturnType<typeof requireBoundAudioWorkflow>['binding']; chat?: AudioOrderActor['chat'] } = {}): number {
+/** How each row of an order becomes prompt data: from its snapshot, or (orders stored before snapshots) the current roles. */
+function orderPromptData(order: OrderRow): { workflowName: string; promptFor: (seed: number) => Record<string, unknown> } {
+  const workflow = requireRunnableAudioWorkflow(order.workflow_id);
+  const snapshot = parseSnapshot(order);
+  if (snapshot) {
+    return {
+      workflowName: workflow.name,
+      promptFor: (seed) => (snapshot.seed_field_id ? { ...snapshot.prompt_data_base, [snapshot.seed_field_id]: seed } : { ...snapshot.prompt_data_base }),
+    };
+  }
+  const { fields, roles } = requireAudioWorkflow(order.workflow_id);
+  return {
+    workflowName: workflow.name,
+    promptFor: (seed) => {
+      const inputs: Record<string, unknown> = { [roles.prompt!]: order.text };
+      if (roles.seconds) inputs[roles.seconds] = order.seconds;
+      if (roles.seed) inputs[roles.seed] = seed;
+      const promptData = normalizeMcpWorkflowInputs(fields, normalizeWorkflowNumericPromptValues(fields, inputs));
+      // The numeric policy clamps to the field's min/max: the seed must reach ComfyUI exactly as recorded.
+      if (roles.seed) promptData[roles.seed] = seed;
+      return promptData;
+    },
+  };
+}
+
+/**
+ * Queue every row of an order that has no job yet. Safe to repeat: the idempotency key returns the same job. Any error
+ * marks the rows still unqueued as failed (with the message), so an order never stays active without jobs.
+ */
+function queuePendingRows(orderId: string, options: { chat?: AudioOrderActor['chat'] } = {}): number {
   const order = findOrderRow(orderId);
   const rows = orderJobRows(orderId).filter((row) => row.job_id === null && row.status_cache === 'pending');
   if (rows.length === 0) return 0;
-  let bound: ReturnType<typeof requireBoundAudioWorkflow>;
+  let queued = 0;
   try {
-    bound = requireBoundAudioWorkflow(order.workflow_id);
+    const plan = orderPromptData(order);
+    const group = getAudioGroupInfo(order.group_id);
+    for (const row of rows) {
+      const payload: Record<string, unknown> = {
+        prompt_data: plan.promptFor(row.seed),
+        __conaiAudioOrder: { order_id: orderId, idx: row.idx, attempt: row.attempt },
+      };
+      if (options.chat) payload.__conaiChatGrant = { toolName: options.chat.toolName, context: options.chat.context, usesImages: false };
+      const routing = resolveMcpGenerationRoutingInput({ serviceType: 'comfyui', workflowId: order.workflow_id, serverId: order.server_id, serverTag: order.server_tag });
+      const key = `audio:${orderId}:${row.idx}:${row.attempt}`;
+      // The row points at its job before the job is announced, so the created event already carries its audio scope.
+      const created = enqueueGenerationJobs({
+        service_type: 'comfyui',
+        priority: 100,
+        workflow_id: order.workflow_id,
+        workflow_name: plan.workflowName,
+        requested_group_id: null,
+        requested_server_id: routing.requestedServerId,
+        requested_server_tag: routing.requestedServerTag,
+        request_payload: payload,
+        request_summary: `오디오 · ${group.name} · ${row.seed === AUDIO_NO_SEED ? `#${row.idx + 1}` : `seed ${row.seed}`}`,
+        requested_by_account_id: order.created_by_account_id,
+        requested_by_account_type: (order.created_by_account_type ?? null) as GenerationQueueJobRecord['requested_by_account_type'],
+      }, {
+        idempotency: { scope: AUDIO_ORDER_QUEUE_SCOPE, key, requestHash: orderRequestHash({ order: orderId, idx: row.idx, attempt: row.attempt, seed: row.seed }) },
+        withinTransaction: ({ jobIds }) => {
+          db().prepare("UPDATE audio_order_jobs SET job_id = ?, status_cache = 'queued', error = NULL, updated_at = ? WHERE order_id = ? AND idx = ?")
+            .run(jobIds[0], now(), orderId, row.idx);
+        },
+      });
+      if (!created.reused) {
+        if (options.chat) linkChatGeneration(options.chat.context.chatContext, created.jobIds[0]);
+        queued += 1;
+      }
+    }
   } catch (error) {
     const message = (error as Error).message;
-    const mark = db().prepare("UPDATE audio_order_jobs SET status_cache = 'failed', error = ?, updated_at = ? WHERE order_id = ? AND idx = ?");
-    for (const row of rows) mark.run(message, now(), orderId, row.idx);
-    return 0;
-  }
-  const binding = options.binding ?? bound.binding;
-  const group = getAudioGroupInfo(order.group_id);
-  let queued = 0;
-  for (const row of rows) {
-    const inputs: Record<string, unknown> = {
-      [binding.prompt_field_id]: order.text,
-      [binding.seconds_field_id]: order.seconds,
-      [binding.seed_field_id]: row.seed,
-    };
-    const promptData = normalizeMcpWorkflowInputs(bound.fields, normalizeWorkflowNumericPromptValues(bound.fields, inputs));
-    // The numeric policy clamps to the field's min/max: the seed must reach ComfyUI exactly as recorded.
-    promptData[binding.seed_field_id] = row.seed;
-    const payload: Record<string, unknown> = {
-      prompt_data: promptData,
-      __conaiAudioOrder: { order_id: orderId, idx: row.idx, attempt: row.attempt },
-    };
-    if (options.chat) payload.__conaiChatGrant = { toolName: options.chat.toolName, context: options.chat.context, usesImages: false };
-    const routing = resolveMcpGenerationRoutingInput({ serviceType: 'comfyui', workflowId: order.workflow_id, serverId: order.server_id, serverTag: order.server_tag });
-    const key = `audio:${orderId}:${row.idx}:${row.attempt}`;
-    // The row points at its job before the job is announced, so the created event already carries its audio scope.
-    const created = enqueueGenerationJobs({
-      service_type: 'comfyui',
-      priority: 100,
-      workflow_id: order.workflow_id,
-      workflow_name: bound.workflow.name,
-      requested_group_id: null,
-      requested_server_id: routing.requestedServerId,
-      requested_server_tag: routing.requestedServerTag,
-      request_payload: payload,
-      request_summary: `오디오 · ${group.name} · seed ${row.seed}`,
-      requested_by_account_id: order.created_by_account_id,
-      requested_by_account_type: (order.created_by_account_type ?? null) as GenerationQueueJobRecord['requested_by_account_type'],
-    }, {
-      idempotency: { scope: AUDIO_ORDER_QUEUE_SCOPE, key, requestHash: orderRequestHash({ order: orderId, idx: row.idx, attempt: row.attempt, seed: row.seed }) },
-      withinTransaction: ({ jobIds }) => {
-        db().prepare("UPDATE audio_order_jobs SET job_id = ?, status_cache = 'queued', error = NULL, updated_at = ? WHERE order_id = ? AND idx = ?")
-          .run(jobIds[0], now(), orderId, row.idx);
-      },
-    });
-    if (!created.reused) {
-      if (options.chat) linkChatGeneration(options.chat.context.chatContext, created.jobIds[0]);
-      queued += 1;
-    }
+    db().prepare("UPDATE audio_order_jobs SET status_cache = 'failed', error = ?, updated_at = ? WHERE order_id = ? AND job_id IS NULL AND status_cache = 'pending'")
+      .run(message, now(), orderId);
+    console.warn(`⚠️ Audio order ${orderId} could not be queued:`, message);
   }
   return queued;
 }
@@ -341,9 +462,13 @@ function buildOrder(row: OrderRow, batch = readOrderBatch([row.id])): AudioOrder
     : counts.completed === jobs.length ? 'completed'
       : counts.completed > 0 ? 'partial'
         : counts.failed > 0 ? 'failed' : 'cancelled';
-  const { request_scope: _scope, request_hash: _hash, created_by_account_type: _type, ...order } = row;
+  const { request_scope: _scope, request_hash: _hash, created_by_account_type: _type, inputs_json: _inputs, ...order } = row;
+  const snapshot = parseSnapshot(row);
   return {
     ...order,
+    seconds: snapshot && snapshot.seconds_field_id === null ? null : row.seconds,
+    inputs: snapshot?.custom ?? {},
+    has_seed: snapshot ? snapshot.seed_field_id !== null : true,
     status,
     counts,
     jobs,
@@ -390,7 +515,7 @@ export async function cancelAudioOrder(id: string): Promise<AudioOrder> {
   return buildOrder(findOrderRow(id));
 }
 
-/** Run one failed or cancelled row again with the same seed, as a new queue job (attempt + 1). */
+/** Run one failed or cancelled row again with the same seed and inputs (the order's snapshot), as a new queue job (attempt + 1). */
 export function retryAudioOrderJob(id: string, idx: number, actor?: Pick<AudioOrderActor, 'chat'>): AudioOrder {
   findOrderRow(id);
   const row = orderJobRows(id).find((entry) => entry.idx === idx);
@@ -442,11 +567,16 @@ export interface AudioOrderSinkContext {
 export async function storeAudioOrderOutputs(binding: AudioOrderJobBinding, outputs: ComfyCollectedOutputFile[], context: AudioOrderSinkContext): Promise<{ order_id: string; candidate_ids: string[] }> {
   const { order, row } = binding;
   const group = getAudioGroupInfo(order.group_id);
+  const snapshot = parseSnapshot(order);
+  const take = row.seed === AUDIO_NO_SEED ? `#${row.idx + 1}` : String(row.seed);
   const { candidates, failures } = await ingestGeneratedAudioOutputs(outputs, context, {
     groupId: group.id, accountId: order.created_by_account_id, orderId: order.id,
-    name: (index) => outputs.length > 1 ? `${group.name} · ${row.seed} · ${index + 1}` : `${group.name} · ${row.seed}`,
+    name: (index) => outputs.length > 1 ? `${group.name} · ${take} · ${index + 1}` : `${group.name} · ${take}`,
     provenance: {
-      source: 'generation', prompt: order.text, seconds: order.seconds, seed: row.seed,
+      source: 'generation', prompt: order.text,
+      seconds: snapshot && snapshot.seconds_field_id === null ? null : order.seconds,
+      seed: row.seed === AUDIO_NO_SEED ? null : row.seed,
+      ...(snapshot && Object.keys(snapshot.custom).length > 0 ? { inputs: snapshot.custom } : {}),
       order_id: order.id, order_idx: row.idx, attempt: row.attempt,
     },
   });

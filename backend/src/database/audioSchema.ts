@@ -98,8 +98,8 @@ export function ensureAudioSchema(db: Database.Database): void {
       purged_at TEXT NOT NULL
     );
 
-    -- Generation. The workflow itself lives on the generation side (user.db workflows, kind = 'audio'); a binding
-    -- only says which of its marked fields carry the prompt, the length and the seed.
+    -- Generation. The workflow itself lives on the generation side (user.db workflows, kind = 'audio'); roles live on
+    -- its marked fields (audio_role). This table is the former manual binding, read once by the role migration.
     CREATE TABLE IF NOT EXISTS audio_workflow_bindings (
       workflow_id INTEGER PRIMARY KEY,
       prompt_field_id TEXT NOT NULL,
@@ -183,6 +183,11 @@ export function ensureAudioSchema(db: Database.Database): void {
   const groupColumns = new Set((db.prepare('PRAGMA table_info(audio_groups)').all() as Array<{ name: string }>).map((column) => column.name));
   if (!groupColumns.has('folder_id')) db.exec('ALTER TABLE audio_groups ADD COLUMN folder_id TEXT REFERENCES audio_folders(id) ON DELETE SET NULL');
   db.exec('CREATE INDEX IF NOT EXISTS idx_audio_groups_folder ON audio_groups(folder_id)');
+  // Custom workflow inputs remembered per effect (lyrics, bpm, ...), keyed by marked-field id.
+  if (!groupColumns.has('inputs_json')) db.exec(`ALTER TABLE audio_groups ADD COLUMN inputs_json TEXT NOT NULL DEFAULT '{}'`);
+  const orderColumns = new Set((db.prepare('PRAGMA table_info(audio_orders)').all() as Array<{ name: string }>).map((column) => column.name));
+  // The order's resolved inputs and role field ids, so queueing and retries never depend on the workflow's current roles.
+  if (!orderColumns.has('inputs_json')) db.exec('ALTER TABLE audio_orders ADD COLUMN inputs_json TEXT');
   if (!groupColumns.has('prompt')) {
     // `description` used to be the generation prompt. Split it once: prompt-like text moves to `prompt`; text a person
     // wrote as a note stays the description and the prompt comes from the group's latest order.

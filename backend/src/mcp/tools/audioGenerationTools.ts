@@ -13,7 +13,8 @@ import {
   type AudioOrder,
   type AudioOrderActor,
 } from '../../services/audio/audioOrders';
-import { listAudioWorkflows } from '../../services/audio/audioWorkflows';
+import { getAudioWorkflowCustomFields, listAudioWorkflows } from '../../services/audio/audioWorkflows';
+import { describeMcpMarkedField } from '../../services/comfyui/comfyWorkflowInputs';
 
 /**
  * Audio generation: an order makes `count` sound candidates in one audio group, one ComfyUI job each (seed base + i).
@@ -31,6 +32,7 @@ function orderSummary(order: AudioOrder) {
     workflow_id: order.workflow_id,
     text: order.text,
     seconds: order.seconds,
+    ...(Object.keys(order.inputs).length > 0 ? { inputs: order.inputs } : {}),
     count: order.count,
     base_seed: order.base_seed,
     status: order.status,
@@ -65,29 +67,44 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export function registerAudioGenerationTools(server: McpServer, context: McpRequestContext): void {
   const chat = isChatMcpSource(context.source);
 
-  server.registerTool('list_audio_workflows', { description: 'List audio-only ComfyUI workflows for order_audio: IDs/names, active/default/bound flags, and last compatibility check with maximum seconds. If unavailable or incompatible, have an administrator check the workflow binding/servers.', inputSchema: z.object({}) },
-    () => run(() => listAudioWorkflows().map((workflow) => ({
-      workflow_id: workflow.id,
-      name: workflow.name,
-      is_active: workflow.is_active,
-      is_default: workflow.binding?.is_default ?? false,
-      bound: workflow.binding !== null,
-      compatible: workflow.binding?.compat?.ok ?? null,
-      seconds_max: workflow.binding?.compat?.seconds_max ?? null,
-      compat_checked_at: workflow.binding?.compat_checked_at ?? null,
-    }))));
+  server.registerTool('list_audio_workflows', { description: 'List audio-only ComfyUI workflows for order_audio: IDs/names, active/default/usable flags, role fields (prompt/seconds/seed; null = not supported), custom input count and last compatibility check with maximum seconds. Pass workflow_id to also get its custom input fields for order_audio inputs. If unusable or incompatible, follow unusable_reason or have an administrator check the workflow/servers.', inputSchema: z.object({
+    workflow_id: z.number().int().positive().optional().describe('Also list this workflow\'s custom input fields'),
+  }) }, ({ workflow_id }) => run(() => {
+    const listed = listAudioWorkflows().filter((workflow) => workflow_id === undefined || workflow.id === workflow_id);
+    if (workflow_id !== undefined && listed.length === 0) throw new Error(`Audio workflow ${workflow_id} not found`);
+    return listed.map((workflow) => {
+      const roleIds = new Set(Object.values(workflow.roles));
+      const customFieldCount = workflow.fields.filter((field) => ['text', 'textarea', 'number', 'select'].includes(field.type) && !roleIds.has(field.id)).length;
+      return {
+        workflow_id: workflow.id,
+        name: workflow.name,
+        is_active: workflow.is_active,
+        is_default: workflow.is_default,
+        bound: workflow.usable,
+        usable: workflow.usable,
+        ...(workflow.unusable_reason ? { unusable_reason: workflow.unusable_reason } : {}),
+        roles: workflow.roles,
+        custom_field_count: customFieldCount,
+        compatible: workflow.compat?.ok ?? null,
+        seconds_max: workflow.compat?.seconds_max ?? null,
+        compat_checked_at: workflow.compat_checked_at,
+        ...(workflow_id !== undefined ? { custom_fields: getAudioWorkflowCustomFields(workflow.id).map(describeMcpMarkedField) } : {}),
+      };
+    });
+  }));
 
   server.registerTool('order_audio', { description: `Generate sound candidates in an audio group; returns an order with jobs for human review. ${chat ? 'Results attach automatically; do not wait or poll.' : 'Use wait_audio_order with order_id.'} If incompatible, check list_audio_workflows.`, inputSchema: z.object({
     audio_group_id: z.string().trim().min(1).max(64).describe('Target audio group id (list_audio_groups)'),
     text: z.string().trim().min(1).max(8000).describe('Sound description prompt in English; start from the group\'s representative prompt (list_audio_groups `prompt`), not its description'),
-    seconds: z.number().min(0.1).max(1200).default(3).describe('Length in seconds'),
+    seconds: z.number().min(0.1).max(1200).optional().describe('Length in seconds when the workflow has a seconds role (default: its field default, else 3); ignored otherwise'),
     count: z.number().int().min(1).max(50).default(4).describe('Separate candidate jobs.'),
     seed: z.number().int().min(-1).max(Number.MAX_SAFE_INTEGER).optional().describe('Base seed; jobs use seed, seed+1, ...; omit or -1 for a random base.'),
     workflow_id: z.number().int().positive().optional().describe('Audio workflow; omit for the default one'),
     server_tag: z.string().trim().min(1).max(64).optional().describe('Route to servers with this exact routing tag'),
     request_key: z.string().trim().min(8).max(128).optional().describe('Retry key: the same key and request return the original order; a different request conflicts'),
-  }) }, ({ audio_group_id, text, seconds, count, seed, workflow_id, server_tag, request_key }) => run(async () => orderSummary(await createAudioOrder({
-    group_id: audio_group_id, text, seconds, count, seed, workflow_id, server_tag, request_key,
+    inputs: z.record(z.string(), z.unknown()).optional().describe('Custom scalar fields by id (list_audio_workflows with workflow_id), e.g. lyrics or bpm; not the prompt/seconds/seed fields'),
+  }) }, ({ audio_group_id, text, seconds, count, seed, workflow_id, server_tag, request_key, inputs }) => run(async () => orderSummary(await createAudioOrder({
+    group_id: audio_group_id, text, seconds, count, seed, workflow_id, server_tag, request_key, inputs,
   }, actorOf(context, 'order_audio')))));
 
   server.registerTool('get_audio_order', { description: 'Read an audio order: per-job status, failure messages and the candidate ids made so far.', inputSchema: z.object({
