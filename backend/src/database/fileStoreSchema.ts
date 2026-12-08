@@ -1,5 +1,11 @@
 import type Database from 'better-sqlite3';
 
+type AudioSearchTags = { title: string | null; artist: string | null; album: string | null; albumArtist: string | null; genre: string | null };
+
+/** What a track's tags add to audio library search (fileStoreAudio listAudioTracks): NFC, lower case, like name_key. */
+export const buildAudioSearchText = (meta: AudioSearchTags) =>
+  [meta.title, meta.artist, meta.album, meta.albumArtist, meta.genre].filter(Boolean).join(' ').normalize('NFC').toLowerCase();
+
 /** Additive and idempotent for both packaged and SQL-migration startup paths. */
 export function ensureFileStoreSchema(db: Database.Database): void {
   db.transaction(() => {
@@ -126,5 +132,13 @@ export function ensureFileStoreSchema(db: Database.Database): void {
         AND NOT EXISTS (SELECT 1 FROM chat_file_attachments WHERE file_id = OLD.file_id);
     END;
   `);
+  if (!(db.prepare('PRAGMA table_info(stored_file_audio_meta)').all() as Array<{ name: string }>).some(column => column.name === 'search_text')) {
+    db.exec("ALTER TABLE stored_file_audio_meta ADD COLUMN search_text TEXT NOT NULL DEFAULT ''");
+    // Rows probed before the column existed; JS lower-casing (SQLite lower() is ASCII only) matches what indexing writes.
+    const rows = db.prepare(`SELECT file_id, title, artist, album, album_artist AS albumArtist, genre FROM stored_file_audio_meta
+      WHERE status = 'ready' AND search_text = '' AND COALESCE(title, artist, album, album_artist, genre) IS NOT NULL`).all() as Array<AudioSearchTags & { file_id: string }>;
+    const update = db.prepare('UPDATE stored_file_audio_meta SET search_text = ? WHERE file_id = ?');
+    for (const row of rows) update.run(buildAudioSearchText(row), row.file_id);
+  }
   }).immediate();
 }

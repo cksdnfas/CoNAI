@@ -13,6 +13,8 @@ import { CodexChatProvider } from '@/features/codex-chat/codex-chat-provider'
 import { ChatPageProvider } from '@/features/codex-chat/chat-page-context'
 import { CodexChatDock, CodexChatHeaderButton, useCodexChatDockVisible } from '@/features/codex-chat/codex-chat-shell'
 import { ImageViewModalProvider } from '@/features/images/components/detail/image-view-modal-provider'
+import { useAudioPlayerKey } from '@/features/audio/audio-player'
+import { isFileTrackKey, useAudioQueue } from '@/features/files/audio-queue'
 import { registerTranslationCatalog, useI18n } from '@/i18n'
 import { APP_BRAND_TOOLTIP, APP_ICON_SRC, APP_NAME } from '@/lib/app-metadata'
 import { cn } from '@/lib/utils'
@@ -46,6 +48,20 @@ function scrollRestorationKey(location: { pathname: string; search: string }) {
   for (const key of OVERLAY_SEARCH_PARAMS) params.delete(key)
   const query = params.toString()
   return query ? `${location.pathname}?${query}` : location.pathname
+}
+
+const AudioLibraryPlayerBarLazy = lazy(async () => ({ default: (await import('@/features/files/audio-library-player-bar')).AudioLibraryPlayerBar }))
+
+/** The files page's track keeps playing across pages; the bar (and its code) only while one is loaded. */
+function GlobalAudioPlayerBar() {
+  const { track } = useAudioQueue()
+  const key = useAudioPlayerKey()
+  if (!track || !isFileTrackKey(key)) return null
+  return (
+    <Suspense fallback={null}>
+      <AudioLibraryPlayerBarLazy track={track} />
+    </Suspense>
+  )
 }
 
 function DeferredGenerationQueueHeaderWidget() {
@@ -190,6 +206,7 @@ function AppShellLayout() {
         </main>
       </div>
       <CodexChatDock />
+      <GlobalAudioPlayerBar />
       <AppBottomNav pinned={pinned} />
 
       <HomeSearchDrawer active={shouldShowHeaderSearch} />

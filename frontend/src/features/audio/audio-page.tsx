@@ -32,6 +32,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
+import { isFileTrackKey } from '@/features/files/audio-queue'
 import { formatWorkflowFieldLabel } from '@/features/image-generation/components/workflow-field-disclosure-card'
 import { pageAction, pageChoice, pageNumber, pageObject, pageText } from '@/features/codex-chat/page-action-helpers'
 import { useStreamFallbackInterval } from '@/features/runtime-events/use-runtime-event-stream'
@@ -411,7 +412,8 @@ function AudioPageContent() {
     return () => window.removeEventListener('keydown', onKey)
   }, [shortcuts, move, selected, play, review])
 
-  useEffect(() => () => audioPlayer.stop(), [])
+  // Leaving stops the workspace's own sound; a file-store track (the shell's mini player) plays on.
+  useEffect(() => () => { if (!isFileTrackKey(audioPlayer.state.key)) audioPlayer.stop() }, [])
 
   /* ---------------------------------------------------------------------------------------------- projects / effects */
 

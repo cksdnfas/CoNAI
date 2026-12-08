@@ -80,6 +80,7 @@
 - 그룹 ZIP 선택 범위·동시 다운로드·캡션 무결성·HTTP 취소: `npx tsx --test backend/test/group-download.test.ts`.
 - 저장 이름 패턴·폴더 중복 회피(동시 저장 포함)·ZIP 안 이름: `npx tsx --test backend/test/file-naming.test.ts`.
 - 앱 시간대 검증·런타임 적용·기본값 유지: `npx tsx --test backend/test/app-time-zone.test.ts`.
+- 파일함 폴더 이어 올리기·오디오 색인·커버·태그 검색·채팅 첨부 격리·참조 음성 가져오기 권한: `npx tsx --test backend/test/file-store-audio.test.ts`.
 - 채팅: `npm run test:chat --prefix backend` 또는 해당 기존 테스트 파일.
 - 지식·게시글: `npm run test:posts-knowledge --prefix backend`.
 - 댓글 페이지·직접 링크·조회 중 숨김 반영: `npm run test:post-comments --prefix frontend`.

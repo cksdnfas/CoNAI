@@ -453,7 +453,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 
 | Tool | 용도 | 도구 범위 |
 | --- | --- | --- |
-| `list_files` | 폴더 내용 조회. `media: 'audio'`와 `parent_id`를 주면 그 폴더(기본 하위 포함)의 오디오 트랙과 태그·길이를 조회(`recursive`·`query`·`ext`, 정렬 `path`·`duration`·`artist`·`album` 추가) | `read` |
+| `list_files` | 폴더 내용 조회. `media: 'audio'`와 `parent_id`를 주면 그 폴더(기본 하위 포함)의 오디오 트랙과 태그·길이를 조회(`recursive`·`query`(파일명·폴더 경로·제목·아티스트·앨범·장르, 단어 최대 8개 모두 일치)·`ext`, 정렬 `path`·`duration`·`artist`·`album` 추가) | `read` |
 | `get_file_info` | 파일·폴더 정보 조회. 이미지 파일에 `include_image_metadata: true`를 주면 라이브러리에 가져오지 않고 파일에 담긴 생성 정보(프롬프트·모델·LoRA·샘플러·시드·NovelAI 원본 파라미터)를 함께 읽음(콘텐츠 등급 제한 적용). 공용 오디오 파일은 `audio_meta`(색인 전이면 null)를 함께 돌려줌 | `read` |
 | `read_file_text` | UTF-8 텍스트 파일을 나눠 읽기 | `read` |
 | `search_files` | 이름·내용으로 파일 찾기 (띄어 쓴 단어 모두 포함, `"문장"`은 그대로) | `read` |

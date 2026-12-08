@@ -73,7 +73,7 @@ export function registerFileStoreTools(server: McpServer, context: McpRequestCon
     direction: z.string().optional().describe('"asc" (default) or "desc".'),
     media: z.enum(['audio']).optional().describe('"audio": list audio tracks with probed tags below parent_id (required) instead of entries.'),
     recursive: z.boolean().optional().describe('media audio: include subfolders (default true).'),
-    query: z.string().max(200).optional().describe('media audio: match file name or folder path.'),
+    query: z.string().max(200).optional().describe('media audio: every space-separated word (up to 8) must match the file name, folder path or tags (title, artist, album, album artist, genre); case-insensitive.'),
     ext: z.string().max(16).optional().describe('media audio: one extension, e.g. ".flac".'),
   }) }, ({ parent_id, offset, limit, sort, direction, media, recursive, query, ext }) => wrap((owner) => {
     if (media !== 'audio') {

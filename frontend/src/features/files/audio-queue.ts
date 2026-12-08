@@ -6,8 +6,8 @@ import { listAudioTracks, storedFileViewUrl, type AudioTrackQuery } from '@/lib/
 /**
  * The files page's audio queue over the app's one player (`audioPlayer`): a track of an audio listing plays, then the
  * next one of the same listing (folder, filters and order) is fetched by its position. Another screen starting its
- * own sound replaces the player's `onEnded`, which ends the auto-advance. Kept outside the browser so a later global
- * mini player can read it too.
+ * own sound replaces the player's `onEnded`, which ends the auto-advance. Kept outside the browser: the shell's mini
+ * player reads it on every page.
  */
 export type AudioRepeat = 'off' | 'one' | 'all'
 /** The listing the queue plays through and its length when it started. */
@@ -136,7 +136,7 @@ export const audioQueue = {
     audioPlayer.setVolume(volume)
     set({ volume: Math.max(0, Math.min(1, volume)) })
   },
-  /** Stop a file-store track (leaving the page); another screen's sound keeps playing. */
+  /** Stop a file-store track (the mini player's close); another screen's sound keeps playing. */
   stop() {
     loadSeq++
     if (isFileTrackKey(audioPlayer.state.key)) audioPlayer.stop()

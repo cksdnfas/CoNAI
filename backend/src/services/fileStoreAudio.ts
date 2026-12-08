@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import type { StoredAudioListing, StoredAudioMount, StoredAudioSubfolder, StoredAudioTrack, StoredAudioTrackSortKey, StoredFileAudioMeta } from '@conai/shared';
+import { buildAudioSearchText } from '../database/fileStoreSchema';
 import { getUserSettingsDb } from '../database/userSettingsDb';
 import { MediaProcessError, MediaRenderSlots, runMediaProcess } from '../utils/mediaProcess';
 import { FileStoreError, FileStoreService, parseFileId, toEntry, type FileRow } from './fileStoreService';
@@ -122,13 +123,13 @@ async function indexOne(row: { id: string; owner_key: string }, signal: AbortSig
   const db = getUserSettingsDb();
   if (signal.aborted || !db.open || before !== await blobSignature(filePath)) return false;
   return db.prepare(`INSERT OR REPLACE INTO stored_file_audio_meta (file_id, status, duration, codec, sample_rate, channels, bitrate,
-      title, artist, album, album_artist, genre, track_number, year, has_cover, error, probed_at)
+      title, artist, album, album_artist, genre, track_number, year, has_cover, search_text, error, probed_at)
     SELECT @id, @status, @duration, @codec, @sampleRate, @channels, @bitrate, @title, @artist, @album, @albumArtist, @genre,
-      @trackNumber, @year, @hasCover, @error, datetime('now')
+      @trackNumber, @year, @hasCover, @searchText, @error, datetime('now')
     WHERE EXISTS (SELECT 1 FROM stored_file_entries WHERE id = @id AND deleted_at IS NULL AND chat_owner_key IS NULL)`).run({
     id: row.id, status: meta ? 'ready' : 'error', duration: null, codec: null, sampleRate: null, channels: null, bitrate: null,
     title: null, artist: null, album: null, albumArtist: null, genre: null, trackNumber: null, year: null,
-    ...meta, hasCover: meta?.hasCover ? 1 : 0, error,
+    ...meta, hasCover: meta?.hasCover ? 1 : 0, searchText: meta ? buildAudioSearchText(meta) : '', error,
   }).changes > 0;
 }
 
@@ -287,7 +288,8 @@ export function listAudioTracks(query: AudioTrackQuery): StoredAudioListing {
   const limit = query.limit ?? 100;
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new FileStoreError('잘못된 목록 범위야.');
   if (query.q !== undefined && (typeof query.q !== 'string' || query.q.length > 200)) throw new FileStoreError('검색어는 200자 이하 문자열이어야 해.');
-  const q = (query.q ?? '').trim().normalize('NFC').toLowerCase();
+  // Every word (up to 8) must match the file name, the folder path below the folder, or the tags (search_text).
+  const words = (query.q ?? '').normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
   const rawExt = query.ext === undefined || query.ext === '' ? null : String(query.ext).toLowerCase();
   const ext = rawExt === null ? null : rawExt.startsWith('.') ? rawExt : `.${rawExt}`;
   if (ext !== null && !AUDIO_EXTENSION_SET.has(ext)) throw new FileStoreError(`확장자는 ${AUDIO_EXTENSIONS.join(', ')} 중 하나여야 해.`);
@@ -298,11 +300,12 @@ export function listAudioTracks(query: AudioTrackQuery): StoredAudioListing {
 
   const db = getUserSettingsDb();
   const tree = folderTree(query.recursive !== false);
-  const where = `e.parent_id = tree.id AND ${AUDIO_FILE}${ext ? ' AND substr(e.name_key, -length(@ext)) = @ext' : ''}${q ? ' AND (instr(e.name_key, @q) > 0 OR instr(tree.rel_key, @q) > 0)' : ''}`;
-  const params = { folderId: folder.id, ...(ext ? { ext } : {}), ...(q ? { q } : {}) };
+  const where = `e.parent_id = tree.id AND ${AUDIO_FILE}${ext ? ' AND substr(e.name_key, -length(@ext)) = @ext' : ''}${words.map((_, index) =>
+    ` AND (instr(e.name_key, @q${index}) > 0 OR instr(tree.rel_key, @q${index}) > 0 OR instr(COALESCE(m.search_text, ''), @q${index}) > 0)`).join('')}`;
+  const params = { folderId: folder.id, ...(ext ? { ext } : {}), ...Object.fromEntries(words.map((word, index) => [`q${index}`, word])) };
   const columns = 'e.id, e.parent_id, e.name, e.name_key, e.size, e.created_at, e.updated_at, tree.rel_path, tree.rel_key';
-  // Entry-only orders page first and join metadata onto at most `limit` rows; metadata orders must join everything.
-  const rows = (META_SORTS.has(sort)
+  // Entry-only orders without a search page first and join metadata onto at most `limit` rows; metadata orders and tag search must join everything.
+  const rows = (META_SORTS.has(sort) || words.length > 0
     ? db.prepare(`${tree} SELECT ${columns}, m.* FROM tree CROSS JOIN stored_file_entries e LEFT JOIN stored_file_audio_meta m ON m.file_id = e.id
         WHERE ${where} ORDER BY ${trackOrder(sort, dir, 'e.', 'tree.')} LIMIT @limit OFFSET @offset`)
     : db.prepare(`${tree} SELECT p.*, m.* FROM (SELECT ${columns} FROM tree CROSS JOIN stored_file_entries e

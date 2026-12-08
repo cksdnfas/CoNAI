@@ -61,7 +61,11 @@ The header shows the pinned pages and `AppNavGroupMenu` (`app-nav-menu.tsx`; gro
 meant shown/hidden, so loading an older settings file keeps only the tool flags and starts from the default pins
 (`settingsServiceStorage.ts`). While mounted, the bottom tabs set `data-bottom-nav` on `<html>`, and
 `--shell-bottom-inset` reserves their room for the shell, full-height pages and bottom-anchored bars (DESIGN_PRESET
-"Page layout").
+"Page layout"). The shell also mounts the files page's audio player as a global mini player
+(`audio-library-player-bar.tsx`, lazy) while a file-store track (`file:` key) is loaded, so playback and its queue
+survive navigation; it rests on `--shell-bottom-nav-inset` and sets `data-global-audio-bar`, which adds
+`--shell-audio-bar-inset` to `--shell-bottom-inset`. Only its close button stops it; `/audio` stops only its own sound
+on unmount.
 
 ## Layers
 

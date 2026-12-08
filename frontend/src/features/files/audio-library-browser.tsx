@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import { ArrowDown, ArrowUp, AudioLines, Download, FolderInput, FolderOpen, MoreHorizontal, Music, Pause, Pencil, Play, RefreshCw, Reply, Search, Trash2, Unlink, Upload } from 'lucide-react'
@@ -23,7 +23,7 @@ import { Select } from '@/components/ui/select'
 import { SidebarNav } from '@/components/ui/sidebar'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { Text } from '@/components/ui/text'
-import { audioPlayer, useAudioPlayerFor, useAudioPlayerKey } from '@/features/audio/audio-player'
+import { useAudioPlayerFor, useAudioPlayerKey } from '@/features/audio/audio-player'
 import { SendToAudioDialog, useCanSendToAudio } from '@/features/audio/send-to-audio-dialog'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
@@ -38,7 +38,7 @@ import { getErrorMessage } from '@/lib/error-message'
 import { formatFileSize } from '@/lib/format-size'
 import { hasOpenDialog } from '@/lib/keyboard-shortcut'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
-import { AudioLibraryPlayerBar, TrackCover, formatTrackFormat, formatTrackTime } from './audio-library-player-bar'
+import { TrackCover, formatTrackFormat, formatTrackTime } from './audio-library-player-bar'
 import { AudioMountSidebarGroup, useAudioMountChange, useAudioMounts } from './audio-mounts-sidebar'
 import { audioQueue, audioTrackKey, isFileTrackKey, useAudioQueue, type AudioQueueSource } from './audio-queue'
 import { FileListSurface } from './file-list-surface'
@@ -103,7 +103,7 @@ function TrackRow({ track, index, checked, onCheck, onPlay, menu, actions, focus
 
 /**
  * The files page's audio view of a shared folder (`/files?view=audio&folder=`): every audio file below it in one
- * virtual list with tags, a quick filter per subfolder, a player bar with a queue over the same listing, and the
+ * virtual list with tags, a quick filter per subfolder, a queue over the same listing (the shell's mini player), and the
  * file store's rename / move / delete / upload. A folder need not be mounted; the sidebar lists the mounted ones.
  */
 export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onSystem, workspaces }: {
@@ -179,9 +179,6 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onSystem, w
   const source: AudioQueueSource = { ...listing, total }
   const selectedIds = new Set(selected.map((track) => track.id))
   const busy = mountChange.isPending || treeUpload !== null
-
-  // Leaving the files page's audio view stops its track (another screen's sound keeps playing).
-  useEffect(() => () => { if (isFileTrackKey(audioPlayer.state.key)) audioQueue.stop() }, [])
 
   const breadcrumbs = first.data?.breadcrumbs ?? []
   const mountIds = new Set(mounts.map((mount) => mount.folderId))
@@ -284,7 +281,7 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onSystem, w
     localRevision: JSON.stringify([selected.map((track) => track.id), queue.track?.id, nameDraft, moveOpen, searchInput, recursive, ext, order]),
     reviewRevision: JSON.stringify([selected.map((track) => track.id), nameDraft]),
     fields: [
-      { id: 'search', label: t({ ko: '파일명·폴더 경로 검색', en: 'Search names and folder paths' }), type: 'text', value: searchInput },
+      { id: 'search', label: t({ ko: '파일명·폴더 경로·태그 검색', en: 'Search names, folder paths and tags' }), type: 'text', value: searchInput },
       { id: 'recursive', label: t({ ko: '하위 폴더 포함', en: 'Include subfolders' }), type: 'boolean', value: recursive, viewOnly: true },
       { id: 'ext', label: t({ ko: '형식 (빈 값은 전체)', en: 'Format (empty means all)' }), type: 'select', value: ext, options: ['', ...AUDIO_FORMATS], viewOnly: true },
       { id: 'sort', label: t({ ko: '정렬 (기준:방향)', en: 'Order (key:direction)' }), type: 'select', value: `${order.sort}:${order.direction}`, options: SORT_KEYS.flatMap((key) => [`${key}:asc`, `${key}:desc`]), viewOnly: true },
@@ -355,7 +352,7 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onSystem, w
   // Wraps on a phone: the search takes its own line, the filters the next.
   const toolbarMiddle = (
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-      <SearchField value={searchInput} onChange={setSearchInput} placeholder={t({ ko: '파일명·폴더 경로 검색', en: 'Search names and folders' })} className="min-w-40 flex-1 sm:max-w-72" />
+      <SearchField value={searchInput} onChange={setSearchInput} placeholder={t({ ko: '파일명·폴더·태그 검색', en: 'Search names, folders and tags' })} className="min-w-40 flex-1 sm:max-w-72" />
       <ToggleChip pressed={recursive} onClick={() => setRecursive(!recursive)}>{t({ ko: '하위 폴더 포함', en: 'Subfolders' })}</ToggleChip>
       <Select controlSize="compact" aria-label={t({ ko: '형식', en: 'Format' })} value={ext} onChange={(event) => setExt(event.target.value)} className="w-auto">
         <option value="">{t({ ko: '모든 형식', en: 'All formats' })}</option>
@@ -470,27 +467,23 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onSystem, w
               ))}
             </div>
           ) : null}
-          <div className={playerShown ? 'pb-32 sm:pb-24' : undefined}>{list}</div>
+          {list}
         </FileListSurface>
-        <AudioLibraryPlayerBar onSend={canSendAudio ? (track) => setAudioSend([track]) : undefined} />
       </PageWithSidebar>
 
-      {/* Above the player bar while it is up. */}
-      <div style={{ '--selection-bar-lift': playerShown ? '6.5rem' : '0px' } as CSSProperties}>
-        <SelectionActionBar
-          selectedCount={selected.length}
-          onClear={() => setSelected([])}
-          responsiveActions
-          actions={(
-            <>
-              {canSendAudio ? <SelectionBarAction icon={AudioLines} label={t({ ko: '오디오 작업실로 보내기', en: 'Send to Audio' })} disabled={working} onClick={() => setAudioSend(selected)} /> : null}
-              {chatRef ? <SelectionBarAction icon={Reply} label={t({ ko: '채팅에 참조', en: 'Reference in chat' })} onClick={() => { chatRef.addAttachments(selected.map(trackEntry)); setSelected([]) }} /> : null}
-              {canOrganize ? <SelectionBarAction icon={FolderInput} label={t({ ko: '이동', en: 'Move' })} disabled={working} onClick={() => openMove(selected)} /> : null}
-              {canDelete ? <SelectionBarAction icon={Trash2} label={t({ ko: '삭제', en: 'Delete' })} variant="destructive" disabled={working} onClick={() => void remove(selected.map((track) => track.id))} /> : null}
-            </>
-          )}
-        />
-      </div>
+      <SelectionActionBar
+        selectedCount={selected.length}
+        onClear={() => setSelected([])}
+        responsiveActions
+        actions={(
+          <>
+            {canSendAudio ? <SelectionBarAction icon={AudioLines} label={t({ ko: '오디오 작업실로 보내기', en: 'Send to Audio' })} disabled={working} onClick={() => setAudioSend(selected)} /> : null}
+            {chatRef ? <SelectionBarAction icon={Reply} label={t({ ko: '채팅에 참조', en: 'Reference in chat' })} onClick={() => { chatRef.addAttachments(selected.map(trackEntry)); setSelected([]) }} /> : null}
+            {canOrganize ? <SelectionBarAction icon={FolderInput} label={t({ ko: '이동', en: 'Move' })} disabled={working} onClick={() => openMove(selected)} /> : null}
+            {canDelete ? <SelectionBarAction icon={Trash2} label={t({ ko: '삭제', en: 'Delete' })} variant="destructive" disabled={working} onClick={() => void remove(selected.map((track) => track.id))} /> : null}
+          </>
+        )}
+      />
 
       <NameDialog
         open={nameDraft !== null}

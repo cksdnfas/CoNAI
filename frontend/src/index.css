@@ -265,12 +265,15 @@
   --content-gutter-narrow: var(--theme-shell-inline-padding);
   --page-gutter: var(--content-gutter-narrow);
   /*
-   * The phone's bottom tabs (AppBottomNav, below md): the bar's height, and the room it takes at the bottom of the
-   * viewport, home indicator included (0px without the tabs). The shell, full-height pages and everything anchored to
-   * the bottom keep --shell-bottom-inset free; a floating bar rests on --shell-float-bottom.
+   * The room taken at the bottom of the viewport: the phone's bottom tabs (AppBottomNav, below md; home indicator
+   * included) plus the shell's mini player (AudioLibraryPlayerBar, resting on the tabs), each 0px while absent. The
+   * shell, full-height pages and everything anchored to the bottom keep --shell-bottom-inset free; a floating bar rests
+   * on --shell-float-bottom.
    */
   --shell-bottom-nav-height: 3.5rem;
-  --shell-bottom-inset: 0px;
+  --shell-bottom-nav-inset: 0px;
+  --shell-audio-bar-inset: 0px;
+  --shell-bottom-inset: calc(var(--shell-bottom-nav-inset) + var(--shell-audio-bar-inset));
   --shell-float-bottom: max(var(--shell-bottom-inset), env(safe-area-inset-bottom));
   /* The shell's content height between the app header and the bottom tabs: full-height pages and sticky sidebar columns. */
   --shell-content-height: calc(100dvh - var(--theme-shell-header-height) - var(--shell-bottom-inset));
@@ -1313,7 +1316,17 @@ html:lang(ko) {
 /* Phones show the bottom tabs (AppBottomNav sets data-bottom-nav): the shell and bottom-anchored bars keep clear of them. */
 @media (width < 48rem) {
   html[data-bottom-nav] {
-    --shell-bottom-inset: calc(var(--shell-bottom-nav-height) + env(safe-area-inset-bottom));
+    --shell-bottom-nav-inset: calc(var(--shell-bottom-nav-height) + env(safe-area-inset-bottom));
+  }
+}
+
+/* The shell's mini player (data-global-audio-bar while up): its height and the gap under it; two lines below sm. */
+html[data-global-audio-bar] {
+  --shell-audio-bar-inset: 5.5rem;
+}
+@media (width < 40rem) {
+  html[data-global-audio-bar] {
+    --shell-audio-bar-inset: 6rem;
   }
 }
 

@@ -1,15 +1,17 @@
-import { useState } from 'react'
-import { AudioLines, Music, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { AudioLines, Music, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react'
 import type { StoredAudioTrack } from '@conai/shared'
 import { IconButton } from '@/components/ui/icon-button'
 import { Panel } from '@/components/ui/panel'
-import { usePageSidebar } from '@/components/ui/sidebar'
 import { Slider } from '@/components/ui/slider'
+import { Tip } from '@/components/ui/tooltip'
 import { audioPlayer, useAudioPlayer } from '@/features/audio/audio-player'
+import { SendToAudioDialog, useCanSendToAudio } from '@/features/audio/send-to-audio-dialog'
 import { useI18n } from '@/i18n'
 import { storedFileThumbnailUrl } from '@/lib/api-files'
 import { cn } from '@/lib/utils'
-import { audioQueue, isFileTrackKey, useAudioQueue, type AudioRepeat } from './audio-queue'
+import { audioQueue, useAudioQueue, type AudioRepeat } from './audio-queue'
 
 /** `m:ss` (`h:mm:ss` from an hour, tenths under a second); `—` when unknown. */
 export function formatTrackTime(seconds: number | null | undefined) {
@@ -41,39 +43,49 @@ export function TrackCover({ track, size = 'sm' }: { track: StoredAudioTrack | n
 const NEXT_REPEAT: Record<AudioRepeat, AudioRepeat> = { off: 'all', all: 'one', one: 'off' }
 
 /**
- * The audio view's player, floating over the bottom of the content column while a file-store track is loaded: the
- * track, transport, seek, volume and its place in the listing. Two lines on a phone.
+ * The app's mini player, mounted by the shell while a file-store track is loaded so playback and its queue carry on
+ * across pages: the track (a link to its audio folder), transport, seek, volume, its place in the listing, send and
+ * close. Two lines on a phone. While up, `data-global-audio-bar` on <html> adds its room to `--shell-bottom-inset`
+ * (index.css), so the page, full-height views and floating bars keep clear of it.
  */
-export function AudioLibraryPlayerBar({ onSend }: { onSend?: (track: StoredAudioTrack) => void }) {
+export function AudioLibraryPlayerBar({ track }: { track: StoredAudioTrack }) {
   const { t, formatNumber } = useI18n()
-  const sidebar = usePageSidebar()
   const queue = useAudioQueue()
   const player = useAudioPlayer()
+  const canSend = useCanSendToAudio()
   const [unmutedVolume, setUnmutedVolume] = useState(1)
-  const track = queue.track
-  if (!track || !isFileTrackKey(player.key)) return null
+  const [sending, setSending] = useState<StoredAudioTrack[] | null>(null)
+  useEffect(() => {
+    document.documentElement.setAttribute('data-global-audio-bar', '')
+    return () => document.documentElement.removeAttribute('data-global-audio-bar')
+  }, [])
   const duration = player.duration || track.audio?.duration || 0
   const repeatLabel = { off: t({ ko: '반복 끔', en: 'Repeat off' }), all: t({ ko: '전체 반복', en: 'Repeat all' }), one: t({ ko: '한 곡 반복', en: 'Repeat one' }) }[queue.repeat]
   const subtitle = [track.audio?.artist, track.folderPath, formatTrackFormat(track)].filter(Boolean).join(' · ')
+  const folderLink = queue.source ? `/files?${new URLSearchParams({ view: 'audio', folder: queue.source.folderId })}` : null
+  const trackInfo = (
+    <>
+      <TrackCover track={track} size="md" />
+      <span className="min-w-0">
+        <span className="block truncate text-sm font-medium text-foreground">{track.audio?.title ?? track.name}</span>
+        <span className="block truncate text-xs text-muted-foreground">{subtitle}</span>
+      </span>
+    </>
+  )
+  const closeButton = <IconButton size="icon-sm" variant="ghost" label={t({ ko: '닫기', en: 'Close' })} onClick={audioQueue.stop}><X /></IconButton>
   return (
-    <div
-      className={cn(
-        'pointer-events-none fixed right-[var(--chat-dock-width,0px)] bottom-[calc(var(--shell-float-bottom)+0.75rem)] z-sticky px-(--page-gutter)',
-        sidebar?.isDesktop && !sidebar.collapsed ? 'left-(--sidebar-column-width)' : 'left-0',
-      )}
-    >
-      <Panel treatment="floating" padding="sm" role="region" aria-label={t({ ko: '재생', en: 'Player' })} className="pointer-events-auto flex flex-wrap items-center gap-x-4 gap-y-1 sm:flex-nowrap">
-        <div className="flex min-w-0 flex-1 items-center gap-3 sm:w-64 sm:flex-none">
-          <TrackCover track={track} size="md" />
-          <div className="min-w-0">
-            <p className="truncate text-sm font-medium text-foreground">{track.audio?.title ?? track.name}</p>
-            <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
-          </div>
-        </div>
+    <div className="pointer-events-none fixed left-0 right-[var(--chat-dock-width,0px)] bottom-[calc(max(var(--shell-bottom-nav-inset),env(safe-area-inset-bottom))+0.75rem)] z-sticky px-(--theme-shell-inline-padding)">
+      <Panel treatment="floating" padding="sm" role="region" aria-label={t({ ko: '재생', en: 'Player' })} className="pointer-events-auto mx-auto flex max-w-[1680px] flex-wrap items-center gap-x-4 gap-y-1 sm:flex-nowrap">
+        {folderLink ? (
+          <Tip content={t({ ko: '오디오 폴더 열기', en: 'Open audio folder' })} side="top">
+            <Link to={folderLink} className="flex min-w-0 flex-1 items-center gap-3 rounded-sm outline-none hover:opacity-90 focus-visible:ring-3 focus-visible:ring-ring/40 sm:w-64 sm:flex-none">{trackInfo}</Link>
+          </Tip>
+        ) : <div className="flex min-w-0 flex-1 items-center gap-3 sm:w-64 sm:flex-none">{trackInfo}</div>}
         <div className="flex shrink-0 items-center gap-1 sm:hidden">
           <IconButton size="icon-sm" variant="ghost" label={t({ ko: '이전', en: 'Previous' })} onClick={audioQueue.previous}><SkipBack /></IconButton>
           <IconButton size="icon-sm" variant="default" label={player.playing ? t({ ko: '일시정지', en: 'Pause' }) : t({ ko: '재생', en: 'Play' })} onClick={audioQueue.togglePlaying}>{player.playing ? <Pause /> : <Play />}</IconButton>
           <IconButton size="icon-sm" variant="ghost" label={t({ ko: '다음', en: 'Next' })} onClick={() => void audioQueue.next()}><SkipForward /></IconButton>
+          {closeButton}
         </div>
         <div className="flex w-full min-w-0 flex-col gap-1 sm:w-auto sm:flex-1">
           <div className="hidden items-center justify-center gap-1 sm:flex">
@@ -103,10 +115,12 @@ export function AudioLibraryPlayerBar({ onSend }: { onSend?: (track: StoredAudio
             {queue.volume > 0 ? <Volume2 /> : <VolumeX />}
           </IconButton>
           <Slider aria-label={t({ ko: '볼륨', en: 'Volume' })} min={0} max={100} step={1} value={[Math.round(queue.volume * 100)]} onValueChange={([value]) => audioQueue.setVolume(value / 100)} className="w-24" />
-          {onSend ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '오디오 작업실로 보내기', en: 'Send to Audio' })} onClick={() => onSend(track)}><AudioLines /></IconButton> : null}
+          {canSend ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '오디오 작업실로 보내기', en: 'Send to Audio' })} onClick={() => setSending([track])}><AudioLines /></IconButton> : null}
           {queue.source ? <span className="text-xs text-muted-foreground tabular-nums">{formatNumber(queue.index + 1)} / {formatNumber(queue.source.total)}</span> : null}
+          {closeButton}
         </div>
       </Panel>
+      {canSend ? <SendToAudioDialog files={sending} onClose={() => setSending(null)} /> : null}
     </div>
   )
 }
