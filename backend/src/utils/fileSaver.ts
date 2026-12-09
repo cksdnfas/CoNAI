@@ -3,7 +3,7 @@ import fs from 'fs';
 import sharp from 'sharp';
 import { ImageMetadataWriteService, type ImageOutputFormat } from '../services/imageMetadataWriteService';
 import type { AIMetadata } from '../services/metadata/types';
-import type { ServiceType } from '@conai/shared';
+import { fitImageToPixelLimit, type ServiceType } from '@conai/shared';
 import { runtimePaths } from '../config/runtimePaths';
 import { getDateFolder, normalizeRelativePath } from './mediaStoragePaths';
 import { exclusiveWrites, writeMediaFileWithUniqueName } from './mediaFileNames';
@@ -109,17 +109,23 @@ export class FileSaver {
       const source = await sharp(imageBuffer).metadata();
       const sourceFormat = this.toOutputFormat(source.format);
       const requestedFormat = this.toOutputFormat(options?.format);
-      // 'original' (or no format) keeps the source's own format.
-      const outputFormat = requestedFormat ?? sourceFormat ?? 'png';
+      const resizes = options?.resizeEnabled === true
+        && typeof options.maxPixels === 'number' && Number.isFinite(options.maxPixels)
+        && (source.width ?? 0) * (source.height ?? 0) > options.maxPixels;
+      const targetSize = resizes && source.width && source.height && options?.maxPixels
+        ? fitImageToPixelLimit(source.width, source.height, options.maxPixels)
+        : { width: source.width ?? 0, height: source.height ?? 0 };
+      // 'original' (or no format) keeps the source's own format; libwebp caps dimensions at 16383px (8K wide/tall ratios exceed it).
+      const desiredFormat = requestedFormat ?? sourceFormat ?? 'png';
+      const outputFormat: ImageOutputFormat = desiredFormat === 'webp' && Math.max(targetSize.width, targetSize.height) > 16383
+        ? (sourceFormat === 'jpeg' && !source.hasAlpha ? 'jpeg' : 'png')
+        : desiredFormat;
       const outputExtension = outputFormat === 'jpeg' ? 'jpg' : outputFormat;
       const naming = { directory: dateFolderPath, extension: outputExtension, kind: 'generated' as const, requestedName: options?.fileName, engine: serviceType };
       let fullPath: string;
 
       // Keep the original bytes and metadata when nothing would change. An explicit jpeg/webp request is
       // still re-encoded at its quality even if the source already has that format; only png is lossless.
-      const resizes = options?.resizeEnabled === true
-        && typeof options.maxPixels === 'number' && Number.isFinite(options.maxPixels)
-        && (source.width ?? 0) * (source.height ?? 0) > options.maxPixels;
       const keepsSourceEncoding = outputFormat === sourceFormat && (requestedFormat === null || requestedFormat === 'png');
       const needsTransform = !keepsSourceEncoding || resizes || options?.metadataPatch !== undefined;
 

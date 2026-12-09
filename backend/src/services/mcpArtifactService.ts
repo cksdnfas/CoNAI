@@ -16,12 +16,15 @@ import { MediaMetadataModel } from '../models/Image/MediaMetadataModel';
 import { ImageSafetyService } from './imageSafetyService';
 import { MediaPostprocessVisibilityService } from './mediaPostprocessVisibilityService';
 import { findLibraryMedia } from './sprite/spriteLibrary';
+import { parseImageApiSvgMetadata, resolveImageApiSvgAbsolutePath } from './imageApi/imageApiSvgStore';
 
 const MCP_ARTIFACT_PREFIX = 'mcp_artifact_';
 const DEFAULT_ARTIFACT_URL_TTL_SECONDS = 15 * 60;
 
 type McpArtifactPayload =
   | { kind: 'history'; id: number }
+  /** Sidecar layered SVG saved beside a Gemini Nano Banana 3 `svg_layering` history row. */
+  | { kind: 'history-svg'; id: number }
   /** A file inside a temporary sprite workspace (frames ZIP); expires with the workspace. */
   | { kind: 'sprite-frames'; id: string; file: string }
   /** One audio workspace candidate's stored file. */
@@ -96,6 +99,11 @@ function decodeArtifactId(artifactId: string): McpArtifactPayload | null {
     if (parsed.kind === 'audio' || parsed.kind === 'audio-export') {
       return typeof parsed.id === 'string' && SPRITE_WORKSPACE_ID.test(parsed.id) ? { kind: parsed.kind, id: parsed.id } : null;
     }
+    if (parsed.kind === 'history-svg') {
+      return Number.isInteger(parsed.id) && Number(parsed.id) > 0
+        ? { kind: 'history-svg', id: Number(parsed.id) }
+        : null;
+    }
     if (parsed.kind !== 'history' || !Number.isInteger(parsed.id) || Number(parsed.id) <= 0) {
       return null;
     }
@@ -122,6 +130,22 @@ function resolveHistoryArtifact(historyId: number): ResolvedMcpArtifact | null {
     absolutePath,
     fileName: path.basename(absolutePath),
     mimeType: history.actual_mime_type || FileDiscoveryService.getMimeType(absolutePath),
+    historyId,
+    queueJobId: history.queue_job_id ?? null,
+  };
+}
+
+function resolveHistorySvgArtifact(historyId: number): ResolvedMcpArtifact | null {
+  const history = HistoryQueryRepository.findById(historyId);
+  if (!history || history.generation_status !== 'completed') return null;
+  const svg = parseImageApiSvgMetadata(history.metadata);
+  const absolutePath = resolveImageApiSvgAbsolutePath(svg);
+  if (!svg || !absolutePath) return null;
+  return {
+    payload: { kind: 'history-svg', id: historyId },
+    absolutePath,
+    fileName: svg.file_name,
+    mimeType: 'image/svg+xml',
     historyId,
     queueJobId: history.queue_job_id ?? null,
   };
@@ -215,6 +239,7 @@ export class McpArtifactService {
     if (payload.kind === 'audio') return resolveAudioArtifact(payload.id);
     if (payload.kind === 'audio-export') return resolveAudioExportArtifact(payload.id);
     if (payload.kind === 'media') return resolveMediaArtifact(payload.id);
+    if (payload.kind === 'history-svg') return resolveHistorySvgArtifact(payload.id);
     return resolveHistoryArtifact(payload.id);
   }
 
@@ -236,6 +261,17 @@ export class McpArtifactService {
     if (!artifact) return null;
     const descriptor = await this.createDescriptor(artifact, baseUrl);
     return requester ? { ...descriptor, download_url: `${baseUrl.replace(/\/$/, '')}/api/generation-history/${historyId}/file` } : descriptor;
+  }
+
+  static async createHistorySvgDescriptor(historyId: number, baseUrl: string, requester?: McpRequester): Promise<McpArtifactDescriptor | null> {
+    if (requester) {
+      requireRequesterRight(requester, 'read');
+      requireMcpResourceOwner({ scopes: [], requester }, HistoryQueryRepository.findAllWithMetadata({ ids: [historyId], limit: 1 })[0], true);
+    }
+    const artifact = resolveHistorySvgArtifact(historyId);
+    if (!artifact) return null;
+    const descriptor = await this.createDescriptor(artifact, baseUrl);
+    return requester ? { ...descriptor, download_url: `${baseUrl.replace(/\/$/, '')}/api/generation-history/${historyId}/svg` } : descriptor;
   }
 
   /**
@@ -300,6 +336,7 @@ export class McpArtifactService {
       if (identity?.kind === 'audio') return this.createAudioDescriptor(identity.id, baseUrl, requester);
       if (identity?.kind === 'audio-export') return this.createAudioExportDescriptor(identity.id, baseUrl, requester);
       if (identity?.kind === 'media') return this.createMediaDescriptor(identity.id, baseUrl, requester);
+      if (identity?.kind === 'history-svg') return this.createHistorySvgDescriptor(identity.id, baseUrl, requester);
       return identity?.kind === 'history' ? this.createHistoryDescriptor(identity.id, baseUrl, requester) : null;
     }
     const artifact = this.resolve(artifactId);

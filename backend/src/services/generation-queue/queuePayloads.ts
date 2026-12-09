@@ -139,7 +139,8 @@ export function parseImageApiQueuePayload(record: GenerationQueueJobRecord) {
   const payload = hydrateQueueInputDataUrls(parseStoredRequestPayload(record))
   // Paid image APIs take natural-language prompts verbatim: never run Danbooru wildcard/weight/comment parsing.
   const prompt = typeof payload.prompt === 'string' ? payload.prompt.replace(/\u001E/g, '\n').trim() : ''
-  if (!prompt) {
+  const isGeminiUpscale = payload.provider === 'gemini' && payload.task === 'upscale'
+  if (!prompt && !isGeminiUpscale) {
     throw new Error(`Queue job ${record.id} is missing string request_payload.prompt for image API execution`)
   }
   return parseImageApiGenerationRequest({ ...payload, prompt }) as ImageApiGenerationRequest & { imageSaveOptions?: GeneratedImageSaveOptions }
@@ -150,14 +151,29 @@ export function parseImageApiQueuePayload(record: GenerationQueueJobRecord) {
  * pruned: label, the library image each came from (already checked to exist) and the SHA-256 of the bytes sent.
  */
 export function describeImageApiReferences(request: ImageApiGenerationRequest) {
-  return (request.references ?? []).map((reference) => ({
-    ...(reference.label ? { label: reference.label } : {}),
-    ...(reference.source_composite_hash ? { source_composite_hash: reference.source_composite_hash } : {}),
-    sha256: crypto.createHash('sha256').update(decodeCodexImage(reference.data_url).buffer).digest('hex'),
-  }))
+  const base = request.image
+    ? [{
+      label: 'Base image',
+      ...(request.image_source_composite_hash ? { source_composite_hash: request.image_source_composite_hash } : {}),
+      sha256: crypto.createHash('sha256').update(decodeCodexImage(request.image).buffer).digest('hex'),
+    }]
+    : []
+  return [
+    ...base,
+    ...(request.references ?? []).map((reference) => ({
+      ...(reference.label ? { label: reference.label } : {}),
+      ...(reference.source_composite_hash ? { source_composite_hash: reference.source_composite_hash } : {}),
+      sha256: crypto.createHash('sha256').update(decodeCodexImage(reference.data_url).buffer).digest('hex'),
+    })),
+  ]
 }
 
-export function buildImageApiMetadataPatch(request: ImageApiGenerationRequest, result: { model: string; text?: string }, actual: { width?: number; height?: number }): Partial<AIMetadata> {
+export function buildImageApiMetadataPatch(
+  request: ImageApiGenerationRequest,
+  result: { model: string; text?: string },
+  actual: { width?: number; height?: number },
+  output?: { index?: number; total?: number },
+): Partial<AIMetadata> {
   return {
     ai_tool: request.provider,
     software: request.provider === 'openai' ? 'OpenAI Images API' : 'Gemini API',
@@ -167,13 +183,16 @@ export function buildImageApiMetadataPatch(request: ImageApiGenerationRequest, r
     width: actual.width,
     height: actual.height,
     image_api_provider: request.provider,
-    image_api_reference_count: request.references?.length ?? 0,
+    image_api_task: request.task,
+    image_api_reference_count: (request.references?.length ?? 0) + (request.image ? 1 : 0),
     image_api_size: request.size,
     image_api_quality: request.quality,
     image_api_background: request.background,
     image_api_output_format: request.output_format,
     image_api_aspect_ratio: request.aspect_ratio,
     image_api_image_size: request.image_size,
+    image_api_thinking_level: request.thinking_level,
+    ...(output && output.total && output.total > 1 ? { image_api_layer_index: output.index, image_api_output_count: output.total } : {}),
     image_api_text: result.text,
   }
 }

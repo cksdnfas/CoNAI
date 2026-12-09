@@ -242,7 +242,7 @@ function ImageApiPresetFields({ config, onChange }: { config: ChatImageApiPreset
           />
         </Field>
         <div className="@container">
-          <ImageApiOutputFields form={form} onChange={patchForm} />
+          <ImageApiOutputFields form={form} onChange={patchForm} presetMode />
         </div>
         <div className="border-t border-line">
           <SettingsSwitchRow

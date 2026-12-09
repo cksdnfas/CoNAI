@@ -1,7 +1,7 @@
 import type { Dispatch, SetStateAction } from 'react'
 import {
-  GEMINI_IMAGE_ASPECT_RATIOS,
-  GEMINI_IMAGE_SIZES,
+  GEMINI_IMAGE_BACKGROUNDS,
+  GEMINI_IMAGE_TASKS,
   IMAGE_API_PROVIDERS,
   OPENAI_IMAGE_BACKGROUNDS,
   OPENAI_IMAGE_OUTPUT_FORMATS,
@@ -24,6 +24,7 @@ import {
   OPENAI_IMAGE_RATIO_OPTIONS,
   imageApiReferenceCapacity,
   normalizeImageApiForm,
+  resolveGeminiDraftOptions,
   resolveImageApiDraftSize,
   type ImageApiFormDraft,
 } from '../image-api-draft'
@@ -38,14 +39,21 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
   const { t } = useI18n()
   const runs = useGenerationChatRuns('imageapi.generate', 'image_api', records, generate)
   const { requestPath: targetGroup } = useGenerationTargetGroupPath(IMAGE_GENERATION_TARGET_GROUP_KEY)
+  const openai = form.provider === 'openai'
+  const gemini = openai ? null : resolveGeminiDraftOptions(form)
   const capacity = imageApiReferenceCapacity(form)
-  const media = useChatPageMedia([...(form.references.length < capacity ? ['reference:new'] : []), ...form.references.map((_, index) => `reference:${index}`)])
+  const mediaTargets = [
+    ...(gemini?.requiresBaseMask ? ['base_image', 'mask'] : []),
+    ...(form.references.length < capacity ? ['reference:new'] : []),
+    ...form.references.map((_, index) => `reference:${index}`),
+  ]
+  const media = useChatPageMedia(mediaTargets)
   const presets = useChatPresetInsertion(['prompt'])
   const characterSettings = useChatCharacterSettingInsertion()
   const artStyles = useChatArtStyleInsertion()
   const commit = useChatDraftTransaction(form, setForm)
   const lossless = useLosslessPngChatField()
-  const openai = form.provider === 'openai'
+
   const providerFields: ChatPageField[] = openai ? [
     { id: 'openaiRatio', label: t({ ko: '비율 (auto = 모델이 고름, custom = 직접 입력)', en: 'Aspect ratio (auto = model picks, custom = custom size)' }), type: 'select', value: form.openaiRatio, options: [...OPENAI_IMAGE_RATIO_OPTIONS] },
     { id: 'openaiTier', label: t({ ko: '해상도 등급', en: 'Resolution tier' }), type: 'select', value: form.openaiTier, options: [...OPENAI_IMAGE_TIERS] },
@@ -54,8 +62,12 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
     { id: 'openaiBackground', label: t({ ko: '배경 (transparent는 png/webp만)', en: 'Background (transparent needs png/webp)' }), type: 'select', value: form.openaiBackground, options: [...OPENAI_IMAGE_BACKGROUNDS] },
     { id: 'openaiOutputFormat', label: t({ ko: '형식', en: 'Format' }), type: 'select', value: form.openaiOutputFormat, options: [...OPENAI_IMAGE_OUTPUT_FORMATS] },
   ] : [
-    { id: 'geminiAspectRatio', label: t({ ko: '비율', en: 'Aspect ratio' }), type: 'select', value: form.geminiAspectRatio, options: [...GEMINI_IMAGE_ASPECT_RATIOS] },
-    { id: 'geminiImageSize', label: t({ ko: '해상도 (0.5K는 gemini-3.1-flash-image만)', en: 'Resolution (0.5K only on gemini-3.1-flash-image)' }), type: 'select', value: form.geminiImageSize, options: [...GEMINI_IMAGE_SIZES] },
+    ...(gemini!.caps.supportsSpecialTasks ? [{ id: 'geminiTask', label: t({ ko: '작업 모드 (Nano Banana 3)', en: 'Task (Nano Banana 3)' }), type: 'select' as const, value: gemini!.task, options: [...GEMINI_IMAGE_TASKS] }] : []),
+    ...(gemini!.usesAspectRatio ? [{ id: 'geminiAspectRatio', label: t({ ko: '비율', en: 'Aspect ratio' }), type: 'select' as const, value: gemini!.aspectRatio, options: [...gemini!.aspectRatios] }] : []),
+    { id: 'geminiImageSize', label: t({ ko: '해상도 (0.5K=3.1 Flash, 8K=Nano Banana 3)', en: 'Resolution (0.5K=3.1 Flash, 8K=Nano Banana 3)' }), type: 'select', value: gemini!.imageSize, options: [...gemini!.sizes] },
+    ...(gemini!.supportsBackground ? [{ id: 'geminiBackground', label: t({ ko: '배경 (Nano Banana 3)', en: 'Background (Nano Banana 3)' }), type: 'select' as const, value: gemini!.background, options: [...GEMINI_IMAGE_BACKGROUNDS] }] : []),
+    ...(gemini!.usesOutputFormat ? [{ id: 'geminiOutputFormat', label: t({ ko: '형식', en: 'Format' }), type: 'select' as const, value: gemini!.outputFormat, options: [...gemini!.outputFormats] }] : []),
+    ...(gemini!.thinkingLevels.length > 0 ? [{ id: 'geminiThinkingLevel', label: t({ ko: 'Thinking 강도 (빈 값은 모델 기본)', en: 'Thinking level (empty = model default)' }), type: 'select' as const, value: gemini!.thinkingLevel, options: ['', ...gemini!.thinkingLevels] }] : []),
   ]
 
   useChatPageRegistration({
@@ -63,7 +75,7 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
     fields: [
       { id: 'provider', label: t({ ko: '공급자 (openai · gemini=나노바나나)', en: 'Provider (openai · gemini = Nano Banana)' }), type: 'select', value: form.provider, options: [...IMAGE_API_PROVIDERS] },
       { id: 'model', label: t({ ko: '모델 (빈 값은 기본 모델)', en: 'Model (empty means default)' }), type: 'select', value: form.models[form.provider], options: [...new Set(['', form.models[form.provider], ...models.map((item) => item.id)])].slice(0, 100) },
-      { id: 'prompt', label: t({ ko: '프롬프트 (자연어)', en: 'Prompt (natural language)' }), type: 'text', value: form.prompt },
+      ...(gemini?.requiresPrompt === false ? [] : [{ id: 'prompt', label: t({ ko: '프롬프트 (자연어)', en: 'Prompt (natural language)' }), type: 'text' as const, value: form.prompt }]),
       { id: 'count', label: t({ ko: '생성 개수 (장마다 과금)', en: 'Image count (each image is billed)' }), type: 'number', value: form.count, min: 1, max: IMAGE_API_COUNT_MAX, integer: true },
       ...providerFields,
       { id: 'referenceCount', label: t({ ko: '참조 칸 수 (빈 칸은 다시 첨부)', en: 'Reference slots (reattach empty slots)' }), type: 'number', value: form.references.length, min: 0, max: capacity, integer: true },
@@ -75,8 +87,18 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
     }, ['target'], 'target prompt = the prompt. includeReference adds the setting reference image as a new reference.'), ...artStyles.actions({}, [], 'Positive goes to prompt. Images become references.', artStyles.canImages)],
     data: {
       recentRuns: runs.recentRuns, generating: runs.generating, media: media.candidates, presets: presets.candidates,
-      limits: `${capacity} reference images (${form.provider}); 10 MiB each. One job makes one billed image; count queues that many jobs.`,
-      selected: { targetGroup: targetGroup ?? '', provider: form.provider, model: form.models[form.provider] || 'default', prompt: pageFreeText(form.prompt.slice(0, 240)), size: openai ? resolveImageApiDraftSize(form) : `${form.geminiAspectRatio} ${form.geminiImageSize}`, count: form.count, references: form.references.map((reference) => reference?.fileName ?? '') },
+      limits: `${capacity} reference images (${form.provider}${gemini ? `/${gemini.task}` : ''}); 10 MiB each. Count queues that many jobs; Nano Banana 3 layer_decomposition/upscale/svg_layering can return multiple outputs per job.`,
+      selected: {
+        targetGroup: targetGroup ?? '',
+        provider: form.provider,
+        model: form.models[form.provider] || 'default',
+        ...(gemini ? { task: gemini.task, background: gemini.background, thinkingLevel: gemini.thinkingLevel || 'default' } : {}),
+        prompt: pageFreeText(form.prompt.slice(0, 240)),
+        size: openai ? resolveImageApiDraftSize(form) : `${gemini!.usesAspectRatio ? `${gemini!.aspectRatio} ` : ''}${gemini!.imageSize}`,
+        count: form.count,
+        ...(gemini?.requiresBaseMask ? { baseImage: form.geminiBaseImage?.fileName ?? '', maskImage: form.geminiMaskImage?.fileName ?? '' } : {}),
+        references: form.references.map((reference) => reference?.fileName ?? ''),
+      },
     },
     apply: (patch) => {
       const { rest, commit: commitLossless } = lossless.take(patch)
@@ -102,7 +124,12 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
       } else if (id === 'media.clear' || id === 'media.attach') {
         const image = id === 'media.attach' ? await (await media.load(args)).toImage() : undefined
         assertCurrent()
-        if (target === 'reference:new') {
+        if (target === 'base_image') {
+          next.geminiBaseImage = image
+          if (!image) next.geminiMaskImage = undefined
+        } else if (target === 'mask') {
+          next.geminiMaskImage = image
+        } else if (target === 'reference:new') {
           if (!image) throw new Error(t({ ko: '참조로 넣을 이미지가 없어.', en: 'No image to add as a reference.' }))
           next.references.push(image)
         } else {

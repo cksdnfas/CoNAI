@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom'
-import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { Fragment, Suspense, lazy, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, BookmarkPlus, KeyRound, X } from 'lucide-react'
 import {
@@ -8,6 +8,7 @@ import {
   type ImageApiProvider,
 } from '@conai/shared'
 import { SegmentedTabBar } from '@/components/common/segmented-tab-bar'
+import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import { IconButton } from '@/components/ui/icon-button'
 import { Section } from '@/components/ui/section'
@@ -15,19 +16,25 @@ import { useSnackbar } from '@/components/ui/snackbar-context'
 import { Text } from '@/components/ui/text'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { resolveAccountDraftOwner } from '@/features/auth/auth-permissions'
+import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { IMAGE_GENERATION_TARGET_GROUP_KEY, useGenerationTargetGroupPath } from '@/features/groups/generation-target-group-store'
+import type { ImageEditorResult } from '@/features/image-editor/image-editor'
 import { useI18n } from '@/i18n'
 import { getImageApiModels, getImageApiStatus } from '@/lib/api-image-api'
 import { createGenerationQueueJob } from '@/lib/api-image-generation-queue'
 import { getImageViewerSettings } from '@/lib/api-settings'
 import type { GenerationHistoryRecord } from '@/lib/api-image-generation-types'
+import { readBlobAsDataUrl } from '@/lib/file-data-url'
 import { cn } from '@/lib/utils'
 import { useDebouncedPersist } from '@/lib/use-debounced-persist'
+import { buildSelectedImageDraftFromDataUrl } from '../image-generation-drafts'
 import { getErrorMessage } from '../image-generation-shared'
 import {
   DEFAULT_IMAGE_API_FORM,
   IMAGE_API_COUNT_MAX,
   buildImageApiPayload,
+  imageApiBaseImageSource,
+  imageApiBaseImageStub,
   imageApiFormFromPayload,
   imageApiPresetOptions,
   imageApiReferenceCapacity,
@@ -35,7 +42,9 @@ import {
   imageApiReferenceStubs,
   isOpenAiDraftSizeValid,
   normalizeImageApiForm,
+  readImageApiBaseImageStub,
   readImageApiReferenceStubs,
+  resolveGeminiDraftOptions,
   type ImageApiFormDraft,
   type ImageApiReferenceStub,
 } from '../image-api-draft'
@@ -61,6 +70,8 @@ import { useGenerationImageSaveOptions } from './use-generation-image-save-optio
 import { useHistorySettingsLoad } from './use-history-settings-load'
 import { useImageApiChatPage } from './use-image-api-chat-page'
 
+const ImageEditor = lazy(() => import('@/features/image-editor/image-editor'))
+
 type ImageApiGenerationPanelProps = {
   onHistoryRefresh: () => void
   historyRecords: GenerationHistoryRecord[]
@@ -74,14 +85,20 @@ type ImageApiEditorBlock = 'filename' | 'model' | 'prompt' | 'output' | 'images'
 
 const DRAFT_STORAGE_KEY = 'conai:image-generation:image-api-form-draft:v1'
 
-const EMPTY_SAVED_DRAFT = { form: DEFAULT_IMAGE_API_FORM, referenceStubs: [] as Array<ImageApiReferenceStub | null> }
+const EMPTY_SAVED_DRAFT = {
+  form: DEFAULT_IMAGE_API_FORM,
+  referenceStubs: [] as Array<ImageApiReferenceStub | null>,
+  baseImageStub: null as ImageApiReferenceStub | null,
+}
 
-/** The saved form (reference slots empty) and the library images to load back into those slots. */
+/** The saved form (image slots empty) and the library images to load back into those slots. */
 function loadDraft(owner: string) {
   try {
     const raw = typeof window === 'undefined' ? null : window.localStorage.getItem(`${DRAFT_STORAGE_KEY}:${owner}`)
     const saved = raw ? JSON.parse(raw) : null
-    return saved ? { form: normalizeImageApiForm(saved), referenceStubs: readImageApiReferenceStubs(saved) } : EMPTY_SAVED_DRAFT
+    return saved
+      ? { form: normalizeImageApiForm(saved), referenceStubs: readImageApiReferenceStubs(saved), baseImageStub: readImageApiBaseImageStub(saved) }
+      : EMPTY_SAVED_DRAFT
   } catch {
     return EMPTY_SAVED_DRAFT
   }
@@ -90,12 +107,19 @@ function loadDraft(owner: string) {
 function persistDraft(owner: string, form: ImageApiFormDraft) {
   try {
     // Images stay out of storage: a library image keeps its hash to load back, an upload comes back empty to attach again.
-    window.localStorage.setItem(`${DRAFT_STORAGE_KEY}:${owner}`, JSON.stringify({ ...form, references: imageApiReferenceStubs(form.references) }))
+    window.localStorage.setItem(
+      `${DRAFT_STORAGE_KEY}:${owner}`,
+      JSON.stringify({
+        ...form,
+        geminiBaseImage: form.geminiBaseImage !== undefined ? imageApiBaseImageStub(form.geminiBaseImage) : undefined,
+        geminiMaskImage: form.geminiMaskImage !== undefined ? null : undefined,
+        references: imageApiReferenceStubs(form.references),
+      }),
+    )
   } catch {
     // Ignore quota/private-mode persistence failures.
   }
 }
-
 
 /** OpenAI Images / Gemini (Nano Banana) generation: the Codex blocks, with the provider switch leading the form. */
 export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, splitPaneScroll = false, compactActionBarContentTargetId, statusPortalTargetId, blockLayout }: ImageApiGenerationPanelProps) {
@@ -104,6 +128,7 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
   const { showSnackbar } = useSnackbar()
   const confirm = useConfirm()
   const authStatusQuery = useAuthStatusQuery()
+  const { canEditImages } = useImagePermissions()
   const isAdmin = authStatusQuery.data?.isAdmin === true
   const draftOwner = resolveAccountDraftOwner(authStatusQuery.data)
   const [savedDraft] = useState(() => loadDraft(draftOwner))
@@ -111,10 +136,15 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [keyModalOpen, setKeyModalOpen] = useState(false)
   const [isChatPresetModalOpen, setIsChatPresetModalOpen] = useState(false)
+  const [isMaskEditorOpen, setIsMaskEditorOpen] = useState(false)
   useDebouncedPersist(draftOwner, form, persistDraft)
   const { options: imageSaveOptions } = useGenerationImageSaveOptions()
   const { requestPath: targetGroupPath } = useGenerationTargetGroupPath(IMAGE_GENERATION_TARGET_GROUP_KEY)
   const provider = form.provider
+  const geminiResolved = provider === 'gemini' ? resolveGeminiDraftOptions(form) : null
+  const isUpscale = geminiResolved?.task === 'upscale'
+  const isMaskEdit = geminiResolved?.requiresBaseMask === true
+  const preserveReferencePixels = geminiResolved !== null && (geminiResolved.task === 'upscale' || geminiResolved.task === 'layer_decomposition')
 
   const statusQuery = useQuery({ queryKey: ['image-api-status'], queryFn: getImageApiStatus, retry: false })
   const configured = statusQuery.data?.data[provider]?.configured === true
@@ -132,31 +162,61 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
   const referencesOverCapacity = form.references.length > capacity
 
   /** Loads library images back into the empty `slots` (all at once); a slot that fails stays empty to attach again. */
-  const restoreReferences = useCallback(async (slots: ImageApiFormDraft['references'], stubs: Array<ImageApiReferenceStub | null>) => {
+  const restoreReferences = useCallback(async (slots: ImageApiFormDraft['references'], stubs: Array<ImageApiReferenceStub | null>, preserveOriginal = false) => {
     if (!stubs.some(Boolean)) return slots
-    const saveSettings = await queryClient.ensureQueryData({ queryKey: ['image-viewer-settings'], queryFn: getImageViewerSettings })
-      .then((settings) => settings.imageSave, () => undefined)
+    const saveSettings = preserveOriginal
+      ? undefined
+      : await queryClient.ensureQueryData({ queryKey: ['image-viewer-settings'], queryFn: getImageViewerSettings })
+        .then((settings) => settings.imageSave, () => undefined)
     const restored = await Promise.all(stubs.map((stub) => (
-      stub ? loadLibraryImageDraft(stub.sourceCompositeHash, stub.fileName, { saveSettings }).catch(() => null) : null
+      stub ? loadLibraryImageDraft(stub.sourceCompositeHash, stub.fileName, { saveSettings, preserveOriginal }).catch(() => null) : null
     )))
     // Only into untouched slots: any reference edit during the load replaced the array, and that edit wins.
     setForm((current) => (current.references === slots ? { ...current, references: restored } : current))
     return restored
   }, [queryClient])
 
+  const restoreBaseImage = useCallback(async (slot: ImageApiFormDraft['geminiBaseImage'], stub: ImageApiReferenceStub | null) => {
+    if (!stub) return null
+    const restored = await loadLibraryImageDraft(stub.sourceCompositeHash, stub.fileName, { preserveOriginal: true }).catch(() => null)
+    setForm((current) => (current.geminiBaseImage === slot ? { ...current, geminiBaseImage: restored } : current))
+    return restored
+  }, [])
+
   useEffect(() => {
-    void restoreReferences(savedDraft.form.references, savedDraft.referenceStubs)
-  }, [restoreReferences, savedDraft])
+    const initialPreserve = savedDraft.form.provider === 'gemini' && (savedDraft.form.geminiTask === 'upscale' || savedDraft.form.geminiTask === 'layer_decomposition')
+    void restoreReferences(savedDraft.form.references, savedDraft.referenceStubs, initialPreserve)
+    if (savedDraft.baseImageStub) {
+      void restoreBaseImage(savedDraft.form.geminiBaseImage, savedDraft.baseImageStub)
+    }
+  }, [restoreBaseImage, restoreReferences, savedDraft])
 
   useHistorySettingsLoad('image_api', (request) => {
     const next = imageApiFormFromPayload(request.payload, form)
     void (async () => {
-      if ((form.prompt.trim() || attachedReferences > 0) && !(await confirmHistorySettingsOverwrite(confirm, t))) return
+      if ((form.prompt.trim() || attachedReferences > 0 || form.geminiBaseImage || form.geminiMaskImage) && !(await confirmHistorySettingsOverwrite(confirm, t))) return
       setForm(next)
-      const restored = await restoreReferences(next.references, imageApiReferenceSources(request.payload))
-      showSnackbar({ message: getHistorySettingsLoadedMessage(t, request.historyId, restored.some((reference) => !reference)), tone: 'info' })
+      const nextPreserve = next.provider === 'gemini' && (next.geminiTask === 'upscale' || next.geminiTask === 'layer_decomposition')
+      const restored = await restoreReferences(next.references, imageApiReferenceSources(request.payload), nextPreserve)
+      const baseStub = next.provider === 'gemini' && next.geminiTask === 'mask_edit' ? imageApiBaseImageSource(request.payload) : null
+      const restoredBase = baseStub ? await restoreBaseImage(next.geminiBaseImage, baseStub) : null
+      const missingImage = restored.some((reference) => !reference) || (next.geminiTask === 'mask_edit' && (!restoredBase || !next.geminiMaskImage))
+      showSnackbar({ message: getHistorySettingsLoadedMessage(t, request.historyId, missingImage), tone: 'info' })
     })()
   })
+
+  const handleSaveMaskEditor = useCallback(async (result: ImageEditorResult) => {
+    const sourceDataUrl = await readBlobAsDataUrl(result.source)
+    const maskDataUrl = result.mask ? await readBlobAsDataUrl(result.mask) : undefined
+    setForm((current) => ({
+      ...current,
+      geminiBaseImage: buildSelectedImageDraftFromDataUrl(sourceDataUrl, current.geminiBaseImage?.fileName ?? 'base-image.png'),
+      geminiMaskImage: maskDataUrl
+        ? buildSelectedImageDraftFromDataUrl(maskDataUrl, 'mask.png')
+        : current.geminiMaskImage,
+    }))
+    setIsMaskEditorOpen(false)
+  }, [])
 
   const handleGenerate = useCallback(async () => {
     if (isSubmitting) return false
@@ -165,8 +225,16 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
       showSnackbar({ message: t({ ko: '{provider} API 키부터 넣어줘.', en: 'Add the {provider} API key first.' }, { provider: IMAGE_API_PROVIDER_LABELS[provider] }), tone: 'error' })
       return false
     }
-    if (!prompt) {
+    if (!isUpscale && !prompt) {
       showSnackbar({ message: t({ ko: '프롬프트를 먼저 넣어줘.', en: 'Enter a prompt first.' }), tone: 'error' })
+      return false
+    }
+    if (isMaskEdit && (!form.geminiBaseImage || !form.geminiMaskImage)) {
+      showSnackbar({ message: t({ ko: '하드 마스크 편집에는 원본 이미지와 PNG 마스크가 모두 필요해.', en: 'Hard mask editing requires both a base image and a PNG mask.' }), tone: 'error' })
+      return false
+    }
+    if (geminiResolved?.requiresReference && attachedReferences === 0) {
+      showSnackbar({ message: t({ ko: '입력 이미지를 최소 1장 첨부해줘.', en: 'Attach at least one input image.' }), tone: 'error' })
       return false
     }
     if (form.references.some((reference) => !reference) || referencesOverCapacity) {
@@ -179,10 +247,13 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
     }
     setIsSubmitting(true)
     try {
+      const summary = isUpscale
+        ? `${IMAGE_API_PROVIDER_LABELS[provider]} · Upscale ${geminiResolved?.imageSize ?? '2K'}`
+        : `${IMAGE_API_PROVIDER_LABELS[provider]} · ${prompt.slice(0, 48)}`
       const response = await createGenerationQueueJob({
         service_type: 'image_api',
         requested_group_path: targetGroupPath,
-        request_summary: `${IMAGE_API_PROVIDER_LABELS[provider]} · ${prompt.slice(0, 48)}`,
+        request_summary: summary,
         enqueue_count: Math.min(IMAGE_API_COUNT_MAX, Math.max(1, Number(form.count) || 1)),
         request_payload: { ...buildImageApiPayload(form, prompt), imageSaveOptions },
       })
@@ -195,22 +266,22 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
     } finally {
       setIsSubmitting(false)
     }
-  }, [configured, form, imageSaveOptions, isSubmitting, onHistoryRefresh, provider, queryClient, referencesOverCapacity, showSnackbar, t, targetGroupPath])
+  }, [attachedReferences, configured, form, geminiResolved, imageSaveOptions, isMaskEdit, isSubmitting, isUpscale, onHistoryRefresh, provider, queryClient, referencesOverCapacity, showSnackbar, t, targetGroupPath])
 
   useImageApiChatPage(form, setForm, models ?? [], historyRecords, handleGenerate, (payload) => imageApiFormFromPayload(payload, form))
 
   const handleReset = useCallback(async () => {
-    if (form.prompt.trim() || attachedReferences > 0) {
+    if (form.prompt.trim() || attachedReferences > 0 || form.geminiBaseImage || form.geminiMaskImage) {
       const confirmed = await confirm({
         title: t({ ko: '설정을 초기화할까?', en: 'Reset the settings?' }),
-        description: t({ ko: '프롬프트와 참조 이미지가 지워져. 되돌릴 수 없어.', en: 'The prompt and reference images will be cleared. This cannot be undone.' }),
+        description: t({ ko: '프롬프트와 참조·마스크 이미지가 지워져. 되돌릴 수 없어.', en: 'The prompt and reference/mask images will be cleared. This cannot be undone.' }),
         confirmLabel: t({ ko: '초기화', en: 'Reset' }),
         tone: 'destructive',
       })
       if (!confirmed) return
     }
     setForm({ ...DEFAULT_IMAGE_API_FORM, provider: form.provider, models: form.models })
-  }, [attachedReferences, confirm, form.models, form.prompt, form.provider, t])
+  }, [attachedReferences, confirm, form.geminiBaseImage, form.geminiMaskImage, form.models, form.prompt, form.provider, t])
 
   const statusPortalTarget = useToolbarStatusTarget(statusPortalTargetId)
   const compactActionBarPortalTarget = usePortalTargetById(compactActionBarContentTargetId)
@@ -228,9 +299,18 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
     </GenerationToolbarStatus>
   )
 
-  const generateDisabled = !configured || form.prompt.trim().length === 0 || form.references.some((reference) => !reference) || referencesOverCapacity || !isOpenAiDraftSizeValid(form)
+  const generateDisabled = !configured
+    || (!isUpscale && form.prompt.trim().length === 0)
+    || (isMaskEdit && (!form.geminiBaseImage || !form.geminiMaskImage))
+    || (geminiResolved?.requiresReference === true && attachedReferences === 0)
+    || form.references.some((reference) => !reference)
+    || referencesOverCapacity
+    || !isOpenAiDraftSizeValid(form)
   const repeat = { value: form.count, min: 1, max: IMAGE_API_COUNT_MAX, onChange: (value: string) => patch({ count: value }) }
-  const presetOptions = imageApiPresetOptions(form)
+  const presetForm = provider === 'gemini' && geminiResolved && geminiResolved.task !== 'generate' && geminiResolved.task !== 'svg_layering'
+    ? { ...form, geminiTask: 'generate' as const }
+    : form
+  const presetOptions = imageApiPresetOptions(presetForm)
   const chatPresetAction = isAdmin ? (
     <GenerateActionBarIconButton label={t({ ko: '채팅 프리셋으로 저장', en: 'Save as chat preset' })} onClick={() => setIsChatPresetModalOpen(true)} disabled={isSubmitting}>
       <BookmarkPlus />
@@ -273,14 +353,14 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
   const loadRow = (leading?: ReactNode) => (
     <LibraryLoadRow
       leading={leading}
-      textTargets={[{ id: 'prompt', label: t('image-generation.components.prompt.toggle.field.positive') }]}
+      textTargets={isUpscale ? [] : [{ id: 'prompt', label: t('image-generation.components.prompt.toggle.field.positive') }]}
       referenceTargets={attachedReferences < capacity ? [{ id: 'references', label: t({ ko: '참조 이미지', en: 'Reference images' }), multiple: true }] : []}
       onCharacterLoad={({ appearance, references, referenceTarget }) => {
-        if (appearance) setForm((current) => ({ ...current, prompt: appendPromptText(current.prompt, appearance) }))
+        if (appearance && !isUpscale) setForm((current) => ({ ...current, prompt: appendPromptText(current.prompt, appearance) }))
         if (referenceTarget) addReferences(references)
       }}
       onStyleLoad={({ positive, references, referenceTarget }) => {
-        if (positive) setForm((current) => ({ ...current, prompt: appendPromptText(current.prompt, positive) }))
+        if (positive && !isUpscale) setForm((current) => ({ ...current, prompt: appendPromptText(current.prompt, positive) }))
         if (referenceTarget) addReferences(references)
       }}
     />
@@ -295,6 +375,14 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
       onChange={(value) => patch({ provider: value as ImageApiProvider })}
     />
   )
+  const imagesHeading = isUpscale
+    ? t({ ko: '업스케일 입력 이미지', en: 'Images to upscale' })
+    : geminiResolved?.task === 'layer_decomposition'
+      ? t({ ko: '분해할 원본 이미지', en: 'Source image to decompose' })
+      : isMaskEdit
+        ? t({ ko: '원본 · 마스크 및 추가 참조', en: 'Base, mask & extra references' })
+        : t({ ko: '참조 이미지', en: 'Reference images' })
+
   const editorBlocks: Record<ImageApiEditorBlock, ReactNode> = {
     // The provider switch leads the form, above the file name; with the file name hidden it leads the model block.
     filename: fileNameShown ? <div className="space-y-3">{providerTabs}{loadRow(<GenerationFileNameField losslessToggle />)}</div> : null,
@@ -312,13 +400,17 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
     prompt: (
       <div className="space-y-3">
         {fileNameShown ? null : loadRow()}
-        <TextSegmentSpreadsheetInput
-          tool="codex"
-          value={form.prompt}
-          autocompletePromptType="positive"
-          ariaLabel={t({ ko: '프롬프트', en: 'Prompt' })}
-          onChange={(rows) => patch({ prompt: joinTextSegmentSpreadsheetRows(rows) })}
-        />
+        {isUpscale ? (
+          <Text variant="muted">{t({ ko: '직접 업스케일은 프롬프트 없이 입력 이미지만 보내. 비율은 원본 그대로 유지돼.', en: 'Direct upscale sends images only without a text prompt and preserves each input aspect ratio.' })}</Text>
+        ) : (
+          <TextSegmentSpreadsheetInput
+            tool="codex"
+            value={form.prompt}
+            autocompletePromptType="positive"
+            ariaLabel={t({ ko: '프롬프트', en: 'Prompt' })}
+            onChange={(rows) => patch({ prompt: joinTextSegmentSpreadsheetRows(rows) })}
+          />
+        )}
       </div>
     ),
     output: (
@@ -327,7 +419,74 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
       </Section>
     ),
     images: (
-      <Section variant="settings" heading={t({ ko: '참조 이미지', en: 'Reference images' })} className="@container">
+      <Section variant="settings" heading={imagesHeading} className="@container">
+        {isMaskEdit ? (
+          <div className="grid gap-4 border-b border-line pb-4 @2xl:grid-cols-2">
+            <div className="min-w-0 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <Text variant="label">{t({ ko: '원본 이미지', en: 'Base image' })}</Text>
+                <div className="flex items-center gap-1">
+                  <ImageAttachmentPickerButton
+                    label={form.geminiBaseImage ? t({ ko: '원본 교체', en: 'Replace base image' }) : t({ ko: '원본 선택', en: 'Select base image' })}
+                    preserveOriginal
+                    onSelect={(image) => setForm((current) => ({ ...current, geminiBaseImage: image, geminiMaskImage: undefined }))}
+                  />
+                  {form.geminiBaseImage ? (
+                    <IconButton
+                      variant="destructive-ghost"
+                      onClick={() => setForm((current) => ({ ...current, geminiBaseImage: undefined, geminiMaskImage: undefined }))}
+                      label={t({ ko: '원본 제거', en: 'Remove base image' })}
+                    >
+                      <X />
+                    </IconButton>
+                  ) : null}
+                </div>
+              </div>
+              {form.geminiBaseImage ? (
+                <NaiSelectedImageCard image={form.geminiBaseImage} alt={form.geminiBaseImage.fileName} />
+              ) : form.geminiBaseImage === null ? (
+                <Text variant="muted">{t({ ko: '원본 이미지를 다시 첨부해야 해.', en: 'Base image reattachment required.' })}</Text>
+              ) : null}
+            </div>
+
+            <div className="min-w-0 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <Text variant="label">{t({ ko: 'PNG 마스크', en: 'PNG mask' })}</Text>
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="secondary"
+                    size="compact"
+                    disabled={!form.geminiBaseImage}
+                    onClick={() => setIsMaskEditorOpen(true)}
+                  >
+                    {t({ ko: '마스크 그리기', en: 'Draw mask' })}
+                  </Button>
+                  <ImageAttachmentPickerButton
+                    label={form.geminiMaskImage ? t({ ko: '마스크 교체', en: 'Replace mask' }) : t({ ko: '마스크 선택', en: 'Select mask' })}
+                    preserveOriginal
+                    disabled={!form.geminiBaseImage}
+                    onSelect={(image) => patch({ geminiMaskImage: image })}
+                  />
+                  {form.geminiMaskImage ? (
+                    <IconButton
+                      variant="destructive-ghost"
+                      onClick={() => patch({ geminiMaskImage: undefined })}
+                      label={t({ ko: '마스크 제거', en: 'Remove mask' })}
+                    >
+                      <X />
+                    </IconButton>
+                  ) : null}
+                </div>
+              </div>
+              {form.geminiMaskImage ? (
+                <NaiSelectedImageCard image={form.geminiMaskImage} alt={form.geminiMaskImage.fileName} />
+              ) : form.geminiMaskImage === null ? (
+                <Text variant="muted">{t({ ko: '마스크 PNG를 다시 첨부하거나 그려줘.', en: 'Reattach or draw the PNG mask.' })}</Text>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
         {form.references.map((reference, index) => (
           <div key={index} className="space-y-2 border-b border-line py-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -335,6 +494,7 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
               <div className="ml-auto flex items-center gap-1">
                 <ImageAttachmentPickerButton
                   label={reference ? t({ ko: '참조 교체', en: 'Replace reference' }) : t({ ko: '참조 다시 첨부', en: 'Attach reference' })}
+                  preserveOriginal={preserveReferencePixels}
                   onSelect={(image) => image && setForm((current) => ({ ...current, references: current.references.map((item, position) => position === index ? image : item) }))}
                 />
                 {([-1, 1] as const).map((direction) => (
@@ -353,6 +513,7 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
         <div className="flex items-center gap-3">
           <ImageAttachmentPickerButton
             label={t({ ko: '참조 추가', en: 'Add reference' })}
+            preserveOriginal={preserveReferencePixels}
             disabled={form.references.length >= capacity}
             maxCount={capacity - form.references.length}
             onSelect={(image) => image && addReferences([image])}
@@ -368,6 +529,20 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
     <>
       <ImageApiKeyModal provider={provider} configured={configured} open={keyModalOpen} onClose={() => setKeyModalOpen(false)} onChanged={refreshKeyState} />
       {chatPresetModal}
+      {isMaskEditorOpen && form.geminiBaseImage ? (
+        <Suspense fallback={null}>
+          <ImageEditor
+            open={isMaskEditorOpen}
+            sourceUrl={form.geminiBaseImage.dataUrl}
+            sourceFileName={form.geminiBaseImage.fileName}
+            maskUrl={form.geminiMaskImage?.dataUrl}
+            enableMaskEditing
+            enableAiErase={canEditImages}
+            onClose={() => setIsMaskEditorOpen(false)}
+            onSave={handleSaveMaskEditor}
+          />
+        </Suspense>
+      ) : null}
     </>
   )
 

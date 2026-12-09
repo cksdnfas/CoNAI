@@ -1,6 +1,8 @@
 import {
   GEMINI_IMAGE_ASPECT_RATIOS,
   GEMINI_IMAGE_SIZES,
+  GEMINI_IMAGE_TASKS,
+  GEMINI_THINKING_LEVELS,
   IMAGE_API_PROVIDERS,
   NAI_ACTION_IDS,
   NAI_MODEL_IDS,
@@ -644,7 +646,7 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
   },
   {
     name: '이미지 API 생성',
-    description: 'OpenAI(gpt-image) 또는 나노바나나(Gemini) API로 한 장 생성해 CoNAI 이미지 파이프라인으로 가져와. 실행마다 한 장씩 과금돼.',
+    description: 'OpenAI(gpt-image) 또는 나노바나나(Gemini) API로 이미지를 생성·편집해 CoNAI 파이프라인으로 가져와. 나노바나나 3은 업스케일·마스크 편집·레이어 분해·SVG 생성도 지원해.',
     category: 'generation',
     exposedInputs: [
       {
@@ -658,9 +660,14 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         description: '공급자 모델 ID야. 비우면 공급자 기본 모델을 써.',
       },
       {
+        key: 'task', label: '작업 모드', direction: 'input', data_type: 'text',
+        required: false, multiple: false, default_value: 'generate',
+        description: '나노바나나 3 전용 작업 모드: generate(기본), upscale(이미지 전용 2K/4K/8K), mask_edit(하드 마스크 편집), layer_decomposition(3~6개 PNG 레이어), svg_layering(SVG+PNG 미리보기).',
+      },
+      {
         key: 'prompt', label: '프롬프트', direction: 'input', data_type: 'prompt',
-        required: true, multiple: false,
-        description: '자연어 이미지 프롬프트야.',
+        required: false, multiple: false,
+        description: '자연어 이미지 프롬프트야. 나노바나나 3 upscale 모드에서는 비워야 해.',
       },
       {
         key: 'size', label: '크기', direction: 'input', data_type: 'text',
@@ -674,25 +681,37 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
       {
         key: 'background', label: '배경', direction: 'input', data_type: 'text',
         required: false, multiple: false, default_value: 'auto',
-        description: 'transparent는 png/webp 형식에서만 돼.',
+        description: 'OpenAI 및 나노바나나 3 지원. transparent는 OpenAI png/webp, 나노바나나 3 png에서만 돼.',
       },
       {
         key: 'output_format', label: '형식', direction: 'input', data_type: 'text',
-        required: false, multiple: false, default_value: 'png',
+        required: false, multiple: false, default_value: '',
+        description: '비우면 공급자 기본값. OpenAI는 png/jpeg/webp, 나노바나나는 png/jpeg를 지원해.',
       },
       {
         key: 'aspect_ratio', label: '비율', direction: 'input', data_type: 'text',
         required: false, multiple: false, default_value: '1:1',
+        description: '1:4·4:1·1:8·8:1은 나노바나나 3·2.1·2·2 Lite 지원. upscale·mask_edit에서는 무시돼.',
       },
       {
         key: 'image_size', label: '해상도', direction: 'input', data_type: 'text',
-        required: false, multiple: false, default_value: '1K',
-        description: '0.5K는 gemini-3.1-flash-image에서만 돼.',
+        required: false, multiple: false, default_value: '',
+        description: '비우면 기본값(생성 1K · 업스케일 2K). 0.5K는 gemini-3.1-flash-image, 8K는 gemini-nano-banana-3 전용이야.',
+      },
+      {
+        key: 'thinking_level', label: 'Thinking 강도', direction: 'input', data_type: 'text',
+        required: false, multiple: false, default_value: '',
+        description: '나노바나나 추론 강도(minimal/medium/high). 비우면 모델 기본값, upscale에서는 무시돼.',
       },
       {
         key: 'image', label: '참조 이미지', direction: 'input', data_type: 'image',
         required: false, multiple: true,
-        description: '연결한 순서대로 추가 참조보다 앞에 보내. OpenAI는 참조가 있으면 편집 엔드포인트를 써.',
+        description: '연결한 순서대로 추가 참조보다 앞에 보내. mask_edit에서는 첫 이미지가 원본(base_image)이 돼.',
+      },
+      {
+        key: 'mask', label: '마스크 이미지', direction: 'input', data_type: 'mask',
+        required: false, multiple: false,
+        description: '나노바나나 3 mask_edit용 흑백 PNG 마스크야(흰색 편집, 검정 보존, 원본과 같은 크기).',
       },
       {
         key: 'references', label: '추가 참조', direction: 'input', data_type: 'json',
@@ -708,6 +727,8 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
     outputPorts: [
       { key: 'image', label: '이미지', direction: 'output', data_type: 'image', required: true, multiple: false },
       { key: 'image_ref', label: '이미지 참조', direction: 'output', data_type: 'json', required: false, multiple: false },
+      { key: 'images', label: '전체 이미지 목록', direction: 'output', data_type: 'json', required: false, multiple: false },
+      { key: 'svg', label: 'SVG 소스', direction: 'output', data_type: 'text', required: false, multiple: false },
       { key: 'metadata', label: '메타데이터', direction: 'output', data_type: 'json', required: false, multiple: false },
       { key: 'text', label: '응답 텍스트', direction: 'output', data_type: 'text', required: false, multiple: false },
       { key: 'usage', label: '사용량', direction: 'output', data_type: 'json', required: false, multiple: false },
@@ -716,14 +737,35 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
     uiSchema: [
       { key: 'provider', label: '공급자', data_type: 'select', default_value: 'openai', options: [...IMAGE_API_PROVIDERS] },
       { key: 'model', label: '모델', data_type: 'select', default_value: '', options_source: 'image_api_models' },
+      {
+        key: 'task', label: '작업 모드', data_type: 'select', default_value: 'generate', visible_when: GEMINI_ONLY,
+        options: [
+          { value: 'generate', label: '생성 / 편집' },
+          { value: 'upscale', label: '직접 업스케일 (NB3)' },
+          { value: 'mask_edit', label: '하드 마스크 편집 (NB3)' },
+          { value: 'layer_decomposition', label: '레이어 분해 (NB3)' },
+          { value: 'svg_layering', label: '레이어드 SVG (NB3)' },
+        ] satisfies Array<{ value: typeof GEMINI_IMAGE_TASKS[number]; label: string }>,
+      },
       { key: 'prompt', label: '프롬프트', data_type: 'text', placeholder: '예: a watercolor fox reading under a lamp' },
       { key: 'size', label: '크기', data_type: 'select', default_value: 'auto', options: OPENAI_IMAGE_SIZE_OPTIONS, allow_custom_value: true, visible_when: OPENAI_ONLY },
       { key: 'quality', label: '품질', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_QUALITIES], visible_when: OPENAI_ONLY },
-      { key: 'background', label: '배경', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_BACKGROUNDS], visible_when: OPENAI_ONLY },
-      { key: 'output_format', label: '형식', data_type: 'select', default_value: 'png', options: [...OPENAI_IMAGE_OUTPUT_FORMATS], visible_when: OPENAI_ONLY },
       { key: 'aspect_ratio', label: '비율', data_type: 'select', default_value: '1:1', options: [...GEMINI_IMAGE_ASPECT_RATIOS], visible_when: GEMINI_ONLY },
-      { key: 'image_size', label: '해상도', data_type: 'select', default_value: '1K', options: [...GEMINI_IMAGE_SIZES], visible_when: GEMINI_ONLY },
+      {
+        key: 'image_size', label: '해상도', data_type: 'select', default_value: '', visible_when: GEMINI_ONLY,
+        options: [{ value: '', label: '기본 (생성 1K · 업스케일 2K)' }, ...GEMINI_IMAGE_SIZES],
+      },
+      { key: 'background', label: '배경', data_type: 'select', default_value: 'auto', options: [...OPENAI_IMAGE_BACKGROUNDS] },
+      {
+        key: 'output_format', label: '형식', data_type: 'select', default_value: '',
+        options: [{ value: '', label: '기본' }, ...OPENAI_IMAGE_OUTPUT_FORMATS],
+      },
+      {
+        key: 'thinking_level', label: 'Thinking 강도', data_type: 'select', default_value: '', visible_when: GEMINI_ONLY,
+        options: [{ value: '', label: '모델 기본' }, ...GEMINI_THINKING_LEVELS],
+      },
       { key: 'image', label: '참조 이미지', data_type: 'image' },
+      { key: 'mask', label: '마스크 이미지', data_type: 'mask', visible_when: GEMINI_ONLY },
       { key: 'references', label: '추가 참조', data_type: 'json', default_value: [], placeholder: '참조 이미지 목록' },
       { key: 'preserve_png', label: '무손실 PNG 저장', data_type: 'boolean', default_value: false },
     ],

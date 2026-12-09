@@ -1,7 +1,8 @@
 /**
  * Paid image APIs behind the `image_api` generation engine: OpenAI Images and Google Gemini (Nano Banana).
- * Option lists follow the providers' docs as read on 2026-11-29; the live model list (GET /models) may add more ids.
- * Every job makes exactly one image: each image is billed, so the UI count becomes separate queue jobs.
+ * Option lists follow the providers' docs as read on 2026-12-09; the live model list (GET /models) may add more ids.
+ * Standard jobs make one billed image each, so the UI count becomes separate queue jobs; Nano Banana 3 multi-layer,
+ * multi-image upscale, and layered SVG modes can return multiple outputs from a single request.
  */
 
 export const IMAGE_API_PROVIDERS = ['openai', 'gemini'] as const
@@ -21,6 +22,7 @@ export const IMAGE_API_DEFAULT_MODELS: Record<ImageApiProvider, ReadonlyArray<{ 
     { id: 'gpt-image-2.5-flare', label: 'GPT Image 2.5 Flare' },
   ],
   gemini: [
+    { id: 'gemini-nano-banana-3', label: 'Nano Banana 3' },
     { id: 'gemini-nano-banana-2.1', label: 'Nano Banana 2.1' },
     { id: 'gemini-3.1-flash-image', label: 'Nano Banana 2' },
     { id: 'gemini-3.1-flash-lite-image', label: 'Nano Banana 2 Lite' },
@@ -37,15 +39,123 @@ export const OPENAI_IMAGE_OUTPUT_FORMATS = ['png', 'jpeg', 'webp'] as const
 /** `auto` or WIDTHxHEIGHT: edges divisible by 16, at most 3840x2160, aspect between 1:3 and 3:1. */
 export const OPENAI_IMAGE_PRESET_SIZES = ['auto', '1024x1024', '1536x1024', '1024x1536'] as const
 
-export const GEMINI_IMAGE_ASPECT_RATIOS = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'] as const
-/** Uppercase K is required by the API. 0.5K exists only on gemini-3.1-flash-image. */
-export const GEMINI_IMAGE_SIZES = ['0.5K', '1K', '2K', '4K'] as const
+export const GEMINI_STANDARD_ASPECT_RATIOS = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'] as const
+export const GEMINI_IMAGE_ASPECT_RATIOS = ['1:1', '1:4', '1:8', '2:3', '3:2', '3:4', '4:1', '4:3', '4:5', '5:4', '8:1', '9:16', '16:9', '21:9'] as const
+/** Uppercase K is required by the API. 0.5K exists only on gemini-3.1-flash-image; 8K exists only on gemini-nano-banana-3. */
+export const GEMINI_IMAGE_SIZES = ['0.5K', '1K', '2K', '4K', '8K'] as const
+export const GEMINI_UPSCALE_SIZES = ['2K', '4K', '8K'] as const
+export const GEMINI_IMAGE_BACKGROUNDS = ['auto', 'opaque', 'transparent'] as const
+export const GEMINI_IMAGE_OUTPUT_FORMATS = ['auto', 'png', 'jpeg'] as const
+export const GEMINI_THINKING_LEVELS = ['minimal', 'medium', 'high'] as const
+export const GEMINI_IMAGE_TASKS = ['generate', 'upscale', 'mask_edit', 'layer_decomposition', 'svg_layering'] as const
+export const IMAGE_API_OUTPUT_FORMATS = ['auto', 'png', 'jpeg', 'webp'] as const
 
 export type OpenAiImageQuality = typeof OPENAI_IMAGE_QUALITIES[number]
 export type OpenAiImageBackground = typeof OPENAI_IMAGE_BACKGROUNDS[number]
 export type OpenAiImageOutputFormat = typeof OPENAI_IMAGE_OUTPUT_FORMATS[number]
 export type GeminiImageAspectRatio = typeof GEMINI_IMAGE_ASPECT_RATIOS[number]
 export type GeminiImageSize = typeof GEMINI_IMAGE_SIZES[number]
+export type GeminiUpscaleSize = typeof GEMINI_UPSCALE_SIZES[number]
+export type GeminiImageBackground = typeof GEMINI_IMAGE_BACKGROUNDS[number]
+export type GeminiImageOutputFormat = typeof GEMINI_IMAGE_OUTPUT_FORMATS[number]
+export type GeminiThinkingLevel = typeof GEMINI_THINKING_LEVELS[number]
+export type GeminiImageTask = typeof GEMINI_IMAGE_TASKS[number]
+export type ImageApiOutputFormat = typeof IMAGE_API_OUTPUT_FORMATS[number]
+
+export type GeminiImageModelCapabilities = {
+  readonly aspectRatios: readonly GeminiImageAspectRatio[]
+  readonly sizes: readonly GeminiImageSize[]
+  readonly thinkingLevels: readonly GeminiThinkingLevel[]
+  readonly defaultThinkingLevel: GeminiThinkingLevel | null
+  readonly supportsBackground: boolean
+  readonly supportsOutputFormat: boolean
+  readonly supportsSpecialTasks: boolean
+}
+
+const GEMINI_NANO_BANANA_3_CAPABILITIES: GeminiImageModelCapabilities = {
+  aspectRatios: GEMINI_IMAGE_ASPECT_RATIOS,
+  sizes: ['1K', '2K', '4K', '8K'],
+  thinkingLevels: ['minimal', 'medium', 'high'],
+  defaultThinkingLevel: 'medium',
+  supportsBackground: true,
+  supportsOutputFormat: true,
+  supportsSpecialTasks: true,
+}
+
+const GEMINI_FALLBACK_CAPABILITIES: GeminiImageModelCapabilities = {
+  aspectRatios: GEMINI_IMAGE_ASPECT_RATIOS,
+  sizes: ['1K', '2K', '4K'],
+  thinkingLevels: ['minimal', 'medium', 'high'],
+  defaultThinkingLevel: null,
+  supportsBackground: false,
+  supportsOutputFormat: true,
+  supportsSpecialTasks: false,
+}
+
+const GEMINI_MODEL_CAPABILITIES: Record<string, GeminiImageModelCapabilities> = {
+  'gemini-nano-banana-3': GEMINI_NANO_BANANA_3_CAPABILITIES,
+  'gemini-nano-banana-2.1': {
+    aspectRatios: GEMINI_IMAGE_ASPECT_RATIOS,
+    sizes: ['1K', '2K', '4K'],
+    thinkingLevels: ['minimal', 'medium', 'high'],
+    defaultThinkingLevel: 'medium',
+    supportsBackground: false,
+    supportsOutputFormat: true,
+    supportsSpecialTasks: false,
+  },
+  'gemini-3.1-flash-image': {
+    aspectRatios: GEMINI_IMAGE_ASPECT_RATIOS,
+    sizes: ['0.5K', '1K', '2K', '4K'],
+    thinkingLevels: ['minimal', 'high'],
+    defaultThinkingLevel: 'minimal',
+    supportsBackground: false,
+    supportsOutputFormat: true,
+    supportsSpecialTasks: false,
+  },
+  'gemini-3.1-flash-lite-image': {
+    aspectRatios: GEMINI_IMAGE_ASPECT_RATIOS,
+    sizes: ['1K'],
+    thinkingLevels: ['minimal', 'high'],
+    defaultThinkingLevel: 'minimal',
+    supportsBackground: false,
+    supportsOutputFormat: true,
+    supportsSpecialTasks: false,
+  },
+  'gemini-3-pro-image': {
+    aspectRatios: GEMINI_STANDARD_ASPECT_RATIOS,
+    sizes: ['1K', '2K', '4K'],
+    thinkingLevels: [],
+    defaultThinkingLevel: null,
+    supportsBackground: false,
+    supportsOutputFormat: true,
+    supportsSpecialTasks: false,
+  },
+  'gemini-2.5-flash-image': {
+    aspectRatios: GEMINI_STANDARD_ASPECT_RATIOS,
+    sizes: ['1K'],
+    thinkingLevels: [],
+    defaultThinkingLevel: null,
+    supportsBackground: false,
+    supportsOutputFormat: true,
+    supportsSpecialTasks: false,
+  },
+}
+
+/** Resolve an optional Gemini model id to the concrete model sent to the API (empty uses the default). */
+export function resolveGeminiImageModelId(model?: string | null): string {
+  return model?.trim() || IMAGE_API_DEFAULT_MODELS.gemini[0].id
+}
+
+/** Authoritative per-model capabilities for Gemini image models, shared across validation, API calls and UI. */
+export function getGeminiImageModelCapabilities(model?: string | null): GeminiImageModelCapabilities {
+  const id = resolveGeminiImageModelId(model)
+  const exact = GEMINI_MODEL_CAPABILITIES[id]
+  if (exact) return exact
+  const prefixMatch = Object.entries(GEMINI_MODEL_CAPABILITIES).find(([key]) => id.startsWith(`${key}-`))
+  if (prefixMatch) return prefixMatch[1]
+  if (id.startsWith('gemini-nano-banana-')) return GEMINI_NANO_BANANA_3_CAPABILITIES
+  return GEMINI_FALLBACK_CAPABILITIES
+}
 
 /** Checks an OpenAI WIDTHxHEIGHT against the documented limits; `auto` and preset sizes pass. */
 export function isValidOpenAiImageSize(size: string): boolean {

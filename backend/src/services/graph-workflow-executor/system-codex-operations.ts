@@ -21,6 +21,7 @@ import { enqueueGenerationJobs } from '../generation-queue/queueEnqueue'
 import { externalizeQueueInputDataUrls } from '../generation-queue/queueInputStore'
 import { assertCodexAvailable } from '../codexGenerationExecutor'
 import { parseCodexGenerationRequest } from '../codexGenerationOptions'
+import { parseImageApiSvgMetadata, resolveImageApiSvgAbsolutePath } from '../imageApi/imageApiSvgStore'
 import { buildQueueImageSaveOptions } from './queue-image-save-options'
 import { waitForGraphQueueCompletion } from './queue-wait'
 import { throwIfExecutionAborted } from './execution-abort'
@@ -271,8 +272,25 @@ export async function resolveQueueBackedGenerationOutput(params: {
     },
   }
   if (params.serviceType === 'image_api') {
-    // The provider's reply text (Gemini) or revised prompt (OpenAI) and token usage, as the queue saved them on the history row.
+    // The provider's reply text (Gemini) or revised prompt (OpenAI), token usage, all multi-output images, and optional SVG source.
     const historyMetadata = parseHistoryMetadata(historyRecords[0])
+    const allImageRefs = historyRecords.map((record, index) => {
+      const hash = normalizeOptionalString(record.composite_hash)
+      const activePath = hash ? ImageUploadService.getActiveFilePath(hash) : null
+      const fileName = activePath ? path.basename(activePath) : null
+      return {
+        history_id: record.id ?? null,
+        composite_hash: hash,
+        mime_type: activePath ? resolveMimeTypeFromPath(activePath) : null,
+        output_file_name: fileName,
+        layer_index: index,
+      }
+    })
+    const svgRecord = parseImageApiSvgMetadata(historyRecords[0]?.metadata)
+    const svgPath = resolveImageApiSvgAbsolutePath(svgRecord)
+    const svgMarkup = svgPath ? await fs.promises.readFile(svgPath, 'utf8').catch(() => '') : ''
+    nodeArtifacts.images = { type: 'json', value: allImageRefs, metadata: { kind: 'image_api-queue-images', queueJobId: completedJob.id } }
+    nodeArtifacts.svg = { type: 'text', value: svgMarkup, metadata: { kind: 'image_api-queue-svg', queueJobId: completedJob.id } }
     nodeArtifacts.text = { type: 'text', value: normalizeOptionalString(historyMetadata.image_api_text) ?? '', metadata: { kind: 'image_api-queue-text', queueJobId: completedJob.id } }
     nodeArtifacts.usage = { type: 'json', value: historyMetadata.image_api_usage ?? null, metadata: { kind: 'image_api-queue-usage', queueJobId: completedJob.id } }
   }

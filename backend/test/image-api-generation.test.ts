@@ -269,4 +269,244 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
     const sha256 = crypto.createHash('sha256').update(png).digest('hex')
     assert.equal(body.includes('private-') || body.includes(sha256), false, 'labels and byte hashes stay on the server')
   })
+
+  await t.test('Nano Banana 3 is the Gemini default, live model listing includes nano-banana ids, and per-model limits are enforced', async () => {
+    const { listImageApiModels, resolveImageApiModel } = await import('../src/services/imageApi/imageApiProviders')
+    const { validateImageApiMediaInputs } = await import('../src/services/imageApi/imageApiRequest')
+    assert.equal(resolveImageApiModel({ provider: 'gemini' }), 'gemini-nano-banana-3')
+
+    calls.length = 0
+    respond = () => Response.json({
+      models: [
+        { name: 'models/gemini-nano-banana-3', displayName: 'Nano Banana 3' },
+        { name: 'models/gemini-nano-banana-2.1', displayName: 'Nano Banana 2.1' },
+        { name: 'models/gemini-3.1-flash-image', displayName: 'Nano Banana 2' },
+        { name: 'models/imagen-4.0-generate-001', displayName: 'Imagen 4' },
+        { name: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
+      ],
+    })
+    const listed = await listImageApiModels('gemini', 'gm-test-gemini')
+    assert.deepEqual(listed.map((model) => model.id), ['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image'])
+
+    const nb3 = parseImageApiGenerationRequest({
+      provider: 'gemini',
+      prompt: 'a compass icon',
+      aspect_ratio: '8:1',
+      image_size: '8K',
+      background: 'transparent',
+      output_format: 'png',
+      thinking_level: 'high',
+    })
+    assert.deepEqual(
+      [nb3.aspect_ratio, nb3.image_size, nb3.background, nb3.output_format, nb3.thinking_level],
+      ['8:1', '8K', 'transparent', 'png', 'high'],
+    )
+    assert.throws(() => parseImageApiGenerationRequest({ provider: 'gemini', model: 'gemini-3-pro-image', prompt: 'x', aspect_ratio: '8:1' }), /does not support aspect_ratio/)
+    assert.throws(() => parseImageApiGenerationRequest({ provider: 'gemini', model: 'gemini-nano-banana-2.1', prompt: 'x', image_size: '8K' }), /does not support image_size/)
+    assert.throws(() => parseImageApiGenerationRequest({ provider: 'gemini', model: 'gemini-nano-banana-2.1', prompt: 'x', background: 'transparent' }), /does not support background/)
+    assert.throws(() => parseImageApiGenerationRequest({ provider: 'gemini', prompt: 'x', background: 'transparent', output_format: 'jpeg' }), /transparent/)
+    assert.throws(() => parseImageApiGenerationRequest({ provider: 'gemini', model: 'gemini-3-pro-image', prompt: 'x', thinking_level: 'high' }), /does not support thinking_level/)
+    assert.throws(() => parseImageApiGenerationRequest({ provider: 'gemini', task: 'upscale', prompt: 'not allowed', references: [{ data_url: dataUrl }] }), /no text prompt/)
+    assert.throws(() => parseImageApiGenerationRequest({ provider: 'gemini', task: 'upscale', references: [{ data_url: dataUrl }], aspect_ratio: '1:1' }), /aspect_ratio/)
+    assert.throws(() => parseImageApiGenerationRequest({ provider: 'gemini', task: 'layer_decomposition', prompt: 'split', references: [{ data_url: dataUrl }], background: 'transparent' }), /Layer 0/)
+
+    // 8K direct upscale requires >=2K input; a 64x48 input is rejected before billing.
+    const smallUpscale = parseImageApiGenerationRequest({ provider: 'gemini', task: 'upscale', references: [{ data_url: dataUrl }], image_size: '8K' })
+    await assert.rejects(() => validateImageApiMediaInputs(smallUpscale), /2K-tier/)
+  })
+
+  await t.test('Nano Banana 3 transparent, upscale, mask_edit, layer_decomposition, svg_layering and >16383px WebP fallback work end-to-end', async (st) => {
+    const { FileSaver } = await import('../src/utils/fileSaver')
+    const { DeletionService } = await import('../src/services/deletionService')
+    const { McpArtifactService } = await import('../src/services/mcpArtifactService')
+    const { resolveImageApiSvgAbsolutePath, parseImageApiSvgMetadata } = await import('../src/services/imageApi/imageApiSvgStore')
+    const { queryFileRoutes } = await import('../src/routes/images/query-file.routes')
+    const express = (await import('express')).default
+    const http = await import('node:http')
+
+    // 1. Transparent RGBA PNG + thinking_level payload
+    calls.length = 0
+    const rgbaPng = await sharp({ create: { width: 32, height: 32, channels: 4, background: { r: 20, g: 180, b: 90, alpha: 0.5 } } }).png().toBuffer()
+    respond = () => Response.json({
+      status: 'completed',
+      steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: rgbaPng.toString('base64') }] }],
+    })
+    const transparentRun = await run({
+      provider: 'gemini',
+      prompt: 'transparent emerald icon',
+      aspect_ratio: '1:4',
+      image_size: '2K',
+      background: 'transparent',
+      output_format: 'png',
+      thinking_level: 'high',
+      imageSaveOptions: { format: 'jpeg' },
+    })
+    assert.equal(transparentRun.error, null, String(transparentRun.error))
+    assert.equal(calls[0].body.model, 'gemini-nano-banana-3')
+    assert.deepEqual(calls[0].body.generation_config, { thinking_level: 'high' })
+    assert.deepEqual(calls[0].body.response_format, { type: 'image', aspect_ratio: '1:4', image_size: '2K', background: 'transparent', mime_type: 'image/png' })
+    const { ImageUploadService } = await import('../src/services/imageUploadService')
+    const { resolveUploadsPath } = await import('../src/config/runtimePaths')
+    const transparentSaved = resolveUploadsPath(ImageUploadService.getActiveFilePath(transparentRun.history!.composite_hash!)!)
+    assert.equal(path.extname(transparentSaved), '.png', 'transparent background forces PNG instead of JPEG')
+
+    // 2. Direct upscale (image-only, no prompt, no aspect_ratio, multi-output)
+    calls.length = 0
+    const up1 = await sharp({ create: { width: 48, height: 48, channels: 3, background: '#112233' } }).png().toBuffer()
+    const up2 = await sharp({ create: { width: 48, height: 48, channels: 3, background: '#445566' } }).png().toBuffer()
+    respond = () => Response.json({
+      status: 'completed',
+      steps: [{ type: 'model_output', content: [
+        { type: 'image', mime_type: 'image/png', data: up1.toString('base64') },
+        { type: 'image', mime_type: 'image/png', data: up2.toString('base64') },
+      ] }],
+    })
+    const upscaleRun = await run({
+      provider: 'gemini',
+      task: 'upscale',
+      references: [{ data_url: dataUrl }, { data_url: dataUrl }],
+      image_size: '4K',
+      imageSaveOptions: { format: 'png', resizeEnabled: true, maxPixels: 100 },
+    })
+    assert.equal(upscaleRun.error, null, String(upscaleRun.error))
+    assert.deepEqual(calls[0].body.generation_config, { image_config: { task: 'upscale' } })
+    assert.deepEqual(calls[0].body.response_format, { type: 'image', image_size: '4K' })
+    assert.deepEqual(calls[0].body.input.map((part: { type: string }) => part.type), ['image', 'image'])
+    const upscaleHistories = HistoryQueryRepository.findAll({ queue_job_id: upscaleRun.jobId })
+    assert.equal(upscaleHistories.length, 2, 'each upscaled output gets its own history row')
+    const upSavedMeta = await sharp(resolveUploadsPath(ImageUploadService.getActiveFilePath(upscaleHistories[0].composite_hash!)!)).metadata()
+    assert.deepEqual([upSavedMeta.width, upSavedMeta.height], [48, 48], 'upscale disables resizeEnabled shrink')
+
+    // 3. Hard mask editing (annotations + PNG mask dimension/polarity checks)
+    const basePng = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#224466' } }).png().toBuffer()
+    const validMaskPng = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#ffffff' } }).png().toBuffer()
+    const allBlackMaskPng = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#000000' } }).png().toBuffer()
+    const wrongSizeMaskPng = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#ffffff' } }).png().toBuffer()
+    const baseDataUrl = `data:image/png;base64,${basePng.toString('base64')}`
+    const validMaskUrl = `data:image/png;base64,${validMaskPng.toString('base64')}`
+    const badBlack = await run({ provider: 'gemini', task: 'mask_edit', prompt: 'edit mug', image: baseDataUrl, mask: `data:image/png;base64,${allBlackMaskPng.toString('base64')}` })
+    assert.match(String((badBlack.error as Error)?.message), /white/)
+    assert.equal(badBlack.state?.providerSubmitState, 'none', 'pre-send 400 mask error is not marked possibly billed')
+    const badDim = await run({ provider: 'gemini', task: 'mask_edit', prompt: 'edit mug', image: baseDataUrl, mask: `data:image/png;base64,${wrongSizeMaskPng.toString('base64')}` })
+    assert.match(String((badDim.error as Error)?.message), /dimensions/)
+
+    calls.length = 0
+    const maskResult = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#aa5522' } }).png().toBuffer()
+    respond = () => Response.json({
+      status: 'completed',
+      steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: maskResult.toString('base64') }] }],
+    })
+    const maskRun = await run({
+      provider: 'gemini',
+      task: 'mask_edit',
+      prompt: 'replace mug with ceramic teapot',
+      image: baseDataUrl,
+      mask: validMaskUrl,
+      image_size: '2K',
+      thinking_level: 'medium',
+    })
+    assert.equal(maskRun.error, null, String(maskRun.error))
+    assert.deepEqual(calls[0].body.response_modalities, ['text', 'image'])
+    assert.deepEqual(calls[0].body.input[0].annotations, [{ type: 'image_metadata', reference_type: 'base_image' }])
+    assert.deepEqual(calls[0].body.input[1].annotations, [{ type: 'image_metadata', reference_type: 'mask' }])
+    assert.equal(calls[0].body.input[2].type, 'text')
+    assert.deepEqual(calls[0].body.response_format, { type: 'image', image_size: '2K', mime_type: 'image/png' })
+
+    // 4. Layer decomposition (multi-layer lossless PNGs, no background: transparent)
+    calls.length = 0
+    const layer0 = await sharp({ create: { width: 36, height: 36, channels: 3, background: '#102030' } }).png().toBuffer()
+    const layer1 = await sharp({ create: { width: 36, height: 36, channels: 4, background: { r: 200, g: 40, b: 40, alpha: 0.4 } } }).png().toBuffer()
+    const layer2 = await sharp({ create: { width: 36, height: 36, channels: 4, background: { r: 40, g: 200, b: 40, alpha: 0.7 } } }).png().toBuffer()
+    respond = () => Response.json({
+      status: 'completed',
+      steps: [{ type: 'model_output', content: [
+        { type: 'image', mime_type: 'image/png', data: layer0.toString('base64') },
+        { type: 'image', mime_type: 'image/png', data: layer1.toString('base64') },
+        { type: 'image', mime_type: 'image/png', data: layer2.toString('base64') },
+      ] }],
+    })
+    const layerRun = await run({
+      provider: 'gemini',
+      task: 'layer_decomposition',
+      prompt: 'Decompose into 3 layers',
+      references: [{ data_url: dataUrl }],
+      aspect_ratio: '1:1',
+      image_size: '2K',
+      thinking_level: 'high',
+      imageSaveOptions: { format: 'jpeg', resizeEnabled: true, maxPixels: 100 },
+    })
+    assert.equal(layerRun.error, null, String(layerRun.error))
+    assert.deepEqual(calls[0].body.response_format, { type: 'image', aspect_ratio: '1:1', image_size: '2K', mime_type: 'image/png' })
+    const layerHistories = HistoryQueryRepository.findAll({ queue_job_id: layerRun.jobId })
+    assert.equal(layerHistories.length, 3)
+    for (const row of layerHistories) {
+      const saved = resolveUploadsPath(ImageUploadService.getActiveFilePath(row.composite_hash!)!)
+      assert.equal(path.extname(saved), '.png', 'all decomposed layers are saved as lossless PNG')
+    }
+
+    // 5. Layered SVG generation (PNG preview + sidecar .svg + sandboxed download + MCP artifact + cleanup)
+    calls.length = 0
+    const svgSource = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><text x="4" y="20">JAZZ</text></svg>'
+    const svgPreview = await sharp({ create: { width: 32, height: 32, channels: 3, background: '#cc7733' } }).png().toBuffer()
+    respond = () => Response.json({
+      status: 'completed',
+      steps: [{ type: 'model_output', content: [
+        { type: 'image', mime_type: 'image/svg+xml', data: Buffer.from(svgSource, 'utf8').toString('base64') },
+        { type: 'image', mime_type: 'image/png', data: svgPreview.toString('base64') },
+      ] }],
+    })
+    const svgRun = await run({
+      provider: 'gemini',
+      task: 'svg_layering',
+      prompt: 'Jazz poster',
+      aspect_ratio: '3:4',
+      image_size: '2K',
+      thinking_level: 'medium',
+    })
+    assert.equal(svgRun.error, null, String(svgRun.error))
+    assert.deepEqual(calls[0].body.generation_config, { image_config: { task: 'svg_layering' }, thinking_level: 'medium' })
+    assert.deepEqual(calls[0].body.response_modalities, ['text', 'image'])
+    const svgHistory = svgRun.history!
+    const svgMeta = parseImageApiSvgMetadata(svgHistory.metadata)
+    assert.ok(svgMeta)
+    const svgAbsPath = resolveImageApiSvgAbsolutePath(svgMeta)!
+    assert.ok(svgAbsPath)
+    assert.equal(fs.readFileSync(svgAbsPath, 'utf8'), svgSource)
+
+    const svgArtifact = await McpArtifactService.createHistorySvgDescriptor(svgHistory.id!, 'http://127.0.0.1:1666')
+    assert.equal(svgArtifact?.mime_type, 'image/svg+xml')
+    assert.equal(svgArtifact?.file_name, svgMeta.file_name)
+
+    main.db.prepare("UPDATE media_metadata SET postprocess_status = 'ready' WHERE composite_hash = ?").run(svgHistory.composite_hash)
+    const server = express().use('/api/images', queryFileRoutes).listen(0)
+    st.after(() => { server.close() })
+    await new Promise((resolve) => server.once('listening', resolve))
+    const { port } = server.address() as import('node:net').AddressInfo
+    const detailJson = await new Promise<any>((resolve, reject) => http.get(`http://127.0.0.1:${port}/api/images/${svgHistory.composite_hash}`, (response) => {
+      let text = ''
+      response.on('data', (chunk) => { text += chunk })
+      response.on('end', () => resolve(JSON.parse(text)))
+    }).on('error', reject))
+    assert.equal(detailJson.data.svg_url, `/api/images/${svgHistory.composite_hash}/svg`)
+    const svgHttp = await new Promise<{ status: number; headers: import('node:http').IncomingHttpHeaders; body: string }>((resolve, reject) => http.get(`http://127.0.0.1:${port}${detailJson.data.svg_url}`, (response) => {
+      let text = ''
+      response.on('data', (chunk) => { text += chunk })
+      response.on('end', () => resolve({ status: response.statusCode ?? 0, headers: response.headers, body: text }))
+    }).on('error', reject))
+    assert.equal(svgHttp.status, 200)
+    assert.match(String(svgHttp.headers['content-type']), /image\/svg\+xml/)
+    assert.match(String(svgHttp.headers['content-disposition']), /attachment/)
+    assert.match(String(svgHttp.headers['content-security-policy']), /sandbox/)
+    assert.equal(svgHttp.headers['x-content-type-options'], 'nosniff')
+    assert.equal(svgHttp.body, svgSource)
+
+    await DeletionService.deleteGenerationHistoryWithFiles(svgHistory.id!)
+    assert.equal(fs.existsSync(svgAbsPath), false, 'deleting history with files removes the sidecar SVG')
+
+    // 6. WebP >16383px guard (8K 4:1 / 8:1 banners exceed libwebp's 16383px max dimension)
+    const wideBanner = await sharp({ create: { width: 16384, height: 8, channels: 3, background: '#334455' } }).png().toBuffer()
+    const savedBanner = await FileSaver.saveGeneratedImage(wideBanner, 'image_api', { format: 'webp', quality: 90 })
+    assert.equal(savedBanner.mimeType, 'image/png', 'oversized >16383px WebP request safely falls back to PNG')
+    assert.equal(savedBanner.width, 16384)
+  })
 })

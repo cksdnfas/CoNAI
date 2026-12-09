@@ -87,6 +87,46 @@ test('Image API: OpenAI 1536x1024, 1024x1536 and custom valid sizes round-trip t
   assert.deepEqual([invalidPayload.openaiRatio, invalidPayload.openaiCustomSize], ['auto', ''])
 })
 
+test('Image API: Nano Banana 3 options and special tasks round-trip through draft, payload and presets', () => {
+  const nb3Form = imageApiFormFromPayload({
+    provider: 'gemini',
+    model: 'gemini-nano-banana-3',
+    prompt: 'compass icon',
+    aspect_ratio: '8:1',
+    image_size: '8K',
+    background: 'transparent',
+    output_format: 'png',
+    thinking_level: 'high',
+  }, DEFAULT_IMAGE_API_FORM)
+  const nb3Payload = buildImageApiPayload(nb3Form, 'compass icon') as Record<string, unknown>
+  assert.deepEqual(
+    [nb3Payload.aspect_ratio, nb3Payload.image_size, nb3Payload.background, nb3Payload.output_format, nb3Payload.thinking_level],
+    ['8:1', '8K', 'transparent', 'png', 'high'],
+  )
+  assert.deepEqual(imageApiPresetOptions(nb3Form), {
+    aspect_ratio: '8:1',
+    image_size: '8K',
+    background: 'transparent',
+    output_format: 'png',
+    thinking_level: 'high',
+  })
+
+  const upscaleForm = imageApiFormFromPayload({ provider: 'gemini', task: 'upscale', image_size: '4K' }, DEFAULT_IMAGE_API_FORM)
+  const upscalePayload = buildImageApiPayload({ ...upscaleForm, references: [image('src.png')] }, 'ignored') as Record<string, unknown>
+  assert.equal(upscalePayload.task, 'upscale')
+  assert.equal(upscalePayload.image_size, '4K')
+  assert.equal('prompt' in upscalePayload, false)
+  assert.equal('aspect_ratio' in upscalePayload, false)
+
+  const maskForm = imageApiFormFromPayload({ provider: 'gemini', task: 'mask_edit', prompt: 'edit mug', image_size: '2K' }, DEFAULT_IMAGE_API_FORM)
+  assert.equal(maskForm.geminiBaseImage, null)
+  assert.equal(maskForm.geminiMaskImage, null)
+  const maskPayload = buildImageApiPayload({ ...maskForm, geminiBaseImage: image('base.png'), geminiMaskImage: image('mask.png') }, 'edit mug') as Record<string, unknown>
+  assert.equal(maskPayload.task, 'mask_edit')
+  assert.equal('image' in maskPayload && 'mask' in maskPayload, true)
+  assert.equal('aspect_ratio' in maskPayload, false)
+})
+
 test('a module-graph result offers copy prompt but not load settings', () => {
   const record = { id: 7, service_type: 'comfyui', generation_status: 'completed', graph_execution_id: 3 } as GenerationHistoryRecord
   assert.equal(mapHistoryRecordToImageRecord(record).graph_execution_id, 3)

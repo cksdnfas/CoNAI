@@ -12,11 +12,13 @@ import {
   RatingPromptSection,
 } from '@/components/common/prompt-result-sections'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { CollapsibleRow } from '@/components/ui/collapsible-row'
 import { IconButton } from '@/components/ui/icon-button'
 import { Chip } from '@/components/ui/chip'
 import { SettingRow } from '@/components/ui/setting-row'
 import { Switch } from '@/components/ui/switch'
+import { Text } from '@/components/ui/text'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useHomeSearch, type TextSearchScope } from '@/features/home/home-search-context'
 import { useImageViewModal } from '@/features/images/components/detail/image-view-modal-context'
@@ -530,6 +532,19 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
               </li>
             ))}
           </ul>
+        </MetaSection>
+      ) : null}
+
+      {image.svg_url ? (
+        <MetaSection title={t({ ko: '레이어드 SVG', en: 'Layered SVG' })}>
+          <div className="flex items-center justify-between gap-3">
+            <Text variant="caption" mono className="min-w-0 truncate">{image.svg_file_name ?? 'layered.svg'}</Text>
+            <Button variant="secondary" size="sm" asChild>
+              <a href={image.svg_url} download={image.svg_file_name ?? 'layered.svg'}>
+                {t({ ko: 'SVG 다운로드', en: 'Download SVG' })}
+              </a>
+            </Button>
+          </div>
         </MetaSection>
       ) : null}
 

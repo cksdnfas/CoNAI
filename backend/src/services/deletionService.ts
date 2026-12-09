@@ -17,6 +17,7 @@ import { MediaImageFeaturesModel } from '../models/Image/MediaImageFeaturesModel
 import { GeneratedVideoOptimizationService } from './generatedVideoOptimizationService';
 import { EmoticonService } from './emoticonService';
 import { canConfirmMissingFiles } from './watchedFilePresence';
+import { deleteImageApiSvg } from './imageApi/imageApiSvgStore';
 
 interface RestorableImageModel {
   model_hash: string;
@@ -451,6 +452,9 @@ export class DeletionService {
     if (history.composite_hash) {
       await this.deleteImage(history.composite_hash);
     }
+
+    // 1b. 이미지 API가 함께 저장한 사이드카 SVG 파일 정리
+    await deleteImageApiSvg(history.metadata);
 
     // 2. 히스토리 레코드 삭제
     HistoryCommandService.delete(historyId);

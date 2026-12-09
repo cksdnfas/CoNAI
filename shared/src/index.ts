@@ -54,6 +54,15 @@ export * from './utils/wallpaperSchedule';
 export * from './constants/naiPromptPresets';
 export * from './constants/naiModels';
 export * from './constants/imageApi';
+// Named on its own as well (see TOPIC_EVALUATION_LIMITS).
+export {
+  IMAGE_API_PROVIDERS, IMAGE_API_PROVIDER_LABELS, IMAGE_API_DEFAULT_MODELS, IMAGE_API_MAX_REFERENCES,
+  OPENAI_IMAGE_QUALITIES, OPENAI_IMAGE_BACKGROUNDS, OPENAI_IMAGE_OUTPUT_FORMATS, OPENAI_IMAGE_PRESET_SIZES,
+  OPENAI_IMAGE_RATIOS, OPENAI_IMAGE_TIERS, isValidOpenAiImageSize, resolveOpenAiImageSize,
+  GEMINI_STANDARD_ASPECT_RATIOS, GEMINI_IMAGE_ASPECT_RATIOS, GEMINI_IMAGE_SIZES, GEMINI_UPSCALE_SIZES,
+  GEMINI_IMAGE_BACKGROUNDS, GEMINI_IMAGE_OUTPUT_FORMATS, GEMINI_THINKING_LEVELS, GEMINI_IMAGE_TASKS,
+  IMAGE_API_OUTPUT_FORMATS, resolveGeminiImageModelId, getGeminiImageModelCapabilities,
+} from './constants/imageApi';
 export * from './utils/naiEnhance';
 export * from './types/workflowFieldRole';
 // Named on its own as well (see TOPIC_EVALUATION_LIMITS).

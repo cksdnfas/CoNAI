@@ -1,3 +1,4 @@
+import fs from 'fs';
 import { GeneratedVideoOptimizationService } from '../../services/generatedVideoOptimizationService';
 import type { NextFunction, Request, Response } from 'express';
 import { HistoryQueryRepository } from '../../repositories/history/HistoryQueryRepository';
@@ -6,6 +7,7 @@ import { audioResultsByQueueJob } from '../../services/audio/audioJobCandidates'
 import { sendAudioCandidateFile } from '../audioCandidateFileResponse';
 import { MediaMetadataFileQueries } from '../../models/Image/MediaMetadataFileQueries';
 import { listVisibleImageApiReferenceHashes } from '../../services/imageApi/imageApiReferenceHashes';
+import { parseImageApiSvgMetadata, resolveImageApiSvgAbsolutePath } from '../../services/imageApi/imageApiSvgStore';
 import {
   getExistingActiveFilePathOrBlock,
   serveThumbnailOrOriginal,
@@ -116,6 +118,50 @@ export async function handleHistoryAudio(req: Request, res: Response, next: Next
   sendAudioCandidateFile(req, res, next, candidate, file);
 }
 
+/** Stream a model-generated SVG strictly as a sandboxed attachment so untrusted markup never runs in the app origin. */
+export function sendSandboxedSvgAttachment(res: Response, absolutePath: string, fileName: string) {
+  const safeName = fileName.replace(/["\\\r\n]/g, '_');
+  const encoded = encodeURIComponent(fileName);
+  res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName}"; filename*=UTF-8''${encoded}`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+  const stream = fs.createReadStream(absolutePath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to stream SVG file' });
+    else res.destroy();
+  });
+  stream.pipe(res);
+}
+
+/** Stream the sidecar layered SVG saved beside a Gemini Nano Banana 3 `svg_layering` history row. */
+export async function handleHistorySvg(req: Request, res: Response, id: string) {
+  const historyId = parseInt(id, 10);
+  if (!Number.isInteger(historyId) || historyId <= 0) {
+    res.status(400).json({ success: false, error: 'Invalid generation history id' });
+    return;
+  }
+
+  const record = await GenerationHistoryService.getHistoryDetail(historyId);
+  if (!record) {
+    res.status(404).json({ success: false, error: 'Generation history not found' });
+    return;
+  }
+
+  if (!authorizeHistoryRecordOrBlock(req, res, record)) {
+    return;
+  }
+
+  const svg = parseImageApiSvgMetadata(HistoryQueryRepository.findById(historyId)?.metadata);
+  const absolutePath = resolveImageApiSvgAbsolutePath(svg);
+  if (!svg || !absolutePath) {
+    res.status(404).json({ success: false, error: 'Generation history SVG not found' });
+    return;
+  }
+
+  sendSandboxedSvgAttachment(res, absolutePath, svg.file_name);
+}
+
 export async function handleHistoryThumbnail(req: Request, res: Response, id: string) {
   const media = await getAccessibleHistoryMediaOrBlock(req, res, id);
   if (!media) {
@@ -139,9 +185,12 @@ export async function handleHistoryImageDetail(req: Request, res: Response, id: 
   }
 
   const historyMediaBaseUrl = `/api/generation-history/${media.record.id}`;
-  const referenceHashes = media.record.service_type === 'image_api' && media.record.id
-    ? listVisibleImageApiReferenceHashes(HistoryQueryRepository.findById(media.record.id)?.metadata)
-    : [];
+  const rawMetadata = media.record.service_type === 'image_api' && media.record.id
+    ? HistoryQueryRepository.findById(media.record.id)?.metadata
+    : null;
+  const referenceHashes = rawMetadata ? listVisibleImageApiReferenceHashes(rawMetadata) : [];
+  const svgRecord = parseImageApiSvgMetadata(rawMetadata);
+  const hasSvg = Boolean(resolveImageApiSvgAbsolutePath(svgRecord));
   res.json({
     success: true,
     data: {
@@ -149,6 +198,7 @@ export async function handleHistoryImageDetail(req: Request, res: Response, id: 
       generation_history_id: media.record.id,
       graph_execution_id: media.record.graph_execution_id ?? null,
       ...(referenceHashes.length > 0 ? { reference_hashes: referenceHashes } : {}),
+      ...(hasSvg && svgRecord ? { svg_url: `${historyMediaBaseUrl}/svg`, svg_file_name: svgRecord.file_name } : {}),
       detail_scope_key: `generation-history:${media.record.id}`,
       detail_url: `${historyMediaBaseUrl}/image`,
       thumbnail_url: `${historyMediaBaseUrl}/thumbnail`,

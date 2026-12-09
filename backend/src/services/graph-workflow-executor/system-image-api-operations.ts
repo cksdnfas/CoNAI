@@ -4,7 +4,7 @@ import { GenerationQueueModel } from '../../models/GenerationQueue'
 import { enqueueGenerationJobs } from '../generation-queue/queueEnqueue'
 import { externalizeQueueInputDataUrls } from '../generation-queue/queueInputStore'
 import { hasImageApiKey } from '../imageApi/imageApiKeys'
-import { parseImageApiGenerationRequest } from '../imageApi/imageApiRequest'
+import { parseImageApiGenerationRequest, validateImageApiMediaInputs } from '../imageApi/imageApiRequest'
 import { isLibraryImageRef } from '../workflowInputImages'
 import { getSourceArtifact } from './artifacts'
 import { getExecutionGraphIndex, graphRunOwner, normalizeOptionalString, type ExecutionContext, type ParsedModuleDefinition, type RuntimeArtifact } from './shared'
@@ -13,7 +13,7 @@ import { resolveQueueBackedGenerationOutput } from './system-codex-operations'
 import { waitForGraphQueueCompletion } from './queue-wait'
 import { throwIfExecutionAborted } from './execution-abort'
 
-const REQUEST_OPTION_KEYS = ['model', 'size', 'quality', 'background', 'output_format', 'aspect_ratio', 'image_size'] as const
+const REQUEST_OPTION_KEYS = ['model', 'task', 'size', 'quality', 'background', 'output_format', 'aspect_ratio', 'image_size', 'thinking_level'] as const
 
 function artifactCompositeHash(artifact: RuntimeArtifact) {
   const metadata = artifact.metadata && typeof artifact.metadata === 'object' ? artifact.metadata as Record<string, unknown> : {}
@@ -49,34 +49,55 @@ export async function executeImageApiGenerationNode(
   moduleDefinition: ParsedModuleDefinition,
   resolvedInputs: Record<string, any>,
 ) {
-  const prompt = normalizeOptionalString(resolvedInputs.prompt)
-  if (!prompt) throw new Error('Image API generation requires a prompt input')
+  const provider = normalizeOptionalString(resolvedInputs.provider) ?? 'openai'
+  const task = provider === 'gemini' ? (normalizeOptionalString(resolvedInputs.task) ?? 'generate') : undefined
+  const prompt = normalizeOptionalString(resolvedInputs.prompt) ?? ''
+  if (!prompt && !(provider === 'gemini' && task === 'upscale')) {
+    throw new Error('Image API generation requires a prompt input')
+  }
   const references = parseJsonishInput(resolvedInputs.references, undefined)
   const images = collectImageInputs(context, node, resolvedInputs.image)
+  const mask = provider === 'gemini' && task === 'mask_edit' ? normalizeOptionalString(resolvedInputs.mask) : null
+  const baseImage = provider === 'gemini' && task === 'mask_edit' ? images[0] : undefined
+  const referenceImages = baseImage ? images.slice(1) : images
   const allReferences = [
-    ...images.map((image, index) => ({
-      label: images.length === 1 ? 'Reference' : `Reference ${index + 1}`,
+    ...referenceImages.map((image, index) => ({
+      label: referenceImages.length === 1 ? 'Reference' : `Reference ${index + 1}`,
       data_url: image.data_url,
       ...(image.source_composite_hash ? { source_composite_hash: image.source_composite_hash } : {}),
     })),
     ...(Array.isArray(references) ? references : []),
   ]
   // Empty node fields mean "provider default", not an invalid value.
-  const options = Object.fromEntries(REQUEST_OPTION_KEYS.flatMap((key) => {
+  const options: Record<string, string> = Object.fromEntries(REQUEST_OPTION_KEYS.flatMap((key) => {
     const value = normalizeOptionalString(resolvedInputs[key])
     return value ? [[key, value]] : []
   }))
+  if (provider === 'gemini' && (task === 'upscale' || task === 'mask_edit')) {
+    // Node default aspect_ratio ('1:1') must not leak into upscale or mask_edit requests.
+    delete options.aspect_ratio
+  }
+  if (provider === 'gemini' && task === 'upscale') {
+    delete options.thinking_level
+    if (options.background === 'auto') delete options.background
+  }
   // Lossless PNG at full size (chroma key cut-outs), as Codex's strict preserve keeps its result.
   const imageSaveOptions = resolvedInputs.preserve_png === true
     ? { ...buildQueueImageSaveOptions(context), format: 'png' as const, resizeEnabled: false }
     : buildQueueImageSaveOptions(context)
   const requestPayload = parseImageApiGenerationRequest({
-    provider: normalizeOptionalString(resolvedInputs.provider) ?? 'openai',
-    prompt,
+    provider,
+    ...(prompt ? { prompt } : {}),
     ...options,
+    ...(baseImage ? {
+      image: baseImage.data_url,
+      ...(baseImage.source_composite_hash ? { image_source_composite_hash: baseImage.source_composite_hash } : {}),
+    } : {}),
+    ...(mask ? { mask } : {}),
     ...(allReferences.length > 0 ? { references: allReferences } : {}),
     imageSaveOptions,
   })
+  await validateImageApiMediaInputs(requestPayload)
   if (!hasImageApiKey(requestPayload.provider)) throw new Error(`No ${requestPayload.provider} API key is configured on this server`)
 
   throwIfExecutionAborted(context, node.id)

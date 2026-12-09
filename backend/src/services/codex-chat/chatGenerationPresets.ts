@@ -285,7 +285,7 @@ export function normalizeCodexPresetConfig(value: unknown): ChatCodexPresetConfi
   }
 }
 
-const IMAGE_API_OPTION_KEYS = ['size', 'quality', 'background', 'output_format', 'aspect_ratio', 'image_size'] as const
+const IMAGE_API_OPTION_KEYS = ['size', 'quality', 'background', 'output_format', 'aspect_ratio', 'image_size', 'thinking_level', 'task'] as const
 
 /** Checked with the queue's own request rules, so a saved preset never queues a job the API route would refuse. */
 export function normalizeImageApiPresetConfig(value: unknown): ChatImageApiPresetConfig {

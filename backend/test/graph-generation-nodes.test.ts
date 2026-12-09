@@ -103,7 +103,12 @@ test('generation nodes offer what the generation screens offer', { timeout: 6000
     const sizes = field('system.generate_image_api', 'size').options as string[]
     for (const size of ['auto', '1536x1024', '2048x1152', '3840x2160', '2160x3840']) assert.ok(sizes.includes(size), size)
     assert.ok(sizes.every(isValidOpenAiImageSize))
-    assert.ok(['text', 'usage'].every((key) => outputKeys('system.generate_image_api').includes(key)))
+    assert.ok(['images', 'svg', 'text', 'usage'].every((key) => outputKeys('system.generate_image_api').includes(key)))
+    assert.ok(field('system.generate_image_api', 'task'))
+    assert.ok(field('system.generate_image_api', 'thinking_level'))
+    assert.ok(field('system.generate_image_api', 'mask'))
+    assert.ok((field('system.generate_image_api', 'aspect_ratio').options as string[]).includes('8:1'))
+    assert.ok((field('system.generate_image_api', 'image_size').options as unknown[]).includes('8K'))
 
     const file = path.join(runtimePaths.basePath, 'image-api-result.png')
     await fs.promises.writeFile(file, await sharp({ create: { width: 4, height: 4, channels: 3, background: '#000' } }).png().toBuffer())

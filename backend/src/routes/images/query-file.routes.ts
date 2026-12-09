@@ -11,6 +11,8 @@ import { resolveUploadsPath } from '../../config/runtimePaths';
 import { ImageSafetyService } from '../../services/imageSafetyService';
 import { MediaPostprocessVisibilityService } from '../../services/mediaPostprocessVisibilityService';
 import { listVisibleImageApiReferenceHashes } from '../../services/imageApi/imageApiReferenceHashes';
+import { parseImageApiSvgMetadata, resolveImageApiSvgAbsolutePath } from '../../services/imageApi/imageApiSvgStore';
+import { sendSandboxedSvgAttachment } from '../generation-history/mediaRouteHandlers';
 import { HistoryQueryRepository } from '../../repositories/history/HistoryQueryRepository';
 import { enrichImageWithFileView } from './utils';
 import {
@@ -115,12 +117,16 @@ router.get('/:compositeHash', asyncHandler(async (req: Request, res: Response) =
       return;
     }
 
-    const referenceHashes = listVisibleImageApiReferenceHashes(HistoryQueryRepository.findLatestImageApiMetadata(compositeHash));
+    const latestImageApiMeta = HistoryQueryRepository.findLatestImageApiMetadata(compositeHash);
+    const referenceHashes = listVisibleImageApiReferenceHashes(latestImageApiMeta);
+    const svgRecord = parseImageApiSvgMetadata(latestImageApiMeta);
+    const hasSvg = Boolean(resolveImageApiSvgAbsolutePath(svgRecord));
     res.json({
       success: true,
       data: {
         ...enrichImageWithFileView({ ...image, groups: findGroupMembershipsForImageQuery(compositeHash) }),
         ...(referenceHashes.length > 0 ? { reference_hashes: referenceHashes } : {}),
+        ...(hasSvg && svgRecord ? { svg_url: `/api/images/${compositeHash}/svg`, svg_file_name: svgRecord.file_name } : {}),
       }
     });
     return;
@@ -132,6 +138,19 @@ router.get('/:compositeHash', asyncHandler(async (req: Request, res: Response) =
     });
     return;
   }
+}));
+
+router.get('/:compositeHash/svg', asyncHandler(async (req: Request, res: Response) => {
+  const compositeHash = getCompositeHashOrBlock(req, res);
+  if (!compositeHash) return;
+  if (!(await getVisibleMetadataOrBlock(res, compositeHash))) return;
+  const svgRecord = parseImageApiSvgMetadata(HistoryQueryRepository.findLatestImageApiMetadata(compositeHash));
+  const absolutePath = resolveImageApiSvgAbsolutePath(svgRecord);
+  if (!svgRecord || !absolutePath) {
+    res.status(404).json({ success: false, error: 'Layered SVG not found for this image' });
+    return;
+  }
+  sendSandboxedSvgAttachment(res, absolutePath, svgRecord.file_name);
 }));
 
 router.get('/:compositeHash/file', asyncHandler(async (req: Request, res: Response) => {

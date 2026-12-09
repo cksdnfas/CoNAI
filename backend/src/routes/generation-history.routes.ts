@@ -20,6 +20,7 @@ import {
   handleHistoryBatchDownload,
   handleHistoryFile,
   handleHistoryImageDetail,
+  handleHistorySvg,
   handleHistoryThumbnail,
 } from './generation-history/mediaRouteHandlers';
 
@@ -160,6 +161,17 @@ router.get(
   '/:id/audio/:candidateId',
   asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
     await handleHistoryAudio(req, res, next, routeParam(req.params.id), routeParam(req.params.candidateId));
+  })
+);
+
+/**
+ * GET /api/generation-history/:id/svg
+ * Download the layered SVG attached to a Gemini Nano Banana 3 `svg_layering` history row (sandboxed attachment).
+ */
+router.get(
+  '/:id/svg',
+  asyncHandler(async (req: Request, res: Response) => {
+    await handleHistorySvg(req, res, routeParam(req.params.id));
   })
 );
 

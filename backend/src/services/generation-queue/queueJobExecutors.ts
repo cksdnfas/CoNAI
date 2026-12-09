@@ -15,6 +15,7 @@ import { resolveComfyAbandonedCancelResult } from '../comfyuiService'
 import { executeNaiGeneration } from '../naiGenerationExecutor'
 import { executeCodexGeneration, removeCodexJobDirectory } from '../codexGenerationExecutor'
 import { generateImageApiImage, ImageApiProviderError, resolveImageApiModel } from '../imageApi/imageApiProviders'
+import { saveImageApiSvg } from '../imageApi/imageApiSvgStore'
 import { reconcileComfyModelSelectionValues } from '../comfyModelSelectionResolver'
 import { FileDiscoveryService } from '../folderScan/fileDiscoveryService'
 import { ImageUploadService } from '../imageUploadService'
@@ -891,43 +892,81 @@ async function executeImageApiJob(job: GenerationQueueJobRecord, context: QueueJ
       throw new Error(GENERATION_QUEUE_CANCELLATION_MESSAGE)
     }
 
-    const size = await sharp(result.buffer).metadata().catch(() => null)
-    const metadataPatch = buildImageApiMetadataPatch(payload, result, { width: size?.width, height: size?.height })
-    if (!historyId) {
-      historyId = await GenerationHistoryService.createPromptHistory('image_api', {
-        model,
-        prompt: payload.prompt,
-        groupId: job.requested_group_id ?? undefined,
-        queueJobId: job.id,
-        requestedByAccountId: job.requested_by_account_id ?? undefined,
-        requestedByAccountType: job.requested_by_account_type ?? undefined,
+    const outputs = result.images.length > 0 ? result.images : [{ buffer: result.buffer, mimeType: result.mimeType }]
+    const references = describeImageApiReferences(payload)
+    const baseSaveOptions = payload.imageSaveOptions ?? {}
+    const effectiveSaveOptions = payload.task === 'layer_decomposition'
+      ? { ...baseSaveOptions, format: 'png' as const, resizeEnabled: false }
+      : payload.task === 'upscale'
+        ? { ...baseSaveOptions, resizeEnabled: false }
+        : payload.background === 'transparent' && baseSaveOptions.format === 'jpeg'
+          ? { ...baseSaveOptions, format: 'png' as const }
+          : baseSaveOptions
+    const savedSvg = result.svg ? await saveImageApiSvg(result.svg.buffer, baseSaveOptions.fileName) : null
+
+    const historyIds: number[] = []
+    for (let index = 0; index < outputs.length; index += 1) {
+      const output = outputs[index]
+      const size = await sharp(output.buffer).metadata().catch(() => null)
+      const metadataPatch = buildImageApiMetadataPatch(
+        payload,
+        result,
+        { width: size?.width, height: size?.height },
+        { index, total: outputs.length },
+      )
+      let outputHistoryId: number
+      if (index === 0 && historyId) {
+        outputHistoryId = historyId
+      } else {
+        outputHistoryId = await GenerationHistoryService.createPromptHistory('image_api', {
+          model,
+          prompt: payload.prompt,
+          groupId: job.requested_group_id ?? undefined,
+          queueJobId: job.id,
+          requestedByAccountId: job.requested_by_account_id ?? undefined,
+          requestedByAccountType: job.requested_by_account_type ?? undefined,
+          metadata: { image_api_provider: payload.provider },
+        })
+        if (index === 0) historyId = outputHistoryId
+      }
+      historyIds.push(outputHistoryId)
+      HistoryCommandService.update(outputHistoryId, {
+        metadata: JSON.stringify({
+          ...metadataPatch,
+          image_api_usage: result.usage,
+          ...(references.length > 0 ? { image_api_references: references } : {}),
+          ...(index === 0 && savedSvg ? { image_api_svg: savedSvg } : {}),
+        }),
+      })
+      const perOutputFileName = effectiveSaveOptions.fileName && outputs.length > 1
+        ? `${effectiveSaveOptions.fileName}_layer_${index}`
+        : effectiveSaveOptions.fileName
+      await GenerationHistoryService.processAndUploadImage(outputHistoryId, output.buffer, 'image_api', {
+        ...effectiveSaveOptions,
+        ...(perOutputFileName ? { fileName: perOutputFileName } : {}),
+        sourceMimeType: output.mimeType,
+        metadataPatch,
       })
     }
-    const references = describeImageApiReferences(payload)
-    HistoryCommandService.update(historyId, {
-      metadata: JSON.stringify({ ...metadataPatch, image_api_usage: result.usage, ...(references.length > 0 ? { image_api_references: references } : {}) }),
-    })
-    await GenerationHistoryService.processAndUploadImage(historyId, result.buffer, 'image_api', {
-      ...payload.imageSaveOptions,
-      sourceMimeType: result.mimeType,
-      metadataPatch,
-    })
 
-    const history = HistoryQueryRepository.findById(historyId)
+    const primaryHistory = historyIds.length > 0 ? HistoryQueryRepository.findById(historyIds[0]) : null
     // The library may have re-encoded the provider's bytes (WebP by default): report the file it kept.
-    const originalPath = history?.composite_hash ? ImageUploadService.getActiveFilePath(history.composite_hash) : null
+    const originalPath = primaryHistory?.composite_hash ? ImageUploadService.getActiveFilePath(primaryHistory.composite_hash) : null
     updateQueueRequestDebugMeta(job, {
-      history_ids: [historyId],
+      history_ids: historyIds,
+      saved_image_count: historyIds.length,
       image_api_provider: payload.provider,
       image_api_model: model,
+      ...(payload.task ? { image_api_task: payload.task } : {}),
       image_api_usage: result.usage,
-      result_composite_hash: history?.composite_hash ?? null,
+      ...(savedSvg ? { image_api_svg: savedSvg } : {}),
+      result_composite_hash: primaryHistory?.composite_hash ?? null,
       result_original_path: originalPath,
       result_mime_type: originalPath ? FileDiscoveryService.getMimeType(originalPath) : null,
     })
 
     context.transitionJob(job.id, 'completed', { expectedCurrentStatuses: ['running'] })
-    console.log(`✅ Queue job ${job.id} completed via image API (${payload.provider} ${model})`)
+    console.log(`✅ Queue job ${job.id} completed via image API (${payload.provider} ${model}, ${historyIds.length} output${historyIds.length > 1 ? 's' : ''}${savedSvg ? ' + svg' : ''})`)
   } catch (error) {
     const cancelState = GenerationQueueModel.readCancelState(job.id)
     // Only a 4xx refusal or pre-send network error proves nothing was billed; 5xx, malformed 2xx, or cut connections may have been billed.

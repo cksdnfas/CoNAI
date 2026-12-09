@@ -7,7 +7,7 @@ import sharp from 'sharp'
 export const MEDIA_SCHEME = 'media:'
 export const MEDIA_LINK_PATTERN = /media:([a-f0-9]{48}|[a-f0-9]{32})\.([a-z0-9]{2,5})\b/g
 export const MEDIA_HASH_PATTERN = /^(?:[a-f0-9]{48}|[a-f0-9]{32})$/
-export const MEDIA_MAX_PIXELS = 40_000_000
+export const MEDIA_MAX_PIXELS = 80_000_000
 
 export const MEDIA_MIME_TYPES: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',

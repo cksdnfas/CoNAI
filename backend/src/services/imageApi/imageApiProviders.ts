@@ -1,16 +1,28 @@
-import { IMAGE_API_DEFAULT_MODELS, type ImageApiProvider } from '@conai/shared'
+import sharp from 'sharp'
+import { IMAGE_API_DEFAULT_MODELS, getGeminiImageModelCapabilities, type ImageApiProvider } from '@conai/shared'
 import { decodeCodexImage } from '../codexImageInputs'
 import { getImageApiKey, imageApiBaseUrl } from './imageApiKeys'
-import type { ImageApiGenerationRequest } from './imageApiRequest'
+import { validateImageApiMediaInputs, type ImageApiGenerationRequest } from './imageApiRequest'
 
-const REQUEST_TIMEOUT_MS = 5 * 60 * 1000
+/** 4K/8K, high thinking, and multi-layer splits can take several minutes; docs recommend >= 300s. */
+const REQUEST_TIMEOUT_MS = 8 * 60 * 1000
 const LIST_TIMEOUT_MS = 15 * 1000
 /** Gemini REST examples pin this revision; the request shape below follows it. */
 const GEMINI_API_REVISION = '2026-05-20'
 
-export type ImageApiResult = {
+export type ImageApiOutputImage = {
   buffer: Buffer
   mimeType: string
+}
+
+export type ImageApiResult = {
+  /** Primary raster image (first output, or flattened PNG preview for `svg_layering`). */
+  buffer: Buffer
+  mimeType: string
+  /** All raster images returned by the provider in output order (1 for standard gen, 3-6 for layer_decomposition, 1-14 for upscale). */
+  images: ImageApiOutputImage[]
+  /** Optional editable SVG markup returned alongside the PNG preview in `svg_layering`. */
+  svg?: { buffer: Buffer; mimeType: 'image/svg+xml' }
   model: string
   /** Provider usage block as returned (token counts), kept in metadata for cost review. */
   usage?: unknown
@@ -52,6 +64,7 @@ async function readJson(response: Response, provider: ImageApiProvider): Promise
 }
 
 const OPENAI_MIME: Record<string, string> = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' }
+const GEMINI_MIME: Record<string, string> = { png: 'image/png', jpeg: 'image/jpeg' }
 
 async function generateOpenAi(request: ImageApiGenerationRequest, model: string, signal?: AbortSignal): Promise<ImageApiResult> {
   const key = requireKey('openai')
@@ -77,33 +90,98 @@ async function generateOpenAi(request: ImageApiGenerationRequest, model: string,
   const image = Array.isArray(json.data) ? json.data.find((entry: any) => typeof entry?.b64_json === 'string') : null
   if (!image) throw new ImageApiProviderError('OpenAI returned no image', response.status, 'no_image')
   const format = typeof json.output_format === 'string' ? json.output_format : request.output_format ?? 'png'
+  const buffer = Buffer.from(image.b64_json, 'base64')
+  const mimeType = OPENAI_MIME[format] ?? 'image/png'
   return {
-    buffer: Buffer.from(image.b64_json, 'base64'),
-    mimeType: OPENAI_MIME[format] ?? 'image/png',
+    buffer,
+    mimeType,
+    images: [{ buffer, mimeType }],
     model,
     usage: json.usage,
     text: typeof image.revised_prompt === 'string' ? image.revised_prompt : undefined,
   }
 }
 
+function encodeGeminiReferencePart(dataUrl: string, referenceType?: 'base_image' | 'mask') {
+  const decoded = decodeCodexImage(dataUrl)
+  return {
+    type: 'image',
+    mime_type: `image/${decoded.format}`,
+    data: decoded.buffer.toString('base64'),
+    ...(referenceType ? { annotations: [{ type: 'image_metadata', reference_type: referenceType }] } : {}),
+  }
+}
+
 async function generateGemini(request: ImageApiGenerationRequest, model: string, signal?: AbortSignal): Promise<ImageApiResult> {
   const key = requireKey('gemini')
-  const input = [
-    { type: 'text', text: request.prompt },
-    ...(request.references ?? []).map((reference) => {
-      const decoded = decodeCodexImage(reference.data_url)
-      return { type: 'image', mime_type: `image/${decoded.format}`, data: decoded.buffer.toString('base64') }
-    }),
-  ]
-  const responseFormat: Record<string, unknown> = {
-    type: 'image',
-    ...(request.aspect_ratio ? { aspect_ratio: request.aspect_ratio } : {}),
-    ...(request.image_size ? { image_size: request.image_size } : {}),
+  try {
+    await validateImageApiMediaInputs(request)
+  } catch (error) {
+    // Reject bad pixel inputs as 400 before hitting the paid API so the queue does not flag them as possibly billed.
+    throw new ImageApiProviderError(error instanceof Error ? error.message : 'Invalid Gemini image input', 400, 'invalid_argument')
   }
+
+  const task = request.task ?? 'generate'
+  const caps = getGeminiImageModelCapabilities(model)
+  const referenceParts = (request.references ?? []).map((reference) => encodeGeminiReferencePart(reference.data_url))
+
+  let input: Array<Record<string, unknown>>
+  if (task === 'upscale') {
+    input = referenceParts
+  } else if (task === 'mask_edit' && request.image && request.mask) {
+    input = [
+      encodeGeminiReferencePart(request.image, 'base_image'),
+      encodeGeminiReferencePart(request.mask, 'mask'),
+      ...referenceParts,
+      { type: 'text', text: request.prompt },
+    ]
+  } else if (task === 'layer_decomposition') {
+    input = [...referenceParts, { type: 'text', text: request.prompt }]
+  } else {
+    input = [{ type: 'text', text: request.prompt }, ...referenceParts]
+  }
+
+  const requestedMime = request.output_format ? GEMINI_MIME[request.output_format] : undefined
+  const responseFormat: Record<string, unknown> = { type: 'image' }
+  if (task !== 'upscale' && task !== 'mask_edit' && request.aspect_ratio) {
+    responseFormat.aspect_ratio = request.aspect_ratio
+  }
+  if (request.image_size) {
+    responseFormat.image_size = request.image_size
+  } else if (task === 'upscale') {
+    responseFormat.image_size = '2K'
+  }
+  if (task !== 'upscale' && task !== 'svg_layering' && task !== 'layer_decomposition' && caps.supportsBackground && request.background) {
+    responseFormat.background = request.background
+  }
+  if (task === 'layer_decomposition' || task === 'mask_edit') {
+    responseFormat.mime_type = 'image/png'
+  } else if (task !== 'svg_layering' && requestedMime) {
+    responseFormat.mime_type = requestedMime
+  }
+
+  const generationConfig: Record<string, unknown> = {}
+  if (task === 'upscale') {
+    generationConfig.image_config = { task: 'upscale' }
+  } else if (task === 'svg_layering') {
+    generationConfig.image_config = { task: 'svg_layering' }
+  }
+  if (task !== 'upscale' && request.thinking_level) {
+    generationConfig.thinking_level = request.thinking_level
+  }
+
+  const body: Record<string, unknown> = {
+    model,
+    input,
+    ...(task === 'mask_edit' || task === 'svg_layering' ? { response_modalities: ['text', 'image'] } : {}),
+    ...(Object.keys(generationConfig).length > 0 ? { generation_config: generationConfig } : {}),
+    response_format: responseFormat,
+  }
+
   const response = await fetch(`${imageApiBaseUrl('gemini')}/interactions`, {
     method: 'POST',
     headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json', 'Api-Revision': GEMINI_API_REVISION },
-    body: JSON.stringify({ model, input, response_format: responseFormat }),
+    body: JSON.stringify(body),
     signal: timeoutSignal(signal, REQUEST_TIMEOUT_MS),
   })
   const json = await readJson(response, 'gemini')
@@ -115,13 +193,33 @@ async function generateGemini(request: ImageApiGenerationRequest, model: string,
   const blocks = (Array.isArray(json.steps) ? json.steps : [])
     .filter((step: any) => step?.type === 'model_output')
     .flatMap((step: any) => Array.isArray(step.content) ? step.content : [])
-  const images = blocks.filter((block: any) => block?.type === 'image' && typeof block.data === 'string')
-  const image = images[images.length - 1]
-  if (!image) throw new ImageApiProviderError('Gemini returned no image', response.status, 'no_image')
+  const imageBlocks = blocks.filter((block: any) => block?.type === 'image' && typeof block.data === 'string')
+
+  let svg: { buffer: Buffer; mimeType: 'image/svg+xml' } | undefined
+  const rasterImages: ImageApiOutputImage[] = []
+  for (const block of imageBlocks) {
+    const mimeType = typeof block.mime_type === 'string' && block.mime_type.trim() ? block.mime_type.trim() : 'image/png'
+    const buffer = Buffer.from(block.data, 'base64')
+    if (mimeType.toLowerCase().includes('svg')) {
+      svg = { buffer, mimeType: 'image/svg+xml' }
+    } else {
+      rasterImages.push({ buffer, mimeType })
+    }
+  }
+
+  if (rasterImages.length === 0 && svg) {
+    // Defensive fallback if svg_layering returns SVG without a flattened PNG preview.
+    const fallbackPng = await sharp(svg.buffer).png().toBuffer()
+    rasterImages.push({ buffer: fallbackPng, mimeType: 'image/png' })
+  }
+  if (rasterImages.length === 0) throw new ImageApiProviderError('Gemini returned no image', response.status, 'no_image')
+
   const text = blocks.filter((block: any) => block?.type === 'text' && typeof block.text === 'string').map((block: any) => block.text).join('\n').trim()
   return {
-    buffer: Buffer.from(image.data, 'base64'),
-    mimeType: typeof image.mime_type === 'string' ? image.mime_type : 'image/png',
+    buffer: rasterImages[0].buffer,
+    mimeType: rasterImages[0].mimeType,
+    images: rasterImages,
+    ...(svg ? { svg } : {}),
     model,
     usage: json.usage,
     text: text || undefined,
@@ -165,7 +263,9 @@ export async function listImageApiModels(provider: ImageApiProvider, apiKey = re
     const json = await readJson(response, 'gemini')
     for (const model of Array.isArray(json.models) ? json.models : []) {
       const id = typeof model?.name === 'string' ? model.name.replace(/^models\//, '') : ''
-      if (id.includes('image') && !id.startsWith('imagen')) models.push({ id, label: known.get(id) ?? (typeof model.displayName === 'string' ? model.displayName : id) })
+      if ((id.includes('image') || id.includes('nano-banana')) && !id.startsWith('imagen')) {
+        models.push({ id, label: known.get(id) ?? (typeof model.displayName === 'string' ? model.displayName : id) })
+      }
     }
     pageToken = typeof json.nextPageToken === 'string' ? json.nextPageToken : ''
     if (!pageToken) break

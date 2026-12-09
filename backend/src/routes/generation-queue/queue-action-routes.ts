@@ -7,7 +7,7 @@ import { ComfyUIServerModel, WorkflowServerModel } from '../../models/ComfyUISer
 import { WorkflowModel } from '../../models/Workflow'
 import { GenerationQueueService } from '../../services/generationQueueService'
 import { parseCodexGenerationRequest } from '../../services/codexGenerationOptions'
-import { parseImageApiGenerationRequest } from '../../services/imageApi/imageApiRequest'
+import { parseImageApiGenerationRequest, validateImageApiMediaInputs } from '../../services/imageApi/imageApiRequest'
 import { SERVICE_TYPES } from '@conai/shared'
 import { externalizeQueueInputDataUrls } from '../../services/generation-queue/queueInputStore'
 import { ComfyInputValidationError, validateComfyPromptData } from '../../services/prepareComfyPromptData'
@@ -287,7 +287,9 @@ export function createGenerationQueueActionRoutes() {
     }
     if (service_type === 'image_api') {
       try {
-        normalizedRequestPayload = parseImageApiGenerationRequest(request_payload)
+        const parsedImageApi = parseImageApiGenerationRequest(request_payload)
+        await validateImageApiMediaInputs(parsedImageApi)
+        normalizedRequestPayload = parsedImageApi
       } catch (error) {
         sendRouteBadRequest(res, error instanceof Error ? error.message : 'Invalid image API request')
         return

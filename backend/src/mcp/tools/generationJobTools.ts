@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { stringifyRequestJson } from '../../utils/stableRequestJson';
-import { IMAGE_API_MAX_REFERENCES, IMAGE_API_PROVIDERS, SERVICE_TYPES, type ChatAssetOwner, type ServiceType } from '@conai/shared';
+import { IMAGE_API_MAX_REFERENCES, IMAGE_API_PROVIDERS, SERVICE_TYPES, getGeminiImageModelCapabilities, type ChatAssetOwner, type ServiceType } from '@conai/shared';
 import { chatAssetOwner } from '../../services/codex-chat/chatAssetOwner';
 import { linkChatGeneration, requireActiveChatReply } from '../../services/codex-chat/chatReplyRegistry';
 import { audioCandidatesByQueueJob } from '../../services/audio/audioJobCandidates';
@@ -14,7 +14,7 @@ import { GenerationQueueService } from '../../services/generationQueueService';
 import { enqueueGenerationJobs, type EnqueueGenerationJobsOptions } from '../../services/generation-queue/queueEnqueue';
 import { hasRefModEntryRunKey } from '../../services/generation-queue/queueRefModEntryLink';
 import { codexGenerationRequestSchema, getCodexModelSuggestions, parseCodexGenerationRequest } from '../../services/codexGenerationOptions';
-import { imageApiGenerationRequestSchema, parseImageApiGenerationRequest } from '../../services/imageApi/imageApiRequest';
+import { imageApiGenerationRequestSchema, parseImageApiGenerationRequest, validateImageApiMediaInputs } from '../../services/imageApi/imageApiRequest';
 import { getImageApiModelOptions } from '../../services/imageApi/imageApiProviders';
 import { hasImageApiKey } from '../../services/imageApi/imageApiKeys';
 import { buildGenerationHistoryRequestSnapshot } from '../../services/generationHistoryRequestSnapshot';
@@ -60,9 +60,12 @@ async function describeJob(jobId: number, context: McpRequestContext) {
   const histories = !context.requester || requesterHasRight(context.requester, 'read')
     ? HistoryQueryRepository.findAllWithMetadata({ queue_job_id: jobId, limit: 100 }) : [];
   const artifacts = context.baseUrl
-    ? (await Promise.all(histories.map(async (history) => history.id && await historyWithinContextRating(context, history.id)
-        ? McpArtifactService.createHistoryDescriptor(history.id, context.baseUrl as string, context.requester)
-        : null))).filter(Boolean)
+    ? (await Promise.all(histories.map(async (history) => {
+        if (!history.id || !(await historyWithinContextRating(context, history.id))) return [];
+        const base = await McpArtifactService.createHistoryDescriptor(history.id, context.baseUrl as string, context.requester);
+        const svg = await McpArtifactService.createHistorySvgDescriptor(history.id, context.baseUrl as string, context.requester);
+        return [base, svg].filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+      }))).flat()
     : [];
   const audioIds = audioCandidatesByQueueJob([jobId]).get(jobId) ?? [];
   const workflow = job.workflow_id ? WorkflowModel.findByIdIncludingDeleted(job.workflow_id) : null;
@@ -243,9 +246,10 @@ async function enqueueGenerationJob(context: McpRequestContext, input: McpGenera
     payload = await parseCodexGenerationRequest(payload);
   }
   if (service_type === 'image_api') {
-    payload = parseImageApiGenerationRequest(payload);
-    const provider = (payload as { provider: typeof IMAGE_API_PROVIDERS[number] }).provider;
-    if (!hasImageApiKey(provider)) throw new Error(`No ${provider} API key is configured on this server`);
+    const parsedImageApi = parseImageApiGenerationRequest(payload);
+    await validateImageApiMediaInputs(parsedImageApi);
+    payload = parsedImageApi;
+    if (!hasImageApiKey(parsedImageApi.provider)) throw new Error(`No ${parsedImageApi.provider} API key is configured on this server`);
   }
   if (service_type === 'novelai') {
     assertChatNaiSampleCount(context, (payload as Record<string, unknown>).n_samples);
@@ -320,16 +324,30 @@ export function registerGenerationJobTools(server: McpServer, context: McpReques
 
   server.registerTool(
     'get_image_api_generation_options',
-    { description: 'Get the image API (OpenAI Images, Gemini/Nano Banana) request schema, configured providers, model ids and limits before submitting service_type image_api. Every image is billed; one job makes one image.', inputSchema: z.object({}) },
+    { description: 'Get the image API (OpenAI Images, Gemini/Nano Banana 3) request schema, configured providers, per-model capabilities, and limits before submitting service_type image_api. Every image is billed; Nano Banana 3 multi-layer, upscale, and svg_layering tasks can produce multiple outputs/artifacts.', inputSchema: z.object({}) },
     async () => textResult({
       providers: Object.fromEntries(await Promise.all(IMAGE_API_PROVIDERS.map(async (provider) => {
         const models = await getImageApiModelOptions(provider);
-        return [provider, { configured: hasImageApiKey(provider), models, default_model: models[0]?.id, max_references: IMAGE_API_MAX_REFERENCES[provider] }];
+        return [provider, {
+          configured: hasImageApiKey(provider),
+          models: provider === 'gemini'
+            ? models.map((model) => ({ ...model, capabilities: getGeminiImageModelCapabilities(model.id) }))
+            : models,
+          default_model: models[0]?.id,
+          max_references: IMAGE_API_MAX_REFERENCES[provider],
+        }];
       }))),
       request_schema: z.toJSONSchema(imageApiGenerationRequestSchema),
       example: { service_type: 'image_api', request_payload: { provider: 'openai', prompt: 'A blue ceramic teapot on a wooden table, soft daylight', size: '1536x1024', quality: 'medium' } },
-      edit_example: { service_type: 'image_api', request_payload: { provider: 'gemini', prompt: 'Put the character from the first image into the scene of the second', references: [{ data_url: 'data:image/png;base64,...' }, { data_url: 'data:image/png;base64,...' }], aspect_ratio: '16:9', image_size: '2K' } },
-      notes: 'Prompts are natural language, not tag lists. No negative prompt. Options of the other provider are dropped. References switch OpenAI to its edits endpoint. Ask before submitting many jobs: each costs money.',
+      edit_example: { service_type: 'image_api', request_payload: { provider: 'gemini', model: 'gemini-nano-banana-3', prompt: 'Put the character from the first image into the scene of the second', references: [{ data_url: 'data:image/png;base64,...' }, { data_url: 'data:image/png;base64,...' }], aspect_ratio: '16:9', image_size: '2K', background: 'auto', thinking_level: 'medium' } },
+      special_examples: {
+        transparent: { service_type: 'image_api', request_payload: { provider: 'gemini', model: 'gemini-nano-banana-3', prompt: 'A brass compass icon, crisp silhouette edges', aspect_ratio: '1:1', image_size: '2K', background: 'transparent', output_format: 'png' } },
+        upscale: { service_type: 'image_api', request_payload: { provider: 'gemini', model: 'gemini-nano-banana-3', task: 'upscale', references: [{ data_url: 'data:image/png;base64,...' }], image_size: '4K' } },
+        mask_edit: { service_type: 'image_api', request_payload: { provider: 'gemini', model: 'gemini-nano-banana-3', task: 'mask_edit', prompt: 'Replace the mug inside the white mask area with a ceramic teapot', image: 'data:image/png;base64,...', mask: 'data:image/png;base64,...', image_size: '2K', thinking_level: 'medium' } },
+        layer_decomposition: { service_type: 'image_api', request_payload: { provider: 'gemini', model: 'gemini-nano-banana-3', task: 'layer_decomposition', prompt: 'Decompose into 3 full-canvas registered layers: (1) background, (2) hero subject, (3) title text', references: [{ data_url: 'data:image/png;base64,...' }], aspect_ratio: '3:4', image_size: '2K', thinking_level: 'high' } },
+        svg_layering: { service_type: 'image_api', request_payload: { provider: 'gemini', model: 'gemini-nano-banana-3', task: 'svg_layering', prompt: 'Minimalist mid-century jazz poster with editable title', aspect_ratio: '3:4', image_size: '2K', thinking_level: 'medium' } },
+      },
+      notes: 'Prompts are natural language, not tag lists (omit prompt and aspect_ratio for Gemini task="upscale"). Options of the other provider are dropped. Nano Banana 3 supports 14 aspect ratios (including 1:4, 4:1, 1:8, 8:1), up to 8K (~$0.34/image), transparent RGBA PNG, thinking_level (minimal/medium/high), and special tasks (upscale, mask_edit, layer_decomposition, svg_layering). Ask before submitting many or 8K jobs: each costs money.',
     }),
   );
 
@@ -448,8 +466,8 @@ export function registerGenerationJobTools(server: McpServer, context: McpReques
       if (context.requester) {
         const identity = McpArtifactService.identity(artifact_id);
         // Sprite frame ZIPs and audio exports check their owner (audio files: content.read) inside refreshDescriptor.
-        if (!identity || !['history', 'sprite-frames', 'audio', 'audio-export'].includes(identity.kind)) return errorResult('Artifact not accessible to this account');
-        if (identity.kind === 'history') requireMcpResourceOwner(context, HistoryQueryRepository.findAllWithMetadata({ ids: [identity.id], limit: 1 })[0], true);
+        if (!identity || !['history', 'history-svg', 'sprite-frames', 'audio', 'audio-export'].includes(identity.kind)) return errorResult('Artifact not accessible to this account');
+        if (identity.kind === 'history' || identity.kind === 'history-svg') requireMcpResourceOwner(context, HistoryQueryRepository.findAllWithMetadata({ ids: [identity.id], limit: 1 })[0], true);
       }
       const artifact = await McpArtifactService.refreshDescriptor(artifact_id, context.baseUrl, context.requester).catch((error: Error) => {
         if (error.message === 'Resource is not accessible to this account.') return null;
