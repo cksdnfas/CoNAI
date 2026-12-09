@@ -50,25 +50,68 @@ FileStoreService.onTextWrite(({ owner, entry, source, created }) => {
     .run(source.threadId, source.replyId, entry.id, owner, entry.name, created ? 1 : 0)
 })
 
-function folderOf(owner: string, fileId: string) {
+/** Keep comfortably below SQLite's default 999 binding limit. */
+const REPLY_LOOKUP_CHUNK_SIZE = 400
+
+function folderPathOf(owner: string, parentId: string | null, parentPaths?: Map<string, string | null>): string | null {
+  if (parentId === null) return '/'
+  const cacheKey = `${owner}\0${parentId}`
+  if (parentPaths?.has(cacheKey)) return parentPaths.get(cacheKey) ?? null
+  try {
+    const resolved = `/${FileStoreService.list(owner, parentId, 0, 1).breadcrumbs.map((item) => item.name).join('/')}`
+    parentPaths?.set(cacheKey, resolved)
+    return resolved
+  } catch {
+    parentPaths?.set(cacheKey, null)
+    return null
+  }
+}
+
+function folderOf(owner: string, fileId: string, parentPaths?: Map<string, string | null>) {
   try {
     const entry = FileStoreService.get(owner, fileId)
-    return `/${FileStoreService.list(owner, entry.parentId, 0, 1).breadcrumbs.map((item) => item.name).join('/')}`
+    return folderPathOf(owner, entry.parentId, parentPaths)
   } catch { return null }
 }
 
-function view(row: ChangeRow): ChatFileChange {
-  return { fileId: row.file_id, name: row.name, folder: folderOf(row.owner_key, row.file_id), created: row.created === 1, undone: row.undone_at !== null }
+function view(row: ChangeRow, parentPaths?: Map<string, string | null>): ChatFileChange {
+  return { fileId: row.file_id, name: row.name, folder: folderOf(row.owner_key, row.file_id, parentPaths), created: row.created === 1, undone: row.undone_at !== null }
 }
 
 /** Hang each reply's file changes on it (read-only, not stored on the message). */
 export function attachFileChanges(messages: CodexChatMessageRecord[]): CodexChatMessageRecord[] {
+  const replyIdsByThread = new Map<number, Set<string>>()
+  for (const message of messages) {
+    const replyId = message.role === 'assistant' ? message.routing?.replyId : undefined
+    if (!replyId) continue
+    let replyIds = replyIdsByThread.get(message.thread_id)
+    if (!replyIds) {
+      replyIds = new Set()
+      replyIdsByThread.set(message.thread_id, replyIds)
+    }
+    replyIds.add(replyId)
+  }
+  if (replyIdsByThread.size === 0) return messages
   const byReply = new Map<string, ChatFileChange[]>()
-  for (const threadId of new Set(messages.map((message) => message.thread_id))) {
-    const rows = db().prepare('SELECT * FROM chat_file_changes WHERE thread_id = ? ORDER BY changed_at, rowid').all(threadId) as ChangeRow[]
-    for (const row of rows) {
-      const key = `${threadId}:${row.reply_id}`
-      byReply.set(key, [...(byReply.get(key) ?? []), view(row)])
+  const parentPaths = new Map<string, string | null>()
+  const database = db()
+  for (const [threadId, replyIdSet] of replyIdsByThread) {
+    const replyIds = [...replyIdSet]
+    for (let start = 0; start < replyIds.length; start += REPLY_LOOKUP_CHUNK_SIZE) {
+      const chunk = replyIds.slice(start, start + REPLY_LOOKUP_CHUNK_SIZE)
+      const placeholders = chunk.map(() => '?').join(',')
+      const rows = database
+        .prepare(`SELECT * FROM chat_file_changes WHERE thread_id = ? AND reply_id IN (${placeholders}) ORDER BY changed_at, rowid`)
+        .all(threadId, ...chunk) as ChangeRow[]
+      for (const row of rows) {
+        const key = `${threadId}:${row.reply_id}`
+        let list = byReply.get(key)
+        if (!list) {
+          list = []
+          byReply.set(key, list)
+        }
+        list.push(view(row, parentPaths))
+      }
     }
   }
   if (byReply.size === 0) return messages
