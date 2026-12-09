@@ -43,9 +43,16 @@ router.get('/', (req, res) => {
   res.json({ success: true, data: FileStoreService.list(owner(req), parseFileId(req.query.parentId, true), Number(req.query.offset ?? 0), Number(req.query.limit ?? 100), { sort: req.query.sort, direction: req.query.direction }) });
 });
 router.get('/folders', (req, res) => res.json({ success: true, data: FileStoreService.folders(owner(req)) }));
-/** GET /api/files/search?q= — files and folders whose name or text contains every word ("quoted phrase" = one term). */
+/**
+ * GET /api/files/search?q=&limit=&folderId= — files and folders whose name or text contains every word ("quoted phrase" =
+ * one term); with folderId, only that live shared folder and everything under it.
+ */
 router.get('/search', cancellableAsyncHandler(async (req, res, signal) => {
-  res.json({ success: true, data: await searchStoredFiles(owner(req), req.query.q, Number(req.query.limit ?? 50), undefined, { semantic: true, signal }) });
+  const store = owner(req);
+  const folderId = parseFileId(req.query.folderId, true);
+  // Refuses a missing, deleted, non-folder or chat-private id before searching.
+  if (folderId) FileStoreService.list(store, folderId, 0, 1);
+  res.json({ success: true, data: await searchStoredFiles(store, req.query.q, Number(req.query.limit ?? 50), folderId ? [folderId] : undefined, { semantic: true, signal }) });
 }));
 router.post('/folders', requireEdit, (req, res) => {
   res.status(201).json({ success: true, data: FileStoreService.createFolder(owner(req), parseFileId(req.body?.parentId, true), req.body?.name) });

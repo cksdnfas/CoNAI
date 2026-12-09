@@ -270,7 +270,8 @@ buttons up one tone.
 - `PageWithSidebar` (`components/common/page-with-sidebar`): render it as the page root.
   `storageKey`, `sidebar`, `sidebarLabel`, `sidebarFooter?`, `sidebarWidth?` (default token), `toolbar?`, `defaultCollapsed?`.
   Desktop (`useDesktopPageLayout`, 1280px default): sticky column under the header, own scroll, right hairline,
-  collapse toggle in its footer, state persisted per key. Narrow: no column; the toolbar button opens a
+  collapse toggle in its footer, state persisted per key; the column's scroll position is kept per `storageKey` while the
+  page swaps its view under the same column (SidebarColumn `scrollStorageKey`). Narrow: no column; the toolbar button opens a
   `BottomDrawerSheet`. No floating frame, no pin.
 - `/chat` keeps its own full-height layout (list screen on phones, column from 768px) but uses SidebarColumn,
   `.page-bleed` and the gutter: header row, transcript and composer sit on `--page-gutter`.

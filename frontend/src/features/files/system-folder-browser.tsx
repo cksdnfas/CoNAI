@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Clock, Download, File, Folder, LayoutGrid, List, Lock, RefreshCw, RotateCcw, Save, ScrollText, Trash2, Upload } from 'lucide-react'
@@ -19,6 +19,7 @@ import { LoadingState } from '@/components/ui/loading-state'
 import { Modal, ModalBody, ModalFooter } from '@/components/ui/modal'
 import { SidebarGroupLabel, SidebarItem } from '@/components/ui/sidebar'
 import { useSnackbar } from '@/components/ui/snackbar-context'
+import { Text } from '@/components/ui/text'
 import { DataCheckTd, DataCheckTh, DataTable, DataTd, DataTh, DataTr } from '@/components/ui/data-table'
 import { useI18n } from '@/i18n'
 import { formatFileSize } from '@/lib/format-size'
@@ -115,7 +116,7 @@ export function SystemFolderBrowser({ location, onNavigate, sidebar }: {
   onNavigate: (location: SystemFolderLocation) => void
   sidebar: ReactNode
 }) {
-  const { t, formatDateTime } = useI18n()
+  const { t, formatDateTime, formatNumber } = useI18n()
   const navigateTo = useNavigate()
   const { showSnackbar } = useSnackbar()
   const confirm = useConfirm()
@@ -128,6 +129,12 @@ export function SystemFolderBrowser({ location, onNavigate, sidebar }: {
   const [preview, setPreview] = useState<SystemFolderEntry | null>(null)
   const [conflicts, setConflicts] = useState<SystemFolderEntry[]>([])
   const query = useQuery({ queryKey: [...SYSTEM_FOLDERS_QUERY_KEY, 'list', root, path, offset], queryFn: () => listSystemFolder(root, path, offset) })
+  // A later page emptied by deletes or restores steps back to the last page that still has items.
+  const listTotal = query.data?.total ?? 0
+  const emptyPage = offset > 0 && query.data !== undefined && query.data.entries.length === 0
+  useEffect(() => {
+    if (emptyPage) setOffset(listTotal > 0 ? Math.floor((listTotal - 1) / SYSTEM_FOLDER_PAGE_SIZE) * SYSTEM_FOLDER_PAGE_SIZE : 0)
+  }, [emptyPage, listTotal])
   const entries = query.data?.entries ?? []
   const files = entries.filter((entry) => entry.kind === 'file')
   const selection = entries.filter((entry) => selected.includes(entry.name))
@@ -379,6 +386,7 @@ export function SystemFolderBrowser({ location, onNavigate, sidebar }: {
     <ListPager
       hasPrevious={offset > 0}
       hasNext={offset + query.data.limit < query.data.total}
+      rangeLabel={`${formatNumber(offset + 1)}–${formatNumber(offset + entries.length)} / ${formatNumber(query.data.total)}`}
       onPrevious={() => { setOffset((value) => Math.max(0, value - SYSTEM_FOLDER_PAGE_SIZE)); setSelected([]) }}
       onNext={() => { setOffset((value) => value + SYSTEM_FOLDER_PAGE_SIZE); setSelected([]) }}
     />
@@ -392,7 +400,7 @@ export function SystemFolderBrowser({ location, onNavigate, sidebar }: {
         storageKey="files"
         sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })}
         sidebar={sidebar}
-        toolbar={<PageToolbar sticky start={breadcrumbs} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}
+        toolbar={<PageToolbar sticky start={<>{breadcrumbs}{query.data ? <Text variant="caption" className="tabular-nums">{t({ ko: '{count}개', en: '{count}' }, { count: formatNumber(query.data.total) })}</Text> : null}</>} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}
       >
         <div className="min-h-72 space-y-3">
           <TreeUploadStatus />

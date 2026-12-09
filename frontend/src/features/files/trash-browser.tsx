@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CONTENT_PERMISSIONS, type StoredFileTrashEntry, type SystemFolderEntry } from '@conai/shared'
@@ -20,6 +20,7 @@ import { IconButton } from '@/components/ui/icon-button'
 import { LoadingState } from '@/components/ui/loading-state'
 import { Modal, ModalBody, ModalFooter } from '@/components/ui/modal'
 import { SidebarItem } from '@/components/ui/sidebar'
+import { Text } from '@/components/ui/text'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
@@ -228,7 +229,7 @@ function FileStoreTrashView({
   breadcrumbs: ReactNode
   tabControl: ReactNode
 }) {
-  const { t, formatDateTime } = useI18n()
+  const { t, formatDateTime, formatNumber } = useI18n()
   const { showSnackbar } = useSnackbar()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
@@ -241,6 +242,12 @@ function FileStoreTrashView({
     queryKey: [...FILES_QUERY_KEY, accountKey, 'trash', 'list', offset],
     queryFn: ({ signal }) => listStoredFileTrash(offset, FILE_TRASH_PAGE_SIZE, signal),
   })
+  // A later page emptied by deletes or restores steps back to the last page that still has items.
+  const listTotal = query.data?.total ?? 0
+  const emptyPage = offset > 0 && query.data !== undefined && query.data.entries.length === 0
+  useEffect(() => {
+    if (emptyPage) setOffset(listTotal > 0 ? Math.floor((listTotal - 1) / FILE_TRASH_PAGE_SIZE) * FILE_TRASH_PAGE_SIZE : 0)
+  }, [emptyPage, listTotal])
   const entries = query.data?.entries ?? []
   const files = entries.filter((entry) => entry.kind === 'file')
   const selection = entries.filter((entry) => selected.includes(entry.id))
@@ -446,6 +453,7 @@ function FileStoreTrashView({
     <ListPager
       hasPrevious={offset > 0}
       hasNext={offset + query.data.limit < query.data.total}
+      rangeLabel={`${formatNumber(offset + 1)}–${formatNumber(offset + entries.length)} / ${formatNumber(query.data.total)}`}
       onPrevious={() => { setOffset((value) => Math.max(0, value - FILE_TRASH_PAGE_SIZE)); setSelected([]) }}
       onNext={() => { setOffset((value) => value + FILE_TRASH_PAGE_SIZE); setSelected([]) }}
     />
@@ -457,7 +465,7 @@ function FileStoreTrashView({
         storageKey="files"
         sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })}
         sidebar={sidebar}
-        toolbar={<PageToolbar sticky start={breadcrumbs} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}
+        toolbar={<PageToolbar sticky start={<>{breadcrumbs}{query.data ? <Text variant="caption" className="tabular-nums">{t({ ko: '{count}개', en: '{count}' }, { count: formatNumber(query.data.total) })}</Text> : null}</>} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}
       >
         <div className="min-h-72 space-y-3">
           <TreeUploadStatus />
@@ -527,7 +535,7 @@ function SystemRecycleBinView({
   breadcrumbs: ReactNode
   tabControl: ReactNode
 }) {
-  const { t, formatDateTime } = useI18n()
+  const { t, formatDateTime, formatNumber } = useI18n()
   const { showSnackbar } = useSnackbar()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
@@ -539,6 +547,12 @@ function SystemRecycleBinView({
     queryKey: [...SYSTEM_FOLDERS_QUERY_KEY, 'list', 'recycle-bin', '', offset],
     queryFn: () => listSystemFolder('recycle-bin', '', offset),
   })
+  // A later page emptied by deletes or restores steps back to the last page that still has items.
+  const listTotal = query.data?.total ?? 0
+  const emptyPage = offset > 0 && query.data !== undefined && query.data.entries.length === 0
+  useEffect(() => {
+    if (emptyPage) setOffset(listTotal > 0 ? Math.floor((listTotal - 1) / SYSTEM_FOLDER_PAGE_SIZE) * SYSTEM_FOLDER_PAGE_SIZE : 0)
+  }, [emptyPage, listTotal])
   const entries = query.data?.entries ?? []
   const files = entries.filter((entry) => entry.kind === 'file')
   const selection = entries.filter((entry) => selected.includes(entry.name))
@@ -718,6 +732,7 @@ function SystemRecycleBinView({
     <ListPager
       hasPrevious={offset > 0}
       hasNext={offset + query.data.limit < query.data.total}
+      rangeLabel={`${formatNumber(offset + 1)}–${formatNumber(offset + entries.length)} / ${formatNumber(query.data.total)}`}
       onPrevious={() => { setOffset((value) => Math.max(0, value - SYSTEM_FOLDER_PAGE_SIZE)); setSelected([]) }}
       onNext={() => { setOffset((value) => value + SYSTEM_FOLDER_PAGE_SIZE); setSelected([]) }}
     />
@@ -731,7 +746,7 @@ function SystemRecycleBinView({
         storageKey="files"
         sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })}
         sidebar={sidebar}
-        toolbar={<PageToolbar sticky start={breadcrumbs} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}
+        toolbar={<PageToolbar sticky start={<>{breadcrumbs}{query.data ? <Text variant="caption" className="tabular-nums">{t({ ko: '{count}개', en: '{count}' }, { count: formatNumber(query.data.total) })}</Text> : null}</>} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}
       >
         <div className="min-h-72 space-y-3">
           <TreeUploadStatus />

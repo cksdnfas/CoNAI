@@ -95,6 +95,7 @@ export function PageWithSidebar({
         {showColumn ? (
           <SidebarColumn
             label={sidebarLabel}
+            scrollStorageKey={storageKey}
             className="sticky top-[calc(var(--theme-shell-header-height)+var(--page-top-offset,0px))] h-[calc(var(--shell-content-height)-var(--page-top-offset,0px))] self-start"
             footer={(
               <SidebarFooter>

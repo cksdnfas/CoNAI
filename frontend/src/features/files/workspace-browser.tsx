@@ -1,7 +1,7 @@
 import { CONTENT_PERMISSIONS } from '@conai/shared'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BookOpen, ClipboardPaste, FilePlus, FileText, Folder, FolderInput, FolderKanban, FolderPlus, History, LayoutGrid, List, Pencil, RefreshCw, Scissors, Search, Trash2, Upload } from 'lucide-react'
+import { BookOpen, ClipboardPaste, FilePlus, FileText, Folder, FolderInput, FolderOpen, FolderKanban, FolderPlus, History, LayoutGrid, List, Pencil, RefreshCw, Scissors, Search, Trash2, Upload } from 'lucide-react'
 import type { WorkspaceEntry, WorkspaceOperation, WorkspaceProject } from '@conai/shared'
 import { PageWithSidebar } from '@/components/common/page-with-sidebar'
 import { PageToolbar } from '@/components/common/page-toolbar'
@@ -17,9 +17,9 @@ import { useConfirm } from '@/components/ui/confirm-dialog'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { IconButton } from '@/components/ui/icon-button'
-import { ListRow } from '@/components/ui/list-row'
 import { LoadingState } from '@/components/ui/loading-state'
 import { SidebarNav } from '@/components/ui/sidebar'
+import { Text } from '@/components/ui/text'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
@@ -71,7 +71,7 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
   onOpenTrash: () => void
   onSystem: (location: SystemFolderLocation) => void
 }) {
-  const { t } = useI18n()
+  const { t, formatNumber } = useI18n()
   const { showSnackbar } = useSnackbar()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
@@ -102,13 +102,25 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
     setShownDir(dir)
     setSelected([])
     setOffset(0)
-  } else if (searching && marked.length) setSelected([])
+  }
+  // Opening, closing or changing a search starts unselected, so a folder's selection never acts on the hits or back.
+  const searchKey = JSON.stringify([searchOpen, searchQuery])
+  const [shownSearch, setShownSearch] = useState(searchKey)
+  if (shownSearch !== searchKey) {
+    setShownSearch(searchKey)
+    setSelected([])
+  }
 
   const project = useQuery({ queryKey: ['workspaces', projectId, 'info'], queryFn: () => getWorkspace(projectId) })
   const [sortOrder, changeSortOrder, sortKeys] = useFileSort('workspace')
   // The workspace has no modified time: its order is a name or a size (the hook only stores those).
   const order = { sort: sortOrder.sort === 'size' ? 'size' as const : 'name' as const, direction: sortOrder.direction }
   const entries = useQuery({ queryKey: ['workspaces', projectId, 'entries', dir, offset, order.sort, order.direction], queryFn: () => listWorkspaceEntries(projectId, dir, offset, order), enabled: !searching })
+  // A later page emptied by deletes or moves steps back a page (the listing has no total to jump to the last one).
+  const emptyPage = !searching && offset > 0 && entries.data !== undefined && entries.data.entries.length === 0
+  useEffect(() => {
+    if (emptyPage) setOffset((value) => Math.max(0, value - PAGE_SIZE))
+  }, [emptyPage])
   // The server sorts the whole folder, so a new order starts again at the first page.
   const setSort = (next: FileSort) => { changeSortOrder(next); setOffset(0); setSelected([]) }
   // Each page checks 100 entries; "더 찾기" adds the next page's hits below the ones found so far.
@@ -126,7 +138,8 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
   // Keep the connected page's payload to one server page, including when "find more" appends another page of hits.
   const lastSearchPage = results.data?.pages.at(-1)
   const contextPage = searching ? lastSearchPage?.hits ?? [] : shown
-  const byTarget = new Map(shown.map(entry => [entry.target, entry]))
+  // Search hits carry their revisions, so they are selected, moved, renamed and deleted like listed items.
+  const byTarget = new Map(visible.map(entry => [entry.target, entry]))
   const selection = marked.flatMap(target => { const entry = byTarget.get(target); return entry ? [entry] : [] })
   const selected = selection.map(entry => entry.target)
   const projectName = project.data?.name ?? t({ ko: '작업 공간', en: 'Workspace' })
@@ -176,7 +189,7 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
   }
   const createFolder = (name: string) => mutation.mutate(() => apply([{ kind: 'mkdir', target: join(dir, name.trim()) }]))
   const remove = async (targets: string[]) => {
-    const folderCount = shown.filter((entry) => targets.includes(entry.target) && entry.kind === 'folder').length
+    const folderCount = visible.filter((entry) => targets.includes(entry.target) && entry.kind === 'folder').length
     const ok = await confirm({
       title: t({ ko: '선택한 {count}개를 삭제할까?', en: 'Delete {count} selected items?' }, { count: targets.length }),
       description: folderCount ? t({ ko: '폴더는 안에 든 문서까지 모두 지워져. 되돌릴 수 없어.', en: 'Folders are deleted with everything in them. This cannot be undone.' }) : t({ ko: '되돌릴 수 없어.', en: 'This cannot be undone.' }),
@@ -293,12 +306,14 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
     },
   } : null)
 
+  // A search hit has no cut (a paste is judged against the open folder) and renames in the dialog.
   const rowMenu = (entry: WorkspaceEntry): ActionMenuEntry[] => [
+    searching && { key: 'show-in-folder', label: t({ ko: '폴더에서 보기', en: 'Show in folder' }), icon: FolderOpen, onSelect: () => openFolder(parentOf(entry.target)) },
     entry.kind === 'file' && { key: 'open', label: t({ ko: '편집', en: 'Edit' }), icon: FileText, onSelect: () => openDocument(entry) },
     '-',
-    canWrite && { key: 'cut', label: t({ ko: '잘라내기', en: 'Cut' }), icon: Scissors, disabled: busy, onSelect: () => cutSelection(selected.includes(entry.target) ? selected : [entry.target]) },
-    canWrite && { key: 'rename', label: t({ ko: '이름 변경', en: 'Rename' }), icon: Pencil, disabled: busy, onSelect: () => setNameDialog({ target: entry.target, name: baseName(entry.target), inline: true }) },
-    canWrite && { key: 'move', label: t({ ko: '이동', en: 'Move' }), icon: FolderInput, disabled: busy, onSelect: () => { setSelected([entry.target]); setMoveTarget(dir); setMoveOpen(true) } },
+    canWrite && !searching && { key: 'cut', label: t({ ko: '잘라내기', en: 'Cut' }), icon: Scissors, disabled: busy, onSelect: () => cutSelection(selected.includes(entry.target) ? selected : [entry.target]) },
+    canWrite && { key: 'rename', label: t({ ko: '이름 변경', en: 'Rename' }), icon: Pencil, disabled: busy, onSelect: () => setNameDialog({ target: entry.target, name: baseName(entry.target), inline: !searching }) },
+    canWrite && { key: 'move', label: t({ ko: '이동', en: 'Move' }), icon: FolderInput, disabled: busy, onSelect: () => { setSelected([entry.target]); setMoveTarget(parentOf(entry.target)); setMoveOpen(true) } },
     '-',
     canDelete && { key: 'delete', label: t({ ko: '삭제', en: 'Delete' }), icon: Trash2, destructive: true, disabled: busy, onSelect: () => void remove([entry.target]) },
   ]
@@ -382,23 +397,35 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
     if (results.isPending) list = <LoadingState />
     else if (results.isError) list = <ErrorState title={t({ ko: '검색하지 못했어.', en: 'Search failed.' })} error={results.error} onRetry={() => void results.refetch()} />
     else list = (
-      <div>
+      <>
         {hits.length === 0 && !results.hasNextPage ? <EmptyState icon={Search} title={t({ ko: '찾은 문서가 없어', en: 'No matching documents' })} /> : null}
-        {hits.map((hit) => (
-          <ListRow key={hit.target} asChild interactive size="lg" leading={hit.kind === 'folder' ? <Folder className="size-4 text-warning" /> : <FileText className="size-4 text-muted-foreground" />}>
-            <button type="button" onClick={() => (hit.kind === 'folder' ? openFolder(hit.target) : openDocument(hit))}>
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="truncate text-sm font-semibold"><HighlightText text={baseName(hit.target)} terms={searchQuery} /></span>
-                  {parentOf(hit.target) ? <span className="truncate text-xs text-muted-foreground">{parentOf(hit.target)}</span> : null}
-                </span>
-                {hit.excerpt ? <span className="line-clamp-2 break-all text-xs leading-relaxed text-muted-foreground"><HighlightText text={hit.excerpt.replace(/\s+/g, ' ')} terms={searchQuery} /></span> : null}
-              </span>
-            </button>
-          </ListRow>
-        ))}
-        {results.hasNextPage ? <Button variant="ghost" size="sm" className="mt-2 w-full" disabled={results.isFetchingNextPage} onClick={() => void results.fetchNextPage()}>{t({ ko: '더 찾기', en: 'Search further' })}</Button> : null}
-      </div>
+        {hits.length ? (
+          <FileEntryView
+            items={hits.map((hit) => ({
+              ...toItem(hit),
+              label: <HighlightText text={baseName(hit.target)} terms={searchQuery} />,
+              detail: (
+                <div className="flex min-w-0 flex-col items-start gap-0.5">
+                  <Button variant="link" size="content" className="max-w-full" title={parentOf(hit.target) || projectName} onClick={(event) => { event.stopPropagation(); openFolder(parentOf(hit.target)) }} onDoubleClick={(event) => event.stopPropagation()}>
+                    <span className="truncate">{parentOf(hit.target) || projectName}</span>
+                  </Button>
+                  {hit.excerpt ? <span className="line-clamp-2 break-all px-2 leading-relaxed"><HighlightText text={hit.excerpt.replace(/\s+/g, ' ')} terms={searchQuery} /></span> : null}
+                </div>
+              ),
+            }))}
+            mode="list"
+            selected={selected}
+            onToggle={toggle}
+            onSelectAll={(checked) => setSelected(checked ? hits.map((entry) => entry.target) : [])}
+            menu={(item) => rowMenu(byTarget.get(item.id)!)}
+            formatSize={formatFileSize}
+            onSelect={setSelected}
+            cutIds={cut?.ids}
+            onOpen={(item) => openItem(byTarget.get(item.id)!)}
+          />
+        ) : null}
+        {results.hasNextPage ? <Button variant="ghost" size="sm" className="w-full" disabled={results.isFetchingNextPage} onClick={() => void results.fetchNextPage()}>{t({ ko: '더 찾기', en: 'Search further' })}</Button> : null}
+      </>
     )
   } else if (entries.isPending) list = <LoadingState />
   else if (entries.isError) list = <ErrorState title={t({ ko: '파일을 불러오지 못했어.', en: 'Could not load files.' })} error={entries.error} onRetry={() => void entries.refetch()} />
@@ -428,23 +455,24 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
 
   return (
     <>
-      <PageWithSidebar storageKey="files" sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })} sidebar={sidebar} toolbar={<PageToolbar sticky start={searchOpen ? searchField : breadcrumbs} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}>
+      <PageWithSidebar storageKey="files" sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })} sidebar={sidebar} toolbar={<PageToolbar sticky start={searchOpen ? searchField : <>{breadcrumbs}{entries.data ? <Text variant="caption" className="tabular-nums">{entries.data.nextOffset == null ? t({ ko: '{count}개', en: '{count}' }, { count: formatNumber(offset + entries.data.entries.length) }) : t({ ko: '{count}+개', en: '{count}+' }, { count: formatNumber(offset + entries.data.entries.length) })}</Text> : null}</>} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}>
         <FileListSurface
           drop={drop}
           dropId={dir}
           dropLabel={t({ ko: '여기에 놓으면 "{folder}"로 가져와', en: 'Drop to import into "{folder}"' }, { folder: dir ? baseName(dir) : projectName })}
-          selection={searching ? undefined : {
+          // Search hits are not in the open folder: no cut, paste or parent there, and renames go to the dialog.
+          selection={{
             selectedIds: selected,
-            pageIds: shown.map((entry) => entry.target),
+            pageIds: visible.map((entry) => entry.target),
             onSelectedIdsChange: setSelected,
             onOpen: selection.length === 1 ? () => openItem(selection[0]) : undefined,
             onDelete: canDelete && selection.length > 0 && !busy ? () => void remove(selection.map((entry) => entry.target)) : undefined,
-            onRename: canWrite && selection.length === 1 && !busy ? () => setNameDialog({ target: selection[0].target, name: baseName(selection[0].target), inline: true }) : undefined,
-            onParent: dir ? () => openFolder(parentOf(dir)) : undefined,
-            onCut: canWrite && !busy && selection.length > 0 ? () => cutSelection() : undefined,
-            onPaste: canPasteInto(dir) ? () => paste() : undefined,
+            onRename: canWrite && selection.length === 1 && !busy ? () => setNameDialog({ target: selection[0].target, name: baseName(selection[0].target), inline: !searching }) : undefined,
+            onParent: !searching && dir ? () => openFolder(parentOf(dir)) : undefined,
+            onCut: !searching && canWrite && !busy && selection.length > 0 ? () => cutSelection() : undefined,
+            onPaste: !searching && canPasteInto(dir) ? () => paste() : undefined,
             onCancelCut: cut ? clearCutItems : undefined,
-            menu: emptySpaceMenu,
+            menu: searching ? [] : emptySpaceMenu,
           }}
         >
           <input ref={uploadInput} type="file" multiple accept=".md,.markdown,.txt,.json,.csv,.yaml,.yml,.xml,.html,.css,.js,.ts" className="hidden" aria-label={t({ ko: '텍스트 문서 가져오기', en: 'Import text documents' })} onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ''; importFiles(files) }} />
@@ -454,6 +482,7 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
             <ListPager
               hasPrevious={offset > 0}
               hasNext={entries.data?.nextOffset != null}
+              rangeLabel={entries.data ? `${formatNumber(offset + 1)}–${formatNumber(offset + entries.data.entries.length)}` : undefined}
               onPrevious={() => { setOffset(Math.max(0, offset - PAGE_SIZE)); setSelected([]) }}
               onNext={() => { setOffset(entries.data!.nextOffset!); setSelected([]) }}
             />
@@ -467,8 +496,8 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
         responsiveActions
         actions={canWrite ? (
           <>
-            <SelectionBarAction icon={Pencil} label={t({ ko: '이름 변경', en: 'Rename' })} disabled={selection.length !== 1 || busy} onClick={() => setNameDialog({ target: selection[0].target, name: baseName(selection[0].target), inline: true })} />
-            <SelectionBarAction icon={FolderInput} label={t({ ko: '이동', en: 'Move' })} disabled={busy} onClick={() => { setMoveTarget(dir); setMoveOpen(true) }} />
+            <SelectionBarAction icon={Pencil} label={t({ ko: '이름 변경', en: 'Rename' })} disabled={selection.length !== 1 || busy} onClick={() => setNameDialog({ target: selection[0].target, name: baseName(selection[0].target), inline: !searching })} />
+            <SelectionBarAction icon={FolderInput} label={t({ ko: '이동', en: 'Move' })} disabled={busy} onClick={() => { setMoveTarget(searching ? parentOf(selection[0]?.target ?? dir) : dir); setMoveOpen(true) }} />
             {canDelete ? <SelectionBarAction icon={Trash2} label={t({ ko: '삭제', en: 'Delete' })} variant="destructive" disabled={busy} onClick={() => void remove(selection.map((entry) => entry.target))} /> : null}
           </>
         ) : null}

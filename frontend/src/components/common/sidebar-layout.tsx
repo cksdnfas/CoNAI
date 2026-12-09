@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react'
+import { useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react'
 import { SidebarFooter } from '@/components/ui/sidebar'
 import { useMinWidth } from '@/lib/use-min-width'
 import { cn } from '@/lib/utils'
@@ -23,18 +23,30 @@ interface SidebarColumnProps {
   className?: string
   /** Body layout only, e.g. `flex flex-col` when the content brings its own scroller. */
   bodyClassName?: string
+  /** Keeps the body's scroll position across remounts (a page swapping its whole view under the same column). */
+  scrollStorageKey?: string
   children: ReactNode
 }
+
+const sidebarScrollTops = new Map<string, number>()
 
 /**
  * The one sidebar column spec (DESIGN_PRESET "Page layout"): `--sidebar-column-width`, inner padding from the
  * `--sidebar-column-padding-*` tokens, a right hairline, its own scroll. PageWithSidebar, TwoPane and the chat page
  * render it; do not re-type the classes.
  */
-export function SidebarColumn({ as: Comp = 'aside', label, footer, className, bodyClassName, children }: SidebarColumnProps) {
+export function SidebarColumn({ as: Comp = 'aside', label, footer, className, bodyClassName, scrollStorageKey, children }: SidebarColumnProps) {
+  const bodyRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const saved = scrollStorageKey ? sidebarScrollTops.get(scrollStorageKey) : undefined
+    if (saved !== undefined && bodyRef.current) bodyRef.current.scrollTop = saved
+  }, [scrollStorageKey])
   return (
     <Comp aria-label={label} data-slot="sidebar-column" className={cn('flex w-(--sidebar-column-width) shrink-0 flex-col border-r border-line', className)}>
-      <div className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain px-(--sidebar-column-padding-x) pt-(--sidebar-column-padding-top) pb-(--sidebar-column-padding-bottom)', bodyClassName)}>
+      <div
+        ref={bodyRef}
+        onScroll={scrollStorageKey ? (event) => { sidebarScrollTops.set(scrollStorageKey, event.currentTarget.scrollTop) } : undefined}
+        className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain px-(--sidebar-column-padding-x) pt-(--sidebar-column-padding-top) pb-(--sidebar-column-padding-bottom)', bodyClassName)}>
         {children}
       </div>
       {footer}

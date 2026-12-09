@@ -3,6 +3,7 @@ import { lazy, Suspense, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Code, Download, File, History, SquarePen, WrapText } from 'lucide-react'
 import type { FileStoreListOrder, StoredFileEntry } from '@conai/shared'
+import { ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { IconButton } from '@/components/ui/icon-button'
@@ -44,8 +45,9 @@ function tableRows(text: string, delimiter: string, complete: boolean) {
 /**
  * `onEdit`: offered
  * for text files small enough for the editor. Text files also show their earlier versions; `history` opens on them.
+ * `menu`: the file's own actions, behind ⋯ in the header.
  */
-export function FilePreview({ entry, onClose, onNavigate, onEdit, history: openHistory = false, order }: { entry: StoredFileEntry; onClose: () => void; onNavigate: (entry: StoredFileEntry) => void; onEdit?: (entry: StoredFileEntry) => void; history?: boolean; /** The list's order, so previous / next follow it. */ order?: FileStoreListOrder }) {
+export function FilePreview({ entry, onClose, onNavigate, onEdit, history: openHistory = false, order, menu }: { entry: StoredFileEntry; onClose: () => void; onNavigate: (entry: StoredFileEntry) => void; onEdit?: (entry: StoredFileEntry) => void; history?: boolean; /** The list's order, so previous / next follow it. */ order?: FileStoreListOrder; menu?: ActionMenuEntry[] }) {
   const { t } = useI18n()
   const auth = useAuthStatusQuery()
   const { canViewImages } = useImagePermissions()
@@ -55,7 +57,8 @@ export function FilePreview({ entry, onClose, onNavigate, onEdit, history: openH
   const canWrite = auth.data?.permissionKeys?.includes(CONTENT_PERMISSIONS.edit) === true
   const accountKey = `${auth.data?.accountId ?? (auth.data?.hasCredentials ? 'anonymous' : 'bootstrap')}`
   const neighbors = useQuery({ queryKey: [...FILES_QUERY_KEY, accountKey, 'neighbors', entry.id, order?.sort, order?.direction], queryFn: () => getStoredFileNeighbors(entry.id, order) })
-  return <Modal open title={entry.name} onClose={onClose} size="xl" sidePanelInset="var(--chat-dock-width, 0px)" headerContent={<div className="flex items-center gap-1">
+  const hasMenu = menu?.some((item) => item && item !== '-') === true
+  return <Modal open title={entry.name} onClose={onClose} size="xl" sidePanelInset="var(--chat-dock-width, 0px)" actions={hasMenu ? <ActionMenuButton size="icon-sm" entries={menu!} label={t({ ko: '더 보기', en: 'More' })} /> : undefined} headerContent={<div className="flex items-center gap-1">
     <FilePreviewNavigation previous={neighbors.data?.previous} next={neighbors.data?.next} onNavigate={onNavigate} />
     <span className="flex-1 text-xs text-muted-foreground">{formatFileSize(entry.size)}</span>
     <IconButton variant="ghost" size="icon-sm" active={versioned && history} disabled={!versioned} label={versioned ? t({ ko: '버전 기록', en: 'Version history' }) : t({ ko: '이 파일은 버전 기록을 지원하지 않아', en: 'Version history is unavailable for this file' })} onClick={() => setHistory(!history)}><History /></IconButton>

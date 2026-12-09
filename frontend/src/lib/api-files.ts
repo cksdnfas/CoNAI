@@ -13,8 +13,12 @@ const headers = { 'Content-Type': 'application/json' }
 export const listOrderQuery = ({ sort, direction }: FileStoreListOrder) => `${sort ? `&sort=${sort}` : ''}${direction ? `&direction=${direction}` : ''}`
 /** One page of a folder, folders first; `order` defaults to name, ascending. */
 export const listStoredFiles = (parentId: string | null, offset = 0, signal?: AbortSignal, order: FileStoreListOrder = {}) => requestApiData<FileStoreListing>(`/api/files?parentId=${parentId ?? ''}&offset=${offset}${listOrderQuery(order)}`, { signal })
-/** Files and folders whose name or text contains every word of `query` (a "quoted phrase" is one term). */
-export const searchStoredFiles = (query: string, signal?: AbortSignal) => requestApiData<StoredFileSearchResult>(`/api/files/search?q=${encodeURIComponent(query)}`, { signal })
+/**
+ * Files and folders whose name or text contains every word of `query` (a "quoted phrase" is one term). `limit` 1~200
+ * (server default 50); `folderId`: only that folder and everything under it.
+ */
+export const searchStoredFiles = (query: string, signal?: AbortSignal, { limit, folderId }: { limit?: number; folderId?: string | null } = {}) =>
+  requestApiData<StoredFileSearchResult>(`/api/files/search?q=${encodeURIComponent(query)}${limit ? `&limit=${limit}` : ''}${folderId ? `&folderId=${encodeURIComponent(folderId)}` : ''}`, { signal })
 export const listStoredFolders = (signal?: AbortSignal) => requestApiData<StoredFileEntry[]>(`/api/files/folders`, { signal })
 export const storedFileDownloadUrl = (id: string) => buildApiUrl(`/api/files/${encodeURIComponent(id)}/download`)
 export const storedFileViewUrl = (id: string) => buildApiUrl(`/api/files/${encodeURIComponent(id)}/view`)

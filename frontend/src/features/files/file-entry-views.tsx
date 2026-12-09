@@ -17,6 +17,10 @@ import { InlineNameInput } from './inline-name-input'
 export type EntryItem = {
   id: string
   name: string
+  /** Shown instead of `name` (search results highlight the matched words). */
+  label?: ReactNode
+  /** Quiet lines under the name in the detail list (a search hit's folder, location, excerpt). */
+  detail?: ReactNode
   folder: boolean
   /** Bytes; folders show none. */
   size: number
@@ -159,7 +163,7 @@ export function FileEntryView({ items, mode, selected, onToggle, onSelectAll, ca
                 <MediaCard
                   onClick={(event) => choose(item, event)}
                   onDoubleClick={() => openByMouse(item)}
-                  title={renaming?.id === item.id ? undefined : <span className="line-clamp-2 whitespace-normal wrap-anywhere">{item.name}</span>}
+                  title={renaming?.id === item.id ? undefined : <span className="line-clamp-2 whitespace-normal wrap-anywhere">{item.label ?? item.name}</span>}
                   selected={isSelected}
                   className="w-full"
                   mediaClassName="aspect-square w-full"
@@ -215,9 +219,10 @@ export function FileEntryView({ items, mode, selected, onToggle, onSelectAll, ca
               <DataCheckTd onClick={stopRow} onDoubleClick={stopRow}>
                 {canSelect(item) ? <Checkbox aria-label={t({ ko: '{name} 선택', en: 'Select {name}' }, { name: item.name })} checked={isSelected} onCheckedChange={(checked) => onToggle(item.id, checked === true)} /> : null}
               </DataCheckTd>
-              <DataTd flush className="min-w-40">
+              {/* w-full + max-w-0: the name takes the free width and truncates instead of widening the table. */}
+              <DataTd flush className="w-full max-w-0">
                 {renaming?.id === item.id ? (
-                  <div className="flex items-center gap-2 pr-2">
+                  <div className="flex min-w-0 items-center gap-2 pr-2">
                     {item.icon}
                     {editor(item)}
                   </div>
@@ -225,15 +230,16 @@ export function FileEntryView({ items, mode, selected, onToggle, onSelectAll, ca
                   <div className={cn(isCut(item) && 'opacity-50')}>
                     <Button variant="ghost" className="max-w-full justify-start" disabled={item.disabled} title={item.disabledReason} onClick={onSelect ? undefined : () => open(item)}>
                       {item.icon}
-                      <span className="max-w-80 truncate">{item.name}</span>
+                      <span className="truncate">{item.label ?? item.name}</span>
                     </Button>
+                    {item.detail ? <div className="min-w-0 pb-2 pl-7 pr-2 text-xs text-muted-foreground">{item.detail}</div> : null}
                   </div>
                 )}
               </DataTd>
-              {showModified ? <DataTd meta flush className="hidden sm:table-cell">{item.modified ?? ''}</DataTd> : null}
-              <DataTd meta flush className="text-right">{item.folder ? '' : formatSize(item.size)}</DataTd>
+              {showModified ? <DataTd meta flush className="hidden whitespace-nowrap sm:table-cell">{item.modified ?? ''}</DataTd> : null}
+              <DataTd meta flush className="whitespace-nowrap text-right">{item.folder ? '' : formatSize(item.size)}</DataTd>
               {menu ? (
-                <DataTd flush onClick={stopRow} onDoubleClick={stopRow}>
+                <DataTd flush className="whitespace-nowrap" onClick={stopRow} onDoubleClick={stopRow}>
                   <ActionMenuButton entries={entries} label={t({ ko: '더 보기', en: 'More' })} />
                 </DataTd>
               ) : null}

@@ -5,6 +5,8 @@ import type { ChatGenerationFinishedEventPayload, ChatGenerationUpdatedEventPayl
 import { refreshChatGenerationQueries, refreshRuntimeQueryKeys, type ChatGenerationRefresh } from './chat-generation-query-updates'
 import type { CharactersChangedEventPayload, ChatThreadUpdatedEventPayload } from '@conai/shared'
 import { AUDIO_QUERY_KEY } from '@/lib/api-audio'
+import { FILES_QUERY_KEY } from '@/lib/api-files'
+import { audioQueue } from '@/features/files/audio-queue'
 import { CHARACTER_LIBRARY_QUERY_KEY, invalidateCharacterLibrary } from '@/lib/api-character-library'
 import { chatTaskQueryKey, invalidateChatProfileViews, type CodexChatThreadDetail } from '@/lib/api-codex-chat'
 import { CHAT_ROUTINES_QUERY_KEY } from '@/lib/api-chat-routines'
@@ -52,6 +54,8 @@ const GRAPH_RESERVATION_QUERY_KEY_PREFIX = 'graph-workflow-reservations'
 const GRAPH_EXECUTION_PROGRESS_QUERY_KEY_PREFIX = 'module-graph-execution-progress'
 const PLUGINS_QUERY_KEY_PREFIX = PLUGINS_QUERY_KEY[0]
 const CHAT_ROUTINES_QUERY_KEY_PREFIX = CHAT_ROUTINES_QUERY_KEY[0]
+/** Debounce slot for an audio-only `files.changed`: the file-store queries whose key holds 'audio'. */
+const FILE_STORE_AUDIO_REFRESH = 'file-store:audio'
 
 type QueueListResponse = { success: boolean; records: GenerationQueueJobRecord[]; total: number }
 
@@ -237,6 +241,10 @@ export function useRuntimeEventQueryBridge() {
           void invalidatePostScopes(queryClient, changes)
           return
         }
+        if (prefix === FILE_STORE_AUDIO_REFRESH) {
+          void queryClient.invalidateQueries({ queryKey: FILES_QUERY_KEY, refetchType: 'active', predicate: ({ queryKey }) => queryKey.includes('audio') })
+          return
+        }
         if (prefix === CHARACTER_LIBRARY_QUERY_KEY) {
           const characterChanges = pendingCharacterChangesRef.current
           pendingCharacterChangesRef.current = { folderIds: new Set(), settingIds: new Set(), profileIds: new Set() }
@@ -408,7 +416,11 @@ export function useRuntimeEventQueryBridge() {
         return
       }
       case 'files.changed': {
-        scheduleInvalidate(['file-store'], 400)
+        const { action, ids } = envelope.payload as { action?: string; ids?: unknown }
+        const playing = audioQueue.state.track
+        if (action === 'delete' && playing && Array.isArray(ids) && ids.includes(playing.id)) audioQueue.stop()
+        // Audio indexing and mounts touch only the audio listings, not every file-store view.
+        scheduleInvalidate([action === 'audio' ? FILE_STORE_AUDIO_REFRESH : FILES_QUERY_KEY[0]], 400)
         return
       }
       case 'characters.changed': {
