@@ -68,6 +68,7 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
     ...(gemini!.supportsBackground ? [{ id: 'geminiBackground', label: t({ ko: '배경 (Nano Banana 3)', en: 'Background (Nano Banana 3)' }), type: 'select' as const, value: gemini!.background, options: [...GEMINI_IMAGE_BACKGROUNDS] }] : []),
     ...(gemini!.usesOutputFormat ? [{ id: 'geminiOutputFormat', label: t({ ko: '형식', en: 'Format' }), type: 'select' as const, value: gemini!.outputFormat, options: [...gemini!.outputFormats] }] : []),
     ...(gemini!.thinkingLevels.length > 0 ? [{ id: 'geminiThinkingLevel', label: t({ ko: 'Thinking 강도 (빈 값은 모델 기본)', en: 'Thinking level (empty = model default)' }), type: 'select' as const, value: gemini!.thinkingLevel, options: ['', ...gemini!.thinkingLevels] }] : []),
+    ...(gemini!.googleSearchModes.length > 0 ? [{ id: 'geminiGoogleSearch', label: t({ ko: 'Google 검색 그라운딩 (off · web · web_and_image)', en: 'Google Search grounding (off · web · web_and_image)' }), type: 'select' as const, value: gemini!.googleSearch, options: [...gemini!.googleSearchModes] }] : []),
   ]
 
   useChatPageRegistration({
@@ -92,7 +93,7 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
         targetGroup: targetGroup ?? '',
         provider: form.provider,
         model: form.models[form.provider] || 'default',
-        ...(gemini ? { task: gemini.task, background: gemini.background, thinkingLevel: gemini.thinkingLevel || 'default' } : {}),
+        ...(gemini ? { task: gemini.task, background: gemini.background, thinkingLevel: gemini.thinkingLevel || 'default', googleSearch: gemini.googleSearch } : {}),
         prompt: pageFreeText(form.prompt.slice(0, 240)),
         size: openai ? resolveImageApiDraftSize(form) : `${gemini!.usesAspectRatio ? `${gemini!.aspectRatio} ` : ''}${gemini!.imageSize}`,
         count: form.count,

@@ -11,6 +11,7 @@ import { resolveUploadsPath } from '../../config/runtimePaths';
 import { ImageSafetyService } from '../../services/imageSafetyService';
 import { MediaPostprocessVisibilityService } from '../../services/mediaPostprocessVisibilityService';
 import { listVisibleImageApiReferenceHashes } from '../../services/imageApi/imageApiReferenceHashes';
+import { parseImageApiGroundingMetadata } from '../../services/imageApi/imageApiProviders';
 import { parseImageApiSvgMetadata, resolveImageApiSvgAbsolutePath } from '../../services/imageApi/imageApiSvgStore';
 import { sendSandboxedSvgAttachment } from '../generation-history/mediaRouteHandlers';
 import { HistoryQueryRepository } from '../../repositories/history/HistoryQueryRepository';
@@ -121,12 +122,14 @@ router.get('/:compositeHash', asyncHandler(async (req: Request, res: Response) =
     const referenceHashes = listVisibleImageApiReferenceHashes(latestImageApiMeta);
     const svgRecord = parseImageApiSvgMetadata(latestImageApiMeta);
     const hasSvg = Boolean(resolveImageApiSvgAbsolutePath(svgRecord));
+    const grounding = parseImageApiGroundingMetadata(latestImageApiMeta);
     res.json({
       success: true,
       data: {
         ...enrichImageWithFileView({ ...image, groups: findGroupMembershipsForImageQuery(compositeHash) }),
         ...(referenceHashes.length > 0 ? { reference_hashes: referenceHashes } : {}),
         ...(hasSvg && svgRecord ? { svg_url: `/api/images/${compositeHash}/svg`, svg_file_name: svgRecord.file_name } : {}),
+        ...(grounding ? { grounding } : {}),
       }
     });
     return;

@@ -15,6 +15,16 @@ export type ImageApiOutputImage = {
   mimeType: string
 }
 
+export type ImageApiGroundingSource = {
+  title?: string
+  url: string
+}
+
+export type ImageApiGroundingMetadata = {
+  queries: string[]
+  sources: ImageApiGroundingSource[]
+}
+
 export type ImageApiResult = {
   /** Primary raster image (first output, or flattened PNG preview for `svg_layering`). */
   buffer: Buffer
@@ -28,6 +38,116 @@ export type ImageApiResult = {
   usage?: unknown
   /** Text the model returned beside the image (Gemini) or its revised prompt (OpenAI), if any. */
   text?: string
+  /** Sanitized Google Search grounding queries and citation URLs (http/https only). */
+  grounding?: ImageApiGroundingMetadata
+}
+
+function sanitizeHttpUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 2048) return null
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null
+  } catch {
+    return null
+  }
+}
+
+function sanitizeGroundingText(value: unknown, maxLength = 200): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.replace(/\s+/g, ' ').trim()
+  return trimmed ? trimmed.slice(0, maxLength) : undefined
+}
+
+/** Extracts deduplicated queries and safe http(s) citation URLs from Gemini Interactions API steps. */
+export function extractGeminiGrounding(steps: unknown): ImageApiGroundingMetadata | undefined {
+  if (!Array.isArray(steps)) return undefined
+  const queries: string[] = []
+  const seenQueries = new Set<string>()
+  const sources: ImageApiGroundingSource[] = []
+  const seenUrls = new Set<string>()
+
+  const pushQuery = (value: unknown) => {
+    const text = sanitizeGroundingText(value)
+    if (!text || seenQueries.has(text) || queries.length >= 16) return
+    seenQueries.add(text)
+    queries.push(text)
+  }
+  const pushSource = (urlValue: unknown, titleValue?: unknown) => {
+    const url = sanitizeHttpUrl(urlValue)
+    if (!url || seenUrls.has(url) || sources.length >= 20) return
+    seenUrls.add(url)
+    const title = sanitizeGroundingText(titleValue)
+    sources.push(title ? { title, url } : { url })
+  }
+
+  for (const step of steps) {
+    if (!step || typeof step !== 'object') continue
+    const record = step as Record<string, unknown>
+    if (record.type === 'google_search_call') {
+      const args = record.arguments && typeof record.arguments === 'object' ? record.arguments as Record<string, unknown> : null
+      for (const candidate of [record.queries, args?.queries]) {
+        if (Array.isArray(candidate)) candidate.forEach(pushQuery)
+      }
+      pushQuery(record.query)
+      pushQuery(args?.query)
+    } else if (record.type === 'google_search_result') {
+      for (const list of [record.result, record.results]) {
+        if (!Array.isArray(list)) continue
+        for (const item of list) {
+          if (!item || typeof item !== 'object') continue
+          const entry = item as Record<string, unknown>
+          pushSource(entry.url ?? entry.uri, entry.title ?? entry.domain)
+        }
+      }
+    } else if (record.type === 'model_output' && Array.isArray(record.content)) {
+      for (const block of record.content) {
+        if (!block || typeof block !== 'object') continue
+        const annotations = (block as Record<string, unknown>).annotations
+        if (!Array.isArray(annotations)) continue
+        for (const annotation of annotations) {
+          if (!annotation || typeof annotation !== 'object') continue
+          const entry = annotation as Record<string, unknown>
+          if (entry.type === 'url_citation' || typeof entry.url === 'string' || typeof entry.uri === 'string') {
+            pushSource(entry.url ?? entry.uri, entry.title)
+          }
+        }
+      }
+    }
+  }
+
+  return queries.length > 0 || sources.length > 0 ? { queries, sources } : undefined
+}
+
+/** Reads and re-sanitizes stored `image_api_grounding` from a generation history metadata JSON string. */
+export function parseImageApiGroundingMetadata(rawMetadata: string | null | undefined): ImageApiGroundingMetadata | undefined {
+  if (!rawMetadata) return undefined
+  try {
+    const parsed = JSON.parse(rawMetadata) as Record<string, unknown> | null
+    const raw = parsed && typeof parsed === 'object' ? parsed.image_api_grounding : null
+    if (!raw || typeof raw !== 'object') return undefined
+    const record = raw as Record<string, unknown>
+    const queries = Array.isArray(record.queries)
+      ? [...new Set(record.queries.map((item) => sanitizeGroundingText(item)).filter((item): item is string => Boolean(item)))].slice(0, 16)
+      : []
+    const seenUrls = new Set<string>()
+    const sources: ImageApiGroundingSource[] = []
+    if (Array.isArray(record.sources)) {
+      for (const item of record.sources) {
+        if (!item || typeof item !== 'object') continue
+        const entry = item as Record<string, unknown>
+        const url = sanitizeHttpUrl(entry.url)
+        if (!url || seenUrls.has(url) || sources.length >= 20) continue
+        seenUrls.add(url)
+        const title = sanitizeGroundingText(entry.title)
+        sources.push(title ? { title, url } : { url })
+      }
+    }
+    return queries.length > 0 || sources.length > 0 ? { queries, sources } : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** A failure the provider answered with: never auto-retried, since a resend may be billed again. */
@@ -170,9 +290,16 @@ async function generateGemini(request: ImageApiGenerationRequest, model: string,
     generationConfig.thinking_level = request.thinking_level
   }
 
+  const tools = task !== 'upscale' && request.google_search === 'web'
+    ? [{ type: 'google_search' }]
+    : task !== 'upscale' && request.google_search === 'web_and_image'
+      ? [{ type: 'google_search', search_types: ['web_search', 'image_search'] }]
+      : undefined
+
   const body: Record<string, unknown> = {
     model,
     input,
+    ...(tools ? { tools } : {}),
     ...(task === 'mask_edit' || task === 'svg_layering' ? { response_modalities: ['text', 'image'] } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generation_config: generationConfig } : {}),
     response_format: responseFormat,
@@ -215,6 +342,7 @@ async function generateGemini(request: ImageApiGenerationRequest, model: string,
   if (rasterImages.length === 0) throw new ImageApiProviderError('Gemini returned no image', response.status, 'no_image')
 
   const text = blocks.filter((block: any) => block?.type === 'text' && typeof block.text === 'string').map((block: any) => block.text).join('\n').trim()
+  const grounding = extractGeminiGrounding(json.steps)
   return {
     buffer: rasterImages[0].buffer,
     mimeType: rasterImages[0].mimeType,
@@ -223,6 +351,7 @@ async function generateGemini(request: ImageApiGenerationRequest, model: string,
     model,
     usage: json.usage,
     text: text || undefined,
+    ...(grounding ? { grounding } : {}),
   }
 }
 

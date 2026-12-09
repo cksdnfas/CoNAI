@@ -7,6 +7,7 @@ import {
   OPENAI_IMAGE_RATIOS,
   OPENAI_IMAGE_TIERS,
   resolveOpenAiImageSize,
+  type GeminiGoogleSearchMode,
   type GeminiImageBackground,
   type GeminiImageOutputFormat,
   type GeminiImageTask,
@@ -53,6 +54,14 @@ export function ImageApiOutputFields({
       medium: t({ ko: '보통 (medium)', en: 'Medium' }),
       high: t({ ko: '높음 (high)', en: 'High' }),
     }
+    const googleSearchLabels: Record<GeminiGoogleSearchMode, string> = {
+      off: t({ ko: '끄기', en: 'Off' }),
+      web: t({ ko: '웹 검색', en: 'Web search' }),
+      web_and_image: t({ ko: '웹 + 이미지 검색', en: 'Web + image search' }),
+    }
+    const googleSearchInfo = resolved.googleSearch !== 'off'
+      ? t({ ko: '실시간 Google 검색 결과를 반영해 생성해 (월 무료 할당 후 검색 요청당 추가 과금).', en: 'Uses live Google Search grounding (billed per search query after monthly free quota).' })
+      : undefined
     const geminiFormatLabels: Record<GeminiImageOutputFormat, string> = { auto, png: 'PNG', jpeg: 'JPEG' }
     const taskChoices = presetMode ? PRESET_GEMINI_TASKS : GEMINI_IMAGE_TASKS
     const activeTask = taskChoices.includes(resolved.task) ? resolved.task : 'generate'
@@ -150,6 +159,18 @@ export function ImageApiOutputFields({
                   : t({ ko: '모델 기본', en: 'Model default' })}
               </option>
               {resolved.thinkingLevels.map((value) => <option key={value} value={value}>{thinkingLabels[value]}</option>)}
+            </Select>
+          </Field>
+        ) : null}
+
+        {resolved.googleSearchModes.length > 0 ? (
+          <Field label={t({ ko: 'Google 검색', en: 'Google Search' })} info={googleSearchInfo}>
+            <Select
+              aria-label={t({ ko: 'Google 검색', en: 'Google Search' })}
+              value={resolved.googleSearch}
+              onChange={(event) => onChange({ geminiGoogleSearch: event.target.value as GeminiGoogleSearchMode })}
+            >
+              {resolved.googleSearchModes.map((value) => <option key={value} value={value}>{googleSearchLabels[value]}</option>)}
             </Select>
           </Field>
         ) : null}

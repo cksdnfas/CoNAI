@@ -237,6 +237,8 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
   const modelSearchValue = getImageModelSearchValue(image)
   const groups = image.groups ?? []
   const referenceHashes = image.reference_hashes ?? []
+  const groundingQueries = image.grounding?.queries ?? []
+  const groundingSources = (image.grounding?.sources ?? []).filter((source) => /^https?:\/\//i.test(source.url))
   const canTogglePromptGrouping = positivePromptTermItems.length > 0 || negativePromptTermItems.length > 0
 
   const settingsQuery = useQuery({
@@ -544,6 +546,38 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
                 {t({ ko: 'SVG 다운로드', en: 'Download SVG' })}
               </a>
             </Button>
+          </div>
+        </MetaSection>
+      ) : null}
+
+      {groundingQueries.length > 0 || groundingSources.length > 0 ? (
+        <MetaSection title={t({ ko: 'Google 검색 출처', en: 'Google Search grounding' })}>
+          <div className="space-y-2">
+            {groundingQueries.length > 0 ? (
+              <ul className="flex flex-wrap gap-1.5">
+                {groundingQueries.map((query) => (
+                  <li key={query}>
+                    <Chip tone="muted">{query}</Chip>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {groundingSources.length > 0 ? (
+              <ul className="space-y-1 text-xs">
+                {groundingSources.map((source) => (
+                  <li key={source.url} className="truncate">
+                    <a
+                      href={source.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-primary hover:underline"
+                    >
+                      {source.title || source.url}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         </MetaSection>
       ) : null}

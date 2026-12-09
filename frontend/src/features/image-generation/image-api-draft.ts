@@ -1,4 +1,5 @@
 import {
+  GEMINI_GOOGLE_SEARCH_MODES,
   GEMINI_IMAGE_ASPECT_RATIOS,
   GEMINI_IMAGE_BACKGROUNDS,
   GEMINI_IMAGE_OUTPUT_FORMATS,
@@ -16,6 +17,7 @@ import {
   getGeminiImageModelCapabilities,
   isValidOpenAiImageSize,
   resolveOpenAiImageSize,
+  type GeminiGoogleSearchMode,
   type GeminiImageAspectRatio,
   type GeminiImageBackground,
   type GeminiImageModelCapabilities,
@@ -48,6 +50,7 @@ export type ImageApiFormDraft = {
   geminiBackground: GeminiImageBackground
   geminiOutputFormat: GeminiImageOutputFormat
   geminiThinkingLevel: '' | GeminiThinkingLevel
+  geminiGoogleSearch: GeminiGoogleSearchMode
   /** Hard mask editing source image (`null` = slot waiting to be reattached or restored from library). */
   geminiBaseImage?: SelectedImageDraft | null
   /** Hard mask editing binary PNG mask (`null` = slot waiting to be reattached). */
@@ -75,6 +78,7 @@ export const DEFAULT_IMAGE_API_FORM: ImageApiFormDraft = {
   geminiBackground: 'auto',
   geminiOutputFormat: 'auto',
   geminiThinkingLevel: '',
+  geminiGoogleSearch: 'off',
   geminiBaseImage: undefined,
   geminiMaskImage: undefined,
   references: [],
@@ -95,6 +99,8 @@ export type ResolvedGeminiDraftOptions = {
   outputFormat: GeminiImageOutputFormat
   thinkingLevels: readonly GeminiThinkingLevel[]
   thinkingLevel: '' | GeminiThinkingLevel
+  googleSearchModes: readonly GeminiGoogleSearchMode[]
+  googleSearch: GeminiGoogleSearchMode
   requiresPrompt: boolean
   requiresReference: boolean
   requiresBaseMask: boolean
@@ -102,7 +108,7 @@ export type ResolvedGeminiDraftOptions = {
 
 /** Single source of truth for effective Gemini options given the selected model and task. */
 export function resolveGeminiDraftOptions(
-  form: Pick<ImageApiFormDraft, 'models' | 'geminiTask' | 'geminiAspectRatio' | 'geminiImageSize' | 'geminiBackground' | 'geminiOutputFormat' | 'geminiThinkingLevel'>,
+  form: Pick<ImageApiFormDraft, 'models' | 'geminiTask' | 'geminiAspectRatio' | 'geminiImageSize' | 'geminiBackground' | 'geminiOutputFormat' | 'geminiThinkingLevel' | 'geminiGoogleSearch'>,
 ): ResolvedGeminiDraftOptions {
   const caps = getGeminiImageModelCapabilities(form.models.gemini)
   const task: GeminiImageTask = caps.supportsSpecialTasks ? form.geminiTask : 'generate'
@@ -135,6 +141,11 @@ export function resolveGeminiDraftOptions(
     ? form.geminiThinkingLevel
     : ''
 
+  const googleSearchModes = task === 'upscale' ? [] : caps.googleSearchModes
+  const googleSearch: GeminiGoogleSearchMode = (googleSearchModes as readonly string[]).includes(form.geminiGoogleSearch)
+    ? form.geminiGoogleSearch
+    : 'off'
+
   return {
     caps,
     task,
@@ -150,6 +161,8 @@ export function resolveGeminiDraftOptions(
     outputFormat,
     thinkingLevels,
     thinkingLevel,
+    googleSearchModes,
+    googleSearch,
     requiresPrompt: task !== 'upscale',
     requiresReference: task === 'upscale' || task === 'layer_decomposition',
     requiresBaseMask: task === 'mask_edit',
@@ -197,6 +210,7 @@ export function normalizeImageApiForm(value: Partial<Record<keyof ImageApiFormDr
     geminiBackground: pick(value.geminiBackground, GEMINI_IMAGE_BACKGROUNDS, base.geminiBackground),
     geminiOutputFormat: pick(value.geminiOutputFormat, GEMINI_IMAGE_OUTPUT_FORMATS, base.geminiOutputFormat),
     geminiThinkingLevel: pick(value.geminiThinkingLevel, GEMINI_THINKING_OPTIONS, base.geminiThinkingLevel),
+    geminiGoogleSearch: pick(value.geminiGoogleSearch, GEMINI_GOOGLE_SEARCH_MODES, base.geminiGoogleSearch),
     geminiBaseImage: value.geminiBaseImage === undefined
       ? base.geminiBaseImage
       : value.geminiBaseImage === null
@@ -251,6 +265,7 @@ export function buildImageApiPayload(form: ImageApiFormDraft, prompt: string) {
     ...(resolved.supportsBackground && resolved.background !== 'auto' ? { background: resolved.background } : {}),
     ...(resolved.usesOutputFormat && resolved.outputFormat !== 'auto' ? { output_format: resolved.outputFormat } : {}),
     ...(resolved.thinkingLevel ? { thinking_level: resolved.thinkingLevel } : {}),
+    ...(resolved.googleSearch !== 'off' ? { google_search: resolved.googleSearch } : {}),
   }
 }
 
@@ -320,6 +335,7 @@ export function imageApiFormFromPayload(payload: Record<string, unknown>, curren
     geminiBackground: provider === 'gemini' ? (payload.background ?? 'auto') : current.geminiBackground,
     geminiOutputFormat: provider === 'gemini' ? (payload.output_format ?? 'auto') : current.geminiOutputFormat,
     geminiThinkingLevel: provider === 'gemini' ? (payload.thinking_level ?? '') : current.geminiThinkingLevel,
+    geminiGoogleSearch: provider === 'gemini' ? (payload.google_search ?? 'off') : current.geminiGoogleSearch,
     geminiBaseImage: provider === 'gemini' && geminiTask === 'mask_edit' ? null : undefined,
     geminiMaskImage: provider === 'gemini' && geminiTask === 'mask_edit' ? null : undefined,
     references: Array.isArray(payload.references) ? payload.references.map(() => null) : [],
@@ -337,7 +353,7 @@ export function imageApiFormFromPreset(config: { provider: ImageApiProvider; mod
   return imageApiFormFromPayload({ ...config.options, provider: config.provider, model: config.model }, DEFAULT_IMAGE_API_FORM)
 }
 
-export function imageApiReferenceCapacity(form: Pick<ImageApiFormDraft, 'provider' | 'models' | 'geminiTask' | 'geminiAspectRatio' | 'geminiImageSize' | 'geminiBackground' | 'geminiOutputFormat' | 'geminiThinkingLevel'>) {
+export function imageApiReferenceCapacity(form: Pick<ImageApiFormDraft, 'provider' | 'models' | 'geminiTask' | 'geminiAspectRatio' | 'geminiImageSize' | 'geminiBackground' | 'geminiOutputFormat' | 'geminiThinkingLevel' | 'geminiGoogleSearch'>) {
   if (form.provider === 'gemini' && resolveGeminiDraftOptions(form).requiresBaseMask) {
     return IMAGE_API_MAX_REFERENCES.gemini - 2
   }

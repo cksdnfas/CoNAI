@@ -293,6 +293,12 @@ export async function resolveQueueBackedGenerationOutput(params: {
     nodeArtifacts.svg = { type: 'text', value: svgMarkup, metadata: { kind: 'image_api-queue-svg', queueJobId: completedJob.id } }
     nodeArtifacts.text = { type: 'text', value: normalizeOptionalString(historyMetadata.image_api_text) ?? '', metadata: { kind: 'image_api-queue-text', queueJobId: completedJob.id } }
     nodeArtifacts.usage = { type: 'json', value: historyMetadata.image_api_usage ?? null, metadata: { kind: 'image_api-queue-usage', queueJobId: completedJob.id } }
+    if (historyMetadata.image_api_grounding) {
+      nodeArtifacts.metadata = {
+        ...nodeArtifacts.metadata,
+        value: { ...metadataValue, image_api_grounding: historyMetadata.image_api_grounding },
+      }
+    }
   }
   params.context.artifactsByNode.set(params.node.id, nodeArtifacts)
 }

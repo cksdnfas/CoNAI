@@ -1,6 +1,7 @@
 import sharp, { type Metadata } from 'sharp'
 import { z } from 'zod'
 import {
+  GEMINI_GOOGLE_SEARCH_MODES,
   GEMINI_IMAGE_ASPECT_RATIOS,
   GEMINI_IMAGE_SIZES,
   GEMINI_IMAGE_TASKS,
@@ -62,6 +63,8 @@ export const imageApiGenerationRequestSchema = z.object({
     .describe('Gemini only: output resolution tier (uppercase K). 0.5K only on gemini-3.1-flash-image; 8K only on gemini-nano-banana-3; upscale accepts 2K/4K/8K.'),
   thinking_level: z.enum(GEMINI_THINKING_LEVELS).optional()
     .describe('Gemini only: minimal, medium, high (model-dependent; ignored on upscale).'),
+  google_search: z.enum(GEMINI_GOOGLE_SEARCH_MODES).optional()
+    .describe('Gemini only: off (default), web (Google Web Search), or web_and_image (Web + Image Search on Nano Banana 3 / 2.1 / 3.1 Flash). Not supported on 3.1 Flash Lite, 2.5 Flash, or task="upscale".'),
   imageSaveOptions: z.object({
     format: z.enum(['original', 'png', 'jpeg', 'webp']).optional(),
     quality: z.number().min(1).max(100).optional(),
@@ -108,6 +111,7 @@ export function parseImageApiGenerationRequest(value: unknown): ImageApiGenerati
       aspect_ratio: _aspectRatio,
       image_size: _imageSize,
       thinking_level: _thinkingLevel,
+      google_search: _googleSearch,
       task: _task,
       image: _image,
       image_source_composite_hash: _imageSourceHash,
@@ -216,6 +220,16 @@ export function parseImageApiGenerationRequest(value: unknown): ImageApiGenerati
     throw new Error(`Model ${modelId} does not support thinking_level ${thinkingLevel}`)
   }
 
+  const googleSearch = request.google_search && request.google_search !== 'off' ? request.google_search : undefined
+  if (googleSearch) {
+    if (task === 'upscale') {
+      throw new Error('Google Search grounding is not supported for Gemini upscale')
+    }
+    if (!(caps.googleSearchModes as readonly string[]).includes(googleSearch)) {
+      throw new Error(`Model ${modelId} does not support google_search ${googleSearch}`)
+    }
+  }
+
   const {
     size: _size,
     quality: _quality,
@@ -224,6 +238,7 @@ export function parseImageApiGenerationRequest(value: unknown): ImageApiGenerati
     aspect_ratio: _aspectRatio,
     image_size: _imageSize,
     thinking_level: _thinkingLevel,
+    google_search: _googleSearch,
     task: _task,
     image: _image,
     image_source_composite_hash: _imageSourceHash,
@@ -244,6 +259,7 @@ export function parseImageApiGenerationRequest(value: unknown): ImageApiGenerati
     ...(background ? { background } : {}),
     ...(outputFormat ? { output_format: outputFormat } : {}),
     ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
+    ...(googleSearch ? { google_search: googleSearch } : {}),
   }
 }
 

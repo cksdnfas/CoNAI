@@ -13,7 +13,7 @@ import { resolveQueueBackedGenerationOutput } from './system-codex-operations'
 import { waitForGraphQueueCompletion } from './queue-wait'
 import { throwIfExecutionAborted } from './execution-abort'
 
-const REQUEST_OPTION_KEYS = ['model', 'task', 'size', 'quality', 'background', 'output_format', 'aspect_ratio', 'image_size', 'thinking_level'] as const
+const REQUEST_OPTION_KEYS = ['model', 'task', 'size', 'quality', 'background', 'output_format', 'aspect_ratio', 'image_size', 'thinking_level', 'google_search'] as const
 
 function artifactCompositeHash(artifact: RuntimeArtifact) {
   const metadata = artifact.metadata && typeof artifact.metadata === 'object' ? artifact.metadata as Record<string, unknown> : {}
@@ -79,7 +79,11 @@ export async function executeImageApiGenerationNode(
   }
   if (provider === 'gemini' && task === 'upscale') {
     delete options.thinking_level
+    delete options.google_search
     if (options.background === 'auto') delete options.background
+  }
+  if (options.google_search === 'off') {
+    delete options.google_search
   }
   // Lossless PNG at full size (chroma key cut-outs), as Codex's strict preserve keeps its result.
   const imageSaveOptions = resolvedInputs.preserve_png === true

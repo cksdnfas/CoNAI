@@ -508,5 +508,88 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
     const savedBanner = await FileSaver.saveGeneratedImage(wideBanner, 'image_api', { format: 'webp', quality: 90 })
     assert.equal(savedBanner.mimeType, 'image/png', 'oversized >16383px WebP request safely falls back to PNG')
     assert.equal(savedBanner.width, 16384)
+
+    // 7. Google Search grounding validation, Interactions API tools payload, and sanitized citation extraction
+    assert.throws(() => parseImageApiGenerationRequest({
+      provider: 'gemini', model: 'gemini-3.1-flash-lite-image', prompt: 'weather', google_search: 'web',
+    }), /google_search/)
+    assert.throws(() => parseImageApiGenerationRequest({
+      provider: 'gemini', model: 'gemini-3-pro-image', prompt: 'weather', google_search: 'web_and_image',
+    }), /google_search/)
+    assert.throws(() => parseImageApiGenerationRequest({
+      provider: 'gemini', model: 'gemini-nano-banana-3', task: 'upscale', references: [{ data_url: dataUrl }], google_search: 'web',
+    }), /upscale/)
+    assert.equal(parseImageApiGenerationRequest({
+      provider: 'gemini', model: 'gemini-3-pro-image', prompt: 'weather', google_search: 'web',
+    }).google_search, 'web')
+    assert.equal(parseImageApiGenerationRequest({
+      provider: 'gemini', model: 'gemini-nano-banana-3', prompt: 'weather', google_search: 'off',
+    }).google_search, undefined, 'off is omitted from normalized payload')
+
+    calls.length = 0
+    const groundedPng = await sharp({ create: { width: 24, height: 24, channels: 3, background: '#225588' } }).png().toBuffer()
+    respond = () => Response.json({
+      status: 'completed',
+      steps: [
+        { type: 'google_search_call', arguments: { queries: ['Seoul 5 day weather forecast'] } },
+        {
+          type: 'google_search_result',
+          result: [
+            { title: 'KMA Weather', url: 'https://weather.example.com/seoul' },
+            { title: 'Blocked XSS', url: 'javascript:alert(1)' },
+          ],
+        },
+        {
+          type: 'model_output',
+          content: [
+            {
+              type: 'text',
+              text: 'Generated weather chart.',
+              annotations: [
+                { type: 'url_citation', title: 'Seoul Forecast', url: 'https://forecast.example.com/5day' },
+                { type: 'url_citation', title: 'Duplicate', url: 'https://weather.example.com/seoul' },
+              ],
+            },
+            { type: 'image', mime_type: 'image/png', data: groundedPng.toString('base64') },
+          ],
+        },
+      ],
+    })
+    const groundedRun = await run({
+      provider: 'gemini',
+      model: 'gemini-nano-banana-3',
+      prompt: 'Seoul 5-day weather forecast chart',
+      aspect_ratio: '16:9',
+      image_size: '2K',
+      google_search: 'web_and_image',
+    })
+    assert.equal(groundedRun.error, null, String(groundedRun.error))
+    assert.deepEqual(calls[0].body.tools, [{ type: 'google_search', search_types: ['web_search', 'image_search'] }])
+    const groundedHistory = groundedRun.history!
+    main.db.prepare("UPDATE media_metadata SET postprocess_status = 'ready' WHERE composite_hash = ?").run(groundedHistory.composite_hash)
+    const groundedDetail = await new Promise<any>((resolve, reject) => http.get(`http://127.0.0.1:${port}/api/images/${groundedHistory.composite_hash}`, (response) => {
+      let text = ''
+      response.on('data', (chunk) => { text += chunk })
+      response.on('end', () => resolve(JSON.parse(text)))
+    }).on('error', reject))
+    assert.deepEqual(groundedDetail.data.grounding, {
+      queries: ['Seoul 5 day weather forecast'],
+      sources: [
+        { title: 'KMA Weather', url: 'https://weather.example.com/seoul' },
+        { title: 'Seoul Forecast', url: 'https://forecast.example.com/5day' },
+      ],
+    }, 'grounding exposes queries and sanitized http(s) citation URLs only')
+
+    calls.length = 0
+    const webOnlyRun = await run({
+      provider: 'gemini',
+      model: 'gemini-3-pro-image',
+      prompt: 'Stock chart',
+      aspect_ratio: '16:9',
+      image_size: '1K',
+      google_search: 'web',
+    })
+    assert.equal(webOnlyRun.error, null, String(webOnlyRun.error))
+    assert.deepEqual(calls[0].body.tools, [{ type: 'google_search' }])
   })
 })

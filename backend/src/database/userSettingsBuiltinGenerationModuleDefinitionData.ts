@@ -1,4 +1,5 @@
 import {
+  GEMINI_GOOGLE_SEARCH_MODES,
   GEMINI_IMAGE_ASPECT_RATIOS,
   GEMINI_IMAGE_SIZES,
   GEMINI_IMAGE_TASKS,
@@ -704,6 +705,11 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
         description: '나노바나나 추론 강도(minimal/medium/high). 비우면 모델 기본값, upscale에서는 무시돼.',
       },
       {
+        key: 'google_search', label: 'Google 검색', direction: 'input', data_type: 'text',
+        required: false, multiple: false, default_value: 'off',
+        description: '실시간 Google 검색 그라운딩(off/web/web_and_image). web_and_image는 나노바나나 3·2.1·2 지원, upscale·2 Lite에서는 미지원이야.',
+      },
+      {
         key: 'image', label: '참조 이미지', direction: 'input', data_type: 'image',
         required: false, multiple: true,
         description: '연결한 순서대로 추가 참조보다 앞에 보내. mask_edit에서는 첫 이미지가 원본(base_image)이 돼.',
@@ -763,6 +769,14 @@ export const BUILTIN_GENERATION_NODE_DEFINITIONS: BuiltinSystemModuleDefinition[
       {
         key: 'thinking_level', label: 'Thinking 강도', data_type: 'select', default_value: '', visible_when: GEMINI_ONLY,
         options: [{ value: '', label: '모델 기본' }, ...GEMINI_THINKING_LEVELS],
+      },
+      {
+        key: 'google_search', label: 'Google 검색', data_type: 'select', default_value: 'off', visible_when: GEMINI_ONLY,
+        options: [
+          { value: 'off', label: '끄기' },
+          { value: 'web', label: '웹 검색' },
+          { value: 'web_and_image', label: '웹 + 이미지 검색' },
+        ] satisfies Array<{ value: typeof GEMINI_GOOGLE_SEARCH_MODES[number]; label: string }>,
       },
       { key: 'image', label: '참조 이미지', data_type: 'image' },
       { key: 'mask', label: '마스크 이미지', data_type: 'mask', visible_when: GEMINI_ONLY },

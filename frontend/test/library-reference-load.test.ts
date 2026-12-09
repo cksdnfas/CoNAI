@@ -15,6 +15,7 @@ import {
   isOpenAiDraftSizeValid,
   normalizeImageApiForm,
   readImageApiReferenceStubs,
+  resolveGeminiDraftOptions,
 } from '../src/features/image-generation/image-api-draft'
 import type { GenerationHistoryRecord } from '../src/lib/api-image-generation-types'
 
@@ -97,11 +98,12 @@ test('Image API: Nano Banana 3 options and special tasks round-trip through draf
     background: 'transparent',
     output_format: 'png',
     thinking_level: 'high',
+    google_search: 'web_and_image',
   }, DEFAULT_IMAGE_API_FORM)
   const nb3Payload = buildImageApiPayload(nb3Form, 'compass icon') as Record<string, unknown>
   assert.deepEqual(
-    [nb3Payload.aspect_ratio, nb3Payload.image_size, nb3Payload.background, nb3Payload.output_format, nb3Payload.thinking_level],
-    ['8:1', '8K', 'transparent', 'png', 'high'],
+    [nb3Payload.aspect_ratio, nb3Payload.image_size, nb3Payload.background, nb3Payload.output_format, nb3Payload.thinking_level, nb3Payload.google_search],
+    ['8:1', '8K', 'transparent', 'png', 'high', 'web_and_image'],
   )
   assert.deepEqual(imageApiPresetOptions(nb3Form), {
     aspect_ratio: '8:1',
@@ -109,7 +111,27 @@ test('Image API: Nano Banana 3 options and special tasks round-trip through draf
     background: 'transparent',
     output_format: 'png',
     thinking_level: 'high',
+    google_search: 'web_and_image',
   })
+
+  // Model & task capability gating for Google Search grounding
+  assert.deepEqual(
+    resolveGeminiDraftOptions({ ...nb3Form, models: { openai: '', gemini: 'gemini-3-pro-image' } }).googleSearchModes,
+    ['off', 'web'],
+  )
+  assert.equal(
+    resolveGeminiDraftOptions({ ...nb3Form, models: { openai: '', gemini: 'gemini-3-pro-image' } }).googleSearch,
+    'off',
+    'web_and_image resets to off when switched to a web-only model',
+  )
+  assert.deepEqual(
+    resolveGeminiDraftOptions({ ...nb3Form, models: { openai: '', gemini: 'gemini-3.1-flash-lite-image' } }).googleSearchModes,
+    [],
+  )
+  assert.deepEqual(
+    resolveGeminiDraftOptions({ ...nb3Form, geminiTask: 'upscale' }).googleSearchModes,
+    [],
+  )
 
   const upscaleForm = imageApiFormFromPayload({ provider: 'gemini', task: 'upscale', image_size: '4K' }, DEFAULT_IMAGE_API_FORM)
   const upscalePayload = buildImageApiPayload({ ...upscaleForm, references: [image('src.png')] }, 'ignored') as Record<string, unknown>

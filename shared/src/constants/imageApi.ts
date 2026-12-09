@@ -47,6 +47,7 @@ export const GEMINI_UPSCALE_SIZES = ['2K', '4K', '8K'] as const
 export const GEMINI_IMAGE_BACKGROUNDS = ['auto', 'opaque', 'transparent'] as const
 export const GEMINI_IMAGE_OUTPUT_FORMATS = ['auto', 'png', 'jpeg'] as const
 export const GEMINI_THINKING_LEVELS = ['minimal', 'medium', 'high'] as const
+export const GEMINI_GOOGLE_SEARCH_MODES = ['off', 'web', 'web_and_image'] as const
 export const GEMINI_IMAGE_TASKS = ['generate', 'upscale', 'mask_edit', 'layer_decomposition', 'svg_layering'] as const
 export const IMAGE_API_OUTPUT_FORMATS = ['auto', 'png', 'jpeg', 'webp'] as const
 
@@ -59,6 +60,7 @@ export type GeminiUpscaleSize = typeof GEMINI_UPSCALE_SIZES[number]
 export type GeminiImageBackground = typeof GEMINI_IMAGE_BACKGROUNDS[number]
 export type GeminiImageOutputFormat = typeof GEMINI_IMAGE_OUTPUT_FORMATS[number]
 export type GeminiThinkingLevel = typeof GEMINI_THINKING_LEVELS[number]
+export type GeminiGoogleSearchMode = typeof GEMINI_GOOGLE_SEARCH_MODES[number]
 export type GeminiImageTask = typeof GEMINI_IMAGE_TASKS[number]
 export type ImageApiOutputFormat = typeof IMAGE_API_OUTPUT_FORMATS[number]
 
@@ -67,6 +69,7 @@ export type GeminiImageModelCapabilities = {
   readonly sizes: readonly GeminiImageSize[]
   readonly thinkingLevels: readonly GeminiThinkingLevel[]
   readonly defaultThinkingLevel: GeminiThinkingLevel | null
+  readonly googleSearchModes: readonly GeminiGoogleSearchMode[]
   readonly supportsBackground: boolean
   readonly supportsOutputFormat: boolean
   readonly supportsSpecialTasks: boolean
@@ -77,6 +80,7 @@ const GEMINI_NANO_BANANA_3_CAPABILITIES: GeminiImageModelCapabilities = {
   sizes: ['1K', '2K', '4K', '8K'],
   thinkingLevels: ['minimal', 'medium', 'high'],
   defaultThinkingLevel: 'medium',
+  googleSearchModes: ['off', 'web', 'web_and_image'],
   supportsBackground: true,
   supportsOutputFormat: true,
   supportsSpecialTasks: true,
@@ -87,6 +91,7 @@ const GEMINI_FALLBACK_CAPABILITIES: GeminiImageModelCapabilities = {
   sizes: ['1K', '2K', '4K'],
   thinkingLevels: ['minimal', 'medium', 'high'],
   defaultThinkingLevel: null,
+  googleSearchModes: [],
   supportsBackground: false,
   supportsOutputFormat: true,
   supportsSpecialTasks: false,
@@ -99,6 +104,7 @@ const GEMINI_MODEL_CAPABILITIES: Record<string, GeminiImageModelCapabilities> = 
     sizes: ['1K', '2K', '4K'],
     thinkingLevels: ['minimal', 'medium', 'high'],
     defaultThinkingLevel: 'medium',
+    googleSearchModes: ['off', 'web', 'web_and_image'],
     supportsBackground: false,
     supportsOutputFormat: true,
     supportsSpecialTasks: false,
@@ -108,6 +114,7 @@ const GEMINI_MODEL_CAPABILITIES: Record<string, GeminiImageModelCapabilities> = 
     sizes: ['0.5K', '1K', '2K', '4K'],
     thinkingLevels: ['minimal', 'high'],
     defaultThinkingLevel: 'minimal',
+    googleSearchModes: ['off', 'web', 'web_and_image'],
     supportsBackground: false,
     supportsOutputFormat: true,
     supportsSpecialTasks: false,
@@ -117,6 +124,7 @@ const GEMINI_MODEL_CAPABILITIES: Record<string, GeminiImageModelCapabilities> = 
     sizes: ['1K'],
     thinkingLevels: ['minimal', 'high'],
     defaultThinkingLevel: 'minimal',
+    googleSearchModes: [],
     supportsBackground: false,
     supportsOutputFormat: true,
     supportsSpecialTasks: false,
@@ -126,6 +134,7 @@ const GEMINI_MODEL_CAPABILITIES: Record<string, GeminiImageModelCapabilities> = 
     sizes: ['1K', '2K', '4K'],
     thinkingLevels: [],
     defaultThinkingLevel: null,
+    googleSearchModes: ['off', 'web'],
     supportsBackground: false,
     supportsOutputFormat: true,
     supportsSpecialTasks: false,
@@ -135,6 +144,7 @@ const GEMINI_MODEL_CAPABILITIES: Record<string, GeminiImageModelCapabilities> = 
     sizes: ['1K'],
     thinkingLevels: [],
     defaultThinkingLevel: null,
+    googleSearchModes: [],
     supportsBackground: false,
     supportsOutputFormat: true,
     supportsSpecialTasks: false,

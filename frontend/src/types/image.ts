@@ -98,6 +98,11 @@ export interface ImageRecord {
   /** Sidecar layered SVG download URL saved beside a Gemini Nano Banana 3 `svg_layering` PNG preview. */
   svg_url?: string | null
   svg_file_name?: string | null
+  /** Google Search grounding queries and citation links returned with a Gemini image API result. */
+  grounding?: {
+    queries: string[]
+    sources: Array<{ title?: string; url: string }>
+  } | null
   width?: number | null
   height?: number | null
   mime_type?: string | null

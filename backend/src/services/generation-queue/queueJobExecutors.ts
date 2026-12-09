@@ -934,6 +934,7 @@ async function executeImageApiJob(job: GenerationQueueJobRecord, context: QueueJ
         metadata: JSON.stringify({
           ...metadataPatch,
           image_api_usage: result.usage,
+          ...(result.grounding ? { image_api_grounding: result.grounding } : {}),
           ...(references.length > 0 ? { image_api_references: references } : {}),
           ...(index === 0 && savedSvg ? { image_api_svg: savedSvg } : {}),
         }),

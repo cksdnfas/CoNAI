@@ -192,6 +192,7 @@ export function buildImageApiMetadataPatch(
     image_api_aspect_ratio: request.aspect_ratio,
     image_api_image_size: request.image_size,
     image_api_thinking_level: request.thinking_level,
+    image_api_google_search: request.google_search,
     ...(output && output.total && output.total > 1 ? { image_api_layer_index: output.index, image_api_output_count: output.total } : {}),
     image_api_text: result.text,
   }
