@@ -61,6 +61,7 @@ export {
   OPENAI_IMAGE_RATIOS, OPENAI_IMAGE_TIERS, isValidOpenAiImageSize, resolveOpenAiImageSize,
   GEMINI_STANDARD_ASPECT_RATIOS, GEMINI_IMAGE_ASPECT_RATIOS, GEMINI_IMAGE_SIZES, GEMINI_UPSCALE_SIZES,
   GEMINI_IMAGE_BACKGROUNDS, GEMINI_IMAGE_OUTPUT_FORMATS, GEMINI_THINKING_LEVELS, GEMINI_GOOGLE_SEARCH_MODES, GEMINI_IMAGE_TASKS,
+  GEMINI_SHUTDOWN_IMAGE_MODEL_IDS, isGeminiImageModelVariant, canonicalizeGeminiImageModelId,
   IMAGE_API_OUTPUT_FORMATS, resolveGeminiImageModelId, getGeminiImageModelCapabilities,
 } from './constants/imageApi';
 export * from './utils/naiEnhance';

@@ -151,6 +151,39 @@ const GEMINI_MODEL_CAPABILITIES: Record<string, GeminiImageModelCapabilities> = 
   },
 }
 
+/** Explicit cross-named Gemini image model aliases mapped to their canonical stable model id. */
+const GEMINI_IMAGE_MODEL_ALIASES: Record<string, string> = {
+  'nano-banana-pro-preview': 'gemini-3-pro-image',
+}
+
+/**
+ * Gemini image models past Google's documented shutdown date (checked 2026-12-09) that GET /v1beta/models may still
+ * return as legacy/alias entries alongside the active GA ids.
+ */
+export const GEMINI_SHUTDOWN_IMAGE_MODEL_IDS: ReadonlySet<string> = new Set([
+  'gemini-2.0-flash-preview-image-generation',
+  'gemini-2.5-flash-image-preview',
+  'gemini-3-pro-image-preview',
+  'gemini-3.1-flash-image-preview',
+  'nano-banana-pro-preview',
+])
+
+const GEMINI_VARIANT_SUFFIX_PATTERN = /-(?:preview(?:-\d{2,4}(?:-\d{2,4})*)?|exp(?:-\d{2,4}(?:-\d{2,4})*)?|latest|\d{3})$/i
+
+/** Whether a Gemini model id is a preview, experimental, latest, or numeric-revision alias rather than a canonical id. */
+export function isGeminiImageModelVariant(id: string): boolean {
+  const trimmed = id.trim()
+  return Boolean(GEMINI_IMAGE_MODEL_ALIASES[trimmed]) || GEMINI_VARIANT_SUFFIX_PATTERN.test(trimmed)
+}
+
+/** Maps a Gemini preview/alias model id to its canonical base id (e.g. `nano-banana-pro-preview` -> `gemini-3-pro-image`). */
+export function canonicalizeGeminiImageModelId(id: string): string {
+  const trimmed = id.trim()
+  const aliased = GEMINI_IMAGE_MODEL_ALIASES[trimmed]
+  if (aliased) return aliased
+  return trimmed.replace(GEMINI_VARIANT_SUFFIX_PATTERN, '')
+}
+
 /** Resolve an optional Gemini model id to the concrete model sent to the API (empty uses the default). */
 export function resolveGeminiImageModelId(model?: string | null): string {
   return model?.trim() || IMAGE_API_DEFAULT_MODELS.gemini[0].id
@@ -158,7 +191,7 @@ export function resolveGeminiImageModelId(model?: string | null): string {
 
 /** Authoritative per-model capabilities for Gemini image models, shared across validation, API calls and UI. */
 export function getGeminiImageModelCapabilities(model?: string | null): GeminiImageModelCapabilities {
-  const id = resolveGeminiImageModelId(model)
+  const id = canonicalizeGeminiImageModelId(resolveGeminiImageModelId(model))
   const exact = GEMINI_MODEL_CAPABILITIES[id]
   if (exact) return exact
   const prefixMatch = Object.entries(GEMINI_MODEL_CAPABILITIES).find(([key]) => id.startsWith(`${key}-`))

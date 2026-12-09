@@ -271,9 +271,11 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
   })
 
   await t.test('Nano Banana 3 is the Gemini default, live model listing includes nano-banana ids, and per-model limits are enforced', async () => {
-    const { listImageApiModels, resolveImageApiModel } = await import('../src/services/imageApi/imageApiProviders')
+    const { getGeminiImageModelCapabilities } = await import('@conai/shared')
+    const { getImageApiModelOptions, invalidateImageApiModelOptions, listImageApiModels, resolveImageApiModel } = await import('../src/services/imageApi/imageApiProviders')
     const { validateImageApiMediaInputs } = await import('../src/services/imageApi/imageApiRequest')
     assert.equal(resolveImageApiModel({ provider: 'gemini' }), 'gemini-nano-banana-3')
+    assert.deepEqual(getGeminiImageModelCapabilities('nano-banana-pro-preview'), getGeminiImageModelCapabilities('gemini-3-pro-image'))
 
     calls.length = 0
     respond = () => Response.json({
@@ -281,12 +283,67 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
         { name: 'models/gemini-nano-banana-3', displayName: 'Nano Banana 3' },
         { name: 'models/gemini-nano-banana-2.1', displayName: 'Nano Banana 2.1' },
         { name: 'models/gemini-3.1-flash-image', displayName: 'Nano Banana 2' },
+        { name: 'models/gemini-2.5-flash-image', displayName: 'Nano Banana' },
+        { name: 'models/gemini-3-pro-image-preview', displayName: 'Nano Banana Pro' },
+        { name: 'models/nano-banana-pro-preview', displayName: 'Nano Banana Pro' },
+        { name: 'models/gemini-3.1-flash-image-preview', displayName: 'Nano Banana 2' },
+        { name: 'models/gemini-2.5-flash-image-preview', displayName: 'Nano Banana' },
+        { name: 'models/gemini-2.0-flash-preview-image-generation', displayName: 'Gemini 2.0 Flash Image' },
         { name: 'models/imagen-4.0-generate-001', displayName: 'Imagen 4' },
         { name: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
       ],
     })
     const listed = await listImageApiModels('gemini', 'gm-test-gemini')
-    assert.deepEqual(listed.map((model) => model.id), ['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image'])
+    assert.deepEqual(listed.map((model) => model.id), ['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-2.5-flash-image'])
+
+    invalidateImageApiModelOptions('gemini')
+    const options = await getImageApiModelOptions('gemini')
+    assert.deepEqual(
+      options.map((model) => ({ id: model.id, label: model.label })),
+      [
+        { id: 'gemini-nano-banana-3', label: 'Nano Banana 3' },
+        { id: 'gemini-nano-banana-2.1', label: 'Nano Banana 2.1' },
+        { id: 'gemini-3.1-flash-image', label: 'Nano Banana 2' },
+        { id: 'gemini-3.1-flash-lite-image', label: 'Nano Banana 2 Lite' },
+        { id: 'gemini-3-pro-image', label: 'Nano Banana Pro' },
+        { id: 'gemini-2.5-flash-image', label: 'Nano Banana' },
+      ],
+    )
+
+    // Future preview aliases of active models collapse, brand-new preview-only models stay, and colliding labels disambiguate.
+    invalidateImageApiModelOptions('gemini')
+    respond = () => Response.json({
+      models: [
+        { name: 'models/gemini-nano-banana-3-preview', displayName: 'Nano Banana 3' },
+        { name: 'models/nano-banana-3-preview', displayName: 'Nano Banana 3' },
+        { name: 'models/gemini-nano-banana-4-preview', displayName: 'Nano Banana 4' },
+        { name: 'models/gemini-4-custom-image', displayName: 'Nano Banana 4' },
+      ],
+    })
+    const futureOptions = await getImageApiModelOptions('gemini')
+    assert.deepEqual(
+      futureOptions.slice(5).map((model) => ({ id: model.id, label: model.label })),
+      [{ id: 'gemini-4-custom-image', label: 'Nano Banana 4' }],
+      'preview variant with same displayName collapses when a canonical non-preview model shares it',
+    )
+
+    invalidateImageApiModelOptions('gemini')
+    respond = () => Response.json({
+      models: [
+        { name: 'models/gemini-nano-banana-4-preview', displayName: 'Nano Banana 4' },
+        { name: 'models/nano-banana-4-preview', displayName: 'Nano Banana 4' },
+      ],
+    })
+    const previewOnlyOptions = await getImageApiModelOptions('gemini')
+    assert.deepEqual(
+      previewOnlyOptions.slice(5).map((model) => ({ id: model.id, label: model.label })),
+      [
+        { id: 'gemini-nano-banana-4-preview', label: 'Nano Banana 4 (gemini-nano-banana-4-preview)' },
+        { id: 'nano-banana-4-preview', label: 'Nano Banana 4 (nano-banana-4-preview)' },
+      ],
+      'brand-new preview-only models stay and disambiguate colliding labels with their ids',
+    )
+    invalidateImageApiModelOptions('gemini')
 
     const nb3 = parseImageApiGenerationRequest({
       provider: 'gemini',

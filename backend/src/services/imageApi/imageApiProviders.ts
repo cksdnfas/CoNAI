@@ -1,5 +1,12 @@
 import sharp from 'sharp'
-import { IMAGE_API_DEFAULT_MODELS, getGeminiImageModelCapabilities, type ImageApiProvider } from '@conai/shared'
+import {
+  GEMINI_SHUTDOWN_IMAGE_MODEL_IDS,
+  IMAGE_API_DEFAULT_MODELS,
+  canonicalizeGeminiImageModelId,
+  getGeminiImageModelCapabilities,
+  isGeminiImageModelVariant,
+  type ImageApiProvider,
+} from '@conai/shared'
 import { decodeCodexImage } from '../codexImageInputs'
 import { getImageApiKey, imageApiBaseUrl } from './imageApiKeys'
 import { validateImageApiMediaInputs, type ImageApiGenerationRequest } from './imageApiRequest'
@@ -367,6 +374,60 @@ export function generateImageApiImage(request: ImageApiGenerationRequest, signal
 /** `listed`: present in the account's model list (absent when no list was read). */
 export type ImageApiModelOption = { id: string; label: string; listed?: boolean }
 
+function normalizeModelLabel(label: string): string {
+  return label.trim().toLowerCase()
+}
+
+function mergeImageApiModelOptions(
+  provider: ImageApiProvider,
+  known: ReadonlyArray<ImageApiModelOption>,
+  listed: ReadonlyArray<ImageApiModelOption>,
+): ImageApiModelOption[] {
+  const knownIds = new Set(known.map((model) => model.id))
+  const listedIds = new Set(listed.map((model) => model.id))
+  const activeCanonicalIds = new Set<string>(knownIds)
+  const activeCanonicalLabels = new Set<string>(known.map((model) => normalizeModelLabel(model.label)))
+
+  if (provider === 'gemini') {
+    for (const model of listed) {
+      if (!isGeminiImageModelVariant(model.id)) {
+        activeCanonicalIds.add(model.id)
+        activeCanonicalLabels.add(normalizeModelLabel(model.label))
+      }
+    }
+  }
+
+  const seenIds = new Set<string>(knownIds)
+  const extras: ImageApiModelOption[] = []
+  for (const model of listed) {
+    if (seenIds.has(model.id)) continue
+    if (provider === 'gemini') {
+      if (GEMINI_SHUTDOWN_IMAGE_MODEL_IDS.has(model.id)) continue
+      if (isGeminiImageModelVariant(model.id)) {
+        const canonicalId = canonicalizeGeminiImageModelId(model.id)
+        if (activeCanonicalIds.has(canonicalId) || activeCanonicalLabels.has(normalizeModelLabel(model.label))) {
+          continue
+        }
+      }
+    }
+    seenIds.add(model.id)
+    extras.push(model)
+  }
+
+  // A known model the account does not list is kept: the list may hide preview ids.
+  const merged = [...known, ...extras].map((model) => ({ ...model, listed: listedIds.has(model.id) }))
+  const labelCounts = new Map<string, number>()
+  for (const model of merged) {
+    const key = normalizeModelLabel(model.label)
+    labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1)
+  }
+  return merged.map((model) => {
+    const collides = (labelCounts.get(normalizeModelLabel(model.label)) ?? 0) > 1
+    if (!collides || knownIds.has(model.id) || model.label === model.id) return model
+    return { ...model, label: `${model.label} (${model.id})` }
+  })
+}
+
 /** The account's image models from the provider's model list. Also serves as the key check (401 throws). */
 export async function listImageApiModels(provider: ImageApiProvider, apiKey = requireKey(provider)): Promise<ImageApiModelOption[]> {
   const known = new Map(IMAGE_API_DEFAULT_MODELS[provider].map((model) => [model.id, model.label]))
@@ -377,11 +438,18 @@ export async function listImageApiModels(provider: ImageApiProvider, apiKey = re
     })
     const json = await readJson(response, 'openai')
     const now = Date.now()
-    return (Array.isArray(json.data) ? json.data : [])
-      .filter((model: any) => typeof model?.id === 'string' && model.id.startsWith('gpt-image')
-        && !(model.shutdown_date && Date.parse(model.shutdown_date) <= now))
-      .map((model: any) => ({ id: model.id, label: known.get(model.id) ?? model.id }))
+    const seen = new Set<string>()
+    const models: ImageApiModelOption[] = []
+    for (const model of Array.isArray(json.data) ? json.data : []) {
+      const id = typeof model?.id === 'string' ? model.id.trim() : ''
+      if (!id || seen.has(id) || !id.startsWith('gpt-image')) continue
+      if (model.shutdown_date && Date.parse(model.shutdown_date) <= now) continue
+      seen.add(id)
+      models.push({ id, label: known.get(id) ?? id })
+    }
+    return models
   }
+  const seen = new Set<string>()
   const models: ImageApiModelOption[] = []
   let pageToken = ''
   for (let page = 0; page < 5; page++) {
@@ -391,9 +459,12 @@ export async function listImageApiModels(provider: ImageApiProvider, apiKey = re
     })
     const json = await readJson(response, 'gemini')
     for (const model of Array.isArray(json.models) ? json.models : []) {
-      const id = typeof model?.name === 'string' ? model.name.replace(/^models\//, '') : ''
-      if ((id.includes('image') || id.includes('nano-banana')) && !id.startsWith('imagen')) {
-        models.push({ id, label: known.get(id) ?? (typeof model.displayName === 'string' ? model.displayName : id) })
+      const id = typeof model?.name === 'string' ? model.name.replace(/^models\//, '').trim() : ''
+      if (!id || seen.has(id)) continue
+      if ((id.includes('image') || id.includes('nano-banana')) && !id.startsWith('imagen') && !GEMINI_SHUTDOWN_IMAGE_MODEL_IDS.has(id)) {
+        seen.add(id)
+        const displayName = typeof model.displayName === 'string' && model.displayName.trim() ? model.displayName.trim() : id
+        models.push({ id, label: known.get(id) ?? displayName })
       }
     }
     pageToken = typeof json.nextPageToken === 'string' ? json.nextPageToken : ''
@@ -413,10 +484,7 @@ export async function getImageApiModelOptions(provider: ImageApiProvider): Promi
   if (!getImageApiKey(provider)) return known
   try {
     const listed = await listImageApiModels(provider)
-    const listedIds = new Set(listed.map((model) => model.id))
-    // A known model the account does not list is kept: the list may hide preview ids.
-    const value = [...known, ...listed.filter((model) => !known.some((entry) => entry.id === model.id))]
-      .map((model) => ({ ...model, listed: listedIds.has(model.id) }))
+    const value = mergeImageApiModelOptions(provider, known, listed)
     modelOptionsCache.set(provider, { value, expiresAt: Date.now() + MODEL_OPTIONS_TTL_MS })
     return value
   } catch (error) {
