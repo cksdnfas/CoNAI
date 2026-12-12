@@ -83,6 +83,10 @@ const MODEL_LIST_MAX_PAGES = 5
 let modelListCache: { value: CodexModelSuggestions; expiresAt: number } | null = null
 let modelListInFlight: Promise<CodexModelSuggestions> | null = null
 
+export function invalidateCodexModelSuggestions() {
+  modelListCache = null
+}
+
 function readReasoningEfforts(value: unknown, key: 'reasoningEffort' | 'effort'): CodexReasoningEffort[] | undefined {
   if (!Array.isArray(value)) return undefined
   return [...new Set(value.flatMap((entry) => {

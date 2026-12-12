@@ -747,7 +747,7 @@ export function CodexGenerationPanel({
           {statusPortalTarget ? createPortal(toolbarStatusContent, statusPortalTarget) : null}
           <GenerationBlockLayout surface="codex" blocks={{ ...editorBlocks, action: actionSection, result: blockLayout.result }} />
         </div>
-        <CodexDeviceLoginDialog open={isCodexLoginOpen} onClose={handleCloseCodexLogin} onSucceeded={handleRefreshStatus} />
+        <CodexDeviceLoginDialog open={isCodexLoginOpen} onClose={handleCloseCodexLogin} onSucceeded={handleRefreshStatus} authMethod={codexStatus?.authMode ?? null} apiKeyStored={codexStatus?.authMode === 'api_key'} />
       {chatPresetModal}
       </>
     )
@@ -778,7 +778,7 @@ export function CodexGenerationPanel({
         {useInlineActionBar ? <GenerateActionDock>{actionSection}</GenerateActionDock> : null}
       </div>
 
-      <CodexDeviceLoginDialog open={isCodexLoginOpen} onClose={handleCloseCodexLogin} onSucceeded={handleRefreshStatus} />
+      <CodexDeviceLoginDialog open={isCodexLoginOpen} onClose={handleCloseCodexLogin} onSucceeded={handleRefreshStatus} authMethod={codexStatus?.authMode ?? null} apiKeyStored={codexStatus?.authMode === 'api_key'} />
       {chatPresetModal}
     </>
   )

@@ -17,7 +17,7 @@ export function useAgentCliQueries(agent: AgentRuntimeName) {
   const usage = useQuery({
     queryKey: agentCliUsageQueryKey(agent),
     queryFn: () => agent === 'pi' ? null : getAgentCliUsage(agent),
-    enabled: agent !== 'pi' && status.data?.authenticated === true,
+    enabled: agent !== 'pi' && status.data?.authenticated === true && status.data?.authMethod !== 'api_key',
     retry: false,
     staleTime: 300_000,
     refetchInterval: 300_000,

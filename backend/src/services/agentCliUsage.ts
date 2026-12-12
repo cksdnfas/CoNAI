@@ -2,8 +2,10 @@ import fs from 'fs'
 import path from 'path'
 import type { AgentCliName, AgentCliUsage, AgentCliUsageWindow } from '@conai/shared'
 import { runtimePaths } from '../config/runtimePaths'
-import { claudeConfigDir } from './claudeCli'
+import { claudeConfigDir, isClaudeApiKeyActive, onClaudeAuthChanged } from './claudeCli'
 import { isCodexCliUpdating, onBeforeCodexCliUpdate } from './codexCliMaintenance'
+import { onCodexAuthChanged } from './codexDeviceLogin'
+import { isCodexApiKeyConfiguredInAuthFile } from './codexGenerationExecutor'
 import { CodexAppServerClient } from './codex-chat/codexAppServerClient'
 
 const CACHE_MS = 60000
@@ -15,6 +17,12 @@ let codexProbe: CodexAppServerClient | null = null
 
 // A running app-server keeps the CLI files locked on Windows; the probe yields to an update.
 onBeforeCodexCliUpdate(() => { codexProbe?.close() })
+onClaudeAuthChanged(() => { cache.delete('claude') })
+onCodexAuthChanged(() => { cache.delete('codex') })
+
+export function invalidateAgentCliUsage(agent: AgentCliName) {
+  cache.delete(agent)
+}
 
 const percent = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(value))) : null
 const isoTime = (value: unknown) => {
@@ -45,6 +53,7 @@ export function codexUsageWindows(raw: { rateLimits?: CodexLimit | null; rateLim
 }
 
 async function loadCodexUsage(): Promise<AgentCliUsage> {
+  if (isCodexApiKeyConfiguredInAuthFile()) return result([], 'Codex 구독 로그인일 때만 한도를 볼 수 있어.')
   if (isCodexCliUpdating() || codexProbe) return result([], 'Codex 업데이트 중이라 한도를 확인하지 못했어.')
   fs.mkdirSync(runtimePaths.tempDir, { recursive: true })
   let client: CodexAppServerClient | null = null
@@ -53,7 +62,10 @@ async function loadCodexUsage(): Promise<AgentCliUsage> {
     codexProbe = client
     const raw = await client.request<Parameters<typeof codexUsageWindows>[0]>('account/rateLimits/read', null, REQUEST_TIMEOUT_MS)
     return result(codexUsageWindows(raw ?? {}))
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && /chatgpt authentication required/i.test(error.message)) {
+      return result([], 'Codex 구독 로그인일 때만 한도를 볼 수 있어.')
+    }
     return result([], 'Codex 한도를 확인하지 못했어.')
   } finally {
     client?.close()
@@ -102,7 +114,7 @@ export const claudeRenewal = { load: () => import('./codex-chat/claudeChatComple
 /** Manual refresh only: reuse the chat runner's isolation, request lock and credential refresh/write-back. */
 async function renewClaudeToken() {
   // A configured API key or fixed OAuth token cannot renew the file-based subscription login.
-  if (process.env.ANTHROPIC_API_KEY?.trim() || process.env.CLAUDE_CODE_OAUTH_TOKEN?.trim()) return
+  if (isClaudeApiKeyActive() || process.env.CLAUDE_CODE_OAUTH_TOKEN?.trim()) return
   const { streamClaudeChatCompletion, CLAUDE_CHAT_PROVIDER } = await claudeRenewal.load()
   try {
     await streamClaudeChatCompletion({
@@ -117,6 +129,7 @@ async function renewClaudeToken() {
 }
 
 async function loadClaudeUsage(renew = false): Promise<AgentCliUsage> {
+  if (isClaudeApiKeyActive()) return result([], 'Claude 구독 로그인일 때만 한도를 볼 수 있어.')
   const token = claudeAccessToken()
   if (!token) return result([], 'Claude 구독 로그인일 때만 한도를 볼 수 있어.')
   if (token === 'expired') {

@@ -12,4 +12,6 @@ export const startClaudeLogin = () => requestApiData<ClaudeLoginState>(`${route(
 export const getClaudeLogin = () => requestApiData<ClaudeLoginState>(`${route('claude')}/login`)
 export const cancelClaudeLogin = () => requestApiData<ClaudeLoginState>(`${route('claude')}/login`, { method: 'DELETE' })
 export const submitClaudeLoginCode = (code: string) => requestApiData<ClaudeLoginState>(`${route('claude')}/login/code`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) })
+export const saveAgentCliApiKey = (agent: AgentCliName, apiKey: string) => requestApiData<AgentCliStatus>(`${route(agent)}/api-key`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apiKey }) }, { timeoutMs: 60000 })
+export const deleteAgentCliApiKey = (agent: AgentCliName) => requestApiData<AgentCliStatus>(`${route(agent)}/api-key`, { method: 'DELETE' }, { timeoutMs: 60000 })
 export const getClaudeModels = () => requestApiData<ClaudeModelList>(`${route('claude')}/models`)

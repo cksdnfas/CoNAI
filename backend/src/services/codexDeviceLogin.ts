@@ -1,6 +1,38 @@
+import fs from 'fs'
 import { spawn, type ChildProcess } from 'child_process'
+import type { AgentCliStatus } from '@conai/shared'
 import { runtimePaths } from '../config/runtimePaths'
-import { killCodexProcessTree, resolveCodexCommand, scheduleCodexProcessTimeout } from './codexGenerationExecutor'
+import { validateAgentCliApiKey } from './agentCliApiKeyValidation'
+import { clearConnectionHealth } from './codex-chat/connectionHealthState'
+import { isCodexCliUpdating } from './codexCliMaintenance'
+import {
+  codexHomeDir,
+  getCodexAvailabilityStatus,
+  isCodexApiKeyConfiguredInAuthFile,
+  killCodexProcessTree,
+  resolveCodexCommand,
+  scheduleCodexProcessTimeout,
+} from './codexGenerationExecutor'
+import { invalidateCodexModelSuggestions } from './codexGenerationOptions'
+
+const CODEX_HEALTH_KEY = '__conai_codex__'
+const CODEX_API_KEY_LOGIN_TIMEOUT_MS = 30 * 1000
+const CODEX_LOGOUT_TIMEOUT_MS = 15 * 1000
+const authChangedHooks = new Set<() => Promise<void> | void>()
+
+/** Run after Codex CLI credentials change (device login, API key save or logout). */
+export function onCodexAuthChanged(hook: () => Promise<void> | void) {
+  authChangedHooks.add(hook)
+  return () => { authChangedHooks.delete(hook) }
+}
+
+async function notifyCodexAuthChanged() {
+  invalidateCodexModelSuggestions()
+  clearConnectionHealth(CODEX_HEALTH_KEY)
+  for (const hook of authChangedHooks) {
+    try { await hook() } catch { /* cache/session hooks are best-effort */ }
+  }
+}
 
 export type CodexDeviceLoginStatus = 'idle' | 'starting' | 'pending' | 'succeeded' | 'failed' | 'cancelled'
 
@@ -148,6 +180,7 @@ export async function startCodexDeviceLogin(): Promise<CodexDeviceLoginState> {
 
     if (code === 0) {
       finish({ status: 'succeeded', message: null })
+      void notifyCodexAuthChanged()
       return
     }
 
@@ -175,4 +208,80 @@ export function cancelCodexDeviceLogin(): CodexDeviceLoginState {
   }
 
   return getCodexDeviceLoginState()
+}
+
+export async function getCodexAgentCliStatus(): Promise<AgentCliStatus> {
+  const status = await getCodexAvailabilityStatus()
+  return {
+    installed: status.installed,
+    authenticated: status.authenticated,
+    available: status.available,
+    authMethod: status.authMode,
+    apiKeyStored: status.authMode === 'api_key',
+    message: status.available ? null : 'Codex 설치 또는 로그인 상태를 확인해줘.',
+  }
+}
+
+async function runCodexAuthCommand(args: string[], options: { timeoutMs: number; stdin?: string }): Promise<{ code: number | null; timedOut: boolean }> {
+  fs.mkdirSync(runtimePaths.tempDir, { recursive: true })
+  const resolvedCommand = resolveCodexCommand()
+  return await new Promise((resolve, reject) => {
+    const child = spawn(resolvedCommand.command, [...resolvedCommand.prefixArgs, ...args], {
+      cwd: runtimePaths.tempDir,
+      stdio: [options.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      env: { ...process.env, NO_COLOR: '1' },
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    })
+    const timeout = scheduleCodexProcessTimeout(child, options.timeoutMs)
+    // Authentication commands may print secrets or masked keys; never surface raw CLI output.
+    child.stdout?.on('data', () => {})
+    child.stderr?.on('data', () => {})
+    child.stdin?.on('error', () => {})
+    child.once('error', () => {
+      timeout.clear()
+      reject(new Error('Codex CLI를 실행하지 못했어. 설치와 실행 경로를 확인해줘.'))
+    })
+    child.once('close', (code) => {
+      timeout.clear()
+      resolve({ code, timedOut: timeout.timedOut })
+    })
+    if (options.stdin !== undefined) {
+      child.stdin?.end(options.stdin)
+    }
+  })
+}
+
+/** Validate an OpenAI API key and sign Codex CLI in via stdin (`codex login --with-api-key`). */
+export async function saveCodexApiKey(rawKey: unknown): Promise<AgentCliStatus> {
+  if (isCodexCliUpdating()) {
+    throw new Error('Codex CLI 업데이트가 끝난 뒤 API 키를 저장해줘.')
+  }
+  const apiKey = await validateAgentCliApiKey('codex', rawKey)
+  cancelCodexDeviceLogin()
+  fs.mkdirSync(codexHomeDir(), { recursive: true, mode: 0o700 })
+  const result = await runCodexAuthCommand(['login', '--with-api-key'], {
+    timeoutMs: CODEX_API_KEY_LOGIN_TIMEOUT_MS,
+    stdin: `${apiKey}\n`,
+  })
+  if (result.timedOut) throw new Error('Codex API 키 로그인 시간이 초과됐어.')
+  if (result.code !== 0) throw new Error('Codex API 키를 저장하지 못했어. CLI 설치와 권한을 확인해줘.')
+  await notifyCodexAuthChanged()
+  return getCodexAgentCliStatus()
+}
+
+/** Remove stored API key credentials from Codex (`codex logout`); leaves ChatGPT OAuth sessions untouched. */
+export async function deleteCodexApiKey(): Promise<AgentCliStatus> {
+  if (isCodexCliUpdating()) {
+    throw new Error('Codex CLI 업데이트가 끝난 뒤 다시 시도해줘.')
+  }
+  const current = await getCodexAvailabilityStatus()
+  if (current.authMode === 'api_key' || isCodexApiKeyConfiguredInAuthFile()) {
+    cancelCodexDeviceLogin()
+    const result = await runCodexAuthCommand(['logout'], { timeoutMs: CODEX_LOGOUT_TIMEOUT_MS })
+    if (result.timedOut) throw new Error('Codex 로그아웃 시간이 초과됐어.')
+    if (result.code !== 0) throw new Error('저장된 Codex API 키를 지우지 못했어.')
+    await notifyCodexAuthChanged()
+  }
+  return getCodexAgentCliStatus()
 }

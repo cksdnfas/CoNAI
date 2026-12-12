@@ -1,10 +1,9 @@
 import { Router } from 'express'
 import { asyncHandler } from '../../middleware/asyncHandler'
 import { requireAdmin } from '../../middleware/authMiddleware'
-import { getCodexAvailabilityStatus } from '../../services/codexGenerationExecutor'
 import { getCodexCliVersionInfo, updateCodexCli } from '../../services/codexCliMaintenance'
-import { cancelCodexDeviceLogin, getCodexDeviceLoginState, startCodexDeviceLogin } from '../../services/codexDeviceLogin'
-import { cancelClaudeLogin, getClaudeLogin, getClaudeModels, getClaudeStatus, getClaudeVersion, startClaudeLogin, submitClaudeLoginCode, updateClaudeCli } from '../../services/claudeCli'
+import { cancelCodexDeviceLogin, deleteCodexApiKey, getCodexAgentCliStatus, getCodexDeviceLoginState, saveCodexApiKey, startCodexDeviceLogin } from '../../services/codexDeviceLogin'
+import { cancelClaudeLogin, deleteClaudeApiKey, getClaudeLogin, getClaudeModels, getClaudeStatus, getClaudeVersion, saveClaudeApiKey, startClaudeLogin, submitClaudeLoginCode, updateClaudeCli } from '../../services/claudeCli'
 import { getAgentCliUsage } from '../../services/agentCliUsage'
 import { getPiStatus, getPiVersion, updatePi } from '../../services/piRuntime'
 import { sendRouteBadRequest } from '../routeValidation'
@@ -29,7 +28,7 @@ agentCliRoutes.use('/agent-cli/:agent', requireAdmin, (req, res, next) => {
   next()
 })
 agentCliRoutes.get('/agent-cli/:agent/status', asyncHandler(async (req, res) => {
-  const data = req.params.agent === 'claude' ? await getClaudeStatus() : await getCodexAvailabilityStatus().then((status) => ({ installed: status.installed, authenticated: status.authenticated, available: status.available, authMethod: null, message: status.available ? null : 'Codex 설치 또는 로그인 상태를 확인해줘.' }))
+  const data = req.params.agent === 'claude' ? await getClaudeStatus() : await getCodexAgentCliStatus()
   res.json({ success: true, data })
 }))
 agentCliRoutes.get('/agent-cli/:agent/usage', asyncHandler(async (req, res) => {
@@ -63,3 +62,19 @@ agentCliRoutes.post('/agent-cli/claude/login/code', (req, res) => {
 agentCliRoutes.delete('/agent-cli/:agent/login', (req, res) => {
   res.json({ success: true, data: req.params.agent === 'claude' ? cancelClaudeLogin() : cancelCodexDeviceLogin() })
 })
+agentCliRoutes.put('/agent-cli/:agent/api-key', asyncHandler(async (req, res) => {
+  try {
+    const data = req.params.agent === 'claude' ? await saveClaudeApiKey(req.body?.apiKey) : await saveCodexApiKey(req.body?.apiKey)
+    res.json({ success: true, data })
+  } catch (error) {
+    sendRouteBadRequest(res, error instanceof Error ? error.message : 'API key sign-in failed')
+  }
+}))
+agentCliRoutes.delete('/agent-cli/:agent/api-key', asyncHandler(async (req, res) => {
+  try {
+    const data = req.params.agent === 'claude' ? await deleteClaudeApiKey() : await deleteCodexApiKey()
+    res.json({ success: true, data })
+  } catch (error) {
+    sendRouteBadRequest(res, error instanceof Error ? error.message : 'API key removal failed')
+  }
+}))

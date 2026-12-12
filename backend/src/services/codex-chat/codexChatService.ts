@@ -20,6 +20,7 @@ import type { McpRequester } from '../../mcp/context'
 import { chatPageSessionSignature, chatPageToolSignature } from '../../mcp/context'
 import { CATALOG_OPEN_TOOL, unwrapCatalogCall } from '../../mcp/toolCatalog'
 import { onBeforeCodexCliUpdate, isCodexCliUpdating } from '../codexCliMaintenance'
+import { onCodexAuthChanged } from '../codexDeviceLogin'
 import { resolveCodexCommand } from '../codexGenerationExecutor'
 import { getCodexModelSuggestions } from '../codexGenerationOptions'
 import { CodexAppServerClient, type CodexAppServerNotification } from './codexAppServerClient'
@@ -1678,11 +1679,17 @@ export const CodexChatService = {
   },
 }
 
-// Profiles pass model and effort per turn, so only a CLI update needs the processes gone (it must not replace running binaries).
+// Profiles pass model and effort per turn, so only a CLI update or auth switch needs the processes gone.
 onBeforeCodexCliUpdate(() => {
   probes.clear()
   catalogs.clear()
   return CodexChatService.stopAllSessions('CLI 업데이트')
+})
+
+onCodexAuthChanged(() => {
+  probes.clear()
+  catalogs.clear()
+  return CodexChatService.stopAllSessions('Codex 인증 변경')
 })
 
 export { codexHistoryRecap, codexInputMeta } from './chatSessionMemory'

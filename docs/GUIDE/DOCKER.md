@@ -78,12 +78,14 @@ exit
 
 ## Codex 로그인
 
-이미지에 Codex CLI가 들어 있습니다. 관리자 계정으로 생성 → Codex 탭을 열고, `로그인 필요` 옆 로그인 버튼을 누르면 일회용 코드와 인증 페이지 링크가 뜹니다. 아무 브라우저에서 인증 페이지를 열어 코드를 입력하면 자동으로 적용됩니다.
+이미지에 Codex CLI가 들어 있습니다. 관리자 계정으로 **설정 → AI 연결 → CLI 인증과 업데이트** 또는 생성 → Codex 탭에서 인증 창을 열어 **계정 로그인**(일회용 코드) 또는 **API 키**(OpenAI API 키)로 인증합니다.
 
 앱 대신 터미널에서 해도 됩니다.
 
 ```bash
 docker compose exec conai codex login --device-auth
+# 또는 API 키 인증
+printenv OPENAI_API_KEY | docker compose exec -i conai codex login --with-api-key
 ```
 
 로그인 정보는 볼륨의 `/app/data/user/codex`(`CODEX_HOME`)에 저장되므로 이미지를 다시 빌드해도 유지됩니다. 이 폴더에는 계정 토큰이 들어 있으니 볼륨 백업을 다룰 때 주의하세요.
@@ -106,7 +108,7 @@ docker compose exec conai claude auth login --claudeai
 
 pi 실행 방식이 쓰는 pi 런타임은 이미지의 앱 의존성에 포함됩니다. 같은 화면의 **pi** 줄에서 업데이트하면 `/app/data/user/pi-runtime`에 설치되어 데이터 볼륨과 함께 유지되고, 이미지 포함본보다 새로운 버전을 사용합니다.
 
-자동화용 OAuth 토큰은 `claude setup-token`으로 발급해 `CLAUDE_CODE_OAUTH_TOKEN` 환경 변수에 넣을 수도 있습니다. API 인증은 `ANTHROPIC_API_KEY`를 사용합니다. 키·토큰을 이미지나 저장소에 포함하지 않습니다. OAuth 토큰의 만료·교체는 관리자가 처리합니다. 제3자 제품에서 claude.ai 로그인·구독 한도를 제공하는 사용에는 Anthropic 사전 승인이 필요하다는 [공식 연동 안내](https://code.claude.com/docs/en/agent-sdk/overview#get-started)를 확인하세요.
+자동화용 OAuth 토큰은 `claude setup-token`으로 발급해 `CLAUDE_CODE_OAUTH_TOKEN` 환경 변수에 넣을 수도 있습니다. API 키 인증은 **설정 → AI 연결 → CLI 인증과 업데이트**의 Claude Code 인증 창(**API 키** 탭)에 저장하거나 `ANTHROPIC_API_KEY` 환경 변수를 사용합니다. 앱에 저장한 키는 DB에 암호화 보관됩니다. 키·토큰을 이미지나 저장소에 포함하지 않습니다. OAuth 토큰의 만료·교체는 관리자가 처리합니다. 제3자 제품에서 claude.ai 로그인·구독 한도를 제공하는 사용에는 Anthropic 사전 승인이 필요하다는 [공식 연동 안내](https://code.claude.com/docs/en/agent-sdk/overview#get-started)를 확인하세요.
 
 Claude 채팅은 별도의 전용 홈에서 기본 파일·셸 도구를 끄고 허용된 CoNAI 도구만 제공합니다. Codex 이미지 생성의 `CODEX_SANDBOX_MODE`는 Claude 채팅에 적용하지 않습니다.
 

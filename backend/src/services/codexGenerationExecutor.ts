@@ -71,6 +71,8 @@ const CODEX_KILL_GRACE_MS = 5000
 const SUPPORTED_OUTPUT_FORMATS = new Set(['png', 'jpeg', 'webp'])
 const SUPPORTED_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 const CODEX_AUTHENTICATED_PATTERN = /(^|\n)\s*logged in using\s+(.+)/i
+const CODEX_API_KEY_CONFIGURED_PATTERN = /(^|\n)\s*api key configured(?:\s*-\s*(.+))?/i
+const CODEX_API_KEY_SCRUB_PATTERN = /((?:api key configured|logged in using (?:an )?api key)\s*-\s*)[^\r\n]+/gi
 const CODEX_UNAUTHENTICATED_PATTERNS = [
   /(^|\n)\s*not logged in\b/i,
   /(^|\n)\s*login required\b/i,
@@ -450,17 +452,43 @@ function bindCodexProcessAbort(child: ChildProcess, signal?: AbortSignal): Codex
   }
 }
 
-function parseCodexAvailabilityOutput(rawOutput: string, exitCode: number | null, command: string): CodexAvailabilityStatus {
+export function codexHomeDir() {
+  return path.resolve(process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex'))
+}
+
+/** Fast check for Codex's file-backed API key mode in `CODEX_HOME/auth.json` without spawning the CLI. */
+export function isCodexApiKeyConfiguredInAuthFile(): boolean {
+  try {
+    const authPath = path.join(codexHomeDir(), 'auth.json')
+    if (!fs.existsSync(authPath) || fs.lstatSync(authPath).isSymbolicLink()) return false
+    const parsed = JSON.parse(fs.readFileSync(authPath, 'utf8')) as { auth_mode?: unknown; OPENAI_API_KEY?: unknown; tokens?: unknown }
+    if (parsed.auth_mode === 'apikey') return true
+    return typeof parsed.OPENAI_API_KEY === 'string' && parsed.OPENAI_API_KEY.trim().length > 0 && !parsed.tokens
+  } catch {
+    return false
+  }
+}
+
+export function parseCodexAvailabilityOutput(rawOutput: string, exitCode: number | null, command: string): CodexAvailabilityStatus {
   const authenticatedMatch = rawOutput.match(CODEX_AUTHENTICATED_PATTERN)
+  const apiKeyConfiguredMatch = rawOutput.match(CODEX_API_KEY_CONFIGURED_PATTERN)
   const explicitlyUnauthenticated = CODEX_UNAUTHENTICATED_PATTERNS.some((pattern) => pattern.test(rawOutput))
-  const authenticated = Boolean(authenticatedMatch) && !explicitlyUnauthenticated
+  const isApiKeyAuth = Boolean(apiKeyConfiguredMatch) || Boolean(authenticatedMatch && /\bapi\s*key\b/i.test(authenticatedMatch[2]))
+  const authenticated = (Boolean(authenticatedMatch) || Boolean(apiKeyConfiguredMatch)) && !explicitlyUnauthenticated
   const installed = true
-  const authMode = authenticatedMatch?.[2]?.trim() ?? null
+  const authMode = !authenticated
+    ? null
+    : isApiKeyAuth
+      ? 'api_key'
+      : authenticatedMatch?.[2]?.trim() ?? null
+  const sanitizedRawOutput = isApiKeyAuth
+    ? rawOutput.replace(CODEX_API_KEY_SCRUB_PATTERN, 'API key configured')
+    : rawOutput
   const message = authenticated
-    ? (authenticatedMatch?.[0]?.trim() || rawOutput || 'Logged in')
+    ? (isApiKeyAuth ? 'API key configured' : (authenticatedMatch?.[0]?.trim() || sanitizedRawOutput || 'Logged in'))
     : explicitlyUnauthenticated
       ? 'Codex 로그인 필요: 서버에서 `codex login`이 먼저 완료되어야 해.'
-      : (rawOutput || `Codex login status exited with code ${exitCode ?? 'unknown'}`)
+      : (sanitizedRawOutput || `Codex login status exited with code ${exitCode ?? 'unknown'}`)
 
   return {
     installed,
@@ -468,7 +496,7 @@ function parseCodexAvailabilityOutput(rawOutput: string, exitCode: number | null
     available: installed && authenticated,
     authMode,
     command,
-    rawOutput,
+    rawOutput: sanitizedRawOutput,
     message,
     exitCode,
   }

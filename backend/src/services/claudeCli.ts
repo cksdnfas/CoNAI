@@ -4,9 +4,15 @@ import path from 'path'
 import { spawn, type ChildProcess } from 'child_process'
 import type { AgentCliStatus, AgentCliVersion, ClaudeLoginState, ClaudeModelList, ClaudeModelOption } from '@conai/shared'
 import { runtimePaths } from '../config/runtimePaths'
+import { userSettingsDb } from '../database/userSettingsDb'
+import { ExternalApiProvider } from '../models/ExternalApiProvider'
+import { validateAgentCliApiKey } from './agentCliApiKeyValidation'
+import { clearConnectionHealth } from './codex-chat/connectionHealthState'
 import { compareCodexVersions, killCodexProcessTree, scheduleCodexProcessTimeout } from './codexGenerationExecutor'
 
 const PACKAGE = '@anthropic-ai/claude-code'
+const CLAUDE_API_KEY_PROVIDER = 'claude_code_api_key'
+const CLAUDE_CHAT_HEALTH_KEY = '__conai_claude_code__'
 const VERSION = /\b(\d+\.\d+\.\d+(?:-[\w.]+)?)\b/
 let updating = false
 let activeRequests = 0
@@ -16,6 +22,42 @@ let state: ClaudeLoginState = { status: 'idle', verificationUrl: null, expiresAt
 const MODEL_LIST_TTL_MS = 3600000
 let modelCache: { value: ClaudeModelList; expiresAt: number } | null = null
 let modelsInFlight: Promise<ClaudeModelList> | null = null
+const authChangedHooks = new Set<() => Promise<void> | void>()
+
+/** Run after Claude Code credentials change (API key save/remove or OAuth sign-in). */
+export function onClaudeAuthChanged(hook: () => Promise<void> | void) {
+  authChangedHooks.add(hook)
+  return () => { authChangedHooks.delete(hook) }
+}
+
+async function notifyClaudeAuthChanged() {
+  signedIn = null
+  modelCache = null
+  backgroundLoadBlocked = false
+  clearConnectionHealth(CLAUDE_CHAT_HEALTH_KEY)
+  for (const hook of authChangedHooks) {
+    try { await hook() } catch { /* cache/session hooks are best-effort */ }
+  }
+}
+
+export function getStoredClaudeApiKey(): string | null {
+  if (!userSettingsDb) return null
+  return ExternalApiProvider.getDecryptedKey(CLAUDE_API_KEY_PROVIDER)?.trim() || null
+}
+
+export function hasStoredClaudeApiKey(): boolean {
+  return Boolean(getStoredClaudeApiKey())
+}
+
+/** True when Claude Code uses an API key (stored in CoNAI or configured in server env) instead of subscription OAuth. */
+export function isClaudeApiKeyActive(): boolean {
+  return Boolean(getStoredClaudeApiKey() || process.env.ANTHROPIC_API_KEY?.trim())
+}
+
+function clearStoredClaudeApiKey() {
+  if (!userSettingsDb) return
+  if (ExternalApiProvider.exists(CLAUDE_API_KEY_PROVIDER)) ExternalApiProvider.delete(CLAUDE_API_KEY_PROVIDER)
+}
 
 export function claudeConfigDir() {
   return path.resolve(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), '.claude'))
@@ -50,7 +92,12 @@ export function claudeEnvironment(configDir = claudeConfigDir(), credentials = t
   const env: NodeJS.ProcessEnv = {}
   for (const key of ['PATH', 'Path', 'SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT']) if (process.env[key]) env[key] = process.env[key]
   if (credentials) {
-    for (const key of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']) if (process.env[key]?.trim()) env[key] = process.env[key]
+    const storedApiKey = getStoredClaudeApiKey()
+    if (storedApiKey) {
+      env.ANTHROPIC_API_KEY = storedApiKey
+    } else {
+      for (const key of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']) if (process.env[key]?.trim()) env[key] = process.env[key]
+    }
   }
   return { ...env, CLAUDE_CONFIG_DIR: configDir, NO_COLOR: '1', DISABLE_UPDATES: '1', DISABLE_AUTOUPDATER: '1' }
 }
@@ -78,8 +125,9 @@ const SIGNED_IN_REUSE_MS = 60_000
  * again, and a session that ended meanwhile still fails the reply's own CLI run. Login, logout and updates check anew.
  */
 export async function getClaudeStatus(maxAgeMs = 0): Promise<AgentCliStatus> {
+  const apiKeyStored = hasStoredClaudeApiKey()
   if (maxAgeMs > 0 && signedIn && Date.now() - signedIn.at < Math.min(maxAgeMs, SIGNED_IN_REUSE_MS) && !login) {
-    return { installed: true, authenticated: true, available: !updating, authMethod: signedIn.authMethod, message: null }
+    return { installed: true, authenticated: true, available: !updating, authMethod: signedIn.authMethod, apiKeyStored, message: null }
   }
   const cli = resolveClaudeCommand()
   try {
@@ -87,11 +135,12 @@ export async function getClaudeStatus(maxAgeMs = 0): Promise<AgentCliStatus> {
     let auth: { loggedIn?: unknown; authMethod?: unknown } = {}
     try { auth = JSON.parse(result.stdout) } catch { /* fail closed */ }
     const authenticated = result.code === 0 && auth.loggedIn === true
-    signedIn = authenticated ? { authMethod: typeof auth.authMethod === 'string' ? auth.authMethod : null, at: Date.now() } : null
-    return { installed: true, authenticated, available: authenticated && !updating, authMethod: typeof auth.authMethod === 'string' ? auth.authMethod : null, message: authenticated ? null : 'Claude Code 로그인이 필요하거나 인증 상태를 확인하지 못했어.' }
+    const authMethod = typeof auth.authMethod === 'string' ? auth.authMethod : null
+    signedIn = authenticated ? { authMethod, at: Date.now() } : null
+    return { installed: true, authenticated, available: authenticated && !updating, authMethod, apiKeyStored, message: authenticated ? null : 'Claude Code 로그인이 필요하거나 인증 상태를 확인하지 못했어.' }
   } catch {
     signedIn = null
-    return { installed: false, authenticated: false, available: false, authMethod: null, message: 'Claude Code 설치 또는 실행 경로를 확인해줘.' }
+    return { installed: false, authenticated: false, available: false, authMethod: null, apiKeyStored, message: 'Claude Code 설치 또는 실행 경로를 확인해줘.' }
   }
 }
 
@@ -263,7 +312,17 @@ export async function startClaudeLogin() {
   child.stdin.on('error', () => {})
   const finish = (status: ClaudeLoginState['status'], message: string | null) => {
     clearTimeout(waitTimer); timeout.clear()
-    if (login === session) { state = { status, message, verificationUrl: null, expiresAt: null }; login = null; modelCache = null; backgroundLoadBlocked = false }
+    if (login === session) {
+      state = { status, message, verificationUrl: null, expiresAt: null }
+      login = null
+      modelCache = null
+      backgroundLoadBlocked = false
+      signedIn = null
+      if (status === 'succeeded') {
+        clearStoredClaudeApiKey()
+        void notifyClaudeAuthChanged()
+      }
+    }
     ready()
   }
   child.once('error', () => finish('failed', 'Claude Code 로그인을 실행하지 못했어. CLI 설치를 확인해줘.'))
@@ -285,4 +344,30 @@ export function cancelClaudeLogin() {
   if (current) killCodexProcessTree(current.child, 'SIGTERM')
   state = { status: 'cancelled', verificationUrl: null, expiresAt: null, message: null }
   return getClaudeLogin()
+}
+
+/** Validate and store an encrypted Anthropic API key for Claude Code without modifying host OAuth files. */
+export async function saveClaudeApiKey(rawKey: unknown): Promise<AgentCliStatus> {
+  if (updating) throw new Error('Claude Code 업데이트가 끝난 뒤 API 키를 저장해줘.')
+  const apiKey = await validateAgentCliApiKey('claude', rawKey)
+  if (login) cancelClaudeLogin()
+  const data = {
+    display_name: 'Claude Code API',
+    provider_type: 'general' as const,
+    api_key: apiKey,
+    base_url: 'https://api.anthropic.com/v1',
+    is_enabled: true,
+  }
+  if (ExternalApiProvider.exists(CLAUDE_API_KEY_PROVIDER)) ExternalApiProvider.update(CLAUDE_API_KEY_PROVIDER, data)
+  else ExternalApiProvider.create({ provider_name: CLAUDE_API_KEY_PROVIDER, ...data })
+  await notifyClaudeAuthChanged()
+  return getClaudeStatus()
+}
+
+/** Remove the CoNAI-stored Claude Code API key (idempotent). Host OAuth and env variables remain untouched. */
+export async function deleteClaudeApiKey(): Promise<AgentCliStatus> {
+  if (updating) throw new Error('Claude Code 업데이트가 끝난 뒤 다시 시도해줘.')
+  clearStoredClaudeApiKey()
+  await notifyClaudeAuthChanged()
+  return getClaudeStatus()
 }

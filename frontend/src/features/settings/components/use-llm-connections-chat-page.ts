@@ -46,7 +46,7 @@ export function useAgentCliChatData(): ChatPageData {
       if (!status) return [agent, null]
       if (!status.installed || !status.authenticated) return [agent, status.installed ? 'not signed in' : 'not installed']
       const limits = (usages[agent]?.windows ?? []).map((window) => `${window.window}${window.model ? ` ${window.model}` : ''} ${Math.round(window.usedPercent)}%${window.resetsAt ? ` until ${window.resetsAt}` : ''}`)
-      return [agent, limits.length ? `signed in · ${limits.join(' · ')}` : 'signed in']
+      return [agent, limits.length ? `signed in · ${limits.join(' · ')}` : status.authMethod === 'api_key' ? 'signed in (API key)' : 'signed in']
     })),
     pi: pi ? (!pi.installed ? 'not installed' : pi.message ? `failed to load: ${chatPageText(pi.message)}` : 'ready') : null,
   }

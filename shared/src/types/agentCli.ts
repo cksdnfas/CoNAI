@@ -7,6 +7,8 @@ export type AgentCliStatus = {
   authenticated: boolean
   available: boolean
   authMethod: string | null
+  /** True when an API key saved through CoNAI (or Codex auth.json API key) can be removed in the UI. */
+  apiKeyStored?: boolean
   message: string | null
 }
 

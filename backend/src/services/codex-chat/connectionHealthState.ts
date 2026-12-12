@@ -67,6 +67,11 @@ export function healthBlocksModel(entry: ConnectionHealthEntry | null, model: st
   return Boolean(entry?.down && (entry.reason !== 'model_missing' || entry.model === model))
 }
 
+/** Drop cached health for one connection after credentials or configuration changed. */
+export function clearConnectionHealth(providerName: string) {
+  entries.delete(providerName)
+}
+
 /** Tests only. */
 export function resetConnectionHealth() {
   entries.clear()
