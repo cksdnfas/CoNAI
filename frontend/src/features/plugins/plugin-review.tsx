@@ -6,7 +6,6 @@ import { TextDiff } from '@/components/common/text-diff'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CodeBlock } from '@/components/ui/code-block'
-import { EmptyState } from '@/components/ui/empty-state'
 import { IconButton } from '@/components/ui/icon-button'
 import { ListRow } from '@/components/ui/list-row'
 import { Modal, ModalBody, ModalFooter } from '@/components/ui/modal'
@@ -53,12 +52,11 @@ function ProposalDetail({ proposal }: { proposal: PluginProposal }) {
  * Everything waiting for a person on this plugin page: save proposals (what changes, line by line) and app operations
  * (exact inputs, with a cost warning for generation). Only Apply here changes anything.
  */
-export function PluginReviewModal({ open, onClose, proposals, requests, initialKey, busy, closed, onApply, onDiscard, location }: {
-  open: boolean
+export function PluginReviewModal({ onClose, proposals, requests, initialKey, busy, closed, onApply, onDiscard, location }: {
   onClose: () => void
   proposals: PluginProposal[]
   requests: PluginAppRequest[]
-  initialKey?: string | null
+  initialKey?: string
   busy: boolean
   /** The plugin connection ended: proposals can no longer be applied (app operations still can). */
   closed: boolean
@@ -74,11 +72,10 @@ export function PluginReviewModal({ open, onClose, proposals, requests, initialK
     ...proposals.map((proposal) => ({ key: `p:${proposal.id}`, proposal })),
     ...requests.filter((request) => request.status === 'pending').map((request) => ({ key: `r:${request.id}`, request })),
   ]
-  const [chosen, setChosen] = useState<string | null>(initialKey ?? null)
-  useEffect(() => { if (open) setChosen(initialKey ?? null) }, [open, initialKey])
-  // The item asked for, else the first; never a different one in place of the asked one that is gone.
-  const current = items.find((item) => item.key === chosen) ?? (chosen && chosen === initialKey ? undefined : items[0])
-  useEffect(() => { if (open && items.length === 0) onClose() }, [open, items.length, onClose])
+  const [chosen, setChosen] = useState(initialKey ?? items[0]?.key)
+  const current = items.find((item) => item.key === chosen)
+  const open = !!current
+  useEffect(() => { if (!open) onClose() }, [open, onClose])
   const working = busy || actions.busy !== null
   return (
     <Modal open={open} onClose={onClose} title={t({ ko: '검토 대기 {count}', en: '{count} awaiting review' }, { count: items.length })} size="lg">
@@ -90,7 +87,7 @@ export function PluginReviewModal({ open, onClose, proposals, requests, initialK
                 const Icon = item.request ? ShieldCheck : proposalKind(item.proposal) === 'media' ? Clapperboard : proposalKind(item.proposal) === 'file' ? FileText : FolderKanban
                 return (
                   <ListRow key={item.key} asChild interactive size="lg" selected={item.key === current.key} leading={<Icon className={cn('size-4', item.request?.scope === 'generate' ? 'text-warning' : 'text-muted-foreground')} aria-hidden />}>
-                    <button type="button" role="option" aria-selected={item.key === current.key} onClick={() => setChosen(item.key)}>
+                    <button type="button" role="option" disabled={working} aria-selected={item.key === current.key} onClick={() => setChosen(item.key)}>
                       <span className="flex min-w-0 flex-col">
                         <span className="truncate font-semibold">{item.request ? item.request.label : item.proposal.name}</span>
                         <span className="truncate text-xs text-muted-foreground">{item.request ? (item.request.scope === 'generate' ? t({ ko: '앱 작업 · 비용', en: 'App operation · cost' }) : t({ ko: '앱 작업', en: 'App operation' })) : label(item.proposal)}</span>
@@ -110,16 +107,16 @@ export function PluginReviewModal({ open, onClose, proposals, requests, initialK
               {actions.error ? <p role="alert" className="text-sm text-destructive">{actions.error}</p> : null}
             </div>
           </div>
-        ) : <EmptyState title={t({ ko: '검토할 항목이 없어', en: 'Nothing to review' })} />}
+        ) : null}
       </ModalBody>
       {current ? (
         <ModalFooter>
           {current.proposal ? <Button type="button" variant="destructive-ghost" disabled={working} onClick={() => onDiscard(current.proposal)}>{t({ ko: '제안 버리기', en: 'Discard proposal' })}</Button> : null}
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{current.proposal ? location?.(current.proposal) ?? '' : ''}</span>
-          {current.request ? <Button type="button" variant="ghost" disabled={working} onClick={() => void actions.run(current.request.id, 'cancel')}>{t({ ko: '요청 취소', en: 'Cancel request' })}</Button> : null}
+          {current.request ? <Button type="button" variant="ghost" disabled={working} onClick={() => void actions.run(current.request, 'cancel')}>{t({ ko: '요청 취소', en: 'Cancel request' })}</Button> : null}
           <Button type="button" variant="ghost" disabled={working} onClick={onClose}>{t({ ko: '닫기', en: 'Close' })}</Button>
           {current.request ? (
-              <Button variant="default" disabled={working} onClick={() => void actions.run(current.request.id, 'apply')}>{t({ ko: '실행', en: 'Run' })}</Button>
+              <Button variant="default" disabled={working} onClick={() => void actions.run(current.request, 'apply')}>{t({ ko: '실행', en: 'Run' })}</Button>
           ) : (
               <Button variant="default" disabled={working || closed} onClick={() => void onApply(current.proposal)}>{proposalKind(current.proposal) === 'media' ? t({ ko: '실행', en: 'Run' }) : t({ ko: '저장', en: 'Save' })}</Button>
           )}

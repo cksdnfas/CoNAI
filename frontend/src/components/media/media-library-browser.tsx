@@ -28,6 +28,9 @@ import type { GroupWithHierarchy } from '@/types/group'
 
 export type MediaLibraryKind = 'all' | 'image' | 'video'
 
+const AUTO_PAGE_LIMIT = 20
+const TARGET_VISIBLE_ITEMS = 24
+
 interface MediaLibraryBrowserProps {
   selectedIds: string[]
   /** Records from the current visible page set; callers retain metadata for earlier selections. */
@@ -88,12 +91,20 @@ export function MediaLibraryBrowser({
     .filter((item) => item.composite_hash && (kind === 'all' || item.mime_type?.startsWith(kind === 'image' ? 'image/' : 'video/')))
     .map((item) => [item.composite_hash, item])).values()], [query.data, kind])
   // A kind filter can leave pages nearly empty: fetch further pages (bounded) until there is enough to show.
-  const loadedPages = query.data?.pages.length ?? 0
+  const pages = query.data?.pages ?? []
   const { hasNextPage, isFetchingNextPage, fetchNextPage, isError } = query
+  const safety = useImageFeedSafety({ items, enabled: canViewImages })
+  const visible = safety.visibleItems
+  // A short masonry list also requests more pages. Pause both paths when recent pages barely add visible items.
+  const boundary = visible.at(-TARGET_VISIBLE_ITEMS)
+  const pauseAutoLoad = pages.length >= AUTO_PAGE_LIMIT
+    && (!boundary || !pages.slice(-AUTO_PAGE_LIMIT).some(page => page.images.some(image => image === boundary)))
+  const canAutoLoad = canViewImages && !isError && hasNextPage && !pauseAutoLoad
   useEffect(() => {
-    if (canViewImages && !isError && kind !== 'all' && items.length < 24 && hasNextPage && !isFetchingNextPage && loadedPages < 20) void fetchNextPage({ cancelRefetch: false })
-  }, [canViewImages, isError, kind, items.length, hasNextPage, isFetchingNextPage, fetchNextPage, loadedPages])
-  const safety = useImageFeedSafety({ items, enabled: canViewImages, hasMore: canViewImages && loadedPages < 20 && query.hasNextPage, isLoading: query.isPending, isError: query.isError, isLoadingMore: query.isFetchingNextPage, onLoadMore: () => query.fetchNextPage({ cancelRefetch: false }) })
+    if (canAutoLoad && !isFetchingNextPage && (!visible.length || (kind !== 'all' && visible.length < TARGET_VISIBLE_ITEMS))) {
+      void fetchNextPage({ cancelRefetch: false })
+    }
+  }, [canAutoLoad, isFetchingNextPage, fetchNextPage, kind, visible.length])
 
   const orderByHash = selectionOrder ?? new Map(selectedIds.map((hash, index) => [hash, index + 1]))
   const changeSelection = (ids: string[]) => {
@@ -173,13 +184,13 @@ export function MediaLibraryBrowser({
             : safety.visibleItems.length ? <ImageList
               items={safety.visibleItems} resetKey={`${groupId}:${search}:${tool}:${order}:${kind}`} layout="masonry" activationMode="none"
               selectable forceSelectionMode selectedIds={selectedIds} onSelectedIdsChange={changeSelection}
-              hasMore={query.hasNextPage && !query.isError} isLoadingMore={query.isFetchingNextPage} onLoadMore={loadMore}
+              hasMore={canAutoLoad} isLoadingMore={isFetchingNextPage} onLoadMore={loadMore}
               scrollMode="container" viewportHeight="100%" className="min-h-0 flex-1" minColumnWidth={150} columnGap={6} rowGap={6}
               showDefaultQuickActions={false} shouldBlurItemPreview={safety.shouldBlurItemPreview} renderItemPersistentOverlay={safety.renderItemPersistentOverlay} renderItemOverlay={renderOrder}
             />
             : <EmptyState className="flex-1" title={t({ ko: '맞는 미디어가 없어', en: 'No matching media' })} />}
           {query.isError && items.length > 0 ? <ErrorState size="compact" title={t({ ko: '미디어를 불러오지 못했어.', en: 'Could not load media.' })} error={query.error} onRetry={() => void (query.isFetchNextPageError ? query.fetchNextPage() : query.refetch())} /> : null}
-          {!query.isError && query.hasNextPage && !safety.visibleItems.length ? <Button variant="secondary" disabled={query.isFetchingNextPage} onClick={loadMore}>{t({ ko: '더 보기', en: 'Load more' })}</Button> : null}
+          {!isError && hasNextPage && pauseAutoLoad ? <Button variant="secondary" disabled={isFetchingNextPage} onClick={loadMore}>{t({ ko: '더 보기', en: 'Load more' })}</Button> : null}
         </div>
     </TwoPane>
   )

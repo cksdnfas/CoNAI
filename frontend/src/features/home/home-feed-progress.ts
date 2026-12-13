@@ -19,20 +19,9 @@ export interface HomeFeedProgressOptions {
   deferredTotal?: number | null
 }
 
-/** Resolve the exact total for the feed, or null while only loaded rows are known. */
-function resolveKnownTotal(
-  firstPage: HomeFeedProgressPage | undefined,
-  deferredTotal: number | null | undefined,
-): number | null {
-  if (firstPage?.totalKnown === false) {
-    return typeof deferredTotal === 'number' && Number.isFinite(deferredTotal) ? deferredTotal : null
-  }
-
-  if (typeof firstPage?.total === 'number') {
-    return firstPage.total
-  }
-
-  return typeof deferredTotal === 'number' && Number.isFinite(deferredTotal) ? deferredTotal : null
+/** Meaning searches already know the exact match count, including zero. */
+export function firstPageTotal(page: HomeFeedProgressPage | undefined) {
+  return page && page.totalKnown !== false && Number.isFinite(page.total) ? page.total : null
 }
 
 export function getHomeFeedProgressSummary(
@@ -41,7 +30,8 @@ export function getHomeFeedProgressSummary(
   options?: HomeFeedProgressOptions,
 ): HomeFeedProgressSummary {
   const loadedCount = pages?.reduce((sum, page) => sum + page.images.length, 0) ?? 0
-  const knownTotal = resolveKnownTotal(pages?.[0], options?.deferredTotal)
+  const deferred = options?.deferredTotal
+  const knownTotal = firstPageTotal(pages?.[0]) ?? (typeof deferred === 'number' && Number.isFinite(deferred) ? deferred : null)
   const rawVisibleCount = Number.isFinite(visibleCount) ? visibleCount : 0
   const safeVisibleCount = Math.max(0, Math.trunc(rawVisibleCount))
 

@@ -25,7 +25,7 @@ async function refreshDependentQueries(client: QueryClient, restored: boolean) {
   await client.invalidateQueries({ predicate: matches })
 }
 
-function withDecrementedTotal(page: ImageListCachePage, removedCount: number): ImageListCachePage {
+function withDecrementedTotal<T extends ImageListCachePage>(page: T, removedCount: number): T {
   const next = { ...page }
   if (typeof next.total === 'number') {
     next.total = Math.max(0, next.total - removedCount)
@@ -34,6 +34,22 @@ function withDecrementedTotal(page: ImageListCachePage, removedCount: number): I
     next.pagination = { ...next.pagination, total: Math.max(0, next.pagination.total - removedCount) }
   }
   return next
+}
+
+/** Deletion and moving visible items into hidden groups both change the first page's total. */
+export function removeImagesFromPages<T extends ImageListCachePage>(data: InfiniteData<T> | undefined, hashes: ReadonlySet<string>) {
+  if (!data?.pages) return data
+  let removed = 0
+  const pages = data.pages.map(page => {
+    if (!Array.isArray(page?.images)) return page
+    const images = page.images.filter(image => !(typeof image.composite_hash === 'string' && hashes.has(image.composite_hash)))
+    if (images.length === page.images.length) return page
+    removed += page.images.length - images.length
+    return { ...page, images }
+  })
+  if (!removed) return data
+  pages[0] = withDecrementedTotal(pages[0], removed)
+  return { ...data, pages }
 }
 
 /**
@@ -55,34 +71,7 @@ async function removeDeletedImagesFromListCaches(queryClient: QueryClient, delet
   }
 
   for (const queryKey of GALLERY_LIST_QUERY_KEYS) {
-    queryClient.setQueriesData<InfiniteData<ImageListCachePage>>({ queryKey }, (data) => {
-      if (!data?.pages) {
-        return data
-      }
-
-      let removedCount = 0
-      const pages = data.pages.map((page) => {
-        if (!Array.isArray(page?.images)) {
-          return page
-        }
-
-        const images = page.images.filter((image) => !(typeof image.composite_hash === 'string' && deletedHashes.has(image.composite_hash)))
-        if (images.length === page.images.length) {
-          return page
-        }
-
-        removedCount += page.images.length - images.length
-        return { ...page, images }
-      })
-
-      if (removedCount === 0) {
-        return data
-      }
-
-      // The first page holds the list total.
-      pages[0] = withDecrementedTotal(pages[0], removedCount)
-      return { ...data, pages }
-    })
+    queryClient.setQueriesData<InfiniteData<ImageListCachePage>>({ queryKey }, data => removeImagesFromPages(data, deletedHashes))
   }
 
   await Promise.all([

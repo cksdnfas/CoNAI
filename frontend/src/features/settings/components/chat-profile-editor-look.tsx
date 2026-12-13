@@ -53,7 +53,7 @@ export function ChatProfileLookPanel({ draft, patch, defaults, backgroundUrl, bl
           generateBackgroundBlocked={generateBlocked ?? (background.working || runs.isPending(BACKGROUND_SLOT) ? t({ ko: '만드는 중이야', en: 'Generating' }) : null)}
         />
         {background.working || background.failed || background.candidates.length ? (
-          <AssetCandidateTray runs={runs} slotKey={BACKGROUND_SLOT} title={t({ ko: '배경', en: 'Background' })} currentHash={draft.backgroundHash ?? null} referenceHash={null} actions={<AssetPresetPicker runs={runs} />} wide />
+          <AssetCandidateTray runs={runs} slotKey={BACKGROUND_SLOT} title={t({ ko: '배경', en: 'Background' })} currentHash={draft.backgroundHash ?? null} referenceHash={null} applyDisabled={busy} actions={<AssetPresetPicker runs={runs} />} wide />
         ) : null}
       </EditorGroup>
       <div className="border-t border-line">

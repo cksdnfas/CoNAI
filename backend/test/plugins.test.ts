@@ -233,7 +233,8 @@ test('trusted extensions preserve package, caller, explicit approval and externa
     const discoveryContext = { source: 'llm-chat' as const, scopes: ['read' as const], requester, chatContext: { threadId: 1, profileId: 1, kind: 'direct' as const, page } }
     assert.equal(isContextToolAllowed({ ...discoveryContext, scopes: [] }, 'list_plugin_pages', false), true, 'a connected extension page opens its discovery tools past the profile scopes')
     assert.equal(isContextToolAllowed({ ...discoveryContext, scopes: [] }, 'list_files', false), false, 'and no other screen\'s tools')
-    assert.equal(isDirectChatTool(discoveryContext, 'list_plugin_pages'), true)
+    assert.equal(isDirectChatTool(discoveryContext, 'page_act'), true, 'page actions stay in the direct tool list')
+    assert.equal(isDirectChatTool(discoveryContext, 'list_plugin_pages'), false, 'extension discovery is available through the catalog')
     const server = new McpServer({ name: 'plugin-page-test', version: '1' })
     const { registerChatReply } = await import('../src/services/codex-chat/chatReplyRegistry')
     const replyContext = { threadId: 1, profileId: 1, kind: 'direct' as const, replyId: randomUUID(), page }
@@ -529,6 +530,7 @@ test('trusted extensions preserve package, caller, explicit approval and externa
     assert.throws(() => app.getPluginAppRequest(pending.id, app.pluginBrowserContext(bob)), /찾을 수 없어/)
     const started = app.applyPluginAppRequest(pending.id, admin)
     assert.ok(started.jobId)
+    assert.equal(app.cancelPluginAppRequest(pending.id, context, { pendingOnly: true }).jobId, started.jobId, 'a stale review must leave the started job alone')
     assert.equal(app.applyPluginAppRequest(pending.id, admin).jobId, started.jobId)
     for (let attempt = 0; attempt < 100 && ['queued', 'running'].includes(RuntimeJobStore.get(started.jobId!)!.status); attempt++) await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(app.getPluginAppRequest(pending.id, context).status, 'completed')

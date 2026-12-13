@@ -46,7 +46,10 @@ router.get('/app-requests', (req, res) => {
 })
 router.get('/app-requests/:requestId', (req, res) => res.json({ success: true, data: getPluginAppRequest(param(req, 'requestId'), pluginBrowserContext(caller(req)), true) }))
 router.post('/app-requests/:requestId/apply', (req, res) => res.json({ success: true, data: applyPluginAppRequest(param(req, 'requestId'), caller(req)) }))
-router.post('/app-requests/:requestId/cancel', (req, res) => res.json({ success: true, data: cancelPluginAppRequest(param(req, 'requestId'), pluginBrowserContext(caller(req)), true) }))
+router.post('/app-requests/:requestId/cancel', (req, res) => {
+  const pendingOnly = z.boolean().optional().parse(req.body?.pendingOnly)
+  res.json({ success: true, data: cancelPluginAppRequest(param(req, 'requestId'), pluginBrowserContext(caller(req)), { admin: true, pendingOnly }) })
+})
 router.post('/instances/:instanceId/app/tools', asyncHandler(async (req, res) => {
   const bound = pluginInstanceAppContext(param(req, 'instanceId'), caller(req), baseUrl(req))
   res.json({ success: true, data: await listPluginAppTools(bound.pluginId, bound.context, req.body) })

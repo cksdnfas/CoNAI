@@ -23,6 +23,7 @@ export type LinkedPlace = { label: string; entry: StoredFileEntry; write: boolea
 export const MAX_LINKED_FILES = 20
 /** Folders and files one index line names; the rest are counted. */
 const INDEX_NAMES = 8
+const fileNames = new Intl.Collator(undefined, { numeric: true })
 /** The whole index; over it, the longest lines fall back to their item count. */
 export const LINKED_INDEX_MAX_TOKENS = 800
 const READ_CHUNK_BYTES = 16_000
@@ -157,11 +158,24 @@ export function placesForRequest({ thread, profile }: { thread: ThreadRef | null
 
 /** Folders first, then files; files by name from the end, so dated notes show their newest first. */
 function childrenOf(place: LinkedPlace) {
-  const listing = FileStoreService.list(place.owner, place.entry.id, 0, 200)
-  const folders = listing.entries.filter((entry) => entry.kind === 'folder')
-  const files = listing.entries.filter((entry) => entry.kind === 'file')
-    .sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }))
-  return { folders, files, total: listing.total }
+  const folders: Pick<StoredFileEntry, 'id' | 'name' | 'kind'>[] = []
+  const files: string[] = []
+  let total = 0
+  for (const child of FileStoreService.childNames(place.owner, place.entry.id)) {
+    total++
+    if (child.kind === 'folder') {
+      if (folders.length < INDEX_NAMES) folders.push(child)
+      continue
+    }
+    // Numeric order differs from the store's name order. Keep only the highest names seen so far.
+    let at = files.length
+    while (at > 0 && fileNames.compare(child.name, files[at - 1]) > 0) at--
+    if (at < INDEX_NAMES) {
+      files.splice(at, 0, child.name)
+      if (files.length > INDEX_NAMES) files.pop()
+    }
+  }
+  return { folders, files, total }
 }
 
 function mode(place: LinkedPlace) {
@@ -175,19 +189,22 @@ function mode(place: LinkedPlace) {
  */
 export function buildLinkedIndex(places: LinkedPlace[], estimate: (text: string) => number) {
   if (places.length === 0) return ''
-  const lines = places.map((place) => {
-    if (place.entry.kind === 'file') {
+  const contents = places.map((place) => place.entry.kind === 'folder' ? childrenOf(place) : null)
+  const counts = FileStoreService.childCounts(contents.flatMap((children) => children?.folders ?? []))
+  const lines = places.map((place, index) => {
+    const children = contents[index]
+    if (!children) {
       const line = `[${place.label}] ${mode(place)} · file`
       return { full: line, short: line }
     }
-    const { folders, files, total } = childrenOf(place)
+    const { folders, files, total } = children
     if (total === 0) {
       const line = `[${place.label}] ${mode(place)} · empty`
       return { full: line, short: line }
     }
     const names = [
-      ...folders.slice(0, INDEX_NAMES).map((folder) => `${folder.name}/(${FileStoreService.list(place.owner, folder.id, 0, 1).total})`),
-      ...files.slice(0, INDEX_NAMES).map((file) => file.name),
+      ...folders.map((folder) => `${folder.name}/(${counts.get(folder.id)})`),
+      ...files,
     ]
     const more = total - names.length
     return {
@@ -255,9 +272,10 @@ function requireWritable(place: LinkedPlace) {
 export function listLinked(places: LinkedPlace[], value?: string) {
   if (!value?.trim()) {
     if (places.length === 0) return '(No linked files.)'
+    const counts = FileStoreService.childCounts(places.map((place) => place.entry))
     return places.map((place) => {
       if (place.entry.kind === 'file') return `[${place.label}] ${mode(place)} · file · ${sizeLabel(place.entry.size)}`
-      return `[${place.label}] ${mode(place)} · folder · ${FileStoreService.list(place.owner, place.entry.id, 0, 1).total} items`
+      return `[${place.label}] ${mode(place)} · folder · ${counts.get(place.entry.id)} items`
     }).join('\n')
   }
   const resolved = splitLinkedPath(places, value)
@@ -266,8 +284,9 @@ export function listLinked(places: LinkedPlace[], value?: string) {
   if (entry.kind === 'file') return `${resolved.display} · file · ${sizeLabel(entry.size)} · ${entry.updatedAt.slice(0, 16).replace('T', ' ')}`
   const listing = FileStoreService.list(resolved.place.owner, entry.id, 0, 200)
   if (listing.total === 0) return `${resolved.display}/ (empty)`
+  const counts = FileStoreService.childCounts(listing.entries)
   const lines = listing.entries.map((child) => child.kind === 'folder'
-    ? `${child.name}/ (${FileStoreService.list(resolved.place.owner, child.id, 0, 1).total})`
+    ? `${child.name}/ (${counts.get(child.id)})`
     : `${child.name} · ${sizeLabel(child.size)} · ${child.updatedAt.slice(0, 16).replace('T', ' ')}`)
   return [`${resolved.display}/`, ...lines, ...(listing.total > listing.entries.length ? [`(+${listing.total - listing.entries.length} more)`] : [])].join('\n')
 }
@@ -391,14 +410,15 @@ export type LinkedFileView = {
 }
 
 function folderPath(owner: string, parentId: string | null) {
-  if (parentId === null) return '/'
-  try { return `/${FileStoreService.list(owner, parentId, 0, 1).breadcrumbs.map((item) => item.name).join('/')}` } catch { return null }
+  try { return FileStoreService.folderPath(owner, parentId) } catch { return null }
 }
 
 /** Describe links for the owner's screens: names, where they are, sizes, and whether a request can use them. */
 export function describeLinkedFiles(owner: string, links: LinkedFileLink[], via: 'thread' | 'profile' = 'thread'): LinkedFileView[] {
-  return links.map((link) => {
-    const entry = entryOf(owner, link.id)
+  const entries = links.map((link) => entryOf(owner, link.id))
+  const counts = FileStoreService.childCounts(entries)
+  return links.map((link, index) => {
+    const entry = entries[index]
     const usable = entry !== null && !(entry.kind === 'file' && !isLinkableName(entry.name)) && !isInsideLorebooks(owner, entry.id)
     return {
       id: link.id,
@@ -408,7 +428,7 @@ export function describeLinkedFiles(owner: string, links: LinkedFileLink[], via:
       via,
       path: entry ? folderPath(owner, entry.parentId) : null,
       parentId: entry?.parentId ?? null,
-      count: entry?.kind === 'folder' ? FileStoreService.list(owner, entry.id, 0, 1).total : null,
+      count: counts.get(link.id) ?? null,
       size: entry?.kind === 'file' ? entry.size : null,
       profiles: [],
       missing: !usable,

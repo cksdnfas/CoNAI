@@ -17,7 +17,7 @@ import { getGroupEmoticons, getGroupsHierarchyAll, groupEmoticonsQueryKey, GROUP
 import { getImage, getImageDetailQueryKey, getImagesBatch, IMAGE_BATCH_MAX_COUNT } from '@/lib/api-images'
 import { libraryThumbnailUrl } from '@/lib/api-sprite'
 import { cn } from '@/lib/utils'
-import { ChosenCheckBadge, ReviewChips, SlotVisionReview } from './chat-asset-batch-modal'
+import { AssetCandidateCard, ReviewChips, SlotVisionReview } from './chat-asset-batch-modal'
 import { chatModelRows, useRouteOptionLabel } from './chat-model-role-select'
 import type { AssetRuns } from './chat-profile-asset-runs'
 
@@ -62,7 +62,7 @@ export function useSafeAssetImages(hashes: string[], batch = false) {
   const unique = batch ? [...new Set(hashes)].sort() : [...new Set(hashes)]
   const groups = batch ? Array.from({ length: Math.ceil(unique.length / IMAGE_BATCH_MAX_COUNT) }, (_, index) => unique.slice(index * IMAGE_BATCH_MAX_COUNT, (index + 1) * IMAGE_BATCH_MAX_COUNT)) : unique.map((hash) => [hash])
   const images = useQueries({ queries: groups.map((hashes) => ({ queryKey: batch ? ['chat-asset-images', hashes] : getImageDetailQueryKey(hashes[0]), queryFn: ({ signal }: { signal: AbortSignal }) => batch ? getImagesBatch(hashes, { signal }) : getImage(hashes[0], { signal }), placeholderData: batch ? keepPreviousData : undefined, enabled: canViewImages, retry: (count: number, error: Error) => error.message === 'Metadata not found' && count < 10, retryDelay: 3000 })) })
-  const safety = useImageFeedSafety({ items: images.flatMap((query) => query.data ? Array.isArray(query.data) ? query.data : [query.data] : []) })
+  const safety = useImageFeedSafety({ items: canViewImages ? images.flatMap((query) => query.data ? Array.isArray(query.data) ? query.data : [query.data] : []) : [] })
   const visible = new Map(safety.visibleItems.map((image) => [image.composite_hash, image]))
   const [lightbox, setLightbox] = useState<number | null>(null)
   return {
@@ -70,8 +70,9 @@ export function useSafeAssetImages(hashes: string[], batch = false) {
     render: (hash: string, className = 'size-full object-cover') => {
       const image = visible.get(hash)
       if (!image) return images[Math.floor(unique.indexOf(hash) / (batch ? IMAGE_BATCH_MAX_COUNT : 1))]?.isPending ? <span className="flex size-full items-center justify-center"><Spinner /></span> : null
-      return <><ChatProfileImage src={libraryThumbnailUrl(hash)} className={cn(className, safety.shouldBlurItemPreview(image) && 'blur-[calc(var(--theme-sensitive-blur)*0.4)]')} />{safety.renderItemPersistentOverlay(image)}</>
+      return <><ChatProfileImage src={libraryThumbnailUrl(hash)} className={cn(className, safety.shouldBlurItemPreview(image) && 'blur-(--theme-sensitive-thumbnail-blur)')} />{safety.renderItemPersistentOverlay(image)}</>
     },
+    canOpen: (hash: string) => visible.has(hash),
     open: (hash: string) => { const index = safety.visibleItems.findIndex((image) => image.composite_hash === hash); if (index >= 0) setLightbox(index) },
     lightbox: <MediaLightbox items={safety.visibleItems} index={lightbox} onIndexChange={setLightbox} onClose={() => setLightbox(null)} />,
   }
@@ -131,16 +132,14 @@ export function AssetPresetPicker({ runs, showExpressionMenu = false }: { runs: 
   )
 }
 
-/**
- * One slot's candidates in a row: the one in use is checked; clicking another applies it to the slot; double-click
- * opens it large. Working jobs show as spinners. `actions` sit at the right of the header.
- */
-export function AssetCandidateTray({ runs, slotKey, title, currentHash, referenceHash, actions, wide = false }: {
+/** One slot's candidates, with the current image checked and a separate action to apply a replacement. */
+export function AssetCandidateTray({ runs, slotKey, title, currentHash, referenceHash, applyDisabled, actions, wide = false }: {
   runs: AssetRuns
   slotKey: string
   title: ReactNode
   currentHash: string | null
   referenceHash: string | null
+  applyDisabled: boolean
   actions?: ReactNode
   wide?: boolean
 }) {
@@ -172,25 +171,19 @@ export function AssetCandidateTray({ runs, slotKey, title, currentHash, referenc
       {state.candidates.length || state.working ? (
         <div className="scroll-x flex gap-2 p-1">
           {state.working ? <span className={cn('flex shrink-0 items-center justify-center rounded-md bg-fill', size)}><Spinner /></span> : null}
-          {state.candidates.map((candidate) => {
-            const chosen = candidate.hash === currentHash
-            return (
-              // eslint-disable-next-line no-restricted-syntax -- the thumbnail itself is the control
-              <button
-                key={candidate.hash}
-                type="button"
-                disabled={applying}
-                aria-pressed={chosen}
-                aria-label={t({ ko: '이 후보로 바꾸기', en: 'Use this candidate' })}
-                onClick={() => { if (!chosen) void runs.apply(slotKey, candidate.hash) }}
-                onDoubleClick={() => images.open(candidate.hash)}
-                className={cn('relative shrink-0 overflow-hidden rounded-md bg-fill outline-none focus-visible:ring-2 focus-visible:ring-ring', size, chosen && 'ring-2 ring-primary ring-offset-2 ring-offset-background')}
-              >
-                {images.render(candidate.hash)}
-                {chosen ? <ChosenCheckBadge /> : null}
-              </button>
-            )
-          })}
+          {state.candidates.map(({ hash }, index) => (
+            <AssetCandidateCard
+              key={hash}
+              name={slotKey}
+              index={index}
+              mediaClassName={size}
+              media={images.render(hash)}
+              selected={hash === currentHash}
+              onPreview={images.canOpen(hash) ? () => images.open(hash) : undefined}
+              action="apply"
+              onAction={applyDisabled || applying ? undefined : () => void runs.apply(slotKey, hash)}
+            />
+          ))}
         </div>
       ) : null}
       {images.lightbox}
@@ -215,7 +208,7 @@ export type ExpressionSlotInput = {
  * already has). An empty slot separates its import menu from generation; empty slots can be generated together.
  * clicking a slot opens its candidates and its image menu below.
  */
-export function ExpressionSlots({ runs, groupSource, referenceHash, canGenerate, blockedReason, onSet, onClear, renderInput, onDropFile, onBusyChange, editable = true, generation = true }: {
+export function ExpressionSlots({ runs, groupSource, referenceHash, canGenerate, blockedReason, onSet, onClear, renderInput, onDropFile, onBusyChange, applyDisabled, editable = true, generation = true }: {
   runs: AssetRuns
   groupSource: CharacterGroupSource
   referenceHash: string | null
@@ -228,6 +221,7 @@ export function ExpressionSlots({ runs, groupSource, referenceHash, canGenerate,
   renderInput: (slot: ExpressionSlotInput) => ReactNode
   onDropFile?: (name: string, file: File) => Promise<void>
   onBusyChange: (busy: boolean) => void
+  applyDisabled: boolean
   /** False: the slots only show (no generation, input or clearing). */
   editable?: boolean
   generation?: boolean
@@ -294,6 +288,7 @@ export function ExpressionSlots({ runs, groupSource, referenceHash, canGenerate,
           title={selected}
           currentHash={filled.get(selected) ?? null}
           referenceHash={referenceHash}
+          applyDisabled={!editable || applyDisabled || busy !== null}
           actions={editable ? renderInput({
             name: selected,
             onPick: (hash) => void run(selected, () => onSet(selected, hash)),

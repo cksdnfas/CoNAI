@@ -486,8 +486,7 @@ function PluginFrame({ instance, onDirty, embed, launch }: { instance: PluginIns
         if (status === 'failed' && failure) setError(failure)
       }}
     />
-    <PluginReviewModal
-      open={review}
+    {review ? <PluginReviewModal
       onClose={closeReview}
       proposals={proposals}
       requests={appRequests}
@@ -496,6 +495,6 @@ function PluginFrame({ instance, onDirty, embed, launch }: { instance: PluginIns
       onApply={apply}
       onDiscard={discard}
       location={(proposal) => 'source' in proposal ? [instance.workspace?.name, proposal.target].filter(Boolean).join(' / ') : proposal.name}
-    />
+    /> : null}
   </>
 }

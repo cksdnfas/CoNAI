@@ -58,7 +58,7 @@ import { getWallpaperRuntimeSettings, updateAppearanceSettings } from '@/lib/api
 import { getAppSettings } from '@/lib/api-settings-general'
 import { subscribeOwnPageSettingsSave } from '@/features/settings/use-settings-revision'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { isTypingTarget, usePageSaveShortcut } from '@/lib/keyboard-shortcut'
+import { hasOpenDialog, isTypingTarget, usePageSaveShortcut } from '@/lib/keyboard-shortcut'
 import { triggerBlobDownload } from '@/lib/api-client'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
 import { getGraphWorkflowSchedules } from '@/lib/api-module-graph'
@@ -825,11 +825,11 @@ export function WallpaperEditorPage() {
   // Keyboard: undo/redo, save as new, delete, nudge, duplicate, cut/copy/paste, styles, select all, layer order, zoom.
   // The handler is rebuilt every render and read through a ref, so the listener never runs a stale closure.
   const handleEditorKeyDown = (event: KeyboardEvent) => {
-    if (event.defaultPrevented) return
+    if (event.defaultPrevented || event.isComposing) return
     // Save as new works from any control, the name field included, like the plain save; only a dialog over the page owns it.
     if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.code === 'KeyS') {
       event.preventDefault()
-      if (!event.repeat && isAdmin && !wallpaperPresetMutation.isPending && !document.querySelector('[role="dialog"]')) runPresetAction(handleSavePreset({ saveAsNew: true }))
+      if (!event.repeat && isAdmin && !wallpaperPresetMutation.isPending && !hasOpenDialog()) runPresetAction(handleSavePreset({ saveAsNew: true }))
       return
     }
     const target = event.target as HTMLElement | null
@@ -837,7 +837,7 @@ export function WallpaperEditorPage() {
     if (isTypingTarget(event) || target?.closest('[role="slider"],[role="radio"],[role="tab"],[role="menu"],[role="listbox"],[role="option"]')) {
       return
     }
-    if (document.querySelector('[role="dialog"]')) {
+    if (hasOpenDialog()) {
       return
     }
     const mod = event.ctrlKey || event.metaKey

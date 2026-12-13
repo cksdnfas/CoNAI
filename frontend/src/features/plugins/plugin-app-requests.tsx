@@ -47,16 +47,24 @@ export function useAppRequestActions() {
   const query = useQueryClient()
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
-  const run = async (id: string, action: 'apply' | 'cancel') => {
+  const run = async ({ id, status }: PluginAppRequest, action: 'apply' | 'cancel') => {
     setBusy(id); setError('')
     try {
-      await pluginRequest(`/app-requests/${id}/${action}`, 'POST')
-      await query.invalidateQueries({ queryKey: APP_REQUESTS_KEY })
-      return true
+      const body = action === 'cancel' && status === 'pending' ? { pendingOnly: true } : undefined
+      const updated = await pluginRequest<PluginAppRequest>(`/app-requests/${id}/${action}`, 'POST', body)
+      // A successful decision must survive a failed refresh. Keep full job results out of list caches.
+      query.setQueriesData<AppRequestPage>({ queryKey: APP_REQUESTS_KEY }, page => {
+        if (!page?.requests.some(item => item.id === id)) return
+        return { ...page, requests: page.requests.map(item => item.id === id
+          ? { ...item, status: updated.status, jobId: updated.jobId, error: updated.error }
+          : item) }
+      })
     } catch (reason) {
       setError(getErrorMessage(reason, t({ ko: '앱 작업을 처리하지 못했어.', en: 'Could not process the app operation.' })))
-      return false
-    } finally { setBusy(null) }
+    } finally {
+      setBusy(null)
+      void query.invalidateQueries({ queryKey: APP_REQUESTS_KEY })
+    }
   }
   return { run, busy, error }
 }
@@ -92,7 +100,7 @@ export function AppRequestDetail({ request }: { request: PluginAppRequest }) {
 }
 
 /** Every app operation (history): label, plugin · tool · project, state; pending ones open the review, live ones can be cancelled. */
-export function PluginAppRequestList({ requests, onReview, pluginName }: { requests: PluginAppRequest[]; onReview?: (request: PluginAppRequest) => void; pluginName?: (id: string) => string }) {
+export function PluginAppRequestList({ requests, onReview, pluginName }: { requests: PluginAppRequest[]; onReview?: (id: string) => void; pluginName?: (id: string) => string }) {
   const { t } = useI18n()
   const status = useAppRequestStatus()
   const { run, busy, error } = useAppRequestActions()
@@ -103,8 +111,8 @@ export function PluginAppRequestList({ requests, onReview, pluginName }: { reque
       size="lg"
       trailing={<>
         <Badge variant={request.status === 'failed' ? 'destructive' : request.status === 'pending' ? 'warning' : 'secondary'}>{status(request.status)}</Badge>
-        {request.status === 'pending' && onReview ? <Button size="sm" variant="secondary" onClick={() => onReview(request)}>{t({ ko: '검토', en: 'Review' })}</Button> : null}
-        {['starting', 'running'].includes(request.status) ? <Button size="sm" variant="ghost" disabled={busy === request.id} onClick={() => void run(request.id, 'cancel')}>{t({ ko: '취소', en: 'Cancel' })}</Button> : null}
+        {request.status === 'pending' && onReview ? <Button size="sm" variant="secondary" onClick={() => onReview(request.id)}>{t({ ko: '검토', en: 'Review' })}</Button> : null}
+        {['starting', 'running'].includes(request.status) ? <Button size="sm" variant="ghost" disabled={busy === request.id} onClick={() => void run(request, 'cancel')}>{t({ ko: '취소', en: 'Cancel' })}</Button> : null}
       </>}
     >
       <span className="flex min-w-0 flex-col">

@@ -12,21 +12,25 @@ export function isTypingTarget(event: { target: EventTarget | null }) {
 }
 
 /** Open dialogs, drawers, viewers and full-screen editors; a dialog's own keys check for one opened over it (count > 1). */
+export function openDialogs() {
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [aria-modal="true"]'))
+    .filter(element => !element.closest('[inert]') && element.dataset.state !== 'closed' && window.getComputedStyle(element).pointerEvents !== 'none')
+}
+
 export function openDialogCount() {
-  let count = 0
-  // Closed bottom drawers stay mounted with pointer-events off, so skip anything inert.
-  for (const element of document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
-    if (element.dataset.state === 'closed' || window.getComputedStyle(element).pointerEvents === 'none') {
-      continue
-    }
-    count += 1
-  }
-  return count
+  return openDialogs().length
 }
 
 /** Any open dialog, drawer, viewer or full-screen editor owns the keyboard while it is up. */
 export function hasOpenDialog() {
   return openDialogCount() > 0
+}
+
+/** Skip hidden responsive controls, disabled fields and programmatic focus targets. */
+export function dialogTabStops(dialog: HTMLElement) {
+  return Array.from(dialog.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]'))
+    .filter(element => element.tabIndex >= 0 && !element.matches(':disabled') && !element.closest('[inert]')
+      && element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible')
 }
 
 /** Does the key press match a "Mod+Shift+K" chord? Mod is ⌘ on Apple devices and Ctrl elsewhere. */

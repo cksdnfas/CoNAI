@@ -10,14 +10,14 @@ import { VectorScoreOverlay } from '@/features/images/components/detail/similari
 import type { ImageListPayload, ImageRecord } from '@/types/image'
 import { useImageFeedSafety } from '@/features/images/components/image-list/use-image-feed-safety'
 import type { ImageViewSequenceTotal } from '@/features/images/components/detail/image-view-modal-context'
-import { getHomeFeedProgressSummary } from '@/features/home/home-feed-progress'
+import { firstPageTotal, getHomeFeedProgressSummary } from '@/features/home/home-feed-progress'
 import { useHomeScrollRestoration } from '@/features/home/use-home-scroll-restoration'
 import { useHomeHiddenGroupIds } from '@/features/home/home-hidden-groups'
 import { buildHomeSearchString, readHomeSortParam, readSearchChipsParam, type HomeSortOrder } from '@/features/home/home-search-url'
 import { useI18n } from '@/i18n'
 import { addImagesToGroup, getGroupsHierarchyAll, GROUPS_HIERARCHY_ALL_QUERY_KEY } from '@/lib/api-groups'
 import { useConfirmImageDelete } from '@/features/images/chat-media-delete-warning'
-import { removeBulkDeletedImagesFromListCaches } from '@/features/images/image-list-cache'
+import { removeBulkDeletedImagesFromListCaches, removeImagesFromPages } from '@/features/images/image-list-cache'
 import { useImageDeleteUndo } from '@/features/images/use-image-delete-undo'
 import { deleteImagesBulk, downloadImageSelection, getImages, getImagesCount, nextLibraryImagesCursor, searchImagesComplex, type LibraryImagesCursor } from '@/lib/api-images'
 import { formatGroupBulkAddNotice } from '@/features/groups/group-bulk-result-messages'
@@ -119,7 +119,8 @@ export function useHomePageData({ notifyInfo, notifyError }: UseHomePageDataOpti
     enabled: canViewHome && canViewImages,
   })
 
-  const hasFirstFeedPage = (imagesQuery.data?.pages.length ?? 0) > 0
+  const firstPage = imagesQuery.data?.pages[0]
+  const needsCount = !!firstPage && firstPageTotal(firstPage) === null
 
   /**
    * Exact feed total, requested only after the first page has rendered.
@@ -147,7 +148,7 @@ export function useHomePageData({ notifyInfo, notifyError }: UseHomePageDataOpti
       const result = await getImagesCount(excludeGroupIds, { signal })
       return result.total
     },
-    enabled: canViewHome && canViewImages && hasFirstFeedPage,
+    enabled: canViewHome && canViewImages && needsCount,
     staleTime: 60_000,
   })
 
@@ -174,10 +175,8 @@ export function useHomePageData({ notifyInfo, notifyError }: UseHomePageDataOpti
       const leavesFeed = collectGroupSubtreeIds(groupsQuery.data ?? [], excludeGroupIds).has(groupId)
       if (leavesFeed && !result.errors?.length) {
         const added = new Set(compositeHashes)
-        queryClient.setQueryData<InfiniteData<ImageListPayload>>(feedKey, (data) => data && {
-          ...data,
-          pages: data.pages.map((page) => ({ ...page, images: page.images.filter((image) => !added.has(image.composite_hash ?? '')) })),
-        })
+        await queryClient.cancelQueries({ queryKey: feedKey, exact: true })
+        queryClient.setQueryData<InfiniteData<ImageListPayload>>(feedKey, data => removeImagesFromPages(data, added))
       }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: GROUPS_HIERARCHY_ALL_QUERY_KEY }),
@@ -242,7 +241,7 @@ export function useHomePageData({ notifyInfo, notifyError }: UseHomePageDataOpti
 
   // Viewer counter denominator: the real feed total, pending while it is counted, and
   // unavailable when the count failed or a search could not report an exact total.
-  const isFeedTotalUnavailable = feedTotalQuery.isError || (feedTotalQuery.isSuccess && feedTotalQuery.data === null)
+  const isFeedTotalUnavailable = needsCount && (feedTotalQuery.isError || (feedTotalQuery.isSuccess && feedTotalQuery.data === null))
   // The one count Home shows: the server total (never loaded-so-far), plus rating-hidden loaded items.
   const feedCountState = useMemo<CountState>(() => countStateFromQuery({
     total: feedProgress.isTotalKnown ? feedProgress.totalCount : null,

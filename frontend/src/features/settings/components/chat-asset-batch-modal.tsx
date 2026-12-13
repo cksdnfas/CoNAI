@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Check, ImageOff, Plus, RefreshCw, ScanEye, Square, Wand, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -35,9 +35,55 @@ const terminal = (status: string) => ['completed', 'failed', 'cancelled'].includ
 const activeAttempt = (attempt: ChatAssetBatch['slots'][number]['attempts'][number]) => !terminal(attempt.status)
 const running = (batch?: ChatAssetBatch) => batch?.slots.some((slot) => slot.attempts.some(activeAttempt)) === true
 
-/** The check in the corner of the chosen candidate thumbnail (the thumbnail itself carries the ring). */
-export function ChosenCheckBadge() {
-  return <span className="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground"><Check className="size-3" /></span>
+/** Previewing a candidate must never choose it for a batch or apply it to the owner. */
+export function AssetCandidateCard({ name, index, media, mediaClassName, selected, onPreview, onReload, action, onAction }: {
+  name: string
+  index: number
+  media: ReactNode
+  mediaClassName: string
+  selected: boolean
+  onPreview?: () => void
+  onReload?: () => void
+  action: 'apply' | 'choose'
+  onAction?: () => void
+}) {
+  const { t } = useI18n()
+  const slot = name === SLOT_RECIPES.reference.slotKey ? t({ ko: '기준 이미지', en: 'reference image' })
+    : name === SLOT_RECIPES.background.slotKey ? t({ ko: '배경', en: 'background' })
+      : name === '전신' ? t({ ko: '전신', en: 'full body' }) : name
+  const candidate = { name: slot, index: index + 1 }
+  const label = onReload
+    ? t({ ko: '{name} 후보 {index} 다시 불러오기', en: 'Reload {name} candidate {index}' }, candidate)
+    : t({ ko: '{name} 후보 {index} 미리보기', en: 'Preview {name} candidate {index}' }, candidate)
+  return (
+    <div className="flex shrink-0 flex-col gap-2">
+      <Tip content={label}>
+        <MediaCard
+          media={media}
+          mediaClassName={mediaClassName}
+          selected={selected}
+          aria-current={selected || undefined}
+          aria-label={label}
+          disabled={!onPreview && !onReload}
+          onClick={onPreview ?? onReload}
+          overlay={selected ? <span className="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground"><Check className="size-3" /></span> : null}
+        />
+      </Tip>
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        disabled={selected || !onPreview || !onAction}
+        aria-pressed={selected}
+        aria-label={action === 'apply'
+          ? t({ ko: '{name} 후보 {index} 적용', en: 'Apply {name} candidate {index}' }, candidate)
+          : t({ ko: '{name} 후보 {index} 선택', en: 'Choose {name} candidate {index}' }, candidate)}
+        onClick={onAction}
+      >
+        {action === 'apply' ? t({ ko: '적용', en: 'Apply' }) : t({ ko: '선택', en: 'Choose' })}
+      </Button>
+    </div>
+  )
 }
 
 export function ReviewChips({ review }: { review?: ChatAssetReview }) {
@@ -129,7 +175,7 @@ export function ChatAssetBatchModal({ target, initialBatchId, referenceOnly = fa
   const candidates = batch?.slots.flatMap((slot) => slot.attempts.flatMap((attempt) => attempt.candidates)) ?? []
   const hashes = [...new Set(candidates.map((candidate) => candidate.compositeHash))]
   const images = useQueries({ queries: hashes.map((hash) => ({ queryKey: getImageDetailQueryKey(hash), queryFn: ({ signal }: { signal: AbortSignal }) => getImage(hash, { signal }), enabled: canViewImages, retry: (count: number, error: Error) => error.message === 'Metadata not found' && count < 10, retryDelay: 3000 })) })
-  const safety = useImageFeedSafety({ items: images.flatMap((query) => query.data ? [query.data] : []) })
+  const safety = useImageFeedSafety({ items: canViewImages ? images.flatMap((query) => query.data ? [query.data] : []) : [] })
   const visibleImages = new Map(safety.visibleItems.map((image) => [image.composite_hash, image]))
   const onError = (error: unknown) => showSnackbar({ message: getErrorMessage(error, t({ ko: '자산 작업을 처리하지 못했어.', en: 'Could not process assets.' })), tone: 'error' })
   const accept = (next: ChatAssetBatch) => {
@@ -206,7 +252,8 @@ export function ChatAssetBatchModal({ target, initialBatchId, referenceOnly = fa
     const timer = window.setTimeout(() => void queryClient.invalidateQueries({ queryKey: chatAssetBatchQueryKey({ kind: ownerKind, id: ownerId }, batchId) }), 3000)
     return () => window.clearTimeout(timer)
   }, [batchId, isRunning, ownerKind, ownerId, queryClient])
-  const busy = create.isPending || slotMutation.isPending || apply.isPending
+  const batchBusy = create.isPending || apply.isPending
+  const busy = batchBusy || slotMutation.isPending
   const frozen = busy || isRunning || batchId !== null
   const preview = [
     ...(referenceOnly || !target?.referenceHash ? [{ slotKey: '기준 이미지', kind: 'reference' as const }] : []),
@@ -279,19 +326,18 @@ export function ChatAssetBatchModal({ target, initialBatchId, referenceOnly = fa
                 const image = visibleImages.get(candidate.compositeHash)
                 const imageQuery = images[hashes.indexOf(candidate.compositeHash)]
                 const loading = imageQuery?.isPending
-                const selected = slot?.chosenHash === candidate.compositeHash
-                return <Tip key={`${candidate.historyId}:${index}`} content={image ? t({ ko: '클릭해서 고르기 · 더블클릭해서 크게 보기', en: 'Click to choose · Double-click to view' }) : t({ ko: '이미지를 다시 불러오기', en: 'Reload image' })}><MediaCard
-                  className="shrink-0"
+                return <AssetCandidateCard
+                  key={`${candidate.historyId}:${index}`}
+                  name={entry.slotKey}
+                  index={index}
                   mediaClassName={dimensions}
-                  selected={selected}
-                  disabled={create.isPending || apply.isPending || (!image && loading)}
-                  aria-pressed={selected}
-                  aria-label={t({ ko: '{name} 후보 {index} 고르기', en: 'Choose {name} candidate {index}' }, { name: entry.slotKey, index: index + 1 })}
-                  onClick={() => { if (!image) { void imageQuery?.refetch(); return } if (!busy) slotMutation.mutate({ slotKey: entry.slotKey, action: 'choose', hash: candidate.compositeHash }) }}
-                  onDoubleClick={() => { const index = safety.visibleItems.findIndex((image) => image.composite_hash === candidate.compositeHash); if (index >= 0) setLightboxIndex(index) }}
-                  media={image ? <><ChatProfileImage src={libraryThumbnailUrl(candidate.compositeHash)} className={safety.shouldBlurItemPreview(image) ? 'blur-[calc(var(--theme-sensitive-blur)*0.4)]' : undefined} />{safety.renderItemPersistentOverlay(image)}</> : <span className="flex h-full items-center justify-center text-muted-foreground">{loading ? <Spinner /> : <ImageOff />}</span>}
-                  overlay={selected ? <ChosenCheckBadge /> : null}
-                /></Tip>
+                  selected={slot?.chosenHash === candidate.compositeHash}
+                  onPreview={image && !batchBusy ? () => setLightboxIndex(safety.visibleItems.indexOf(image)) : undefined}
+                  onReload={!image && canViewImages && !loading && !batchBusy ? () => void imageQuery?.refetch() : undefined}
+                  action="choose"
+                  onAction={busy ? undefined : () => slotMutation.mutate({ slotKey: entry.slotKey, action: 'choose', hash: candidate.compositeHash })}
+                  media={image ? <><ChatProfileImage src={libraryThumbnailUrl(candidate.compositeHash)} className={safety.shouldBlurItemPreview(image) ? 'size-full object-cover blur-(--theme-sensitive-thumbnail-blur)' : undefined} />{safety.renderItemPersistentOverlay(image)}</> : <span className="flex h-full items-center justify-center text-muted-foreground">{loading ? <Spinner /> : <ImageOff />}</span>}
+                />
               })}
               {slot?.attempts.filter((attempt) => activeAttempt(attempt) || attempt.status === 'failed' || attempt.status === 'cancelled' || !attempt.candidates.length).map((attempt) => <div key={attempt.jobId} title={attempt.failureCode ?? attempt.status} className={cn('flex shrink-0 flex-col items-center justify-center gap-2 rounded-md border border-dashed border-line text-xs text-muted-foreground', dimensions)}>{activeAttempt(attempt) ? attempt.status === 'queued' ? null : <Spinner /> : <AlertTriangle className="size-5 text-warning" />}{activeAttempt(attempt) ? attempt.cancelRequested ? t({ ko: '취소 중', en: 'Cancelling' }) : attempt.status === 'queued' ? t({ ko: '대기', en: 'Waiting' }) : t({ ko: '만드는 중', en: 'Creating' }) : attempt.status === 'cancelled' ? t({ ko: '취소됨', en: 'Cancelled' }) : t({ ko: '실패', en: 'Failed' })}</div>)}
               {!slot?.attempts.length ? <div title={referenceBlocked ? t({ ko: '기준 이미지를 먼저 골라줘', en: 'Choose the reference first' }) : undefined} className={cn('flex shrink-0 items-center justify-center rounded-md border border-dashed border-line text-xs text-muted-foreground', dimensions)}>{slot?.status === 'blocked' ? t({ ko: '차단됨', en: 'Blocked' }) : null}</div> : null}

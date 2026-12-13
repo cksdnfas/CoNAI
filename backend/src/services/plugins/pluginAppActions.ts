@@ -231,8 +231,10 @@ function startRequest(id: string, actor: Context, request: PluginAppRequest, acc
     throw error
   }
 }
-export function cancelPluginAppRequest(id: string, context: Context, admin = false) {
+export function cancelPluginAppRequest(id: string, context: Context, { admin = false, pendingOnly = false } = {}) {
   const row = requireRequest(id, fresh(context), admin)
+  // A review in another tab may already have started the job. Only the history can stop it from the host UI.
+  if (pendingOnly && (row.job_id || row.status !== 'pending')) return view(row, false)
   if (row.job_id) RuntimeJobRunner.cancel(row.job_id)
   else pluginDb().prepare("UPDATE plugin_app_requests SET status='cancelled' WHERE id=? AND status='pending'").run(id)
   return getPluginAppRequest(id, context, admin)

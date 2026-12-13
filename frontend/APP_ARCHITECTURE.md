@@ -51,6 +51,8 @@ The public workflow route has its own access flow; being inside the shell does n
 
 ## App shell navigation
 
+The skip link focuses the current main region without changing the router hash. A mobile sidebar keeps its opener for the entire open interval. `openDialogs()` excludes closed and inert surfaces so the top dialog owns Escape and background shortcuts resume on close.
+
 `components/layout/app-navigation.ts` is the one navigation model: each built-in page's path, pinnable header key,
 menu group (라이브러리 · 만들기 · 확장; `area` for `/characters`, `/prompts`, `/wildcards`, which are pinnable but in no menu; none for `/access` and `/settings`), plus the
 enabled plugin pages, filtered by the account's page permissions (names and icons from `page-access-catalog.tsx`).

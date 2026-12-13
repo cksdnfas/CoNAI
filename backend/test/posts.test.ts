@@ -900,4 +900,21 @@ test('posts: categories, posts, tags, media refs, comments, visibility and searc
       updatePostsSettings({ knowledge: previous })
     }
   })
+
+  await t.test('the first search after interrupted index repair includes late posts and comments', async () => {
+    const category = PostCategoryStore.create(admin, { name: 'index recovery' })
+    const names = JSON.stringify(Array.from({ length: 5201 }, (_, i) => `entry${i}`))
+    const insert = db.prepare(`INSERT INTO posts(category_id,title,status,author_type,author_name,owner_account_id)
+      SELECT ?, value, 'published', 'account', 'test', 1 FROM json_each(?)`).run(category.id, names)
+    const last = Number(insert.lastInsertRowid)
+    db.prepare(`INSERT INTO post_comments(post_id,author_type,author_name,owner_account_id,body)
+      SELECT ?, 'account', 'test', 1, value FROM json_each(?)`).run(last - 1, names)
+    const query = { categoryId: category.id, q: 'entry5200' }
+    const controller = new AbortController()
+    setImmediate(() => controller.abort())
+    await assert.rejects(PostStore.list(admin, query, { signal: controller.signal }), { name: 'AbortError' })
+    const page = await PostStore.list(admin, query)
+    assert.deepEqual(page.items.map(item => item.id).sort((a, b) => a - b), [last - 1, last])
+    assert.ok(page.items.find(item => item.id === last - 1)?.matchedComment)
+  })
 })

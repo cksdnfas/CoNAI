@@ -171,7 +171,7 @@ export function CharacterAppearanceEditor({ value, onChange, onAvatarChange, ref
           {appearanceNote ? <p className="text-xs text-muted-foreground">{appearanceNote}</p> : null}
         </EditorGroup>
   const referenceTray = reference.working || reference.failed || reference.candidates.length
-    ? <AssetCandidateTray runs={runs} slotKey={REFERENCE_SLOT} title={t({ ko: '기준 이미지 후보', en: 'Reference candidates' })} currentHash={value.referenceHash ?? null} referenceHash={null} />
+    ? <AssetCandidateTray runs={runs} slotKey={REFERENCE_SLOT} title={t({ ko: '기준 이미지 후보', en: 'Reference candidates' })} currentHash={value.referenceHash ?? null} referenceHash={null} applyDisabled={!imagesEditable || !generation || busy} />
     : null
   const expressionsBlock = expressionsNote ? <p className="text-sm text-muted-foreground">{expressionsNote}</p> : (
             <ExpressionSlots
@@ -201,6 +201,7 @@ export function CharacterAppearanceEditor({ value, onChange, onAvatarChange, ref
                 />
               )}
               editable={imagesEditable && generation && expressionsEditable}
+              applyDisabled={busy}
               generation={generation}
               onDropFile={uploadTarget && canAttach ? dropExpression : undefined}
               onBusyChange={onBusyChange}

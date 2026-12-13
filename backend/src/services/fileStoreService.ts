@@ -339,6 +339,31 @@ export const FileStoreService = {
 
   get(owner: string, id: string) { return toEntry(requireRow(owner, id)); },
 
+  folderPath(owner: string, parentId: string | null) {
+    requireFolder(owner, parentId);
+    return `/${ancestors(owner, parentId).map(entry => entry.name).join('/')}`;
+  },
+
+  /** Stream shared names in the unique parent/name index order, including folders. */
+  childNames(owner: string, folderId: string) {
+    requireFolder(owner, folderId);
+    return getUserSettingsDb().prepare(`SELECT id, name, kind FROM stored_file_entries
+      WHERE COALESCE(parent_id, '') = ? AND deleted_at IS NULL AND chat_owner_key IS NULL ORDER BY name_key`)
+      .iterate(folderId) as Iterable<Pick<FileRow, 'id' | 'name' | 'kind'>>;
+  },
+
+  /** Count direct children of already resolved shared folders, including empty ones. */
+  childCounts(entries: readonly (Pick<FileRow, 'id' | 'kind'> | null)[]) {
+    const ids = new Set(entries.flatMap(entry => entry?.kind === 'folder' ? [entry.id] : []));
+    if (!ids.size) return new Map<string, number>();
+    const rows = getUserSettingsDb().prepare(`SELECT f.id, COUNT(c.id) AS total FROM stored_file_entries f
+      LEFT JOIN stored_file_entries c ON c.parent_id = f.id AND c.deleted_at IS NULL AND c.chat_owner_key IS NULL
+      WHERE f.id IN (SELECT value FROM json_each(?)) AND f.kind = 'folder' AND f.deleted_at IS NULL AND f.chat_owner_key IS NULL
+      GROUP BY f.id`).all(JSON.stringify([...ids])) as Array<{ id: string; total: number }>;
+    if (rows.length !== ids.size) throw new FileStoreError('파일 또는 폴더를 찾을 수 없어.', 404);
+    return new Map(rows.map(row => [row.id, row.total]));
+  },
+
   /** The files before and after `id` in its folder's listing `order` (see list); folders are skipped. */
   neighbors(owner: string, id: string, order: { sort?: unknown; direction?: unknown } = {}) {
     const row = requireRow(owner, id);

@@ -127,7 +127,12 @@ function AppShellLayout() {
     <div className="min-h-dvh bg-background text-foreground">
       <a
         href="#app-main-content"
-        className="sr-only fixed top-2 left-2 z-toast rounded-sm bg-surface-high px-3 py-2 text-sm font-medium text-foreground shadow-elevation-2 focus:not-sr-only focus:outline-none focus-visible:ring-3 focus-visible:ring-ring/40"
+        onClick={(event) => {
+          // The hash belongs to the router. Move focus without navigating away from the current draft.
+          event.preventDefault()
+          document.getElementById('app-main-content')?.focus()
+        }}
+        className="fixed top-0 left-2 z-toast -translate-y-full rounded-sm bg-surface-high px-3 py-2 text-sm font-medium text-foreground focus:translate-y-2 focus:shadow-elevation-2 focus:outline-none focus-visible:ring-3 focus-visible:ring-ring/40"
       >
         {t({ ko: '본문으로 건너뛰기', en: 'Skip to main content' })}
       </a>

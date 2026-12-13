@@ -67,6 +67,8 @@ export function PageWithSidebar({
   const isDesktop = useDesktopPageLayout()
   const [collapsed, setCollapsedState] = useState(() => readCollapsed(storageKey, defaultCollapsed))
   const [mobileOpen, setMobileOpen] = useState(false)
+  // Crossing back to a narrow layout must not reopen the previous drawer.
+  if (isDesktop && mobileOpen) setMobileOpen(false)
 
   const setCollapsed = useCallback((next: boolean) => {
     setCollapsedState(next)

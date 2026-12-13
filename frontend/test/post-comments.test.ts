@@ -3,6 +3,14 @@ import { test } from 'node:test'
 import { JSDOM } from 'jsdom'
 import type { PostComment, PostCommentPage } from '@conai/shared'
 
+test('a snapshot page advances past a whole slice of hidden posts and stops at its end', async () => {
+  const { nextPostPage } = await import('../src/lib/api-posts')
+  const page = { items: [], snapshot: 'fixed', offset: 20, limit: 20, total: 42 }
+  assert.deepEqual(nextPostPage(page), { offset: 40, snapshot: 'fixed' })
+  assert.equal(nextPostPage({ ...page, offset: 40 }), undefined)
+  assert.equal(nextPostPage({ ...page, snapshot: undefined }), undefined)
+})
+
 test('comment paging retains an old linked thread and removes stale or other-post rows on refresh', async (t) => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>')
   const globals = { window: dom.window, document: dom.window.document, navigator: dom.window.navigator, IS_REACT_ACT_ENVIRONMENT: true }

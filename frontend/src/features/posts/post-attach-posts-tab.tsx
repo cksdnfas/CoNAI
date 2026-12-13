@@ -12,7 +12,7 @@ import { ListRow } from '@/components/ui/list-row'
 import { Spinner } from '@/components/ui/loading-state'
 import { useI18n } from '@/i18n'
 import { buildApiUrl } from '@/lib/api-url'
-import { POSTS_QUERY_KEY, listPostCategories, listPosts } from '@/lib/api-posts'
+import { POSTS_QUERY_KEY, listPostCategories, listPosts, nextPostPage } from '@/lib/api-posts'
 import { cn } from '@/lib/utils'
 import { useRelativeTime } from './post-author'
 import { usePostPermissions } from './use-post-permissions'
@@ -81,11 +81,11 @@ export function AttachPostsTab({ selected, setSelected, postStyle, onPostStyleCh
   const query = useInfiniteQuery({
     queryKey: [POSTS_QUERY_KEY, 'attach-picker', scope, search],
     initialPageParam: { offset: 0, snapshot: undefined as string | undefined },
-    queryFn: ({ pageParam }) => listPosts({
+    queryFn: ({ pageParam, signal }) => listPosts({
       q: search || null, limit: PAGE, offset: pageParam.offset, snapshot: pageParam.snapshot,
       categoryId: scope.kind === 'category' ? scope.id : null, kind: scope.kind === 'knowledge' ? 'knowledge' : undefined,
-    }),
-    getNextPageParam: (last) => last.offset + last.items.length < last.total && last.items.length > 0 ? { offset: last.offset + last.items.length, snapshot: last.snapshot } : undefined,
+    }, signal),
+    getNextPageParam: nextPostPage,
   })
   const posts = useMemo(() => [...new Map((query.data?.pages.flatMap((page) => page.items) ?? []).map((post) => [post.id, post])).values()], [query.data])
   const orderByKey = new Map(selected.map((item, index) => [item.key, index + 1]))
@@ -120,8 +120,7 @@ export function AttachPostsTab({ selected, setSelected, postStyle, onPostStyleCh
       </TwoPaneToolbar>
       <div className="min-h-0 flex-1 overflow-y-auto px-(--page-gutter) pb-2">
         {query.isPending ? <div className="flex justify-center py-8"><Spinner label={t({ ko: '불러오는 중', en: 'Loading' })} /></div>
-          : query.isError && !posts.length ? <ErrorState size="compact" className="mt-2" title={t({ ko: '게시물을 불러오지 못했어.', en: 'Could not load posts.' })} error={query.error} onRetry={() => void query.refetch()} />
-          : !posts.length ? <EmptyState title={t({ ko: '찾은 글이 없어', en: 'No matching posts' })} />
+          : !posts.length && !query.isError ? <EmptyState title={t({ ko: '찾은 글이 없어', en: 'No matching posts' })} />
           : posts.map((post) => {
             const position = orderByKey.get(attachKey.post(post.id))
             const path = categoryPath(categories, post.categoryId)
@@ -142,7 +141,8 @@ export function AttachPostsTab({ selected, setSelected, postStyle, onPostStyleCh
               </ListRow>
             )
           })}
-        <LoadMoreSentinel enabled={Boolean(query.hasNextPage) && !query.isFetchingNextPage} onVisible={() => void query.fetchNextPage()} />
+        {query.isError ? <ErrorState size="compact" className="mt-2" title={t({ ko: '게시물을 불러오지 못했어.', en: 'Could not load posts.' })} error={query.error} onRetry={() => void query.refetch()} /> : null}
+        <LoadMoreSentinel enabled={Boolean(query.hasNextPage) && !query.isError && !query.isFetching} onVisible={() => void query.fetchNextPage()} />
         {query.isFetchingNextPage ? <div className="flex justify-center py-3"><Spinner /></div> : null}
       </div>
     </TwoPane>

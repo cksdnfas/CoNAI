@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useRef, type ComponentProps, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useI18n } from '@/i18n'
 import { stopAtPortalEdge } from '@/lib/portal-events'
@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import { useOverlayBackClose } from './use-overlay-back-close'
 import { Button } from './button'
 import { lockBodyScroll } from '@/lib/body-scroll-lock'
+import { dialogTabStops, openDialogs } from '@/lib/keyboard-shortcut'
 
 type BottomDrawerSheetProps = {
   open: boolean
@@ -60,33 +61,34 @@ export function BottomDrawerSheet({
   const { t } = useI18n()
   const resolvedCloseLabel = closeLabel ?? t({ ko: '접기', en: 'Close' })
   const drawerRef = useRef<HTMLElement | null>(null)
-  const returnFocusRef = useRef<HTMLElement | null>(null)
+  const closeDrawer = useEffectEvent(onClose)
   useOverlayBackClose({ open, onClose })
 
   useEffect(() => {
-    if (!open) {
-      const target = returnFocusRef.current
-      returnFocusRef.current = null
-      // `inert` on close can already have dropped focus to <body>; that still counts as focus left behind in the drawer.
-      if (target?.isConnected && (!document.activeElement || document.activeElement === document.body || drawerRef.current?.contains(document.activeElement))) {
-        target.focus({ preventScroll: true })
-      }
-      return
-    }
-
-    if (document.activeElement instanceof HTMLElement) {
-      returnFocusRef.current = document.activeElement
-    }
+    const drawer = drawerRef.current
+    if (!open || !drawer) return
+    const opener = document.activeElement
     const rafId = window.requestAnimationFrame(() => {
-      if (drawerRef.current && !drawerRef.current.contains(document.activeElement)) {
-        drawerRef.current.focus({ preventScroll: true })
+      if (!drawer.contains(document.activeElement) && openDialogs().at(-1) === drawer) {
+        drawer.focus({ preventScroll: true })
       }
     })
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
+      if (event.defaultPrevented || event.isComposing || (event.key !== 'Escape' && event.key !== 'Tab')) return
+      if (openDialogs().at(-1) !== drawer) return
+      const active = document.activeElement
+      if (active !== document.body && !drawer.contains(active)) return
+      if (event.key === 'Escape') {
         event.preventDefault()
-        onClose()
+        closeDrawer()
+        return
+      }
+      const stops = dialogTabStops(drawer)
+      if (!stops.length || active === drawer || active === document.body || active === (event.shiftKey ? stops[0] : stops.at(-1))) {
+        event.preventDefault()
+        const next = (event.shiftKey ? stops.at(-1) : stops[0]) ?? drawer
+        next.focus()
       }
     }
 
@@ -96,8 +98,12 @@ export function BottomDrawerSheet({
       window.cancelAnimationFrame(rafId)
       releaseScroll()
       window.removeEventListener('keydown', handleKeyDown)
+      // Closing can make the drawer inert or unmount it. Leave focus alone if another surface took it.
+      if (opener instanceof HTMLElement && opener.isConnected && (document.activeElement === document.body || drawer.contains(document.activeElement))) {
+        opener.focus({ preventScroll: true })
+      }
     }
-  }, [open, onClose])
+  }, [open])
 
   if (typeof document === 'undefined') {
     return null

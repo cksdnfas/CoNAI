@@ -427,7 +427,7 @@ export const PostStore = {
     const trashedOnly = query.deleted === 'only';
     // A retry uses the index already refreshed for this request; normal post writes maintain it.
     if (!retries && !trashedOnly && typeof query.q === 'string' && query.q.trim()) {
-      await refreshPostSearchIndex();
+      await refreshPostSearchIndex(options?.signal);
       options?.signal?.throwIfAborted();
     }
     const setupVersion = query.sort === 'relevance' || query.snapshot || query.q || query.kind === 'knowledge' ? postSnapshotVersion() : null;

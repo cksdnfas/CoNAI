@@ -31,23 +31,35 @@ export function removePostSearchDocument(postId: number) {
   db.prepare(`DELETE FROM search_db.search_documents WHERE source = 'post_comment' AND source_id IN (SELECT CAST(id AS TEXT) FROM post_comments WHERE post_id = ?)`).run(postId);
 }
 
-export async function refreshPostSearchIndex() {
+export async function refreshPostSearchIndex(signal?: AbortSignal) {
   const db = getUserSettingsDb();
-  const stale = db.prepare(`SELECT p.id FROM posts p LEFT JOIN search_db.search_documents d ON d.source = 'post' AND d.source_id = CAST(p.id AS TEXT)
-    WHERE NOT EXISTS(SELECT 1 FROM post_knowledge k WHERE k.post_id=p.id AND k.deleted_at IS NOT NULL)
-      AND (d.source_id IS NULL OR d.revision <> CAST(p.revision AS TEXT)) LIMIT 5000`).all() as Array<{ id: number }>;
-  if (stale.length) db.transaction(() => stale.forEach((row) => writePostSearchDocument(row.id)))();
+  // Finish missing revisions before freezing the search order, yielding only between committed batches.
+  async function repair<T extends { id: number }>(sql: string, index: (row: T) => void) {
+    const read = db.prepare(sql);
+    const write = db.transaction((rows: T[]) => rows.forEach(index));
+    const limit = 200;
+    let after = 0;
+    for (;;) {
+      signal?.throwIfAborted();
+      const rows = read.all(after, limit) as T[];
+      if (rows.length) write(rows);
+      if (rows.length < limit) return;
+      after = rows[rows.length - 1].id;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  }
+  await repair(`SELECT p.id FROM posts p LEFT JOIN search_db.search_documents d ON d.source = 'post' AND d.source_id = CAST(p.id AS TEXT)
+    WHERE p.id > ? AND NOT EXISTS(SELECT 1 FROM post_knowledge k WHERE k.post_id=p.id AND k.deleted_at IS NOT NULL)
+      AND (d.source_id IS NULL OR d.revision <> CAST(p.revision AS TEXT)) ORDER BY p.id LIMIT ?`, row => writePostSearchDocument(row.id));
   db.prepare(`DELETE FROM search_db.search_documents WHERE source = 'post' AND CAST(source_id AS INTEGER) NOT IN (SELECT p.id FROM posts p WHERE NOT EXISTS(SELECT 1 FROM post_knowledge k WHERE k.post_id=p.id AND k.deleted_at IS NOT NULL))`).run();
 
-  const staleComments = db.prepare(`SELECT c.id, c.body, c.revision FROM post_comments c
+  const write = db.prepare(`INSERT INTO search_db.search_documents (source, source_id, owner_key, revision, body) VALUES ('post_comment', ?, NULL, ?, ?)
+    ON CONFLICT(source, source_id) DO UPDATE SET revision = excluded.revision, body = excluded.body`);
+  await repair<{ id: number; body: string; revision: number }>(`SELECT c.id, c.body, c.revision FROM post_comments c
     LEFT JOIN search_db.search_documents d ON d.source = 'post_comment' AND d.source_id = CAST(c.id AS TEXT)
-    WHERE c.status = 'visible' AND NOT EXISTS(SELECT 1 FROM post_knowledge k WHERE k.post_id=c.post_id AND k.deleted_at IS NOT NULL)
-      AND (d.source_id IS NULL OR d.revision <> CAST(c.revision AS TEXT)) LIMIT 5000`).all() as Array<{ id: number; body: string; revision: number }>;
-  if (staleComments.length) {
-    const write = db.prepare(`INSERT INTO search_db.search_documents (source, source_id, owner_key, revision, body) VALUES ('post_comment', ?, NULL, ?, ?)
-      ON CONFLICT(source, source_id) DO UPDATE SET revision = excluded.revision, body = excluded.body`);
-    db.transaction(() => staleComments.forEach((row) => write.run(String(row.id), String(row.revision), markdownToPlainText(row.body))))();
-  }
+    WHERE c.id > ? AND c.status = 'visible' AND NOT EXISTS(SELECT 1 FROM post_knowledge k WHERE k.post_id=c.post_id AND k.deleted_at IS NOT NULL)
+      AND (d.source_id IS NULL OR d.revision <> CAST(c.revision AS TEXT)) ORDER BY c.id LIMIT ?`,
+    row => write.run(String(row.id), String(row.revision), markdownToPlainText(row.body)));
   // Hidden, deleted and removed comments leave the index (they come back when shown again).
   db.prepare(`DELETE FROM search_db.search_documents WHERE source = 'post_comment' AND CAST(source_id AS INTEGER) NOT IN (SELECT c.id FROM post_comments c WHERE c.status = 'visible' AND NOT EXISTS(SELECT 1 FROM post_knowledge k WHERE k.post_id=c.post_id AND k.deleted_at IS NOT NULL))`).run();
 }

@@ -133,7 +133,14 @@ export const deletePostCategory = (id: number) => requestApiData<void>(`/api/pos
 
 export const listPostTags = () => requestApiData<PostTag[]>('/api/posts/tags')
 
-export function listPosts(params: PostListParams = {}) {
+/** Snapshot pages consume a fixed slice of IDs even when some of those posts are no longer visible. */
+export function nextPostPage(page: PostListResult) {
+  const consumed = page.snapshot ? page.limit : page.items.length
+  const offset = page.offset + consumed
+  return consumed > 0 && offset < page.total ? { offset, snapshot: page.snapshot } : undefined
+}
+
+export function listPosts(params: PostListParams = {}, signal?: AbortSignal) {
   const search = new URLSearchParams()
   if (params.categoryId) search.set('categoryId', String(params.categoryId))
   if (params.tag) search.set('tag', params.tag)
@@ -148,7 +155,7 @@ export function listPosts(params: PostListParams = {}) {
   if (params.sort) search.set('sort', params.sort)
   if (params.snapshot) search.set('snapshot', params.snapshot)
   const query = search.toString()
-  return requestApiData<PostListResult>(`/api/posts${query ? `?${query}` : ''}`)
+  return requestApiData<PostListResult>(`/api/posts${query ? `?${query}` : ''}`, { signal })
 }
 
 export const getPost = (id: number) => requestApiData<PostDetail>(`/api/posts/${id}`)

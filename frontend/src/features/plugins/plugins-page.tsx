@@ -19,7 +19,6 @@ import { RowGroup } from '@/components/ui/row-group'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useI18n } from '@/i18n'
 import { listPlugins, PLUGINS_QUERY_KEY } from '@/lib/api-plugins'
-import type { PluginAppRequest } from '@conai/shared'
 import { PluginAppRequestList, usePendingAppRequests, usePluginAppRequests } from './plugin-app-requests'
 import { PluginManagement } from './plugin-management'
 import { PluginReviewModal } from './plugin-review'
@@ -30,7 +29,7 @@ import type { PluginManagementPage } from './plugin-authoring'
 const HISTORY_PAGE = 20
 
 /** Every app operation plugins asked for, newest first, 20 a page. */
-function AppRequestHistory({ open, onClose, pluginName, onReview }: { open: boolean; onClose: () => void; pluginName: (id: string) => string; onReview: (request: PluginAppRequest) => void }) {
+function AppRequestHistory({ open, onClose, pluginName, onReview }: { open: boolean; onClose: () => void; pluginName: (id: string) => string; onReview: (id: string) => void }) {
   const { t } = useI18n()
   const [offset, setOffset] = useState(0)
   const requests = usePluginAppRequests(offset)
@@ -59,9 +58,8 @@ export function PluginsPage() {
   const plugins = useQuery({ queryKey: PLUGINS_QUERY_KEY, queryFn: listPlugins })
   const requests = usePendingAppRequests()
   const [history, setHistory] = useState(false)
-  // The request opened for review (from the list or the history), so the modal always shows that one.
-  const [review, setReview] = useState<PluginAppRequest | null>(null)
-  const closeReview = useCallback(() => setReview(null), [])
+  const [reviewId, setReviewId] = useState<string | null>(null)
+  const closeReview = useCallback(() => setReviewId(null), [])
   const files = params.get('files') ?? ''
   const contextParams = new URLSearchParams()
   if (files) contextParams.set('files', files)
@@ -118,7 +116,7 @@ export function PluginsPage() {
                 key={request.id}
                 size="lg"
                 leading={<ShieldCheck className="size-4 text-warning" aria-hidden />}
-                trailing={<Button size="sm" variant="secondary" onClick={() => setReview(request)}>{t({ ko: '검토', en: 'Review' })}</Button>}
+                trailing={<Button size="sm" variant="secondary" onClick={() => setReviewId(request.id)}>{t({ ko: '검토', en: 'Review' })}</Button>}
               >
                 <span className="flex min-w-0 flex-col">
                   <span className="flex min-w-0 items-center gap-2"><span className="truncate font-semibold">{request.label}</span>{request.scope === 'generate' ? <Badge variant="warning">{t({ ko: '비용 발생', en: 'Costs' })}</Badge> : null}</span>
@@ -157,18 +155,17 @@ export function PluginsPage() {
         )}
 
       </div>
-      <AppRequestHistory open={history} onClose={() => setHistory(false)} pluginName={pluginName} onReview={(request) => { setHistory(false); setReview(request) }} />
-      <PluginReviewModal
-        open={review !== null}
+      <AppRequestHistory open={history} onClose={() => setHistory(false)} pluginName={pluginName} onReview={(id) => { setHistory(false); setReviewId(id) }} />
+      {reviewId ? <PluginReviewModal
         onClose={closeReview}
         proposals={[]}
-        requests={review && !pending.some((request) => request.id === review.id) ? [review, ...pending] : pending}
-        initialKey={review ? `r:${review.id}` : null}
+        requests={pending}
+        initialKey={`r:${reviewId}`}
         busy={false}
         closed={false}
         onApply={() => undefined}
         onDiscard={() => undefined}
-      />
+      /> : null}
     </div>
   )
 }

@@ -9,7 +9,7 @@ import { stopAtPortalEdge } from '@/lib/portal-events'
 import { cn } from '@/lib/utils'
 import { useOverlayBackClose } from './use-overlay-back-close'
 import { lockBodyScroll } from '@/lib/body-scroll-lock'
-import { commitFocusedField } from '@/lib/keyboard-shortcut'
+import { commitFocusedField, dialogTabStops, openDialogs } from '@/lib/keyboard-shortcut'
 import { useUnloadGuard } from '@/lib/use-unload-guard'
 
 interface ModalProps extends PropsWithChildren {
@@ -57,8 +57,6 @@ interface ModalProps extends PropsWithChildren {
 type ModalSize = 'sm' | 'md' | 'lg' | 'xl'
 
 const SIZE_CLASS: Record<ModalSize, string> = { sm: 'sm:max-w-[26rem]', md: 'sm:max-w-[36rem]', lg: 'sm:max-w-[56rem]', xl: 'sm:max-w-[72rem]' }
-
-const TABBABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]'
 
 /**
  * Hide one Esc keydown from Radix's own dismiss check without marking it handled.
@@ -198,8 +196,7 @@ function Modal({ open, title, description, status, actions, headerContent, leadi
       // Focus fell out of every dialog (its focused key was disabled or removed, e.g. while an upload ran): the top-most
       // dialog still takes Ctrl/⌘+S, so the browser's "save page" never opens over an editor.
       if (isSaveKey(event) && (!document.activeElement || document.activeElement === document.body)) {
-        const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]')
-        if (event.defaultPrevented || dialogs[dialogs.length - 1] !== contentRef.current) return
+        if (event.defaultPrevented || openDialogs().at(-1) !== contentRef.current) return
         event.preventDefault()
         if (!event.repeat && onSaveRef.current) window.setTimeout(() => onSaveRef.current?.(), 0)
         return
@@ -236,8 +233,7 @@ function Modal({ open, title, description, status, actions, headerContent, leadi
       return
     }
     // A non-Radix overlay opened over this dialog (the image viewer) takes its own Escape.
-    const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]')
-    const top = dialogs[dialogs.length - 1]
+    const top = openDialogs().at(-1)
     if (top && contentRef.current && !contentRef.current.contains(top)) {
       hideEscapeFromRadixDismiss(event)
       return
@@ -288,10 +284,8 @@ function Modal({ open, title, description, status, actions, headerContent, leadi
       return
     }
 
-    const tabbables = event.currentTarget.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)
-    const last = tabbables[tabbables.length - 1]
     event.preventDefault()
-    last?.focus()
+    dialogTabStops(event.currentTarget).at(-1)?.focus()
   }, [])
 
   const hasTitle = title !== null && title !== undefined && title !== false && title !== ''

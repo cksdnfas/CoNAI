@@ -147,6 +147,24 @@ test('gallery drafts save both lists with the revision, merge unrelated writes a
     editor.closeIfDeleted([8])
     assert.equal(editor.deletedRef.current, true)
     assert.equal(closed, 1)
+
+    await t.test('previewing a candidate leaves selection and application to their own buttons', async () => {
+      const { AssetCandidateCard } = await import('../src/features/settings/components/chat-asset-batch-modal')
+      const { TooltipProvider } = await import('../src/components/ui/tooltip')
+      for (const action of ['choose', 'apply'] as const) {
+        const events: string[] = []
+        const card = h(AssetCandidateCard, {
+          name: 'portrait', index: 0, media: 'portrait', mediaClassName: 'size-16', selected: false, action,
+          onPreview: () => events.push('preview'), onAction: () => events.push(action),
+        })
+        await act(async () => root.render(h(QueryClientProvider, { client }, h(I18nProvider, null, h(TooltipProvider, null, card)))))
+        const [preview, change] = document.querySelectorAll('button')
+        await act(async () => preview.click())
+        assert.deepEqual(events, ['preview'])
+        await act(async () => change.click())
+        assert.deepEqual(events, ['preview', action])
+      }
+    })
   } finally {
     await act(async () => { root.unmount() })
     client.clear()

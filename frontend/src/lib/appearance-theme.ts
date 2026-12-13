@@ -236,6 +236,7 @@ export function buildAppearanceVariables(appearance: AppearanceThemeSettings) {
     '--theme-image-hover-opacity': appearance.imageHoverEffect === 'dim' ? '0.85' : '1',
     '--theme-image-hover-scale': appearance.imageHoverEffect === 'zoom' ? '1.04' : '1',
     '--theme-sensitive-blur': `${appearance.sensitiveBlurPx ?? 40}px`,
+    '--theme-sensitive-thumbnail-blur': 'calc(var(--theme-sensitive-blur) * 0.4)',
     '--theme-badge-positive': positiveBadge,
     '--theme-badge-positive-soft': toAlphaColor(positiveBadge, mode === 'light' ? 0.12 : 0.14),
     '--theme-badge-negative': negativeBadge,

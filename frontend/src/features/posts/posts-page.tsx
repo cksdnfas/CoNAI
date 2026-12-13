@@ -20,7 +20,7 @@ import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
 import { pageAction, pageChoice, pageNumber, pageFreeText, pageObject, pageText } from '@/features/codex-chat/page-action-helpers'
 import { useI18n } from '@/i18n'
-import { POSTS_QUERY_KEY, invalidatePostScope, cancelPostBotRun, createPostCategory, deletePost, deletePostCategory, deletePostComment, getPost, getPostRevision, getPostsSettings, listPostCategories, listPostRevisionSummaries, listPosts, listPostTags, restorePostKnowledge, setPostCommentHidden, updatePost, updatePostCategory } from '@/lib/api-posts'
+import { POSTS_QUERY_KEY, invalidatePostScope, cancelPostBotRun, createPostCategory, deletePost, deletePostCategory, deletePostComment, getPost, getPostRevision, getPostsSettings, listPostCategories, listPostRevisionSummaries, listPosts, listPostTags, nextPostPage, restorePostKnowledge, setPostCommentHidden, updatePost, updatePostCategory } from '@/lib/api-posts'
 import { getErrorMessage } from '@/lib/error-message'
 import { PostCategoryDialog } from './post-category-dialog'
 import { flattenCategories, PostEditor } from './post-editor'
@@ -105,9 +105,9 @@ export function PostsPage() {
     ...(knowledgeList ? { kind: 'knowledge' as const, reviewStatus, sort: 'relevance' as const } : {}), ...(tab === 'trash' ? { kind: 'knowledge' as const, deleted: 'only' as const } : {}) }
   const listQuery = useInfiniteQuery({
     queryKey: [POSTS_QUERY_KEY, 'list', permissions.viewerKey, listFilter],
-    queryFn: ({ pageParam }) => listPosts({ ...listFilter, ...pageParam, limit: PAGE_SIZE }),
+    queryFn: ({ pageParam, signal }) => listPosts({ ...listFilter, ...pageParam, limit: PAGE_SIZE }, signal),
     initialPageParam: { offset: 0, snapshot: undefined as string | undefined },
-    getNextPageParam: (last) => (last.offset + last.items.length < last.total ? { offset: last.offset + last.items.length, snapshot: last.snapshot } : undefined),
+    getNextPageParam: nextPostPage,
     enabled: view === 'list' && !proposalsView,
   })
   const posts = useMemo(() => listQuery.data?.pages.flatMap((page) => page.items) ?? [], [listQuery.data])
