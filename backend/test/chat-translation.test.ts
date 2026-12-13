@@ -275,6 +275,21 @@ test('card blocks are translated in one structured request beside the prose; a b
   assert.ok(warn.mock.calls.some(call => String(call.arguments[0]).includes('card translation dropped')))
 })
 
+test('card blocks keep their files: ids through translation and read back as the same rows', async (t) => {
+  const file = '0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e'
+  const take = '123e4567-e89b-42d3-a456-426614174000'
+  const card = ['```card', '# Found', `sounds: \`${file}\` (${take.toUpperCase()})`, '```'].join('\n')
+  const requests = mockTranslator(t, () => {
+    const strings = JSON.parse(requests.at(-1)!.messages[1].content) as Record<string, string>
+    return Response.json({ choices: [{ message: { content: JSON.stringify(Object.fromEntries(Object.entries(strings).map(([key, text]) => [key, text === 'Found' ? '찾은 것' : text]))) }, finish_reason: 'stop' }] })
+  })
+  const shown = await translateReply(translating, card)
+  assert.equal(shown, ['```card', '# 찾은 것', `files: ${file}, ${take}`, '```'].join('\n'))
+  assert.deepEqual(Object.values(JSON.parse(requests[0].messages[1].content)), ['Found'], 'ids are not sent')
+  const rows = (block: string) => decodeChatView(block.split('\n').slice(1, -1).join('\n'))?.rows
+  assert.deepEqual(rows(shown!)?.[1], rows(card)?.[1])
+})
+
 test('masked code blocks: nested fence lengths, and a lost or doubled placeholder fails', () => {
   const text = 'A\n````md\n```\ninner\n```\n````\nB\n```js\nx()\n```'
   const masked = maskCodeBlocks(text)

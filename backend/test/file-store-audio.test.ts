@@ -193,6 +193,66 @@ test('file store audio: uploads, indexing, covers, mounts, tag search and the re
     assert.deepEqual([paged.tracks.map((track) => track.name), paged.total], [['snow.mp3'], null])
   })
 
+  await t.test('whole store (no folder): root files and every shared folder, filters, private attachments, index plans and MCP list_files', async (tt) => {
+    const [top] = files.upload(me, null, [stage('top.wav', wav)])
+    const [trashed] = files.upload(me, null, [stage('trashed.wav', wav)])
+    files.delete(me, [trashed.id])
+    await waitFor(() => audio.listAllAudioTracks({}).pendingCount === 0, 'index the root file')
+
+    const whole = audio.listAllAudioTracks({ limit: 200 })
+    assert.deepEqual(whole.tracks.map((track) => [track.name, track.folderPath]), [
+      ['new.mp3', '이어올리기/a'], ['plain.wav', '음악'], ['rain.flac', '음악/OST/Disc2'], ['snow.mp3', '음악/OST'],
+      ['top.wav', ''], ['x.mp3', '이어올리기/a'], ['노래.mp3', '이어올리기/a'],
+    ], 'root files and every live shared folder; trashed files and private attachments stay out')
+    assert.equal(whole.tracks.find((track) => track.id === top.id)?.parentId, null)
+    assert.ok(!whole.tracks.some((track) => track.id === secret.id || track.id === trashed.id))
+    assert.deepEqual([whole.total, whole.pendingCount], [7, 0])
+    assert.deepEqual(whole.subfolders.map((folder) => [folder.name, folder.audioCount]), [['음악', 3], ['이어올리기', 3]], 'top-level folders with audio')
+    assert.equal('folder' in whole || 'breadcrumbs' in whole, false)
+
+    const names = (extra: Parameters<typeof audio.listAllAudioTracks>[0]) => audio.listAllAudioTracks(extra).tracks.map((track) => track.name)
+    assert.deepEqual(names({ recursive: false }), ['top.wav'], 'root files only')
+    assert.deepEqual(names({ q: 'ost' }), ['rain.flac', 'snow.mp3'], 'folder path from the root')
+    assert.deepEqual(names({ q: '음악 aurora' }), ['snow.mp3'], 'path + tag')
+    assert.deepEqual(names({ q: 'zed' }), ['rain.flac'], 'tag')
+    assert.deepEqual(names({ q: 'secret' }), [])
+    assert.deepEqual(names({ ext: '.flac' }), ['rain.flac'])
+    const paged = audio.listAllAudioTracks({ q: 'ost', limit: 1, offset: 1 })
+    assert.deepEqual([paged.tracks.map((track) => track.name), paged.total, paged.subfolders], [['snow.mp3'], null, []])
+
+    // Every entry lookup seeks an index; the root (NULL parent) must not fall back to a scan.
+    const prepared: string[] = []
+    const prepare = db.prepare.bind(db)
+    const spy = tt.mock.method(db, 'prepare', (sql: string) => { prepared.push(sql); return prepare(sql) })
+    audio.listAllAudioTracks({})
+    audio.listAllAudioTracks({ q: 'ost', ext: '.mp3' })
+    spy.mock.restore()
+    const plans = prepared.map((sql) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all({ folderId: null, limit: 50, offset: 0, q0: 'ost', ext: '.mp3' }) as Array<{ detail: string }>).map((row) => row.detail))
+    const details = plans.flat()
+    assert.ok(details.some((detail) => /SEARCH f USING INDEX idx_stored_files_shared_folders \(parent_id=\?\)/.test(detail)), details.join('\n'))
+    assert.ok(details.some((detail) => /SEARCH e USING INDEX idx_stored_files_shared_parent \(parent_id=\? AND deleted_at=\?\)/.test(detail)), details.join('\n'))
+    assert.ok(!details.some((detail) => /^SCAN (e|f)\b/.test(detail)), details.join('\n'))
+
+    const { createMcpServer } = await import('../src/mcp/server')
+    const { ALL_MCP_HTTP_SCOPES } = await import('../src/mcp/context')
+    const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client')
+    const mcp = createMcpServer({ scopes: [...ALL_MCP_HTTP_SCOPES], source: 'http', requester: { accountId: adminId, accountType: 'admin' } })
+    const client = new Client({ name: 'file-audio-test', version: '1' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await Promise.all([mcp.connect(serverTransport), client.connect(clientTransport)])
+    tt.after(async () => { await client.close(); await mcp.close() })
+    const call = async (args: Record<string, unknown>) => {
+      const reply = await client.callTool({ name: 'list_files', arguments: { media: 'audio', ...args } }) as { isError?: boolean; content: Array<{ text: string }> }
+      assert.equal(reply.isError, undefined, reply.content[0]?.text)
+      return JSON.parse(reply.content[0].text) as { tracks: Array<{ name: string; folderPath: string }>; total: number | null }
+    }
+    for (const args of [{}, { parent_id: null }]) {
+      const listed = await call({ ...args, query: 'snow' })
+      assert.deepEqual([listed.tracks.map((track) => [track.name, track.folderPath]), listed.total], [[['snow.mp3', '음악/OST']], 1], JSON.stringify(args))
+    }
+    assert.deepEqual((await call({ parent_id: music.id, query: 'snow' })).tracks.map((track) => track.folderPath), ['OST'], 'a folder keeps paths below it')
+  })
+
   await t.test('POST /api/graph-workflows/input-media/file: sign-in, read right, private files and input checks', async () => {
     const { invalidateConfiguredAuthCache } = await import('../src/services/auth/sessionAccess')
     const { AuthPermissionGroup } = await import('../src/models/AuthPermissionGroup')

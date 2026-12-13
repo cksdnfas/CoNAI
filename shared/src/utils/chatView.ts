@@ -7,7 +7,7 @@ import { chatMediaHash } from './chatForm'
  */
 
 export const CHAT_VIEW_LANGUAGE = 'card'
-export const CHAT_VIEW_LIMITS = { rows: 40, text: 300, label: 40, rowImages: 12, images: 24 } as const
+export const CHAT_VIEW_LIMITS = { rows: 40, text: 300, label: 40, rowImages: 12, images: 24, rowFiles: 12, files: 24 } as const
 
 export type ChatViewText = { component: 'Text'; text: string; variant: 'heading' | 'body' | 'caption' }
 export type ChatViewDivider = { component: 'Divider' }
@@ -16,7 +16,10 @@ export type ChatViewStat = { component: 'Stat'; label: string; value: string }
 export type ChatViewProgress = { component: 'Progress'; label: string; value: number; max: number; text: string }
 /** Library media by composite hash. */
 export type ChatViewMedia = { component: 'Media'; items: string[] }
-export type ChatViewRow = ChatViewText | ChatViewDivider | ChatViewStat | ChatViewProgress | ChatViewMedia
+/** A shared file-store file (32-hex id) or an audio candidate (UUID); kind follows the id's form. */
+export type ChatViewFileItem = { kind: 'file' | 'audio'; id: string }
+export type ChatViewFiles = { component: 'Files'; items: ChatViewFileItem[] }
+export type ChatViewRow = ChatViewText | ChatViewDivider | ChatViewStat | ChatViewProgress | ChatViewMedia | ChatViewFiles
 export type ChatView = { rows: ChatViewRow[] }
 
 type Component = ChatViewRow['component']
@@ -24,7 +27,8 @@ type LineRule = { [K in Component]: {
   component: K
   /** Example lines for the reply guidance, each one valid as written (models copy them), and their place in it; rules without them are not taught. */
   guide?: { at: number; lines: string[] }
-  decode(line: string, images: { left: number }): Extract<ChatViewRow, { component: K }> | null
+  /** `left`: what the whole card may still show; rows with items take from it. */
+  decode(line: string, left: { images: number; files: number }): Extract<ChatViewRow, { component: K }> | null
 } }[Component]
 
 const NUMBER = String.raw`\d+(?:\.\d+)?`
@@ -34,6 +38,9 @@ const PERCENT = new RegExp(String.raw`^(${NUMBER})\s*%(?=$|[\s(])`)
 /** Bars a model draws itself beside the number. */
 const DRAWN_BAR = /[\u2580-\u259F\u25A0-\u25A1\u25B0-\u25B1]+/g
 const IMAGES_KEY = /^images?\s*[:：]\s*/i
+const FILES_KEY = /^(?:files?|audio|sounds?)\s*[:：]\s*/i
+const STORED_FILE_ID = /^[a-f0-9]{32}$/i
+const AUDIO_CANDIDATE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** Without emphasis marks (`**`, `__`, backticks, a wrapping `*…*`): inline markdown is not parsed inside a card. */
 const plain = (text: string) => text.replace(/\*\*|__|`/g, '').trim().replace(/^\*(.+)\*$/, '$1').trim()
@@ -67,15 +74,33 @@ const VIEW_LINES: readonly LineRule[] = [
     component: 'Media',
     guide: { at: 4, lines: ['images: <composite hash>, …'] },
     // Past the total limit the row comes back empty and is left out.
-    decode: (line, images) => {
+    decode: (line, left) => {
       const keyed = IMAGES_KEY.test(line)
       const hashes = line.replace(IMAGES_KEY, '').split(/[\s,，]+/).filter(Boolean).map((token) => chatMediaHash(plain(token)))
       // Junk tokens drop out of an `images:` line; a bare line counts only when every token is a hash.
       const found = [...new Set(hashes.filter(Boolean))]
       if (found.length === 0 || (!keyed && hashes.includes(''))) return null
-      const items = found.slice(0, Math.min(CHAT_VIEW_LIMITS.rowImages, images.left))
-      images.left -= items.length
+      const items = found.slice(0, Math.min(CHAT_VIEW_LIMITS.rowImages, left.images))
+      left.images -= items.length
       return { component: 'Media', items }
+    },
+  },
+  {
+    component: 'Files',
+    guide: { at: 5, lines: ['files: <file or audio id>, …'] },
+    // Only a keyed line: a bare line of 32-hex ids stays Media. No id at all (`Files: 3`) leaves the line to Stat.
+    decode: (line, left) => {
+      if (!FILES_KEY.test(line)) return null
+      const found = new Map<string, ChatViewFileItem>()
+      for (const token of line.replace(FILES_KEY, '').split(/[\s,，]+/)) {
+        const id = token.replace(/^[^0-9a-z]+|[^0-9a-z]+$/gi, '').toLowerCase()
+        const kind = STORED_FILE_ID.test(id) ? 'file' : AUDIO_CANDIDATE_ID.test(id) ? 'audio' : null
+        if (kind) found.set(id, { kind, id })
+      }
+      if (found.size === 0) return null
+      const items = [...found.values()].slice(0, Math.min(CHAT_VIEW_LIMITS.rowFiles, left.files))
+      left.files -= items.length
+      return { component: 'Files', items }
     },
   },
   {
@@ -124,7 +149,7 @@ function joinedItems(line: string): string[] {
  */
 export function decodeChatView(source: string): ChatView | null {
   const rows: ChatViewRow[] = []
-  const images = { left: CHAT_VIEW_LIMITS.images }
+  const left = { images: CHAT_VIEW_LIMITS.images, files: CHAT_VIEW_LIMITS.files }
   for (const raw of source.split(/\r?\n/)) {
     if (rows.length >= CHAT_VIEW_LIMITS.rows) break
     // A list marker is dropped first: models bullet their `Label: value` lines.
@@ -133,9 +158,9 @@ export function decodeChatView(source: string): ChatView | null {
     for (const item of joinedItems(line)) {
       if (rows.length >= CHAT_VIEW_LIMITS.rows) break
       for (const rule of VIEW_LINES) {
-        const row = rule.decode(item, images)
+        const row = rule.decode(item, left)
         if (!row) continue
-        if (row.component !== 'Media' || row.items.length > 0) rows.push(row)
+        if (!('items' in row) || row.items.length > 0) rows.push(row)
         break
       }
     }
@@ -155,6 +180,7 @@ export function encodeChatView(view: ChatView): string {
       case 'Stat': return `${row.label}: ${row.value}`
       case 'Progress': return `${row.label}: ${row.text}`
       case 'Media': return `images: ${row.items.join(', ')}`
+      case 'Files': return `files: ${row.items.map((item) => item.id).join(', ')}`
     }
   }).join('\n')
 }

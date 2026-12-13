@@ -123,7 +123,7 @@ export function registerAudioTools(server: McpServer, context: McpRequestContext
     filter: z.enum(['unselected', 'has_comments', 'pending_comments', 'completed_comments']).optional(),
   }) }, ({ project_id, ...options }) => run(() => project_id ? listAudioGroups(project_id, options) : searchAudioGroups(options)));
 
-  server.registerTool('list_audio_candidates', { description: 'List sound candidates (generated takes, uploads, edits) in one audio group, newest first, with review state, duration and provenance.', inputSchema: z.object({
+  server.registerTool('list_audio_candidates', { description: 'List sound candidates (generated takes, uploads, edits) in one audio group, newest first, with review state, duration and provenance. Show only the takes the user asked for as a `files: <candidate_id>, …` line in a ```card block, so they play in chat.', inputSchema: z.object({
     group_id: id,
     review: z.enum(['pending', 'selected', 'rejected']).optional(),
     deleted: z.enum(['exclude', 'only', 'include']).optional().describe('Soft-deleted candidates; default exclude'),

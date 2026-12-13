@@ -20,14 +20,17 @@ const AUDIO_FILE = `e.kind = 'file' AND e.deleted_at IS NULL AND e.chat_owner_ke
   AND (substr(e.name_key, -4) IN (${suffixes(4)}) OR substr(e.name_key, -5) IN (${suffixes(5)}))`;
 const MAX_DEPTH = 64;
 
-/** `tree`: @folderId and (recursive) its live shared subfolders, with the path below @folderId as shown and as name_key. */
+/**
+ * `tree`: @folderId and (recursive) its live shared subfolders, with the path below @folderId as shown and as name_key.
+ * A null @folderId is the store root; `IS` matches it (and is `=` for an id) and still seeks the parent index.
+ */
 const folderTree = (recursive: boolean) => `WITH RECURSIVE tree(id, rel_path, rel_key, depth) AS (
   SELECT @folderId, '', '', 0
   ${recursive ? `UNION ALL
   SELECT f.id, CASE WHEN tree.depth = 0 THEN f.name ELSE tree.rel_path || '/' || f.name END,
     CASE WHEN tree.depth = 0 THEN f.name_key ELSE tree.rel_key || '/' || f.name_key END, tree.depth + 1
   FROM tree CROSS JOIN stored_file_entries f INDEXED BY idx_stored_files_shared_folders
-  WHERE f.parent_id = tree.id AND f.kind = 'folder' AND f.deleted_at IS NULL AND f.chat_owner_key IS NULL AND tree.depth < ${MAX_DEPTH}` : ''}
+  WHERE f.parent_id IS tree.id AND f.kind = 'folder' AND f.deleted_at IS NULL AND f.chat_owner_key IS NULL AND tree.depth < ${MAX_DEPTH}` : ''}
 )`;
 
 type MetaRow = {
@@ -279,11 +282,20 @@ function trackOrder(sort: StoredAudioTrackSortKey, dir: 'ASC' | 'DESC', e: strin
 export type AudioTrackQuery = { folderId: unknown; recursive?: boolean; q?: unknown; ext?: unknown; sort?: unknown; direction?: unknown; offset?: number; limit?: number };
 
 type TrackRow = MetaRow & { id: string; parent_id: string | null; name: string; size: number; created_at: string; updated_at: string; rel_path: string; file_id: string | null };
+type AudioTrackPage = Omit<StoredAudioListing, 'folder' | 'breadcrumbs'>;
 
 /** Audio files in a live shared folder (and, unless `recursive === false`, every live subfolder); see StoredAudioListing. */
 export function listAudioTracks(query: AudioTrackQuery): StoredAudioListing {
   const chain = folderChain(query.folderId);
-  const folder = chain[chain.length - 1];
+  return { folder: toEntry(chain[chain.length - 1]), breadcrumbs: chain.map(toEntry), ...audioTrackPage(chain[chain.length - 1].id, query) };
+}
+
+/** Every shared audio file: root-level files and (unless `recursive === false`) every live shared folder; folderPath is from the root. */
+export function listAllAudioTracks(query: Omit<AudioTrackQuery, 'folderId'>): AudioTrackPage {
+  return audioTrackPage(null, query);
+}
+
+function audioTrackPage(folderId: string | null, query: Omit<AudioTrackQuery, 'folderId'>): AudioTrackPage {
   const offset = query.offset ?? 0;
   const limit = query.limit ?? 100;
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new FileStoreError('잘못된 목록 범위야.');
@@ -300,9 +312,9 @@ export function listAudioTracks(query: AudioTrackQuery): StoredAudioListing {
 
   const db = getUserSettingsDb();
   const tree = folderTree(query.recursive !== false);
-  const where = `e.parent_id = tree.id AND ${AUDIO_FILE}${ext ? ' AND substr(e.name_key, -length(@ext)) = @ext' : ''}${words.map((_, index) =>
+  const where = `e.parent_id IS tree.id AND ${AUDIO_FILE}${ext ? ' AND substr(e.name_key, -length(@ext)) = @ext' : ''}${words.map((_, index) =>
     ` AND (instr(e.name_key, @q${index}) > 0 OR instr(tree.rel_key, @q${index}) > 0 OR instr(COALESCE(m.search_text, ''), @q${index}) > 0)`).join('')}`;
-  const params = { folderId: folder.id, ...(ext ? { ext } : {}), ...Object.fromEntries(words.map((word, index) => [`q${index}`, word])) };
+  const params = { folderId, ...(ext ? { ext } : {}), ...Object.fromEntries(words.map((word, index) => [`q${index}`, word])) };
   const columns = 'e.id, e.parent_id, e.name, e.name_key, e.size, e.created_at, e.updated_at, tree.rel_path, tree.rel_key';
   // Entry-only orders without a search page first and join metadata onto at most `limit` rows; metadata orders and tag search must join everything.
   const rows = (META_SORTS.has(sort) || words.length > 0
@@ -323,14 +335,14 @@ export function listAudioTracks(query: AudioTrackQuery): StoredAudioListing {
     pendingCount = counts.pending;
     subfolders = (db.prepare(`WITH RECURSIVE sub(id, top, depth) AS (
         SELECT f.id, f.id, 1 FROM stored_file_entries f INDEXED BY idx_stored_files_shared_folders
-          WHERE f.parent_id = @folderId AND f.kind = 'folder' AND f.deleted_at IS NULL AND f.chat_owner_key IS NULL
+          WHERE f.parent_id IS @folderId AND f.kind = 'folder' AND f.deleted_at IS NULL AND f.chat_owner_key IS NULL
         UNION ALL
         SELECT f.id, sub.top, sub.depth + 1 FROM sub CROSS JOIN stored_file_entries f INDEXED BY idx_stored_files_shared_folders
           WHERE f.parent_id = sub.id AND f.kind = 'folder' AND f.deleted_at IS NULL AND f.chat_owner_key IS NULL AND sub.depth < ${MAX_DEPTH}
       ), counts AS (
         SELECT sub.top AS id, COUNT(*) AS audio_count FROM sub CROSS JOIN stored_file_entries e WHERE e.parent_id = sub.id AND ${AUDIO_FILE} GROUP BY sub.top
       ) SELECT t.id, t.name, counts.audio_count FROM counts JOIN stored_file_entries t ON t.id = counts.id ORDER BY t.name_key, t.id`)
-      .all({ folderId: folder.id }) as Array<{ id: string; name: string; audio_count: number }>)
+      .all({ folderId }) as Array<{ id: string; name: string; audio_count: number }>)
       .map(row => ({ id: row.id, name: row.name, audioCount: row.audio_count }));
   }
 
@@ -338,5 +350,5 @@ export function listAudioTracks(query: AudioTrackQuery): StoredAudioListing {
     id: row.id, parentId: row.parent_id, folderPath: row.rel_path, name: row.name, ext: path.extname(row.name).toLowerCase(), size: row.size,
     createdAt: timestamp(row.created_at), updatedAt: timestamp(row.updated_at), audio: row.file_id ? toMeta(row) : null,
   }));
-  return { folder: toEntry(folder), breadcrumbs: chain.map(toEntry), subfolders, tracks, total, pendingCount, offset, limit };
+  return { subfolders, tracks, total, pendingCount, offset, limit };
 }

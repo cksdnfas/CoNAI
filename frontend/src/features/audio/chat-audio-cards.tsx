@@ -1,4 +1,4 @@
-import { CONTENT_PERMISSIONS } from '@conai/shared'
+import { CONTENT_PERMISSIONS, type StoredFileEntry } from '@conai/shared'
 import { useState } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
@@ -6,6 +6,7 @@ import { AudioLines, CircleAlert, Download, ExternalLink, LoaderCircle, Music, P
 import type { ChatToolCall } from '@conai/shared'
 import { CompactPager } from '@/components/common/list-pager'
 import { Button } from '@/components/ui/button'
+import { DisclosureButton } from '@/components/ui/disclosure-button'
 import { IconButton } from '@/components/ui/icon-button'
 import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
@@ -13,8 +14,10 @@ import { useStreamFallbackInterval } from '@/features/runtime-events/use-runtime
 import { useI18n } from '@/i18n'
 import { AUDIO_QUERY_KEY, getAudioCandidate, getAudioGroup, listAudioCandidates, type AudioCandidate } from '@/lib/api-audio'
 import { FILES_QUERY_KEY, getStoredFile, storedFileDownloadUrl, storedFileViewUrl } from '@/lib/api-files'
+import { formatFileSize } from '@/lib/format-size'
+import { cn } from '@/lib/utils'
 import { formatSeconds, ReviewPill } from './audio-candidate-list'
-import { audioPlayer, useAudioPlayer } from './audio-player'
+import { audioPlayer, useAudioPlayerFor } from './audio-player'
 import { WaveformThumb } from './audio-waveform'
 
 /** Tool calls of the audio workspace (orders, takes): everything they make or fail is a sound, never an image. */
@@ -26,6 +29,9 @@ export function isAudioWorkspaceCall(call: ChatToolCall) {
 function isChatAudioCall(call: ChatToolCall) {
   return isAudioWorkspaceCall(call) || Boolean(call.audioCandidateIds?.length)
 }
+
+/** Tools that only read: what they list is what the AI looked through, folded until opened (made or changed sounds stay open). */
+const LOOKUP_AUDIO_TOOLS: ReadonlySet<string> = new Set(['list_files', 'search_files', 'get_file_info', 'get_file_download', 'list_audio_candidates', 'get_audio_candidate'])
 
 /** Larger files play but skip the waveform: drawing one decodes the whole file in the browser. */
 const FILE_WAVEFORM_MAX_BYTES = 20 * 1024 * 1024
@@ -40,6 +46,18 @@ function argumentGroupId(call: ChatToolCall): string | null {
 
 type CandidateRef = { id: string; groupId: string | null }
 
+/** Candidates in first-seen order, each under the first group a call names for it. */
+function candidateRefsOf(calls: ChatToolCall[]): CandidateRef[] {
+  const groupByCandidate = new Map<string, string | null>()
+  for (const call of calls) {
+    const groupId = argumentGroupId(call)
+    for (const id of call.audioCandidateIds ?? []) {
+      if (!groupByCandidate.has(id) || (groupByCandidate.get(id) === null && groupId !== null)) groupByCandidate.set(id, groupId)
+    }
+  }
+  return [...groupByCandidate].map(([id, groupId]) => ({ id, groupId }))
+}
+
 /**
  * Sounds a reply made or referenced, one card per group: play in place, open the group in the 오디오 tab to review.
  * The card links to the audio page for manual review; requested review changes are also available through chat tools.
@@ -49,37 +67,118 @@ export function ChatAudioCards({ calls }: { calls: ChatToolCall[] }) {
   const signedIn = !!auth?.authenticated
   const canView = signedIn && (auth.hasCredentials === false || hasAuthPermission(auth.permissionKeys, CONTENT_PERMISSIONS.read))
   const canViewFiles = signedIn && (auth.hasCredentials === false || hasAuthPermission(auth.permissionKeys, CONTENT_PERMISSIONS.read))
-  // Audio files the reply's file-store lookups found: played straight from the file store.
-  const fileIds = canViewFiles ? [...new Set(calls.flatMap((call) => call.audioFileIds ?? []))] : []
+  const lookupCalls = calls.filter((call) => LOOKUP_AUDIO_TOOLS.has(call.tool))
+  const madeCalls = calls.filter((call) => !LOOKUP_AUDIO_TOOLS.has(call.tool))
+  // Audio files the reply's file-store tools found or wrote: played straight from the file store.
+  const fileIds = canViewFiles ? [...new Set(madeCalls.flatMap((call) => call.audioFileIds ?? []))] : []
   const fileCard = fileIds.length > 0 ? <ChatAudioFileCard ids={fileIds} /> : null
   const audioCalls = calls.filter(isChatAudioCall)
-  const candidateOrder: string[] = []
-  const groupByCandidate = new Map<string, string | null>()
-  for (const call of audioCalls) {
-    const groupId = argumentGroupId(call)
-    for (const id of call.audioCandidateIds ?? []) {
-      const existing = groupByCandidate.get(id)
-      if (existing === undefined) {
-        groupByCandidate.set(id, groupId)
-        candidateOrder.push(id)
-      } else if (existing === null && groupId !== null) {
-        groupByCandidate.set(id, groupId)
-      }
-    }
-  }
-  const candidateRefs: CandidateRef[] = candidateOrder.map((id) => ({ id, groupId: groupByCandidate.get(id) ?? null }))
+  const candidateRefs = candidateRefsOf(madeCalls.filter(isChatAudioCall))
+  // What only lookups listed, minus anything already shown open above.
+  const shownCandidates = new Set(candidateRefs.map((ref) => ref.id))
+  const lookupFileIds = canViewFiles ? [...new Set(lookupCalls.flatMap((call) => call.audioFileIds ?? []))].filter((id) => !fileIds.includes(id)) : []
+  const lookupRefs = canView ? candidateRefsOf(lookupCalls).filter((ref) => !shownCandidates.has(ref.id)) : []
+  const lookupCard = lookupFileIds.length + lookupRefs.length > 0 ? <ChatAudioLookupCard fileIds={lookupFileIds} candidateRefs={lookupRefs} /> : null
   // Jobs still running when the reply was stored: matched to their takes by job id once they land.
   const pending = audioCalls.flatMap((call) => (call.pendingJobIds ?? []).map((jobId) => ({ jobId, groupId: argumentGroupId(call) })))
   // Failed audio jobs: the image grid skips audio calls, so the card reports them.
   const failed = [...new Map(calls.filter(isAudioWorkspaceCall).flatMap((call) => (call.failedJobs ?? []).map((job) => [job.jobId, { ...job, groupId: argumentGroupId(call) }] as const))).values()]
-  if (!canView || (candidateRefs.length === 0 && pending.length === 0 && failed.length === 0)) return fileCard
-  return <>{<ChatAudioCardList candidateRefs={candidateRefs} pending={pending} failed={failed} />}{fileCard}</>
+  if (!canView || (candidateRefs.length === 0 && pending.length === 0 && failed.length === 0)) return <>{fileCard}{lookupCard}</>
+  return <>{<ChatAudioCardList candidateRefs={candidateRefs} pending={pending} failed={failed} />}{fileCard}{lookupCard}</>
+}
+
+/** Sounds the reply only looked through: closed, nothing below the header mounts, so nothing is fetched, decoded or subscribed. */
+function ChatAudioLookupCard({ fileIds, candidateRefs }: { fileIds: string[]; candidateRefs: CandidateRef[] }) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="mt-2 max-w-md">
+      <DisclosureButton open={open} onClick={() => setOpen((current) => !current)}>
+        <span className="flex min-w-0 items-center gap-2 text-xs">
+          <span className="shrink-0 font-semibold">{t({ ko: '찾아본 오디오', en: 'Audio looked through' })}</span>
+          <span className="shrink-0 font-mono tabular-nums">{fileIds.length + candidateRefs.length}</span>
+        </span>
+      </DisclosureButton>
+      {open ? (
+        <>
+          {candidateRefs.length > 0 ? <ChatAudioCardList candidateRefs={candidateRefs} pending={[]} failed={[]} /> : null}
+          {fileIds.length > 0 ? <ChatAudioFileCard ids={fileIds} /> : null}
+        </>
+      ) : null}
+    </div>
+  )
+}
+
+/** One shared audio file: play in place, waveform, name, length once playing (size until then), download. */
+export function ChatAudioFileRow({ file }: { file: StoredFileEntry }) {
+  const { t } = useI18n()
+  const key = `file:${file.id}`
+  const player = useAudioPlayerFor(key)
+  const src = storedFileViewUrl(file.id)
+  const active = player.key === key
+  const playing = active && player.playing
+  return (
+    <div className="grid grid-cols-[2rem_minmax(0,1fr)_auto_auto] items-center gap-x-3 py-1.5 pr-1.5 pl-2">
+      <IconButton variant={playing ? 'secondary' : 'ghost'} size="icon-sm" label={playing ? t({ ko: '정지', en: 'Pause' }) : t({ ko: '재생', en: 'Play' })} onClick={() => audioPlayer.toggle(key, { src })}>
+        {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
+      </IconButton>
+      <div className="min-w-0">
+        <WaveformThumb
+          candidateId={key}
+          fileHash={file.updatedAt}
+          src={src}
+          ghost={file.size > FILE_WAVEFORM_MAX_BYTES}
+          progress={active && player.duration > 0 ? player.currentTime / player.duration : undefined}
+          duration={active && player.duration > 0 ? player.duration : 0}
+          onToggle={() => audioPlayer.toggle(key, { src })}
+          onSeek={(seconds) => audioPlayer.seekOrPlay(key, seconds, { src })}
+          className="h-5"
+        />
+        <p className="truncate text-2xs text-muted-foreground" title={file.name}>{file.name}</p>
+      </div>
+      <span className="font-mono text-2xs text-muted-foreground">{active && player.duration > 0 ? formatSeconds(player.duration) : formatFileSize(file.size)}</span>
+      <IconButton asChild variant="ghost" size="icon-xs" label={t({ ko: '내려받기', en: 'Download' })}>
+        <a href={storedFileDownloadUrl(file.id)} download={file.name}><Download /></a>
+      </IconButton>
+    </div>
+  )
+}
+
+/** One sound candidate: play in place, waveform, seed (or name), length, review state; `openInAudio` adds a link to its group. */
+export function ChatAudioCandidateRow({ candidate, openInAudio = false }: { candidate: AudioCandidate; openInAudio?: boolean }) {
+  const { t } = useI18n()
+  const navigate = useNavigate()
+  const player = useAudioPlayerFor(candidate.id)
+  const active = player.key === candidate.id
+  const playing = active && player.playing
+  const seed = candidate.provenance?.seed
+  return (
+    <div className={cn('grid items-center gap-x-3 py-1.5 pl-2', openInAudio ? 'grid-cols-[2rem_minmax(0,1fr)_auto_auto_auto] pr-1.5' : 'grid-cols-[2rem_minmax(0,1fr)_auto_auto] pr-3')}>
+      <IconButton variant={playing ? 'secondary' : 'ghost'} size="icon-sm" label={playing ? t({ ko: '정지', en: 'Pause' }) : t({ ko: '재생', en: 'Play' })} onClick={() => audioPlayer.toggle(candidate.id)}>
+        {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
+      </IconButton>
+      <div className="min-w-0">
+        <WaveformThumb
+          candidateId={candidate.id}
+          fileHash={candidate.file_hash}
+          progress={active && player.duration > 0 ? player.currentTime / player.duration : undefined}
+          duration={active && player.duration > 0 ? player.duration : candidate.file.duration ?? 0}
+          onToggle={() => audioPlayer.toggle(candidate.id)}
+          onSeek={(seconds) => audioPlayer.seekOrPlay(candidate.id, seconds)}
+          className="h-5"
+        />
+        <p className="truncate font-mono text-2xs text-muted-foreground">{typeof seed === 'number' && seed >= 0 ? `seed ${seed}` : candidate.name}</p>
+      </div>
+      <span className="font-mono text-2xs text-muted-foreground">{formatSeconds(candidate.file.duration)}</span>
+      <ReviewPill review={candidate.review} />
+      {openInAudio ? <IconButton variant="ghost" size="icon-xs" label={t({ ko: '오디오 탭에서 열기', en: 'Open in Audio' })} onClick={() => navigate(`/audio?group=${encodeURIComponent(candidate.group_id)}`)}><ExternalLink /></IconButton> : null}
+    </div>
+  )
 }
 
 /** Shared files a reply found, paged before fetching so bulk file work only loads and decodes the visible page. */
 function ChatAudioFileCard({ ids }: { ids: string[] }) {
   const { t } = useI18n()
-  const player = useAudioPlayer()
   const [page, setPage] = useState(0)
   const pages = Math.max(1, Math.ceil(ids.length / AUDIO_CARD_PAGE_SIZE))
   const current = Math.min(page, pages - 1)
@@ -99,37 +198,7 @@ function ChatAudioFileCard({ ids }: { ids: string[] }) {
         <span className="font-mono text-xs font-normal tabular-nums text-muted-foreground">{pages === 1 ? files.length : ids.length}</span>
       </div>
       <div className="divide-y divide-line">
-        {files.map((file) => {
-          const key = `file:${file.id}`
-          const src = storedFileViewUrl(file.id)
-          const active = player.key === key
-          const playing = active && player.playing
-          return (
-            <div key={file.id} className="grid grid-cols-[2rem_minmax(0,1fr)_auto_auto] items-center gap-x-3 py-1.5 pr-1.5 pl-2">
-              <IconButton variant={playing ? 'secondary' : 'ghost'} size="icon-sm" label={playing ? t({ ko: '정지', en: 'Pause' }) : t({ ko: '재생', en: 'Play' })} onClick={() => audioPlayer.toggle(key, { src })}>
-                {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
-              </IconButton>
-              <div className="min-w-0">
-                <WaveformThumb
-                  candidateId={key}
-                  fileHash={file.updatedAt}
-                  src={src}
-                  ghost={file.size > FILE_WAVEFORM_MAX_BYTES}
-                  progress={active && player.duration > 0 ? player.currentTime / player.duration : undefined}
-                  duration={active && player.duration > 0 ? player.duration : 0}
-                  onToggle={() => audioPlayer.toggle(key, { src })}
-                  onSeek={(seconds) => audioPlayer.seekOrPlay(key, seconds, { src })}
-                  className="h-5"
-                />
-                <p className="truncate text-2xs text-muted-foreground" title={file.name}>{file.name}</p>
-              </div>
-              <span className="font-mono text-2xs text-muted-foreground">{active && player.duration > 0 ? formatSeconds(player.duration) : ''}</span>
-              <IconButton asChild variant="ghost" size="icon-xs" label={t({ ko: '내려받기', en: 'Download' })}>
-                <a href={storedFileDownloadUrl(file.id)} download={file.name}><Download /></a>
-              </IconButton>
-            </div>
-          )
-        })}
+        {files.map((file) => <ChatAudioFileRow key={file.id} file={file} />)}
         {files.length === 0 ? (
           <div className="flex items-center gap-2 py-2 pr-3 pl-3 text-xs text-muted-foreground">
             {loading ? <LoaderCircle className="size-4 animate-spin" /> : null}
@@ -204,7 +273,6 @@ function ChatAudioCardList({ candidateRefs, pending, failed }: { candidateRefs: 
 function ChatAudioCard({ groupId, candidateIds, preloaded, waiting, failed }: { groupId: string | null; candidateIds: string[]; preloaded: ReadonlyMap<string, AudioCandidate>; waiting: number; failed: FailedAudioJob[] }) {
   const { t } = useI18n()
   const navigate = useNavigate()
-  const player = useAudioPlayer()
   const [page, setPage] = useState(0)
   const [showAllFailed, setShowAllFailed] = useState(false)
   const group = useQuery({ queryKey: [AUDIO_QUERY_KEY, 'group', groupId], queryFn: () => getAudioGroup(groupId!), enabled: Boolean(groupId), retry: false, staleTime: 30_000 })
@@ -240,32 +308,7 @@ function ChatAudioCard({ groupId, candidateIds, preloaded, waiting, failed }: { 
         {groupId ? <IconButton variant="ghost" size="icon-xs" label={t({ ko: '오디오 탭에서 열기', en: 'Open in Audio' })} onClick={() => navigate(`/audio?group=${encodeURIComponent(groupId)}`)}><ExternalLink /></IconButton> : null}
       </div>
       <div className="divide-y divide-line">
-        {candidates.map((candidate) => {
-          const playing = player.key === candidate.id && player.playing
-          const progress = player.key === candidate.id && player.duration > 0 ? player.currentTime / player.duration : undefined
-          const seed = candidate.provenance?.seed
-          return (
-            <div key={candidate.id} className="grid grid-cols-[2rem_minmax(0,1fr)_auto_auto] items-center gap-x-3 py-1.5 pr-3 pl-2">
-              <IconButton variant={playing ? 'secondary' : 'ghost'} size="icon-sm" label={playing ? t({ ko: '정지', en: 'Pause' }) : t({ ko: '재생', en: 'Play' })} onClick={() => audioPlayer.toggle(candidate.id)}>
-                {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
-              </IconButton>
-              <div className="min-w-0">
-                <WaveformThumb
-                  candidateId={candidate.id}
-                  fileHash={candidate.file_hash}
-                  progress={progress}
-                  duration={player.key === candidate.id && player.duration > 0 ? player.duration : candidate.file.duration ?? 0}
-                  onToggle={() => audioPlayer.toggle(candidate.id)}
-                  onSeek={(seconds) => audioPlayer.seekOrPlay(candidate.id, seconds)}
-                  className="h-5"
-                />
-                <p className="truncate font-mono text-2xs text-muted-foreground">{typeof seed === 'number' && seed >= 0 ? `seed ${seed}` : candidate.name}</p>
-              </div>
-              <span className="font-mono text-2xs text-muted-foreground">{formatSeconds(candidate.file.duration)}</span>
-              <ReviewPill review={candidate.review} />
-            </div>
-          )
-        })}
+        {candidates.map((candidate) => <ChatAudioCandidateRow key={candidate.id} candidate={candidate} />)}
         {candidateIds.length > 0 && candidates.length === 0 ? (
           <div className="flex items-center gap-2 py-2 pr-3 pl-3 text-xs text-muted-foreground">
             {loading ? <LoaderCircle className="size-4 animate-spin" /> : null}

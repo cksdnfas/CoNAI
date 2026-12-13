@@ -129,6 +129,10 @@ Uploading an installed package ID updates it in place, keeps plugin data and its
 
 ## Host bridge
 
+The host tracks a review by request ID. Its cancel action sends `pendingOnly: true` to the existing app-request cancel route so a stale review cannot cancel a running job. Operation history retains explicit job cancellation. The SDK and MCP cancellation contracts stay unchanged.
+
+The shared `pickMedia` browser pauses automatic paging when fewer than 24 items are visible across the last 20 pages. Load more keeps the current selection.
+
 Page handlers registered with `connectPlugin` receive `(arguments, { signal })`. Forward that signal to asynchronous I/O. Chat cancellation or page disconnection rejects the host's pending action and aborts the handler; closing the plugin aborts all its actions. Older one-argument handlers still work, but require rebuilding with the updated SDK and honoring the signal to stop their own work. Already committed changes are not rolled back.
 
 A handler that throws fails the chat's `page_act`: the model gets the error message (up to 300 characters) and, when the screen changed, the changed parts of the screen relative to the one the chat acted from, current revision included. A snapshot published before the handler throws is part of that screen, so put the details of a partly applied or refused edit there (for example a `lastEdit` key) rather than in a long message. An unchanged screen sends the message alone. The stale-revision check for `direct` actions and the absence of automatic retries are unchanged. Requires an updated host; no SDK change.
@@ -230,7 +234,7 @@ The MCP app-call JSON cap remains 256 KiB. Binary uploads use multipart native r
 | --- | --- |
 | Images | `POST /api/images/upload`, `POST /api/images/upload-multiple`, `PATCH /api/images/:hash/metadata`, `DELETE /api/images/:hash` |
 | Files | `POST /api/files/upload` (`?onConflict=skip` leaves out files already there), `POST /api/files/upload/check-existing`, `PUT /api/files/:id/text`, `GET /api/files/:id/download` |
-| Audio library | `GET/POST /api/files/audio/mounts`, `DELETE /api/files/audio/mounts/:folderId`, `GET /api/files/audio/tracks?folderId=` (`StoredAudioListing`), `POST /api/files/audio/reindex`; covers via `GET /api/files/:id/thumbnail`; a post's embedded audio file (`GET /api/posts/:id/files/:fileId`) adds `audio: { duration, hasCover }` |
+| Audio library | `GET/POST /api/files/audio/mounts`, `DELETE /api/files/audio/mounts/:folderId`, `GET /api/files/audio/tracks?folderId=` (`StoredAudioListing`; MCP `list_files({media:'audio'})` without `parent_id` searches the whole shared store), `POST /api/files/audio/reindex`; covers via `GET /api/files/:id/thumbnail`; a post's embedded audio file (`GET /api/posts/:id/files/:fileId`) adds `audio: { duration, hasCover }` |
 | Audio | `/api/audio/projects`, `/api/audio/candidates/:id/review`, `/api/audio/groups/:id/comments` |
 | Prompts and wildcards | `/api/prompt-presets`, `/api/prompt-groups`, `/api/wildcards` |
 | Workflows | `/api/workflows`, `/api/graph-workflows`, `/api/workflow-input-assets`; `POST /api/graph-workflows/input-media/file` `{ file_id }` copies a stored sound into the audio library as `{ audio_candidate_id }` (`content.read`, no public-workflow scope) |

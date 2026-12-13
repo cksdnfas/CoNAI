@@ -117,7 +117,7 @@ export const REPLY_FORMAT_GUIDANCE = [
   'The chat window renders GitHub-flavoured Markdown: headings, bold/italic, lists, tables, links, blockquotes, inline code and fenced code blocks.',
   'Use formatting only when it helps (code, steps, comparisons); ordinary conversation stays plain prose.',
   'Always put code in a fenced block with a language tag (```python, ```json, ...); the user gets a copy button.',
-  `Raw HTML outside a code block is shown as text. For a panel, summary, progress or library images write a \`\`\`${CHAT_VIEW_LANGUAGE} block, one item per line (n/m or n% draws a bar), e.g.\n${describeChatViewLines()}\n\`\`\`html/\`\`\`svg only for a requested page/drawing.`,
+  `Raw HTML outside a code block is shown as text. For a panel, summary, progress, library images or requested files/audio write a \`\`\`${CHAT_VIEW_LANGUAGE} block, one item per line (n/m or n% draws a bar), e.g.\n${describeChatViewLines()}\n\`\`\`html/\`\`\`svg only for a requested page/drawing.`,
 ].join('\n')
 
 export type LlmChatContextConfig = {

@@ -278,6 +278,29 @@ test('chat question cards: offer_choices, answers checked against the open card,
       { component: 'Text', text: `${'라'.repeat(41)}: 값`, variant: 'body' },
     ], '12 per row, 24 in all (the third images line drops), long text cut, an overlong label stays text')
 
+    const fileId = 'A1B2C3D4E5F60718293A4B5C6D7E8F90'
+    const takeId = '123E4567-E89B-42D3-A456-426614174000'
+    const file = fileId.toLowerCase()
+    const take = takeId.toLowerCase()
+    const files = decodeChatView([
+      `files: \`${fileId}\`, **${takeId}**, (${file}), nope`,
+      `- Sounds： "${take}"`,
+      'Files: 3',
+      file,
+      'audio: none here',
+    ].join('\n'))
+    assert.deepEqual(files?.rows, [
+      { component: 'Files', items: [{ kind: 'file', id: file }, { kind: 'audio', id: take }] },
+      { component: 'Files', items: [{ kind: 'audio', id: take }] },
+      { component: 'Stat', label: 'Files', value: '3' },
+      { component: 'Media', items: [file] },
+      { component: 'Stat', label: 'audio', value: 'none here' },
+    ], 'keyed lines only, decorations stripped, ids lower-cased and deduplicated; no id leaves the line to Stat; a bare 32-hex line stays Media')
+    assert.deepEqual(decodeChatView(encodeChatView(files!))?.rows, files?.rows, 'files rows read back as the same rows')
+    const ids = Array.from({ length: 30 }, (_, index) => index.toString(16).padStart(32, 'f'))
+    const capped = decodeChatView([`files: ${ids.slice(0, 15).join(' ')}`, `file: ${ids.slice(15).join(', ')}`, `audio: ${ids[29]}`, 'tail'].join('\n'))
+    assert.deepEqual(capped?.rows.map((row) => (row.component === 'Files' ? row.items.length : row.component)), [12, 12, 'Text'], '12 per row, 24 in all; a keyed line past the limit drops')
+
     assert.equal(decodeChatView(''), null)
     assert.equal(decodeChatView(' \n\n  \n'), null)
     assert.equal(decodeChatView('---\n-----'), null)

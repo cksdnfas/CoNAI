@@ -20,6 +20,12 @@
 
 ## 공용 실행 수명
 
+홈은 첫 쪽의 확정 총건수를 사용하고 미확정일 때만 따로 조회한다. 삭제와 숨김 그룹 추가는 `removeImagesFromPages`로 첫 쪽의 합계를 함께 줄인다. 미디어 선택기는 최근 20쪽의 표시 항목 수로 자동 조회를 제한한다.
+
+게시판 목록과 첨부 창은 `nextPostPage`를 공유한다. 검색 순서가 고정된 경우 서버가 현재 공개 상태를 확인하기 전에 자른 범위만큼 이동한다. `refreshPostSearchIndex`는 글과 댓글의 누락된 색인을 ID 순서로 200개씩 복구하고 트랜잭션 사이에 취소를 확인한다.
+
+채팅 연결 파일 목차는 `FileStoreService.childNames`로 공용 직계 항목의 이름을 순회해 폴더와 파일을 각각 최대 8개만 보관한다. 목차·목록·컨텍스트 화면은 `childCounts`로 하위 항목 수를 묶어 조회한다. 플러그인 검토 창은 요청 ID로 최신 대기 상태를 찾고, 검토 취소와 실행 중단은 [공용 연결 목록](docs/GUIDE/PLUGIN_DEVELOPMENT.md#현재-공용-연결-목록)의 규칙을 따른다.
+
 `runtimeEventBus.ts`는 각 동기 구독자의 예외를 따로 기록한다. 한 구독자의 실패가 뒤의 캐시 무효화·작업 완료·SSE 알림을 막지 않으며, 반환된 구독 해제 함수는 보호 래퍼까지 제거한다.
 
 워크플로 편집·삭제와 예약 일시정지·삭제는 `graphWorkflowScheduleService.ts`에서 관련 DB 변경을 한 트랜잭션으로 묶는다. 큐 취소 알림과 실행 중인 노드의 중단 요청은 커밋 뒤에만 보낸다. 그래프 폴더 생성 API(`POST /api/graph-workflows/folders`)에 `assign_to: { workflow_id, expected_revision }`를 주면 폴더 생성과 기존 워크플로의 위치 변경도 함께 커밋된다. 이 필드를 생략한 기존 요청은 폴더만 만든다.
@@ -50,7 +56,7 @@
 
 | 문서 | 다루는 주제 | 주요 진입 코드 |
 | --- | --- | --- |
-| [채팅과 페이지 어시스턴트](docs/DEV/chat-and-page-assistant.md) | 파일함 쓰기 저널, 채팅 봇 권한 상한, 프로필 폴더·에이전트, 페이지 어시스턴트 연결·제안·폼·선택지·보기 카드 | `chatPageBridge.ts`, `chatPageAction.ts`, `chatProfiles.ts`, `chat-page-context.tsx` |
+| [채팅과 페이지 어시스턴트](docs/DEV/chat-and-page-assistant.md) | 파일함 쓰기 저널, 채팅 봇 권한 상한, 프로필 폴더·에이전트, 페이지 어시스턴트 연결·제안·폼·선택지·보기 카드(`files:` 파일·오디오 행) | `chatPageBridge.ts`, `chatPageAction.ts`, `chatProfiles.ts`, `chat-page-context.tsx` |
 | [캐릭터 라이브러리와 외형 재사용](docs/DEV/character-library.md) | 외형 라이브러리·카탈로그·그림 스타일, 프로필 외형 연결, 생성 화면 불러오기, MCP·검토 제안 | `characterLibrary.ts`, `characterLibraryTools.ts`, `artStyles.ts`, `character-catalog-page.tsx` |
 | [MCP·지식·페이지 설정](docs/DEV/mcp-and-automation.md) | MCP 서버·도구 카탈로그·요청 보안, 화면 없는 자동화·프롬프트 제안, 지식·작업 기록·평가, 페이지 설정 연결 | `backend/src/mcp/server.ts`, `toolCatalog.ts`, `knowledgeStore.ts`, `chatTasks.ts`, `pageSettings.ts` |
 | [미디어 기반을 수정할 때](docs/DEV/media-and-storage.md) | 첨부 창, 계정 전용 채팅 첨부, 미디어 검색·벡터 캐시·감시 폴더·생성 큐·NAI/Codex/워크플로 저장, DB 압축, 파일함, RefMod | `attach-modal.tsx`, `ImageSearchModel.ts`, `generationQueueService.ts`, `fileStoreService.ts` |
@@ -80,7 +86,7 @@
 - 그룹 ZIP 선택 범위·동시 다운로드·캡션 무결성·HTTP 취소: `npx tsx --test backend/test/group-download.test.ts`.
 - 저장 이름 패턴·폴더 중복 회피(동시 저장 포함)·ZIP 안 이름: `npx tsx --test backend/test/file-naming.test.ts`.
 - 앱 시간대 검증·런타임 적용·기본값 유지: `npx tsx --test backend/test/app-time-zone.test.ts`.
-- 파일함 폴더 이어 올리기·오디오 색인·커버·태그 검색·채팅 첨부 격리·참조 음성 가져오기 권한: `npx tsx --test backend/test/file-store-audio.test.ts`.
+- 파일함 폴더 이어 올리기·오디오 색인·커버·태그 검색·보관함 전체 오디오 검색(MCP `list_files` `parent_id` 생략)·채팅 첨부 격리·참조 음성 가져오기 권한: `npx tsx --test backend/test/file-store-audio.test.ts`.
 - 채팅: `npm run test:chat --prefix backend` 또는 해당 기존 테스트 파일.
 - 지식·게시글: `npm run test:posts-knowledge --prefix backend`.
 - 댓글 페이지·직접 링크·조회 중 숨김 반영: `npm run test:post-comments --prefix frontend`.

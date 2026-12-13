@@ -422,7 +422,7 @@ export async function translateUserMessage(profile: ChatProfile | null | undefin
 }
 
 /** The strings of a card row that are prose; a Progress row's written value goes whole and must keep its number. */
-const CARD_PROSE_KEYS: Record<ChatViewRow['component'], string[]> = { Text: ['text'], Divider: [], Stat: ['label', 'value'], Progress: ['label', 'text'], Media: [] }
+const CARD_PROSE_KEYS: Record<ChatViewRow['component'], string[]> = { Text: ['text'], Divider: [], Stat: ['label', 'value'], Progress: ['label', 'text'], Media: [], Files: [] }
 const cardStrings = (row: ChatViewRow) => row as unknown as Record<string, string>
 
 /** The reply's ```card blocks (as maskCodeBlocks cuts them) with the strings that need translating into `language`. */
