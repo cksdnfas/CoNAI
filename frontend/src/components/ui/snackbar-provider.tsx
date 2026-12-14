@@ -14,6 +14,7 @@ interface SnackbarItem {
   message: string
   content?: ReactNode
   action?: SnackbarAction
+  secondaryAction?: SnackbarAction
   key?: string
   tone: SnackbarTone
   durationMs: number
@@ -33,26 +34,27 @@ export function SnackbarProvider({ children }: PropsWithChildren) {
     setItems([])
   }, [])
 
-  const showSnackbar = useCallback(({ message, content, action, key, tone = 'info', durationMs }: ShowSnackbarOptions) => {
-    const defaultDuration = action ? ACTION_DURATION_MS : INFO_DURATION_MS
+  const showSnackbar = useCallback(({ message, content, action, secondaryAction, key, tone = 'info', durationMs }: ShowSnackbarOptions) => {
+    const hasAction = Boolean(action ?? secondaryAction)
+    const defaultDuration = hasAction ? ACTION_DURATION_MS : INFO_DURATION_MS
     const resolvedDurationMs = tone === 'error'
-      ? Math.max(durationMs ?? (action ? ACTION_DURATION_MS : MIN_ERROR_DURATION_MS), MIN_ERROR_DURATION_MS)
+      ? Math.max(durationMs ?? (hasAction ? ACTION_DURATION_MS : MIN_ERROR_DURATION_MS), MIN_ERROR_DURATION_MS)
       : durationMs ?? defaultDuration
 
     setItems((current) => {
       const newest = current[current.length - 1]
       const matchIndex = key !== undefined
         ? current.findIndex((item) => item.key === key)
-        : !action && newest && !newest.action && newest.key === undefined && newest.message === message && newest.tone === tone ? current.length - 1 : -1
+        : !hasAction && newest && !newest.action && !newest.secondaryAction && newest.key === undefined && newest.message === message && newest.tone === tone ? current.length - 1 : -1
       if (matchIndex >= 0) {
         // Keyed results replace one reply's card; ordinary repeated messages keep their counter.
         return current.map((item, index) => index === matchIndex
-          ? { ...item, message, content, action, tone, durationMs: resolvedDurationMs, nonce: item.nonce + 1, repeatCount: key !== undefined ? 1 : item.repeatCount + 1 }
+          ? { ...item, message, content, action, secondaryAction, tone, durationMs: resolvedDurationMs, nonce: item.nonce + 1, repeatCount: key !== undefined ? 1 : item.repeatCount + 1 }
           : item)
       }
 
       nextIdRef.current += 1
-      const nextItem: SnackbarItem = { id: nextIdRef.current, message, content, action, key, tone, durationMs: resolvedDurationMs, nonce: 0, repeatCount: 1 }
+      const nextItem: SnackbarItem = { id: nextIdRef.current, message, content, action, secondaryAction, key, tone, durationMs: resolvedDurationMs, nonce: 0, repeatCount: 1 }
       return [...current, nextItem].slice(-MAX_VISIBLE_SNACKBARS)
     })
   }, [])
@@ -87,6 +89,7 @@ function SnackbarStackItem({ item, onDismiss }: { item: SnackbarItem; onDismiss:
       message={item.message}
       content={item.content}
       action={item.action}
+      secondaryAction={item.secondaryAction}
       tone={item.tone}
       durationMs={item.durationMs}
       nonce={item.nonce}

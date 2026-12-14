@@ -1,5 +1,6 @@
 import { useCallback, useState, type Dispatch, type SetStateAction } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from 'react-router-dom'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useI18n } from '@/i18n'
@@ -13,6 +14,8 @@ import {
   cleanupPublicGenerationWorkflowFailedHistory,
   clearPublicGenerationWorkflowHistory,
 } from '@/lib/api-public-workflows'
+import { getAppSettings } from '@/lib/api-settings-general'
+import { SYSTEM_FOLDERS_QUERY_KEY } from '@/lib/api-system-folders'
 import type { GenerationHistoryRecord, GenerationServiceType } from '@/lib/api-image-generation-types'
 import { getErrorMessage } from '../image-generation-shared'
 import {
@@ -57,6 +60,13 @@ export function useGenerationHistoryActions({
   const { t, formatNumber } = useI18n()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const protectedDelete = useQuery({
+    queryKey: ['app-settings'],
+    queryFn: getAppSettings,
+    enabled: (query) => isAdmin && query.state.data === undefined,
+    retry: false,
+  }).data?.general.deleteProtection.enabled
   const [isDeletingSelection, setIsDeletingSelection] = useState(false)
   const [isDownloadingSelection, setIsDownloadingSelection] = useState(false)
   const [isCleaningFailed, setIsCleaningFailed] = useState(false)
@@ -75,7 +85,12 @@ export function useGenerationHistoryActions({
     }
 
     const selectedCount = selectedHistoryRecords.length
-    const confirmed = await confirm({
+    const confirmed = await confirm(protectedDelete === false ? {
+      title: t({ ko: '영구 삭제', en: 'Delete permanently' }),
+      description: t({ ko: '선택한 {count}개 결과를 영구 삭제하고 히스토리도 정리할까? 되돌릴 수 없어.', en: 'Permanently delete {count} selected results and clean up their history? This cannot be undone.' }, { count: formatNumber(selectedCount) }),
+      confirmLabel: t({ ko: '삭제', en: 'Delete' }),
+      tone: 'destructive',
+    } : {
       title: t({ ko: '휴지통으로 보내기', en: 'Move to Recycle Bin' }),
       description: t('image-generation.components.generation.history.panel.selected.valueresults.to.the.recycle.bin.and', { count: formatNumber(selectedCount) }),
       confirmLabel: t({ ko: '삭제', en: 'Delete' }),
@@ -93,9 +108,19 @@ export function useGenerationHistoryActions({
       )
       const failedSelectionIds = new Set(result.failedItems.map(({ item }) => getGenerationHistorySelectionId(item)))
       setSelectedHistoryIds((current) => current.filter((id) => failedSelectionIds.has(id)))
+      if (result.successfulItems.length > 0) void queryClient.invalidateQueries({ queryKey: SYSTEM_FOLDERS_QUERY_KEY })
       await refreshHistory()
+      const binAction = protectedDelete === true
+        ? { action: { label: t({ ko: '휴지통', en: 'Recycle bin' }), onClick: () => navigate('/files?view=trash&tab=system') } }
+        : {}
       if (result.failedItems.length === 0) {
-        showSnackbar({ message: t('image-generation.components.generation.history.panel.valueresults.moved.to.recyclebin', { count: formatNumber(selectedCount) }), tone: 'info' })
+        showSnackbar({
+          message: protectedDelete === false
+            ? t({ ko: '{count}개 결과를 삭제했어.', en: 'Deleted {count} results.' }, { count: formatNumber(selectedCount) })
+            : t('image-generation.components.generation.history.panel.valueresults.moved.to.recyclebin', { count: formatNumber(selectedCount) }),
+          tone: 'info',
+          ...binAction,
+        })
       } else if (result.successfulItems.length > 0) {
         showSnackbar({
           message: t(
@@ -103,6 +128,7 @@ export function useGenerationHistoryActions({
             { deleted: formatNumber(result.successfulItems.length), failed: formatNumber(result.failedItems.length) },
           ),
           tone: 'error',
+          ...binAction,
         })
       } else {
         showSnackbar({ message: getErrorMessage(result.failedItems[0]?.error, t('image-generation.components.generation.history.panel.failed.to.delete.history')), tone: 'error' })
@@ -112,7 +138,7 @@ export function useGenerationHistoryActions({
     } finally {
       setIsDeletingSelection(false)
     }
-  }, [confirm, formatNumber, isAdmin, isDeletingSelection, refreshHistory, selectedHistoryRecords, setSelectedHistoryIds, showSnackbar, t])
+  }, [confirm, formatNumber, isAdmin, isDeletingSelection, navigate, protectedDelete, queryClient, refreshHistory, selectedHistoryRecords, setSelectedHistoryIds, showSnackbar, t])
 
   const handleCleanupFailed = useCallback(async () => {
     if (isCleaningFailed) {

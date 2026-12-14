@@ -29,6 +29,7 @@ import { useChatPageDataPermissions } from '@/features/codex-chat/use-chat-page-
 import { refreshRestoredImageListCaches } from '@/features/images/image-list-cache'
 import { useI18n } from '@/i18n'
 import { AUDIO_QUERY_KEY } from '@/lib/api-audio'
+import { NAI_CHARACTER_REFERENCE_ASSETS_QUERY_KEY } from '@/lib/api-image-generation-nai'
 import {
   FILE_TRASH_PAGE_SIZE,
   FILES_QUERY_KEY,
@@ -72,6 +73,8 @@ function sourceLabel(source: string | null, t: Translate) {
   if (source === 'library') return t({ ko: '라이브러리', en: 'Library' })
   if (source === 'metadata-edit') return t({ ko: '메타데이터 편집', en: 'Metadata edit' })
   if (source === 'audio') return t({ ko: '오디오', en: 'Audio' })
+  if (source === 'nai-asset') return t({ ko: 'NAI 에셋', en: 'NAI asset' })
+  if (source === 'generation') return t({ ko: '저장 실패 생성물', en: 'Unsaved output' })
   if (source?.startsWith('workflow-')) return t({ ko: '워크플로 정리', en: 'Workflow cleanup' })
   return null
 }
@@ -222,12 +225,15 @@ function FileStoreTrashView({
   sidebar,
   breadcrumbs,
   tabControl,
+  systemBin,
 }: {
   accountKey: string | number
   viewMode: 'grid' | 'list'
   sidebar: ReactNode
   breadcrumbs: ReactNode
   tabControl: ReactNode
+  /** The admin library/media bin when it has items, offered from the empty state. */
+  systemBin: { count: number; onOpen: () => void } | null
 }) {
   const { t, formatDateTime, formatNumber } = useI18n()
   const { showSnackbar } = useSnackbar()
@@ -371,7 +377,13 @@ function FileStoreTrashView({
   } else if (query.isError) {
     list = <ErrorState title={t({ ko: '휴지통을 불러오지 못했어.', en: 'Could not load the recycle bin.' })} error={query.error} onRetry={() => void query.refetch()} />
   } else if (entries.length === 0) {
-    list = <EmptyState icon={Trash2} title={t({ ko: '휴지통이 비어 있어', en: 'The recycle bin is empty' })} />
+    list = (
+      <EmptyState
+        icon={Trash2}
+        title={t({ ko: '휴지통이 비어 있어', en: 'The recycle bin is empty' })}
+        action={systemBin ? <Button size="sm" onClick={systemBin.onOpen}>{t({ ko: '라이브러리·미디어 {count}개', en: 'Library & media {count}' }, { count: formatNumber(systemBin.count) })}</Button> : undefined}
+      />
+    )
   } else if (viewMode === 'grid') {
     list = (
       <div className="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-1.5">
@@ -589,12 +601,15 @@ function SystemRecycleBinView({
     await Promise.all([
       ...(sources.has('library') ? [refreshRestoredImageListCaches(queryClient)] : []),
       ...(sources.has('audio') ? [queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY] })] : []),
+      // prefix of naiVibeAssetsQueryKey(model): covers every model's list
+      ...(sources.has('nai-asset') ? [queryClient.invalidateQueries({ queryKey: ['nai-vibe-assets'] }), queryClient.invalidateQueries({ queryKey: NAI_CHARACTER_REFERENCE_ASSETS_QUERY_KEY })] : []),
     ])
   })
 
   const removeForever = async (targets: SystemFolderEntry[]) => {
     const confirmed = await confirm({
       title: t({ ko: '{count}개를 영구 삭제할까?', en: 'Delete {count} permanently?' }, { count: targets.length }),
+      description: t({ ko: '되돌릴 수 없어.', en: 'This cannot be undone.' }),
       confirmLabel: t({ ko: '영구 삭제', en: 'Delete permanently' }),
       tone: 'destructive',
     })
@@ -608,6 +623,7 @@ function SystemRecycleBinView({
   const empty = async () => {
     const confirmed = await confirm({
       title: t({ ko: '라이브러리·미디어 휴지통을 비울까?', en: 'Empty the library & media recycle bin?' }),
+      description: t({ ko: '라이브러리·미디어 휴지통의 항목 {count}개를 영구 삭제해. 되돌릴 수 없어.', en: 'Permanently delete {count} items in the library & media recycle bin. This cannot be undone.' }, { count: formatNumber(query.data?.total ?? entries.length) }),
       confirmLabel: t({ ko: '비우기', en: 'Empty' }),
       tone: 'destructive',
     })
@@ -872,5 +888,14 @@ export function TrashBrowser({ tab, onTabChange, sidebar }: {
   if (activeTab === 'system') {
     return <SystemRecycleBinView viewMode={viewMode} sidebar={sidebar} breadcrumbs={breadcrumbs} tabControl={viewControls} />
   }
-  return <FileStoreTrashView accountKey={accountKey} viewMode={viewMode} sidebar={sidebar} breadcrumbs={breadcrumbs} tabControl={viewControls} />
+  return (
+    <FileStoreTrashView
+      accountKey={accountKey}
+      viewMode={viewMode}
+      sidebar={sidebar}
+      breadcrumbs={breadcrumbs}
+      tabControl={viewControls}
+      systemBin={systemCount ? { count: systemCount, onOpen: () => onTabChange('system') } : null}
+    />
+  )
 }

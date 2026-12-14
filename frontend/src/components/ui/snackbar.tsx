@@ -10,6 +10,7 @@ interface SnackbarProps {
   message: string
   content?: ReactNode
   action?: SnackbarAction
+  secondaryAction?: SnackbarAction
   tone?: 'info' | 'error'
   onClose: () => void
   durationMs?: number
@@ -33,7 +34,7 @@ const snackbarSurfaceStyleByTone: Record<NonNullable<SnackbarProps['tone']>, CSS
 }
 
 /** Render one snackbar card; the provider owns stacking and positioning. Hovering pauses auto-close. */
-export function Snackbar({ message, content, action, tone = 'info', onClose, durationMs = action ? 10000 : 2800, nonce = 0, repeatCount = 1 }: SnackbarProps) {
+export function Snackbar({ message, content, action, secondaryAction, tone = 'info', onClose, durationMs = action || secondaryAction ? 10000 : 2800, nonce = 0, repeatCount = 1 }: SnackbarProps) {
   const { t } = useI18n()
   const [isPaused, setIsPaused] = useState(false)
 
@@ -69,14 +70,14 @@ export function Snackbar({ message, content, action, tone = 'info', onClose, dur
             {repeatCount > 1 ? <span className="ml-2 text-xs font-semibold text-muted-foreground">×{repeatCount}</span> : null}
           </>}
         </div>
-        {action ? (
-          <Button variant="link" size="xs" onClick={() => {
+        {[action, secondaryAction].map((item, index) => item ? (
+          <Button key={index} variant="link" size="xs" onClick={() => {
             onClose()
-            action.onClick()
+            item.onClick()
           }}>
-            {action.label}
+            {item.label}
           </Button>
-        ) : null}
+        ) : null)}
         <Tip content={t({ ko: '닫기', en: 'Close' })}>
           <button
             type="button"

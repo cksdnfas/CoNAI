@@ -1,7 +1,7 @@
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { useMemo, useState, type Dispatch, type SetStateAction } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import { useI18n } from '@/i18n'
 import {
@@ -18,6 +18,7 @@ import {
   updateNaiCharacterReferenceAsset,
   updateNaiVibeAsset,
 } from '@/lib/api-image-generation-nai'
+import { SYSTEM_FOLDERS_QUERY_KEY } from '@/lib/api-system-folders'
 import {
   getErrorMessage,
   parseNumberInput,
@@ -61,6 +62,7 @@ export function useNaiAssetLibrary({
   const { canViewImages } = useImagePermissions()
   const canReadAssets = canRead && canViewImages
   const confirm = useConfirm()
+  const queryClient = useQueryClient()
   const [isSavingAsset, setIsSavingAsset] = useState(false)
   const [assetSaveTarget, setAssetSaveTarget] = useState<AssetSaveTarget | null>(null)
   const [assetSaveName, setAssetSaveName] = useState('')
@@ -289,6 +291,7 @@ export function useNaiAssetLibrary({
 
     try {
       await deleteNaiVibeAsset(assetId)
+      void queryClient.invalidateQueries({ queryKey: SYSTEM_FOLDERS_QUERY_KEY })
       await savedVibesQuery.refetch()
       showSnackbar({ message: t('image-generation.components.use.nai.asset.library.saved.vibe.deleted'), tone: 'info' })
     } catch (error) {
@@ -369,6 +372,7 @@ export function useNaiAssetLibrary({
 
     try {
       await deleteNaiCharacterReferenceAsset(assetId)
+      void queryClient.invalidateQueries({ queryKey: SYSTEM_FOLDERS_QUERY_KEY })
       await savedCharacterReferencesQuery.refetch()
       showSnackbar({ message: t('image-generation.components.use.nai.asset.library.saved.character.reference.deleted'), tone: 'info' })
     } catch (error) {

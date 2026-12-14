@@ -1,5 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from 'react-router-dom'
 import { useSnackbar } from '@/components/ui/snackbar-context'
+import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useI18n } from '@/i18n'
 import { restoreDeletedImageFiles } from '@/lib/api-system-folders'
 import { refreshRestoredImageListCaches } from './image-list-cache'
@@ -9,6 +11,8 @@ export function useImageDeleteUndo() {
   const queryClient = useQueryClient()
   const { showSnackbar } = useSnackbar()
   const { t, formatNumber } = useI18n()
+  const navigate = useNavigate()
+  const isAdmin = useAuthStatusQuery().data?.isAdmin === true
 
   return (details: { deleted: number; failed: number; recycleBinEntries: string[] }) => {
     const names = [...details.recycleBinEntries]
@@ -38,6 +42,7 @@ export function useImageDeleteUndo() {
       tone: details.failed ? 'error' : 'info',
       ...(names.length ? {
         action: { label: t({ ko: '되돌리기', en: 'Undo' }), onClick: () => { void undo() } },
+        ...(isAdmin ? { secondaryAction: { label: t({ ko: '휴지통', en: 'Recycle bin' }), onClick: () => navigate('/files?view=trash&tab=system') } } : {}),
       } : {}),
     })
   }

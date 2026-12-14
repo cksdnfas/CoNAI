@@ -10,6 +10,8 @@ export interface SnackbarAction {
 export interface ShowSnackbarOptions {
   message: string
   action?: SnackbarAction
+  /** Shown after `action`, same behavior. */
+  secondaryAction?: SnackbarAction
   /** Optional rich content; plain snackbars keep their existing rendering. */
   content?: ReactNode
   /** Replace a visible card with this key, even when its message changes. */
