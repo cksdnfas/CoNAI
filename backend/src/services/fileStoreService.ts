@@ -10,6 +10,7 @@ import { getUserSettingsDb } from '../database/userSettingsDb';
 import { ensureFileOwnerDirectory, ensureFileStoreDirectories, fileStoreIncoming, migrateFileStoreLayout, storedFilePath, fileStoreThumbnailPath } from './fileStorePaths';
 import { FileStoreRevisions } from './fileStoreRevisions';
 import { afterFileStoreCommit, installStoredBlob, withFileStoreWrites } from './fileStoreWriteTransaction';
+import { settingsService } from './settingsService';
 
 export class FileStoreError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
@@ -264,6 +265,26 @@ function insert(owner: string, parentId: string | null, name: string, kind: File
   return toEntry(requireRow(owner, id));
 }
 
+/** A replaced file's earlier bytes as a new top-level trash item (restore puts them back beside the live file). */
+function trashReplacedBytes(owner: string, previous: FileRow) {
+  const source = storedFilePath(owner, previous.id);
+  if (!fs.existsSync(source)) return;
+  const id = crypto.randomBytes(16).toString('hex');
+  const chain = ancestors(owner, previous.parent_id);
+  getUserSettingsDb().prepare(`INSERT INTO stored_file_entries (id, owner_key, parent_id, name, name_key, kind, size, mime_type, created_at, updated_at,
+    deleted_at, trash_root_id, trash_original_parent_id, trash_original_path) VALUES (?, ?, NULL, ?, ?, 'file', ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)`)
+    .run(id, previous.owner_key, previous.name, previous.name_key, previous.size, previous.mime_type, previous.created_at, previous.updated_at,
+      id, previous.parent_id, chain.length > 0 ? `/${chain.map((entry) => entry.name).join('/')}` : '/');
+  const staged = path.join(fileStoreIncoming, `${crypto.randomBytes(16).toString('hex')}.tmp`);
+  try {
+    // Blobs are only ever swapped by rename, never written in place, so a hard link keeps the old bytes without copying them.
+    try { fs.linkSync(source, staged); } catch { fs.copyFileSync(source, staged); }
+    installStoredBlob(staged, id, false);
+  } finally {
+    fs.rmSync(staged, { force: true });
+  }
+}
+
 /**
  * What changed in the shared store; owner identifies the initiating account, told after the change committed. `previousParentId` / `previousName`: where a
  * moved or renamed entry was. Deleted entries are already gone when this is told.
@@ -454,6 +475,8 @@ export const FileStoreService = {
               kept = FileStoreRevisions.keep(owner, previous, storedFilePath(owner, previous.id), replace.source ?? null);
             } catch (error) { if (!(error instanceof FileStoreError) || error.status !== 415) throw error; }
           }
+          // Bytes no version keeps go to the trash first while delete protection is on.
+          if (!kept && !isChatAttachmentOwner(owner) && settingsService.loadSettings().general.deleteProtection.enabled) trashReplacedBytes(owner, previous);
           getUserSettingsDb().prepare('UPDATE stored_file_entries SET size = ?, mime_type = ?, rating_score = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
             .run(size, /^[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+$/.test(file.mimetype) ? file.mimetype : 'application/octet-stream', previous.id);
           getUserSettingsDb().prepare("DELETE FROM search_db.search_documents WHERE source = 'file' AND source_id = ?").run(previous.id);
@@ -887,8 +910,10 @@ export const FileStoreService = {
         const id = existing?.id ?? crypto.randomBytes(16).toString('hex');
         if (existing) {
           assertNotOwnedCopy(existing, '덮어쓸');
-          if (options.history !== false && FileStoreRevisions.keep(owner, requireRow(owner, id), storedFilePath(owner, id), options.source ?? null)) {
-            FileStoreRevisions.trim(id);
+          if (options.history !== false) {
+            if (FileStoreRevisions.keep(owner, requireRow(owner, id), storedFilePath(owner, id), options.source ?? null)) FileStoreRevisions.trim(id);
+            // Too large for a version: keep the bytes in the trash instead while delete protection is on.
+            else if (!isChatAttachmentOwner(owner) && settingsService.loadSettings().general.deleteProtection.enabled) trashReplacedBytes(owner, requireRow(owner, id));
           }
           getUserSettingsDb().prepare('UPDATE stored_file_entries SET size = ?, mime_type = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(data.length, textMimeType(name), id);
           // A rewrite in the same second at the same size would look unchanged to the search cache.
@@ -1001,8 +1026,8 @@ export const FileStoreService = {
     }
   },
 
-  /** A folder and everything under it. Protected references are refused, as with delete. */
-  deleteTree(owner: string, folderId: string, options: { silent?: boolean } = {}) {
+  /** A folder and everything under it (into the trash with `trash`). Protected references are refused, as with delete. */
+  deleteTree(owner: string, folderId: string, options: { silent?: boolean; trash?: boolean } = {}) {
     if (requireRow(owner, folderId).kind !== 'folder') throw new FileStoreError('대상은 폴더여야 해.');
     return this.delete(owner, [folderId], options);
   },

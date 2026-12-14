@@ -10,6 +10,7 @@ import { ensureFileStoreSchema } from '../../database/fileStoreSchema'
 import { FileStoreError, FileStoreService, TEXT_EXTENSIONS, fileOwnerKey, type FileStoreChange } from '../fileStoreService'
 import { storedFilePath } from '../fileStorePaths'
 import { afterFileStoreCommit, withFileStoreWrites } from '../fileStoreWriteTransaction'
+import { settingsService } from '../settingsService'
 import { notifySemanticChange } from '../embeddings/semanticSignal'
 import {
   LOREBOOK_NAME_MAX_LENGTH,
@@ -693,12 +694,12 @@ export const OwnedLorebookStore = {
     return result
   },
 
-  /** The book, its folder (files included) and every link to it. */
+  /** The book, its folder (files included; into the file-store trash while delete protection is on) and every link to it. */
   delete(bookId: number, owner: string) {
     return withFileStoreWrites(() => {
       const row = requireOwn(bookId, owner)
       try {
-        FileStoreService.deleteTree(owner, row.folder_id as string, { silent: true })
+        FileStoreService.deleteTree(owner, row.folder_id as string, { silent: true, trash: settingsService.loadSettings().general.deleteProtection.enabled })
       } catch (error) {
         if (!(error instanceof FileStoreError && error.status === 404)) throw error
       }
@@ -902,15 +903,16 @@ export const OwnedLorebookStore = {
   },
 
   /**
-   * A chat was deleted: its book goes too (folder and files). Run after the chat's messages are gone, since a file a
-   * message attaches cannot be deleted. A folder that still cannot be deleted (a file another chat attaches) stays in
-   * the file store; the book row goes either way, so no book is left pointing at a deleted chat.
+   * A chat was deleted: its book goes too (folder and files, into the file-store trash while delete protection is on).
+   * Run after the chat's messages are gone, since a file a message attaches cannot be deleted. A folder that still
+   * cannot be deleted (a file another chat attaches) stays in the file store; the book row goes either way, so no book
+   * is left pointing at a deleted chat.
    */
   threadDeleted(threadId: number) {
     const row = chatBookRow(threadId)
     if (!row) return false
     try {
-      FileStoreService.deleteTree(row.owner_key as string, row.folder_id as string, { silent: true })
+      FileStoreService.deleteTree(row.owner_key as string, row.folder_id as string, { silent: true, trash: settingsService.loadSettings().general.deleteProtection.enabled })
     } catch (error) {
       if (!(error instanceof FileStoreError) || (error.status !== 404 && error.status !== 409)) throw error
       if (error.status === 409) {

@@ -138,6 +138,36 @@ test('file store recursive delete, trash restore/purge, retention, permissions a
     while (FileStoreService.purgeDeleted() > 0) { /* drain */ }
   })
 
+  await t.test('a binary overwrite under delete protection keeps the previous bytes restorable from the trash', () => {
+    assert.equal(settingsService.loadSettings().general.deleteProtection.enabled, true)
+    const folder = FileStoreService.createFolder(owner, null, '덮어쓰기')
+    let staged = 0
+    const stage = (bytes: Buffer) => {
+      const file = path.join(root, `overwrite-${++staged}.part`)
+      fs.writeFileSync(file, bytes)
+      return { path: file, originalname: 'clip.png', mimetype: 'image/png', size: bytes.length } as never
+    }
+    const before = Buffer.from([0, 255, 1, 2])
+    const after = Buffer.from([9, 9, 9])
+    const [live] = FileStoreService.upload(owner, folder.id, [stage(before)])
+    const [replaced] = FileStoreService.upload(owner, folder.id, [stage(after)], false, { id: live.id })
+    assert.equal(replaced.id, live.id, 'the live file keeps its ID')
+    assert.deepEqual(fs.readFileSync(FileStoreService.resolveFile(owner, live.id).filePath), after)
+
+    const listed = FileStoreService.listTrash(owner)
+    assert.equal(listed.total, 1)
+    const kept = listed.entries[0]
+    assert.deepEqual([kept.name, kept.kind, kept.size, kept.originalParentId, kept.originalPath], ['clip.png', 'file', before.length, folder.id, '/덮어쓰기'])
+    assert.deepEqual(fs.readFileSync(FileStoreService.resolveTrashedFile(owner, kept.id).filePath), before)
+    assert.equal(FileStoreService.restoreTrash(owner, [kept.id]).failed[0].code, 'conflict')
+    const restored = FileStoreService.restoreTrash(owner, [kept.id], 'rename')
+    assert.deepEqual(restored.done.map((done) => [done.name, done.parentId]), [['clip (복원 1).png', folder.id]])
+    assert.deepEqual(fs.readFileSync(FileStoreService.resolveFile(owner, kept.id).filePath), before)
+    assert.deepEqual(fs.readFileSync(FileStoreService.resolveFile(owner, live.id).filePath), after)
+    FileStoreService.delete(owner, [folder.id])
+    while (FileStoreService.purgeDeleted() > 0) { /* drain */ }
+  })
+
   await t.test('protected references block trashing atomically; expiry, permanent delete and empty purge blobs', () => {
     const guarded = FileStoreService.createFolder(owner, null, '보호폴더')
     const plain = FileStoreService.writeText(owner, guarded.id, 'plain.txt', 'ok')
