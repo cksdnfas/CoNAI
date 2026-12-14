@@ -1,3 +1,4 @@
+import path from 'path'
 import sharp from 'sharp'
 import { getToken } from '../../utils/nai/auth'
 import { WorkflowModel } from '../../models/Workflow'
@@ -14,6 +15,7 @@ import { executeComfyGeneration, isComfyGenerationCancelledError } from '../comf
 import { resolveComfyAbandonedCancelResult } from '../comfyuiService'
 import { executeNaiGeneration } from '../naiGenerationExecutor'
 import { executeCodexGeneration, removeCodexJobDirectory } from '../codexGenerationExecutor'
+import { copyToRecycleBin } from '../../utils/recycleBin'
 import { generateImageApiImage, ImageApiProviderError, resolveImageApiModel } from '../imageApi/imageApiProviders'
 import { saveImageApiSvg } from '../imageApi/imageApiSvgStore'
 import { reconcileComfyModelSelectionValues } from '../comfyModelSelectionResolver'
@@ -705,6 +707,25 @@ async function executeNovelAiJob(job: GenerationQueueJobRecord, context: QueueJo
   }
 }
 
+/** Keeps outputs the library did not take in the RecycleBin; false when one could not be kept, so the job folder must stay. */
+async function preserveUnsavedCodexOutputs(job: GenerationQueueJobRecord, outputPaths: ReadonlySet<string>) {
+  const binNames: string[] = []
+  let allKept = true
+  for (const outputPath of outputPaths) {
+    try {
+      binNames.push(path.basename(await copyToRecycleBin(outputPath, 'generation')))
+    } catch (error) {
+      allKept = false
+      console.error(`⚠️ Could not keep unsaved Codex output ${outputPath} of queue job ${job.id}:`, error)
+    }
+  }
+  if (binNames.length) {
+    console.warn(`♻️ Queue job ${job.id} kept ${binNames.length} unsaved Codex output(s) in the RecycleBin: ${binNames.join(', ')}`)
+    updateQueueRequestDebugMeta(job, { codex_preserved_bin_names: binNames })
+  }
+  return allKept
+}
+
 async function executeCodexJob(job: GenerationQueueJobRecord, context: QueueJobExecutorContext) {
   const payload = parseCodexQueuePayload(job)
 
@@ -726,6 +747,8 @@ async function executeCodexJob(job: GenerationQueueJobRecord, context: QueueJobE
   // The job folder holds the outputs only until they are saved; it is removed on every exit once all saves settle.
   let codexJobDirectory: string | null = null
   const processPromises: Promise<void>[] = []
+  // Outputs not yet confirmed saved; whatever is left at the end is kept in the RecycleBin before the folder goes.
+  const unsavedOutputPaths = new Set<string>()
   try {
     context.transitionJob(job.id, 'running', {
       expectedCurrentStatuses: ['dispatching'],
@@ -760,6 +783,7 @@ async function executeCodexJob(job: GenerationQueueJobRecord, context: QueueJobE
     if (result.outputFiles.length === 0) {
       throw new Error(`Queue job ${job.id} finished Codex execution but no outputs were discovered`)
     }
+    for (const output of result.outputFiles) unsavedOutputPaths.add(output.absolutePath)
 
     const historyIds: number[] = []
 
@@ -797,7 +821,7 @@ async function executeCodexJob(job: GenerationQueueJobRecord, context: QueueJobE
           sourceMimeType: output.mimeType,
           originalFileName: output.absolutePath.split(/[/\\]/).pop(),
           metadataPatch: metadata,
-        })
+        }).then(() => { unsavedOutputPaths.delete(output.absolutePath) })
       // A strict verifier retains the source/mask buffers. Never decode four saved outputs concurrently.
       if (payload.preserve === 'strict') await processing
       else processPromises.push(processing)
@@ -852,7 +876,8 @@ async function executeCodexJob(job: GenerationQueueJobRecord, context: QueueJobE
   } finally {
     if (codexJobDirectory) {
       await Promise.allSettled(processPromises)
-      await removeCodexJobDirectory(codexJobDirectory)
+      // A failed library save must not take the only copy of a paid output down with the job folder.
+      if (await preserveUnsavedCodexOutputs(job, unsavedOutputPaths)) await removeCodexJobDirectory(codexJobDirectory)
     }
   }
 }

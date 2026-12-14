@@ -5,6 +5,7 @@ import { randomUUID } from 'crypto'
 import { spawn, type ChildProcess } from 'child_process'
 import sharp from 'sharp'
 import { runtimePaths } from '../config/runtimePaths'
+import { copyToRecycleBin } from '../utils/recycleBin'
 import { parseCodexGenerationRequest } from './codexGenerationOptions'
 import { codexImageInputs, decodeCodexImage, createCodexStrictPreservation, type CodexReference, type CodexAttachmentDescriptor } from './codexImageInputs'
 
@@ -777,7 +778,8 @@ export async function executeCodexGeneration(payload: CodexGenerationPayload, op
 
   await fs.promises.mkdir(jobDirectory, { recursive: true })
 
-  // On success the caller removes the folder after saving its outputs; on any failure nothing in it is kept.
+  // On success the caller removes the folder after saving its outputs; on a failure only outputs Codex already made are kept.
+  let producedOutputs: string[] = []
   try {
     const attachedImages: string[] = []
     const ignoredBasenames = new Set<string>()
@@ -797,6 +799,7 @@ export async function executeCodexGeneration(payload: CodexGenerationPayload, op
     const runResult = await runCodexExec(jobDirectory, prompt, attachedImages, payload.model, options)
 
     const outputFiles = await discoverOutputFiles(jobDirectory, requestedFileNames, ignoredBasenames)
+    producedOutputs = outputFiles.map((output) => output.absolutePath)
 
     if (outputFiles.length === 0) {
       throw new Error(['Codex finished without producing any output files', runResult.lastMessage ? `last message: ${runResult.lastMessage}` : null].filter(Boolean).join('\n'))
@@ -826,7 +829,15 @@ export async function executeCodexGeneration(payload: CodexGenerationPayload, op
       stderrPath: runResult.stderrPath,
     }
   } catch (error) {
-    await removeCodexJobDirectory(jobDirectory)
+    // A paid output that failed later processing (strict composite, decode) goes to the RecycleBin, not away with the folder.
+    let allKept = true
+    for (const outputPath of producedOutputs) {
+      await copyToRecycleBin(outputPath, 'generation').catch((keepError) => {
+        allKept = false
+        console.error(`⚠️ Could not keep Codex output ${outputPath}:`, keepError)
+      })
+    }
+    if (allKept) await removeCodexJobDirectory(jobDirectory)
     throw error
   }
 }
