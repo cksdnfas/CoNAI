@@ -5,9 +5,11 @@ import { TextTabs, type TextTabItem } from '@/components/common/text-tabs'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { EditorFooter } from '@/components/ui/editor-footer'
+import { EmptyState } from '@/components/ui/empty-state'
 import { Field } from '@/components/ui/field'
 import { IconButton } from '@/components/ui/icon-button'
 import { Input } from '@/components/ui/input'
+import { LoadingState } from '@/components/ui/loading-state'
 import { Modal, ModalBody, ModalFooter } from '@/components/ui/modal'
 import { Select } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
@@ -20,8 +22,10 @@ import {
   createAudioProject,
   deleteAudioComment,
   deleteAudioGroupCandidates,
+  listAudioCandidates,
   listAudioComments,
   listAudioGroups,
+  restoreAudioCandidates,
   setAudioCommentStatus,
   updateAudioComment,
   updateAudioGroup,
@@ -339,7 +343,7 @@ export function AudioCommentsDialog({ open, group, canEdit, canDelete, onClose, 
 
 /* ------------------------------------------------------------------------------------------------ cleanup */
 
-export function AudioCleanupDialog({ open, group, onClose, onDone }: { open: boolean; group: AudioGroup; onClose: () => void; onDone: () => void }) {
+export function AudioCleanupDialog({ open, group, onClose, onDone, onRestored }: { open: boolean; group: AudioGroup; onClose: () => void; onDone: () => void; onRestored: () => void }) {
   const { t } = useI18n()
   const { showSnackbar } = useSnackbar()
   const [scope, setScope] = useState<'unselected' | 'all'>('unselected')
@@ -360,7 +364,21 @@ export function AudioCleanupDialog({ open, group, onClose, onDone }: { open: boo
     setBusy(true)
     try {
       const result = await deleteAudioGroupCandidates(group.id, plan.data.candidate_ids, scope === 'all')
-      showSnackbar({ message: t({ ko: '후보 {count}개를 휴지통으로 보냈어.', en: 'Moved {count} takes to the RecycleBin.' }, { count: result.deleted }) })
+      const ids = result.deleted_ids
+      const undo = async () => {
+        try {
+          const restored = await restoreAudioCandidates(ids)
+          showSnackbar({ message: t({ ko: '후보 {count}개를 되돌렸어.', en: 'Brought back {count} takes.' }, { count: restored.restored }) })
+        } catch (error) {
+          showSnackbar({ message: getErrorMessage(error, t({ ko: '되돌리지 못했어.', en: 'Could not bring them back.' })), tone: 'error' })
+        } finally {
+          onRestored()
+        }
+      }
+      showSnackbar({
+        message: t({ ko: '후보 {count}개를 지웠어.', en: 'Deleted {count} takes.' }, { count: result.deleted }),
+        ...(ids.length ? { action: { label: t({ ko: '되돌리기', en: 'Undo' }), onClick: () => { void undo() } } } : {}),
+      })
       onDone()
     } catch (error) {
       showSnackbar({ message: getErrorMessage(error, t({ ko: '실패했어.', en: 'Failed.' })), tone: 'error' })
@@ -376,7 +394,7 @@ export function AudioCleanupDialog({ open, group, onClose, onDone }: { open: boo
         <TextTabs value={scope} items={[{ value: 'unselected', label: t({ ko: '미채택만', en: 'Unselected only' }), icon: CircleMinus }, { value: 'all', label: t({ ko: '전체', en: 'Everything' }), icon: List }]} onChange={setScope} />
         <p className="text-sm">
           {plan.data
-            ? t({ ko: '후보 {count}개가 휴지통으로 가.', en: '{count} takes go to the RecycleBin.' }, { count: plan.data.count })
+            ? t({ ko: '후보 {count}개를 지워. 나중에 되돌릴 수 있어.', en: 'Deletes {count} takes. You can bring them back later.' }, { count: plan.data.count })
             : '…'}
           {plan.data && plan.data.selected_count > 0 ? <span className="text-destructive"> {t({ ko: '채택본 {count}개 포함', en: 'Includes {count} selected takes' }, { count: plan.data.selected_count })}</span> : null}
         </p>
@@ -385,6 +403,95 @@ export function AudioCleanupDialog({ open, group, onClose, onDone }: { open: boo
         <span className="flex-1" />
         <Button variant="ghost" disabled={busy} onClick={onClose}>{t({ ko: '취소', en: 'Cancel' })}</Button>
         <Button variant="destructive" disabled={busy || !plan.data || plan.data.count === 0} onClick={() => void run()}>{t({ ko: '정리', en: 'Clean up' })}</Button>
+      </ModalFooter>
+    </Modal>
+  )
+}
+
+/* ------------------------------------------------------------------------------------------------ deleted takes */
+
+const DELETED_PAGE = 50
+
+/** An effect's deleted takes, newest first; the picked ones come back. */
+export function AudioDeletedTakesDialog({ open, group, onClose, onDone }: { open: boolean; group: AudioGroup; onClose: () => void; onDone: () => void }) {
+  const { t, formatDateTime } = useI18n()
+  const { showSnackbar } = useSnackbar()
+  const [offset, setOffset] = useState(0)
+  const [picked, setPicked] = useState<Set<string>>(() => new Set())
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    setOffset(0)
+    setPicked(new Set())
+  }, [open, group.id])
+  const query = useQuery({
+    queryKey: [AUDIO_QUERY_KEY, 'deleted-takes', group.id, offset],
+    queryFn: () => listAudioCandidates(group.id, { deleted: 'only', limit: DELETED_PAGE, offset }),
+    enabled: open,
+  })
+  const items = query.data?.items ?? []
+  const total = query.data?.total ?? 0
+  const pageIds = items.map((item) => item.id)
+  const pagePicked = pageIds.length > 0 && pageIds.every((id) => picked.has(id))
+  const pick = (ids: string[], on: boolean) => setPicked((current) => {
+    const next = new Set(current)
+    for (const id of ids) {
+      if (on) next.add(id)
+      else next.delete(id)
+    }
+    return next
+  })
+
+  const restore = async () => {
+    if (picked.size === 0) return
+    setBusy(true)
+    try {
+      const result = await restoreAudioCandidates([...picked])
+      showSnackbar({ message: t({ ko: '후보 {count}개를 되돌렸어.', en: 'Brought back {count} takes.' }, { count: result.restored }) })
+      onDone()
+    } catch (error) {
+      showSnackbar({ message: getErrorMessage(error, t({ ko: '실패했어.', en: 'Failed.' })), tone: 'error' })
+      await query.refetch()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal open={open} title={t({ ko: '지운 후보', en: 'Deleted takes' })} onClose={() => { if (!busy) onClose() }} size="md" height="medium">
+      <ModalBody spacing="sm">
+        {query.isPending ? <LoadingState /> : items.length === 0 ? <EmptyState size="compact" title={t({ ko: '지운 후보가 없어', en: 'No deleted takes' })} /> : (
+          <>
+            <label className="flex items-center gap-3 py-1 text-sm text-muted-foreground">
+              <Checkbox checked={pagePicked} onCheckedChange={(checked) => pick(pageIds, checked === true)} />
+              {t({ ko: '모두 고르기', en: 'Pick all' })}
+            </label>
+            <ul className="divide-y divide-line">
+              {items.map((item) => (
+                <li key={item.id}>
+                  <label className="flex items-center gap-3 py-2">
+                    <Checkbox checked={picked.has(item.id)} onCheckedChange={(checked) => pick([item.id], checked === true)} />
+                    <span className="min-w-0 flex-1 truncate text-sm">{item.name}</span>
+                    <span className="shrink-0 text-2xs text-muted-foreground">{formatDateTime(item.deleted_at ?? item.updated_at)}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {offset > 0 || offset + DELETED_PAGE < total ? (
+          <div className="flex justify-end gap-1">
+            <Button variant="ghost" size="xs" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - DELETED_PAGE))}>{t({ ko: '이전', en: 'Previous' })}</Button>
+            <Button variant="ghost" size="xs" disabled={offset + DELETED_PAGE >= total} onClick={() => setOffset(offset + DELETED_PAGE)}>{t({ ko: '다음', en: 'Next' })}</Button>
+          </div>
+        ) : null}
+      </ModalBody>
+      <ModalFooter separated className="mt-4">
+        <span className="flex-1" />
+        <Button variant="ghost" disabled={busy} onClick={onClose}>{t({ ko: '취소', en: 'Cancel' })}</Button>
+        <Button variant="default" disabled={busy || picked.size === 0} onClick={() => void restore()}>
+          {picked.size > 0 ? t({ ko: '{count}개 되돌리기', en: 'Bring back {count}' }, { count: picked.size }) : t({ ko: '되돌리기', en: 'Bring back' })}
+        </Button>
       </ModalFooter>
     </Modal>
   )

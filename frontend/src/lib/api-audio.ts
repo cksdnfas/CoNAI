@@ -272,9 +272,10 @@ export const deleteAudioFolder = (id: string) => requestApiData<unknown>(`/api/a
 
 /* candidates */
 export interface AudioCandidatePage { items: AudioCandidate[]; total: number; limit: number; offset: number }
-export const listAudioCandidates = (groupId: string, options: { review?: AudioReview | null; limit?: number; offset?: number } = {}) => {
+export const listAudioCandidates = (groupId: string, options: { review?: AudioReview | null; deleted?: 'only'; limit?: number; offset?: number } = {}) => {
   const params = new URLSearchParams({ limit: String(options.limit ?? 200), offset: String(options.offset ?? 0) })
   if (options.review) params.set('review', options.review)
+  if (options.deleted) params.set('deleted', options.deleted)
   return requestApiData<AudioCandidatePage>(`/api/audio/groups/${enc(groupId)}/candidates?${params}`)
 }
 export const getAudioCandidate = (id: string) => requestApiData<AudioCandidate>(`/api/audio/candidates/${enc(id)}`)
@@ -284,7 +285,9 @@ export const moveAudioCandidates = (ids: string[], groupId: string) => requestAp
 export const audioDeletionPlan = (groupId: string, scope: 'all' | 'unselected', candidateId?: string) =>
   requestApiData<{ candidate_ids: string[]; count: number; selected_count: number }>(`/api/audio/groups/${enc(groupId)}/candidates/deletion?scope=${scope}${candidateId ? `&candidate_id=${enc(candidateId)}` : ''}`)
 export const deleteAudioGroupCandidates = (groupId: string, candidateIds: string[], includeSelected: boolean) =>
-  requestApiData<{ deleted: number }>(`/api/audio/groups/${enc(groupId)}/candidates/delete`, body({ candidate_ids: candidateIds, include_selected: includeSelected }))
+  requestApiData<{ deleted: number; deleted_ids: string[] }>(`/api/audio/groups/${enc(groupId)}/candidates/delete`, body({ candidate_ids: candidateIds, include_selected: includeSelected }))
+
+export const restoreAudioCandidates = (ids: string[]) => requestApiData<{ restored: number }>('/api/audio/candidates/restore', body({ ids }))
 
 /** Upload into a group (or a project's inbox). Partial failures come back in `failed`. */
 export async function uploadAudioFiles(target: { groupId: string } | { projectId: string }, files: File[]) {

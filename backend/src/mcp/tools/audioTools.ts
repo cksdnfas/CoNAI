@@ -44,7 +44,7 @@ import {
  */
 
 /** Refresh only the affected audio group after an authorized mutation completes. */
-function changed(groupId: string, action: () => unknown) {
+export function changed(groupId: string, action: () => unknown) {
   const group = getAudioGroupInfo(groupId);
   const value = action();
   publishRuntimeEvent({ name: 'audio.changed', topic: 'audio', payload: { group_id: group.id, project_id: group.project_id } });

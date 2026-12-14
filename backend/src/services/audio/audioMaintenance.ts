@@ -156,7 +156,8 @@ export async function purgeAudioTombstones(options: { retentionDays: number; now
     `).all(cutoff) as Array<Record<string, unknown> & { id: string; file_hash: string }>;
     if (rows.length === 0) break;
     const snapshot = new Map<string, unknown[]>();
-    for (const row of rows) snapshot.set(row.file_hash, [...(snapshot.get(row.file_hash) ?? []), row]);
+    // A RecycleBin restore of a purged tombstone brings it back live (other release snapshots keep deleted_at).
+    for (const row of rows) snapshot.set(row.file_hash, [...(snapshot.get(row.file_hash) ?? []), { ...row, deleted_at: null }]);
     const deleteRow = db().prepare('DELETE FROM audio_candidates WHERE id = ?');
     result.purgedCandidates += db().transaction(() => rows.reduce((sum, row) => sum + deleteRow.run(row.id).changes, 0)).immediate();
     const released = await releaseUnreferencedAudioBlobs(snapshot.keys(), snapshot);
@@ -268,7 +269,7 @@ async function reattachProbedAudio(resolved: string, hash: string, probe: Awaite
     const insert = db().prepare(`
       INSERT OR IGNORE INTO audio_candidates (id, group_id, file_hash, parent_id, origin, name, review, notes, edit_json, provenance_json,
         order_id, job_id, source_key, created_by_account_id, created_at, updated_at, deleted_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const row of rows) {
       const id = typeof row.id === 'string' ? row.id : crypto.randomUUID();
@@ -276,11 +277,12 @@ async function reattachProbedAudio(resolved: string, hash: string, probe: Awaite
       const sourceKey = typeof row.source_key === 'string' && !db().prepare('SELECT 1 FROM audio_candidates WHERE source_key = ?').get(row.source_key) ? row.source_key : null;
       created += insert.run(id, recoveryGroup(row), hash, parent, row.origin ?? 'imported', row.name ?? hash.slice(0, 12),
         row.review ?? 'pending', row.notes ?? '', row.edit_json ?? null, row.provenance_json ?? null, row.order_id ?? null,
-        row.job_id ?? null, sourceKey, row.created_by_account_id ?? null, row.created_at ?? at, at).changes;
+        row.job_id ?? null, sourceKey, row.created_by_account_id ?? null, row.created_at ?? at, at,
+        typeof row.deleted_at === 'string' ? row.deleted_at : null).changes;
     }
     if (rows.length === 0 && referenceCount(hash) === 0) {
       created += insert.run(crypto.randomUUID(), ensureNamedAudioProjectInbox(AUDIO_RECOVERED_PROJECT_NAME), hash, null, 'imported', `복구 ${hash.slice(0, 12)}`, 'pending', '', null,
-        JSON.stringify({ source: 'recovered' }), null, null, null, null, at, at).changes;
+        JSON.stringify({ source: 'recovered' }), null, null, null, null, at, at, null).changes;
     }
     db().prepare('DELETE FROM audio_purged_files WHERE hash = ?').run(hash);
     return { hash, path: canonical, candidates: created, skipped: false };

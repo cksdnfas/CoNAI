@@ -4,7 +4,7 @@ import { resolveMcpInlineWaitMs, type McpRequestContext } from '../context';
 import { runToolResult as run } from '../toolResults';
 import { McpArtifactService } from '../../services/mcpArtifactService';
 import { saveAudioEdit } from '../../services/audio/audioEdit';
-import { AudioServiceError, deleteAudioGroupCandidates } from '../../services/audio/audioService';
+import { AudioServiceError, deleteAudioGroupCandidates, restoreAudioCandidates } from '../../services/audio/audioService';
 import {
   AUDIO_EXPORT_INLINE_MAX_FILES,
   audioExportPlan,
@@ -14,7 +14,7 @@ import {
 } from '../../services/audio/audioExport';
 import { getAudioExportJob, startAudioExportJob } from '../../services/audio/audioExportJob';
 import { waitForRuntimeJob } from '../../services/sprite/spriteService';
-import { candidateSummary } from './audioTools';
+import { candidateSummary, changed } from './audioTools';
 
 /**
  * Audio edits, cleanup of unselected takes and exports for agents. Reviews use the candidate-review tool;
@@ -69,10 +69,13 @@ export function registerAudioEditExportTools(server: McpServer, context: McpRequ
     request_key: z.string().min(8).max(128).optional().describe('Repeat-safe key: the same key returns the edit already saved'),
   }) }, ({ candidate_id, request_key, ...params }) => run(async () => candidateSummary(await saveAudioEdit(candidate_id, params, { accountId, requestKey: request_key }))));
 
-  server.registerTool('delete_unselected_audio_candidates', { description: 'Move unselected candidates of one audio group to the trash (restorable). Selected takes are never deleted: if any listed candidate is selected the whole call fails.', inputSchema: z.object({
+  server.registerTool('delete_unselected_audio_candidates', { description: 'Soft-delete unselected candidates of one audio group; restore: true brings listed deleted ones back (list_audio_candidates deleted=only). Selected takes are never deleted: if any listed candidate is selected the whole call fails.', inputSchema: z.object({
     group_id: id,
     candidate_ids: z.array(id).min(1).max(500),
-  }) }, ({ group_id, candidate_ids }) => run(() => deleteAudioGroupCandidates(group_id, candidate_ids, false)));
+    restore: z.boolean().optional().describe('Bring these deleted candidates back instead'),
+  }) }, ({ group_id, candidate_ids, restore }) => run(() => changed(group_id, () => (restore
+    ? restoreAudioCandidates(candidate_ids, group_id)
+    : { deleted: deleteAudioGroupCandidates(group_id, candidate_ids, false).deleted }))));
 
   server.registerTool('export_audio_selected', { description: `Export selected takes with group-label names: one WAV/OGG or a ZIP. Returns manifest/download, or export_job_id for get_audio_download when over ${AUDIO_EXPORT_INLINE_MAX_FILES} files. Options follow saved settings unless supplied; if empty, select takes first.`, inputSchema: z.object({
     project_id: id,

@@ -632,9 +632,14 @@ export function deleteAudioCandidates(ids: unknown): { deleted: number } {
   return { deleted: info.changes };
 }
 
-export function restoreAudioCandidates(ids: unknown): { restored: number } {
+/** Bring soft-deleted candidates back; with `groupId` every id must belong to that group. */
+export function restoreAudioCandidates(ids: unknown, groupId?: string): { restored: number } {
   const list = candidateIds(ids);
-  requireCandidates(list);
+  const rows = requireCandidates(list);
+  if (groupId !== undefined) {
+    const group = getAudioGroupInfo(groupId);
+    if (rows.some((row) => row.group_id !== group.id)) throw new AudioServiceError('이 효과음에 속하지 않는 후보가 있어.', 404);
+  }
   const info = db().prepare(`UPDATE audio_candidates SET deleted_at = NULL, updated_at = ? WHERE deleted_at IS NOT NULL AND id IN (SELECT value FROM json_each(?))`)
     .run(now(), JSON.stringify(list));
   return { restored: info.changes };
@@ -837,7 +842,7 @@ export function audioDeletionPlan(groupId: string, scope: unknown, candidateId?:
  * Soft-delete a frozen list of a group's candidates. Without `includeSelected` a candidate that became selected in the
  * meantime stops the whole delete (409), so a confirmation never removes a take someone just adopted.
  */
-export function deleteAudioGroupCandidates(groupId: string, ids: unknown, includeSelected: boolean): { deleted: number } {
+export function deleteAudioGroupCandidates(groupId: string, ids: unknown, includeSelected: boolean): { deleted: number; deleted_ids: string[] } {
   const group = getAudioGroupInfo(groupId);
   const list = candidateIds(ids);
   return db().transaction(() => {
@@ -852,7 +857,9 @@ export function deleteAudioGroupCandidates(groupId: string, ids: unknown, includ
     const at = now();
     const info = db().prepare(`UPDATE audio_candidates SET deleted_at = ?, updated_at = ? WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))`)
       .run(at, at, JSON.stringify(list));
-    return { deleted: info.changes };
+    // Already-deleted ids are skipped, so an undo restores only what this call deleted.
+    const live = new Set(rows.filter((row) => !row.deleted_at).map((row) => row.id));
+    return { deleted: info.changes, deleted_ids: list.filter((id) => live.has(id)) };
   }).immediate();
 }
 

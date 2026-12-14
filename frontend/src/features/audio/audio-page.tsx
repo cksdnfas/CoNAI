@@ -2,7 +2,7 @@ import { CHAT_PAGE_LIMITS, CONTENT_PERMISSIONS, isPrivateChatPageKey, type ChatP
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
-import { AudioLines, ChevronDown, ChevronUp, CircleCheck, CircleDashed, CirclePause, Download, FolderInput, List, MessageSquare, MoreHorizontal, Pencil, Plus, Trash2, Upload } from 'lucide-react'
+import { AudioLines, ChevronDown, ChevronUp, CircleCheck, CircleDashed, CirclePause, Download, FolderInput, List, MessageSquare, MoreHorizontal, Pencil, Plus, RotateCcw, Trash2, Upload } from 'lucide-react'
 import { PageToolbar } from '@/components/common/page-toolbar'
 import { PageWithSidebar } from '@/components/common/page-with-sidebar'
 import { RuntimeJobProgress } from '@/components/common/runtime-job-progress'
@@ -81,12 +81,14 @@ import {
   type AudioReview,
 } from '@/lib/api-audio'
 import { getErrorMessage } from '@/lib/error-message'
+import { getAppSettings } from '@/lib/api-settings-general'
+import { SYSTEM_FOLDERS_QUERY_KEY } from '@/lib/api-system-folders'
 import { createRandomUuid } from '@/lib/random-uuid'
 import { runtimeJobQueryKey, useRuntimeJob } from '@/lib/use-runtime-job'
 import { useDesktopPageLayout } from '@/lib/use-desktop-page-layout'
 import { cn } from '@/lib/utils'
 import { AudioCandidateRow, AudioOrderRow, activeJobCount, arrangeCandidates } from './audio-candidate-list'
-import { AudioCleanupDialog, AudioCommentsDialog, AudioGroupDialog, AudioProjectDialog } from './audio-dialogs'
+import { AudioCleanupDialog, AudioCommentsDialog, AudioDeletedTakesDialog, AudioGroupDialog, AudioProjectDialog } from './audio-dialogs'
 import { AudioEditorPanel, defaultParams, editProblem } from './audio-editor-panel'
 import { AudioGenerateBar, useAudioGenerateDraft } from './audio-generate-bar'
 import { autoAudioLabel } from './audio-naming'
@@ -104,7 +106,7 @@ const PAGE_SIZE = 200
 /** Failed orders stay listed (with retry) for a day. */
 const FAILED_ORDER_WINDOW_MS = 24 * 60 * 60 * 1000
 
-type Dialog = 'project-new' | 'project-edit' | 'group-edit' | 'comments' | 'cleanup' | 'settings' | null
+type Dialog = 'project-new' | 'project-edit' | 'group-edit' | 'comments' | 'cleanup' | 'deleted' | 'settings' | null
 type ReviewTab = 'all' | AudioReview
 
 function readStored(key: string) {
@@ -315,6 +317,12 @@ function AudioPageContent() {
     enabled: Boolean(groupId),
   })
   const rows = useMemo(() => arrangeCandidates((candidatesQuery.data?.pages ?? []).flatMap((page) => page.items)), [candidatesQuery.data])
+  // Outside 'candidates': the review cache update there expects take pages.
+  const hasDeletedTakes = (useQuery({
+    queryKey: [AUDIO_QUERY_KEY, 'deleted-takes', groupId, 'count'],
+    queryFn: () => listAudioCandidates(groupId!, { deleted: 'only', limit: 1 }),
+    enabled: Boolean(groupId) && permissions.canDelete,
+  }).data?.total ?? 0) > 0
   const selected = rows.find((row) => row.candidate.id === selectedId)?.candidate ?? (lastSelectedRef.current?.id === selectedId ? lastSelectedRef.current : null)
   useEffect(() => { if (selected) lastSelectedRef.current = selected }, [selected])
   useEffect(() => {
@@ -359,6 +367,7 @@ function AudioPageContent() {
   const refreshAll = useCallback(() => {
     refreshCounts()
     void queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'candidates'] })
+    void queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'deleted-takes'] })
     void queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'orders'] })
   }, [queryClient, refreshCounts])
 
@@ -482,7 +491,7 @@ function AudioPageContent() {
   const removeProject = async (target: AudioProject) => {
     const ok = await confirm({
       title: t({ ko: '프로젝트 삭제', en: 'Delete project' }),
-      description: t({ ko: '"{name}"의 효과음과 후보 {count}개가 모두 휴지통으로 가.', en: 'All effects and {count} takes of "{name}" go to the RecycleBin.' }, { name: target.name, count: target.candidate_count }),
+      description: <AudioDeleteDescription text={t({ ko: '"{name}"의 효과음과 후보 {count}개를 모두 지워.', en: 'Deletes all effects and {count} takes of "{name}".' }, { name: target.name, count: target.candidate_count })} />,
       confirmLabel: t({ ko: '삭제', en: 'Delete' }),
       tone: 'destructive',
     })
@@ -494,6 +503,7 @@ function AudioPageContent() {
         setGroupId(null)
       }
       refreshAll()
+      void queryClient.invalidateQueries({ queryKey: SYSTEM_FOLDERS_QUERY_KEY })
     } catch (error) {
       fail(error)
     }
@@ -501,7 +511,7 @@ function AudioPageContent() {
   const removeGroup = async (target: AudioGroup) => {
     const ok = await confirm({
       title: t({ ko: '효과음 삭제', en: 'Delete effect' }),
-      description: t({ ko: '"{name}"의 후보 {count}개가 휴지통으로 가.', en: '{count} takes of "{name}" go to the RecycleBin.' }, { name: target.name, count: target.candidate_count }),
+      description: <AudioDeleteDescription text={t({ ko: '"{name}"의 후보 {count}개를 지워.', en: 'Deletes {count} takes of "{name}".' }, { name: target.name, count: target.candidate_count })} />,
       confirmLabel: t({ ko: '삭제', en: 'Delete' }),
       tone: 'destructive',
     })
@@ -511,6 +521,7 @@ function AudioPageContent() {
       setDialog(null)
       setGroupId(null)
       refreshAll()
+      void queryClient.invalidateQueries({ queryKey: SYSTEM_FOLDERS_QUERY_KEY })
     } catch (error) {
       fail(error)
     }
@@ -790,6 +801,7 @@ function AudioPageContent() {
               </DropdownMenuSubContent>
             </DropdownMenuSub>
             {permissions.canDelete ? <DropdownMenuItem onSelect={() => setDialog('cleanup')}><Trash2 />{t({ ko: '후보 정리', en: 'Clean up takes' })}</DropdownMenuItem> : null}
+            {permissions.canDelete && hasDeletedTakes ? <DropdownMenuItem onSelect={() => setDialog('deleted')}><RotateCcw />{t({ ko: '지운 후보 되돌리기', en: 'Bring back deleted takes' })}</DropdownMenuItem> : null}
             {!inbox && permissions.canDelete ? (
               <>
                 <DropdownMenuSeparator />
@@ -1077,12 +1089,31 @@ function AudioPageContent() {
       {group ? (
         <>
           <AudioCommentsDialog open={dialog === 'comments'} group={group} canEdit={permissions.canEdit} canDelete={permissions.canDelete} onClose={() => setDialog(null)} onChanged={refreshCounts} />
-          <AudioCleanupDialog open={dialog === 'cleanup'} group={group} onClose={() => setDialog(null)} onDone={() => { setDialog(null); setSelectedId(null); refreshAll() }} />
+          <AudioCleanupDialog open={dialog === 'cleanup'} group={group} onClose={() => setDialog(null)} onDone={() => { setDialog(null); setSelectedId(null); refreshAll() }} onRestored={refreshAll} />
+          <AudioDeletedTakesDialog open={dialog === 'deleted'} group={group} onClose={() => setDialog(null)} onDone={() => { setDialog(null); refreshAll() }} />
         </>
       ) : null}
       <AudioSettingsDialog open={dialog === 'settings'} canManage={permissions.canManageWorkflows} focusWorkflowId={settingsWorkflowId} onClose={() => setDialog(null)} />
     </PageWithSidebar>
   )
+}
+
+/** Project/effect delete confirmation; delete protection (readable by admins) decides whether released files can come back. */
+function AudioDeleteDescription({ text }: { text: string }) {
+  const { t } = useI18n()
+  const auth = useAuthStatusQuery().data
+  const protectedDelete = useQuery({
+    queryKey: ['app-settings'],
+    queryFn: getAppSettings,
+    enabled: (query) => auth?.isAdmin === true && query.state.data === undefined,
+    retry: false,
+  }).data?.general.deleteProtection.enabled
+  const outcome = protectedDelete === true
+    ? t({ ko: '휴지통으로 보내고 되돌릴 수 있어.', en: 'Moves to the Recycle Bin and can be undone.' })
+    : protectedDelete === false
+      ? t({ ko: '영구 삭제돼. 되돌릴 수 없어.', en: 'Permanently deleted. This cannot be undone.' })
+      : t({ ko: '보호 설정에 따라 영구 삭제될 수 있어.', en: 'Deletion may be permanent depending on the protection setting.' })
+  return <span aria-live="polite">{`${text} ${outcome}`}</span>
 }
 
 /** The effect's description folded to two lines; the chevron appears only when it actually runs longer. */

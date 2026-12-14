@@ -262,7 +262,7 @@ export function useRuntimeEventQueryBridge() {
             if (kind === 'candidate') return audioScopes.has(String((state.data as { group_id?: string } | undefined)?.group_id))
             if (kind === 'projects' || (kind === 'groups' && queryKey[2] === 'search')) return true
             if (kind === 'groups' || kind === 'folders') return [...audioScopes.values()].includes(String(queryKey[2]))
-            if (['group', 'orders', 'candidates', 'chat-pending', 'comments'].includes(String(kind))) return audioScopes.has(String(queryKey[2]))
+            if (['group', 'orders', 'candidates', 'deleted-takes', 'chat-pending', 'comments'].includes(String(kind))) return audioScopes.has(String(queryKey[2]))
             return false
           }
           return true

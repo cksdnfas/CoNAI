@@ -494,7 +494,7 @@ test('audio workspace: edits, exports, deletion plan and MCP tools', { timeout: 
     assert.equal((await call(`/api/audio/groups/${group.id}/candidates/delete`, listenerId, { method: 'POST', body: JSON.stringify({ candidate_ids: [a.id] }) })).status, 403)
     assert.equal((await call(`/api/audio/groups/${stone.id}/candidates/delete`, editorId, { method: 'POST', body: JSON.stringify({ candidate_ids: [a.id] }) })).status, 404, 'ids must belong to the group')
     const done = await call(`/api/audio/groups/${group.id}/candidates/delete`, editorId, { method: 'POST', body: JSON.stringify({ candidate_ids: plan.candidate_ids, include_selected: true }) })
-    assert.deepEqual(done.json().data, { deleted: 2 })
+    assert.deepEqual(done.json().data, { deleted: 2, deleted_ids: [a.id, b.id] })
     assert.ok(service.getAudioCandidate(b.id).deleted_at)
   })
 
