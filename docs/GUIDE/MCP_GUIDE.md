@@ -334,7 +334,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `update_image_metadata` | 정지 이미지의 프롬프트·네거티브·모델·스텝·샘플러 수정(`null`은 지우기). `revision_conflict`가 나면 `get_image_metadata`로 다시 읽고 수정 | `organize` |
 | `tag_images` | 이미지·영상 최대 100개 자동 태깅. 항목별 태그·등급과 실패 반환 | `organize` |
 | `delete_images` | 사용자가 명시적으로 요청한 이미지·영상 최대 500개를 휴지통으로 이동. 복원용 `recycleBinEntries` 반환. 삭제 보호(휴지통)가 꺼져 있으면 거부 | `delete` |
-| `restore_deleted_images` | 삭제 결과의 `recycleBinEntries`를 `names`로 전달해 최대 1,000개 복원. 새 파일을 덮어쓰지 않고 항목별 실패 반환 | `delete` |
+| `restore_deleted_images` | 삭제 결과의 `recycleBinEntries`를 `names`로 전달해 최대 1,000개 복원. 함께 지운 생성 이력 카드와 API 결과의 원본 `.svg`도 되살림. 새 파일을 덮어쓰지 않고 항목별 실패 반환 | `delete` |
 
 ### 이미지 그룹 정리
 
@@ -474,7 +474,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `copy_library_media_to_files` | 라이브러리 원본 최대 50개를 보관함 폴더로 복사 (숨김 등급·접근 불가 항목 제외) | `organize` |
 | `import_files_to_library` | 보관함 이미지·애니메이션·영상 최대 50개를 지정 그룹으로 복사 등록 (웹 업로드와 같은 시그니처·디코딩 검사, 미디어 외 파일 제외) | `organize` |
 
-- 문서 쓰기 도구는 텍스트 확장자(.md, .html, .txt, .json, .csv, .yaml 등)만, 2MB까지 씁니다. 고쳐도 파일 ID가 그대로라 채팅 첨부와 링크가 유지됩니다. 바이너리 파일은 `write_binary_file`로 저장하며 텍스트 버전을 만들지 않습니다.
+- 문서 쓰기 도구는 텍스트 확장자(.md, .html, .txt, .json, .csv, .yaml 등)만, 2MB까지 씁니다. 고쳐도 파일 ID가 그대로라 채팅 첨부와 링크가 유지됩니다. 바이너리 파일은 `write_binary_file`로 저장하며 텍스트 버전을 만들지 않습니다. 삭제 보호가 켜져 있으면 `write_binary_file`의 `overwrite`와 2MB를 넘는 텍스트 파일 덮어쓰기(`write_text_file`·`update_file_text`)의 이전 내용은 파일함 휴지통에 남아 `list_deleted_files`·`restore_deleted_files`로 되살립니다(지금 파일과 이름이 겹치므로 `conflict: "rename"`).
 - 게시판 호출에 답하는 턴에서도 보관함 도구(버전 도구 포함)를 일반 채팅과 같이 쓸 수 있고, 페이지가 연결된 턴에서는 쓰기·정리 도구와 파일 내용·버전을 읽는 도구가 빠집니다.
 - 쓰기·정리 도구는 수정, `delete_files`는 삭제 권한이 필요합니다. 이름 변경이나 바이너리 저장으로 실행파일 등 제한 확장자를 붙이는 건 관리자만 됩니다.
 - MCP·웹 UI·HTTP API 모두 같은 공용 보관함을 다룹니다. 계정별 보관함 선택과 소유권 제한은 없으며 요청 계정의 권한은 매 호출 검사합니다.
@@ -514,7 +514,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `list_audio_projects` | 프로젝트와 그룹·후보 수, 프로젝트별 받은 파일 그룹 ID. `limit`(기본/최대 200), `cursor` 또는 `offset`으로 페이지 조회 | `read` |
 | `list_audio_groups` | 프로젝트의 그룹, 설명·대표 프롬프트, 폴더, 파일명 규칙(`label`), 채택·코멘트 수, `project_name`. `project_id` 생략 시 전체 프로젝트의 같은 검색·필터를 조회. `limit`(기본/최대 200), `cursor` 또는 `offset` 지원 | `read` |
 | `list_audio_folders` | 프로젝트의 폴더(화면의 그룹)와 폴더별 효과음 수 | `read` |
-| `list_audio_candidates` | 그룹의 후보 목록(검수 상태, 길이, 출처) | `read` |
+| `list_audio_candidates` | 그룹의 후보 목록(검수 상태, 길이, 출처). `deleted: "only"`면 지운 후보만, `"include"`면 함께 | `read` |
 | `get_audio_candidate` | 후보 하나의 출처(프롬프트, seed, 워크플로, 서버)와 검수 메모 | `read` |
 | `list_audio_group_comments` | 그룹에 남긴 작업 요청 코멘트(리비전 포함) | `read` |
 | `get_audio_download` | 후보 파일 또는 백그라운드 내보내기 결과의 다운로드 링크 | `read` |
@@ -532,7 +532,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `update_audio_group_comment` / `delete_audio_group_comment` | 코멘트 수정·삭제 (`group_id`, `comment_id`, `expected_revision`; 수정은 `text`) | `organize` / `delete` |
 | `set_audio_group_comment_status` | 작업 요청 완료 처리·되돌리기(읽은 `revision` 필요) | `organize` |
 | `edit_audio_candidate` | 구간·음량·피치·속도·페이드 편집본을 새 후보로 저장(원본 보존) | `organize` |
-| `delete_unselected_audio_candidates` | 미채택 후보를 휴지통으로(채택 후보가 섞이면 전체 거부) | `delete` |
+| `delete_unselected_audio_candidates` | 미채택 후보를 지움(소프트 삭제, 되돌릴 수 있음). `restore: true`면 그 그룹의 지운 후보를 되살림(`list_audio_candidates`의 `deleted: "only"`로 확인). 지울 때 채택 후보가 섞이면 전체 거부 | `delete` |
 | `export_audio_selected` | 채택본을 그룹 라벨 파일명으로 내보내기(WAV/OGG, 여러 개면 ZIP, 20개 초과는 백그라운드) | `organize` |
 | `order_audio` | 그룹에 생성 주문(1~50개, seed는 기준값 +1씩). `seconds`는 길이 역할이 있는 워크플로에서만 쓰고(생략 시 필드 기본값, 없으면 3), seed 역할이 없으면 작업마다 새 시드. 가사·BPM 같은 커스텀 스칼라 필드는 `inputs`로 보내며 필수 누락·잘못된 선택지는 주문을 저장하기 전에 거절 | `generate` |
 | `wait_audio_order` | 주문이 끝날 때까지 대기(채팅에서는 제공되지 않음) | `generate` |

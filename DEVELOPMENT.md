@@ -59,7 +59,7 @@
 | [채팅과 페이지 어시스턴트](docs/DEV/chat-and-page-assistant.md) | 파일함 쓰기 저널, 채팅 봇 권한 상한, 프로필 폴더·에이전트, 페이지 어시스턴트 연결·제안·폼·선택지·보기 카드(`files:` 파일·오디오 행) | `chatPageBridge.ts`, `chatPageAction.ts`, `chatProfiles.ts`, `chat-page-context.tsx` |
 | [캐릭터 라이브러리와 외형 재사용](docs/DEV/character-library.md) | 외형 라이브러리·카탈로그·그림 스타일, 프로필 외형 연결, 생성 화면 불러오기, MCP·검토 제안 | `characterLibrary.ts`, `characterLibraryTools.ts`, `artStyles.ts`, `character-catalog-page.tsx` |
 | [MCP·지식·페이지 설정](docs/DEV/mcp-and-automation.md) | MCP 서버·도구 카탈로그·요청 보안, 화면 없는 자동화·프롬프트 제안, 지식·작업 기록·평가, 페이지 설정 연결 | `backend/src/mcp/server.ts`, `toolCatalog.ts`, `knowledgeStore.ts`, `chatTasks.ts`, `pageSettings.ts` |
-| [미디어 기반을 수정할 때](docs/DEV/media-and-storage.md) | 첨부 창, 계정 전용 채팅 첨부, 미디어 검색·벡터 캐시·감시 폴더·생성 큐·NAI/Codex/워크플로 저장, DB 압축, 파일함, RefMod | `attach-modal.tsx`, `ImageSearchModel.ts`, `generationQueueService.ts`, `fileStoreService.ts` |
+| [미디어 기반을 수정할 때](docs/DEV/media-and-storage.md) | 첨부 창, 계정 전용 채팅 첨부, 미디어 검색·벡터 캐시·감시 폴더·생성 큐·NAI/Codex/워크플로 저장, DB 압축, 파일함, 휴지통 동반 복원, RefMod | `attach-modal.tsx`, `ImageSearchModel.ts`, `generationQueueService.ts`, `fileStoreService.ts` |
 | [선택 설치 확장](docs/DEV/plugins-and-extensions.md) | 플러그인 신뢰 경계·네이티브 API·페이지 작업·서버 도구·번들 플러그인 | `pluginNativeApi.ts`, `pluginServerTools.ts`, `plugin-page.tsx`, `pluginBundled.ts` |
 
 ## 캐릭터 라이브러리와 외형 재사용
@@ -86,6 +86,7 @@
 - 그룹 ZIP 선택 범위·동시 다운로드·캡션 무결성·HTTP 취소: `npx tsx --test backend/test/group-download.test.ts`.
 - 저장 이름 패턴·폴더 중복 회피(동시 저장 포함)·ZIP 안 이름: `npx tsx --test backend/test/file-naming.test.ts`.
 - 앱 시간대 검증·런타임 적용·기본값 유지: `npx tsx --test backend/test/app-time-zone.test.ts`.
+- 관리자 휴지통 동반 복원·생성 이력 카드 복원: `npx tsx --test backend/test/system-folders.test.ts`. 파일함 덮어쓰기 보관: `backend/test/file-store-trash.test.ts`.
 - 파일함 폴더 이어 올리기·오디오 색인·커버·태그 검색·보관함 전체 오디오 검색(MCP `list_files` `parent_id` 생략)·채팅 첨부 격리·참조 음성 가져오기 권한: `npx tsx --test backend/test/file-store-audio.test.ts`.
 - 채팅: `npm run test:chat --prefix backend` 또는 해당 기존 테스트 파일.
 - 지식·게시글: `npm run test:posts-knowledge --prefix backend`.

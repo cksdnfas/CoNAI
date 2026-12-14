@@ -68,6 +68,8 @@ ComfyUI 노드 편집기(`type: 'node'` 필드가 `<노드 ID>.inputs` 전체를
 
 메타데이터 저장은 이미지별 직렬화와 저장 시작 시점의 원본·수정 대상 필드 검사로 동시 변경을 409 `revision_conflict`로 거부한다. 무관한 스캔·태그 변경은 충돌로 취급하지 않으며 하드 링크를 지원하지 않는 경우 복사 경로를 쓴다. 생성 이력의 파일 동반 삭제가 실패하면 이력은 남고 오류를 반환한다. 감시 폴더 제거는 원본을 지우지 않고 등록을 해제하며 레거시 `delete_files` 쿼리를 거부한다.
 
+관리자 휴지통(`utils/recycleBin.ts`, `recycle_bin_entries`)은 함께 지운 파일을 대표 항목의 `companions`(JSON 배열, `recordRecycleBinCompanions`)로 기록하고, `SystemFolderService`의 복원(관리자 복원·`POST /api/images/restore` 라이브러리 되돌리기)이 대표 항목 바로 뒤에 동반 항목을 복원한다. 동반 항목 실패는 `failed`에만 넣고 대표 복원은 유지한다. `DeletionService`는 삭제할 해시의 생성 이력 행(`HistoryQueryRepository.findByCompositeHash`)을 라이브러리 복원 데이터에 담아 복원 때 `HistoryCommandService.restoreRows`로 되살리고(원래 id가 비어 있으면 유지), 그 행들의 Image API 사이드카 SVG(`deleteImageApiSvg`)는 보호가 켜져 있으면 동반 항목, 꺼져 있으면 즉시 삭제한다. 해시 없는 이력만 지우는 경로도 같은 보호 설정을 따른다. 파일 단위 삭제 `deleteImageFile`(`DELETE /api/images/files/bulk`)도 복원 데이터를 남기고 실패하면 옮긴 파일을 되돌리며, 다른 사본이 남는 삭제의 되돌리기는 그 파일 행만 다시 등록한다(그룹·이력 없음). 미디어 편집의 같은 결과 정리는 `deleteImageFilesBulk(..., { permanent: true })`로 휴지통을 거치지 않는다. 출처 `nai-asset`(`naiAssetStore.ts`: `.json`이 대표, 원본 이미지가 동반, 썸네일·레터박스는 다시 만들고, 이름이 차 있으면 이름 바꾸기 없이 충돌, 캐릭터 참조 id는 폴더 색인으로만 해석)과 `generation`(Codex 저장 실패·후처리 실패 출력을 삭제 보호 설정과 무관하게 `copyToRecycleBin`으로 보관, 큐 디버그 메타 `codex_preserved_bin_names`; 복원은 원래 임시 폴더가 아니라 `storeMediaBytesInLibrary`로 새 라이브러리 항목)은 복원 분기가 따로 있다. 오디오 그룹·프로젝트 blob 복원은 스냅샷의 `deleted_at`을 유지해 사용자가 지운 후보를 지운 채 두고, 보관 기간 정리(`purgeAudioTombstones`)가 보낸 blob은 살아 있는 후보로 복원한다.
+
 목록 성능은 공용 가상 목록·선택 엔진, 쿼리 범위와 인덱스, 썸네일/영상 프리뷰를 함께 확인한다. 화면별로 별도 목록 엔진을 만들지 않는다. 캐시 갱신은 [app-query-client.ts](../../frontend/src/lib/app-query-client.ts)와 `frontend/src/features/runtime-events/`의 이벤트 연결을 확인한다.
 
 정적 이미지 썸네일은 `ThumbnailGenerator`에서 출력 경로별 진행 중 작업을 공유하고 임시 파일을 완성한 뒤 이름을 바꿔 공개한다. 생성 실패는 임시 파일과 진행 상태를 정리해 재시도할 수 있고, temp 폴더 정리 뒤에도 디렉터리를 다시 만든다. 서버 폴더 썸네일도 같은 파일 상태의 요청을 합치며 디코딩 후 원본의 경로·크기·수정 시각을 다시 확인한다.
@@ -118,7 +120,7 @@ Save 선택기와 워크플로 산출물(비공개·공개) 목록은 `directory
 
 임베딩의 텍스트·이미지·토큰 분할은 같은 활성 상태·런타임·취소·실패 검사 경로를 사용한다. 단일·다중 질의는 최대 128개 질의 캐시와 진행 중 배치를 공유하며, 마지막 소비자가 취소하면 요청을 취소한다. 차가운 모델의 대기 시간 초과는 다음 검색을 위해 모델을 올려 두되 설정 변경은 이전 요청을 무효화한다. 백그라운드와 즉시 색인은 같은 소스·내용의 작업을 공유하고 저장 직전에 원본과 버전을 확인한다. 삭제된 텍스트·이미지·화풍 벡터 정리는 임베딩을 꺼도 계속하며, 일시적 이미지 배치 실패는 탐색 위치를 되돌려 다음에 재시도한다.
 
-파일 편집은 내용과 리비전을 함께 읽고 `expectedRevision`으로 저장 충돌을 검사한다. 폴더 트리 삭제는 참조 검사·삭제 표시를 한 트랜잭션에서 처리한 뒤 물리 삭제를 32개씩 나누며, 남은 삭제 표시는 재시작 후 정리한다. 오디오 내보내기는 렌더링뿐 아니라 ZIP 기록 단계에도 취소 신호를 전달하고 핸들을 닫은 뒤 임시 파일을 정리한다.
+파일 편집은 내용과 리비전을 함께 읽고 `expectedRevision`으로 저장 충돌을 검사한다. 삭제 보호가 켜져 있으면 버전으로 남지 않는 덮어쓰기(`FileStoreService.upload`의 `replace`, `writeText`의 2MB 초과; 채팅 첨부와 `history: false` 쓰기 제외)는 `trashReplacedBytes`가 이전 바이트를 최상위 휴지통 항목(하드 링크, 안 되면 복사)으로 남기고, `OwnedLorebookStore.delete`·`threadDeleted`는 책 폴더를 `deleteTree(..., { trash })`로 휴지통에 보낸다. 폴더 트리 삭제는 참조 검사·삭제 표시를 한 트랜잭션에서 처리한 뒤 물리 삭제를 32개씩 나누며, 남은 삭제 표시는 재시작 후 정리한다. 오디오 내보내기는 렌더링뿐 아니라 ZIP 기록 단계에도 취소 신호를 전달하고 핸들을 닫은 뒤 임시 파일을 정리한다.
 
 프로젝트 본문 검색은 `(project_id, target)` 색인으로 후보를 정렬하고 최대 4개 파일씩 읽으며 원래 결과 순서와 페이지 경계를 유지한다. 실패·취소 시 시작한 읽기 묶음의 종료를 기다린다. 본문 일치 결과의 발췌문과 실제 리비전은 전체 재읽기 없이 정확한 부분 편집에 사용할 수 있으며, 이름 일치만으로 리비전을 만들지 않는다.
 
