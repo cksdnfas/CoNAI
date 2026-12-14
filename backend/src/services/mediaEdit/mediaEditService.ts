@@ -214,7 +214,8 @@ async function editImages(ctx: EditContext, params: CropImagesParams | ConvertIm
           if (compositeHash === source) {
             const duplicate = ImageFileModel.findAllByHash(source).find((file) => path.resolve(file.original_file_path) === path.resolve(filePath))
             if (!duplicate) throw new Error('Could not locate the identical output file registration.')
-            const removed = await ImageManagementService.deleteImageFilesBulk([duplicate.id])
+            // A duplicate this job just wrote is not a user deletion: remove it for good, not into the RecycleBin.
+            const removed = await ImageManagementService.deleteImageFilesBulk([duplicate.id], { permanent: true })
             if (removed.details.failed) throw new Error(removed.details.errors.join('; '))
             result.identical.push({ source, compositeHash: source })
           } else {

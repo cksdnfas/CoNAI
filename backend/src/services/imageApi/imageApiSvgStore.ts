@@ -2,6 +2,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { runtimePaths } from '../../config/runtimePaths'
+import { deleteFile } from '../../utils/recycleBin'
 import { exclusiveWrites, writeMediaFileWithUniqueName } from '../../utils/mediaFileNames'
 import { getDateFolder, normalizeRelativePath } from '../../utils/mediaStoragePaths'
 import { isPathStrictlyInside } from '../../utils/pathResolver'
@@ -72,13 +73,18 @@ export function resolveImageApiSvgAbsolutePath(record: ImageApiSvgRecord | null 
   }
 }
 
-/** Delete a sidecar SVG file when a generation history row is deleted with its files. */
-export async function deleteImageApiSvg(metadataJson: string | null | undefined): Promise<void> {
+/**
+ * Remove the sidecar SVG of a history row deleted with its files: into the RecycleBin (as a library file, without
+ * library restore data) when delete protection is on, otherwise for good. Resolves the bin name when it was binned.
+ */
+export async function deleteImageApiSvg(metadataJson: string | null | undefined, useRecycleBin: boolean): Promise<string | undefined> {
   const absolutePath = resolveImageApiSvgAbsolutePath(parseImageApiSvgMetadata(metadataJson))
-  if (!absolutePath) return
+  if (!absolutePath) return undefined
   try {
-    await fs.promises.unlink(absolutePath)
+    const binPath = await deleteFile(absolutePath, useRecycleBin, 'library')
+    return binPath ? path.basename(binPath) : undefined
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return undefined
   }
 }

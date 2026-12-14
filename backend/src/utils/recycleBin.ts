@@ -30,7 +30,9 @@ export type RecycleBinSource =
   | 'workflow-output'
   | 'workflow-compaction'
   | 'workflow-retention'
-  | 'audio';
+  | 'audio'
+  | 'nai-asset'
+  | 'generation';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -131,7 +133,29 @@ function recordOrigin(binPath: string, originalPath: string, size: number, sourc
   }
 }
 
-export type RecycleBinOrigin = { binName: string; originalPath: string; size: number; source: string | null; deletedAt: string };
+/** `companions`: bin names that were deleted together with this entry and come back when it is restored. */
+export type RecycleBinOrigin = { binName: string; originalPath: string; size: number; source: string | null; deletedAt: string; companions: string[] };
+
+function parseCompanions(value: unknown): string[] {
+  if (typeof value !== 'string') return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((name): name is string => typeof name === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Remember files deleted along with `binName` (merged with any already recorded); the primary entry must exist. */
+export function recordRecycleBinCompanions(binName: string, companionBinNames: readonly string[]): void {
+  const db = recycleBinDb();
+  db.transaction(() => {
+    const row = db.prepare('SELECT companions FROM recycle_bin_entries WHERE bin_name = ?').get(binName) as { companions: string | null } | undefined;
+    if (!row) throw new Error('Could not save the files deleted together with this RecycleBin entry');
+    const companions = [...new Set([...parseCompanions(row.companions), ...companionBinNames.filter((name) => name !== binName)])];
+    db.prepare('UPDATE recycle_bin_entries SET companions = ? WHERE bin_name = ?').run(companions.length ? JSON.stringify(companions) : null, binName);
+  })();
+}
 
 /** Library undo data is required, unlike best-effort origins for older callers. */
 export function recordLibraryRestoreData(binName: string, data: string): void {
@@ -146,9 +170,9 @@ export function readRecycleBinOrigins(binNames: readonly string[]): Map<string, 
   const db = recycleBinDb();
   for (const page of chunkSqliteValues(binNames)) {
     const rows = db.prepare(`SELECT bin_name AS binName, original_path AS originalPath, size, source,
-      replace(deleted_at, ' ', 'T') || 'Z' AS deletedAt FROM recycle_bin_entries WHERE bin_name IN (${sqliteInPlaceholders(page)})`)
-      .all(...page) as RecycleBinOrigin[];
-    for (const row of rows) result.set(row.binName, row);
+      replace(deleted_at, ' ', 'T') || 'Z' AS deletedAt, companions FROM recycle_bin_entries WHERE bin_name IN (${sqliteInPlaceholders(page)})`)
+      .all(...page) as Array<Omit<RecycleBinOrigin, 'companions'> & { companions: string | null }>;
+    for (const row of rows) result.set(row.binName, { ...row, companions: parseCompanions(row.companions) });
   }
   return result;
 }
@@ -160,8 +184,9 @@ export function readLibraryRestoreData(name: string): string | null {
 
 /** Missing-origin cleanup may have run while a failed strict restore had the file out of the bin. */
 export function reinstateLibraryOrigin(origin: RecycleBinOrigin, data: string): void {
-  recycleBinDb().prepare(`INSERT OR IGNORE INTO recycle_bin_entries (bin_name, original_path, size, source, deleted_at, library_restore_data)
-    VALUES (?, ?, ?, ?, datetime(?), ?)`).run(origin.binName, origin.originalPath, origin.size, origin.source, origin.deletedAt, data);
+  recycleBinDb().prepare(`INSERT OR IGNORE INTO recycle_bin_entries (bin_name, original_path, size, source, deleted_at, library_restore_data, companions)
+    VALUES (?, ?, ?, ?, datetime(?), ?, ?)`).run(origin.binName, origin.originalPath, origin.size, origin.source, origin.deletedAt, data,
+    origin.companions.length ? JSON.stringify(origin.companions) : null);
 }
 
 export function forgetRecycleBinOrigins(binNames: readonly string[]): void {

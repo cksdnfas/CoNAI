@@ -6,12 +6,13 @@ import { HistoryQueryRepository } from '../repositories/history/HistoryQueryRepo
 import { HistoryCommandService } from './historyCommandService';
 import { PromptCollectionService } from './promptCollectionService';
 import { settingsService } from './settingsService';
-import { deleteFile as recycleBinDeleteFile, recordLibraryRestoreData, moveFileWithoutReplacing, forgetRecycleBinOrigins } from '../utils/recycleBin';
+import { deleteFile as recycleBinDeleteFile, recordLibraryRestoreData, recordRecycleBinCompanions, moveFileWithoutReplacing, forgetRecycleBinOrigins } from '../utils/recycleBin';
 import { resolveUploadsPath } from '../config/runtimePaths';
 import { db } from '../database/init';
 import { ImageStatsModel } from '../models/Image/ImageStatsModel';
 import { resolveThumbnailAbsolutePath } from '../utils/thumbnailGenerator';
 import type { ImageMetadataRecord, ImageFileRecord } from '../types/image';
+import type { GenerationHistoryRecord } from '../types/generationHistory';
 import { QueryCacheService } from './QueryCacheService';
 import { MediaImageFeaturesModel } from '../models/Image/MediaImageFeaturesModel';
 import { GeneratedVideoOptimizationService } from './generatedVideoOptimizationService';
@@ -56,7 +57,12 @@ interface LibraryRestoreData {
   colorHistogram?: string | null;
   models?: RestorableImageModel[];
   videoOptimization?: RestorableVideoOptimization | null;
+  /** Generation-history rows the deletion removed (absent in older entries); rows no longer present come back on restore. */
+  history?: GenerationHistoryRecord[];
 }
+
+/** Everything a restore of one file of a hash needs besides that file's own row. */
+type LibrarySnapshot = Omit<LibraryRestoreData, 'file'>;
 
 /**
  * 통합 삭제 서비스
@@ -167,6 +173,49 @@ export class DeletionService {
     return deletedHistoryCount;
   }
 
+  /** Read while the hash is still in the library; shared by hash and per-file deletions. */
+  private static readLibrarySnapshot(metadata: ImageMetadataRecord, history: GenerationHistoryRecord[]): LibrarySnapshot {
+    const hash = metadata.composite_hash;
+    return {
+      metadata,
+      groups: db.prepare('SELECT group_id, added_date, order_index, collection_type, auto_collected_date, emote_keywords FROM image_groups WHERE composite_hash = ?').all(hash) as LibraryRestoreData['groups'],
+      folderGroups: db.prepare('SELECT group_id, added_date FROM auto_folder_group_images WHERE composite_hash = ?').all(hash) as LibraryRestoreData['folderGroups'],
+      colorHistogram: MediaImageFeaturesModel.getHistogram(hash)?.toString('base64') ?? null,
+      models: db.prepare('SELECT model_hash, model_role, weight, civitai_checked, civitai_failed, checked_at, created_at FROM image_models WHERE composite_hash = ?').all(hash) as RestorableImageModel[],
+      videoOptimization: this.findVideoOptimization(hash),
+      history,
+    };
+  }
+
+  private static recordRestoreData(name: string, snapshot: LibrarySnapshot, file: ImageFileRecord, videoOptimization = snapshot.videoOptimization): void {
+    recordLibraryRestoreData(name, JSON.stringify({ ...snapshot, file, videoOptimization } satisfies LibraryRestoreData));
+  }
+
+  /**
+   * Sidecar SVGs of removed history rows follow their media: into the bin as companions of every entry the deletion
+   * created (restored with them), or deleted. Each run keeps its SVG (a unique file) on its first row only, so no
+   * surviving row shares it. The media is already gone, so failures only warn.
+   */
+  private static async removeHistorySidecars(history: readonly GenerationHistoryRecord[], useRecycleBin: boolean, primaries: readonly string[]): Promise<void> {
+    const companions: string[] = [];
+    for (const row of history) {
+      try {
+        const name = await deleteImageApiSvg(row.metadata, useRecycleBin);
+        if (name) companions.push(name);
+      } catch (error) {
+        console.warn(`⚠️ Failed to remove the sidecar SVG of generation history ${row.id}:`, error);
+      }
+    }
+    if (companions.length === 0) return;
+    for (const primary of primaries) {
+      try {
+        recordRecycleBinCompanions(primary, companions);
+      } catch (error) {
+        console.warn(`⚠️ Could not link sidecar SVGs to RecycleBin entry ${primary}:`, error);
+      }
+    }
+  }
+
   /**
    * 이미지/비디오 삭제
    *
@@ -195,7 +244,9 @@ export class DeletionService {
     if (!metadata) {
       // ✅ Idempotent: Already deleted images return success instead of error
       console.warn(`⚠️ Image already deleted or not found: ${compositeHash}`);
+      const orphanedHistory = HistoryQueryRepository.findByCompositeHash(compositeHash);
       this.cleanupGenerationHistoryForHash(compositeHash, true);
+      await this.removeHistorySidecars(orphanedHistory, settingsService.loadSettings().general.deleteProtection.enabled, []);
       return [];
     }
 
@@ -207,22 +258,11 @@ export class DeletionService {
 
     const settings = settingsService.loadSettings();
     const useRecycleBin = settings.general.deleteProtection.enabled;
-    const groups = useRecycleBin
-      ? db.prepare('SELECT group_id, added_date, order_index, collection_type, auto_collected_date, emote_keywords FROM image_groups WHERE composite_hash = ?').all(compositeHash) as LibraryRestoreData['groups']
-      : [];
-    const folderGroups = useRecycleBin
-      ? db.prepare('SELECT group_id, added_date FROM auto_folder_group_images WHERE composite_hash = ?').all(compositeHash) as LibraryRestoreData['folderGroups']
-      : [];
-    const colorHistogram = useRecycleBin ? MediaImageFeaturesModel.getHistogram(compositeHash)?.toString('base64') ?? null : null;
-    const models = useRecycleBin
-      ? db.prepare('SELECT model_hash, model_role, weight, civitai_checked, civitai_failed, checked_at, created_at FROM image_models WHERE composite_hash = ?').all(compositeHash) as RestorableImageModel[]
-      : [];
-    const videoOptimization = useRecycleBin ? this.findVideoOptimization(compositeHash) : undefined;
+    const history = HistoryQueryRepository.findByCompositeHash(compositeHash);
+    const snapshot = useRecycleBin ? this.readLibrarySnapshot(metadata, history) : null;
+    const videoOptimization = snapshot?.videoOptimization;
     const recycleBinEntries: string[] = [];
     const movedFiles: Array<{ name: string; binPath: string; original: string; file: ImageFileRecord }> = [];
-    const recordRestoreData = (name: string, file: ImageFileRecord, optimization: RestorableVideoOptimization | undefined) => {
-      recordLibraryRestoreData(name, JSON.stringify({ metadata, file, groups, folderGroups, colorHistogram, models, videoOptimization: optimization } satisfies LibraryRestoreData));
-    };
     let deletedOptimization: RestorableVideoOptimization | undefined;
 
     console.log(`🗑️ Deleting image ${compositeHash}:`, {
@@ -243,7 +283,8 @@ export class DeletionService {
         if (binPath) {
           const name = path.basename(binPath);
           movedFiles.push({ name, binPath, original, file });
-          recordRestoreData(name, file, videoOptimization);
+          // A RecycleBin path only comes back with protection on, which is when the snapshot was read.
+          this.recordRestoreData(name, snapshot!, file);
           recycleBinEntries.push(name);
         }
       }
@@ -269,15 +310,16 @@ export class DeletionService {
     const restorableOptimization = copyRemoved && deletedOptimization?.status === 'completed'
       ? asRebuildableOptimization(deletedOptimization)
       : deletedOptimization;
-    if (useRecycleBin && JSON.stringify(restorableOptimization) !== JSON.stringify(videoOptimization)) {
+    if (snapshot && JSON.stringify(restorableOptimization) !== JSON.stringify(videoOptimization)) {
       try {
-        for (const moved of movedFiles) recordRestoreData(moved.name, moved.file, restorableOptimization);
+        for (const moved of movedFiles) this.recordRestoreData(moved.name, snapshot, moved.file, restorableOptimization);
       } catch (error) {
         console.warn(`⚠️ Could not update video optimization restore data for ${compositeHash}:`, error);
       }
     }
     await this.cleanupPromptCollection(metadata.prompt, metadata.negative_prompt, metadata.character_prompt_text, metadata.auto_tags);
     this.cleanupGenerationHistoryForHash(compositeHash);
+    await this.removeHistorySidecars(history, useRecycleBin, recycleBinEntries);
 
     console.log(`✅ Image ${compositeHash} deleted successfully`);
     return recycleBinEntries;
@@ -337,6 +379,14 @@ export class DeletionService {
       for (const group of folderGroups) addFolderGroup.run(group.group_id, metadata.composite_hash, group.added_date, group.group_id);
     })();
     QueryCacheService.invalidateImageCache(metadata.composite_hash, true);
+    // History lives in user.db, outside this transaction; a lost card must not undo the restored media.
+    if (snapshot.history?.length) {
+      try {
+        HistoryCommandService.restoreRows(snapshot.history);
+      } catch (error) {
+        console.warn(`⚠️ Could not restore generation history for ${metadata.composite_hash}:`, error);
+      }
+    }
   }
 
   /**
@@ -347,24 +397,27 @@ export class DeletionService {
    * - 해당 composite_hash의 마지막 파일이면 메타데이터도 정리
    *
    * @param fileId - 삭제할 image_files.id
-   * @returns 삭제 성공 여부
+   * @param options.permanent - 시스템이 만든 중복 파일처럼 사용자 삭제가 아닌 정리: RecycleBin을 거치지 않는다
+   * @returns 되돌릴 수 있는 RecycleBin 항목 이름 (보호 꺼짐·파일 없음이면 빈 배열), 파일 행이 없으면 null
    */
-  static async deleteImageFile(fileId: number): Promise<boolean> {
+  static async deleteImageFile(fileId: number, options: { permanent?: boolean } = {}): Promise<string[] | null> {
     console.log(`🔍 Starting deleteImageFile for file_id: ${fileId}`);
 
     // 1. 파일 정보 조회
     const file = ImageFileModel.findById(fileId);
     if (!file) {
       console.warn(`⚠️ File not found: ${fileId}`);
-      return false;
+      return null;
     }
 
     const { composite_hash, original_file_path } = file;
     console.log(`📁 File info: ${original_file_path}`);
 
     // 2. RecycleBin 설정 확인
-    const settings = settingsService.loadSettings();
-    const useRecycleBin = settings.general.deleteProtection.enabled;
+    const useRecycleBin = !options.permanent && settingsService.loadSettings().general.deleteProtection.enabled;
+    const history = composite_hash ? HistoryQueryRepository.findByCompositeHash(composite_hash) : [];
+    const metadataBefore = useRecycleBin && composite_hash ? MediaMetadataModel.findByHash(composite_hash) : null;
+    const snapshot = metadataBefore ? this.readLibrarySnapshot(metadataBefore, history) : null;
 
     console.log(`🗑️ Deleting file_id ${fileId}: {
   path: ${original_file_path},
@@ -373,42 +426,65 @@ export class DeletionService {
 }`);
 
     // 3. 물리 파일 삭제 (RecycleBin 또는 완전 삭제)
+    const recycleBinEntries: string[] = [];
+    let moved: { name: string; binPath: string; original: string } | undefined;
+    let detached: { metadata: ImageMetadataRecord; optimization: RestorableVideoOptimization | undefined } | null;
     try {
       const target = await this.resolveDeleteTarget(original_file_path, file.folder_id);
-      if (target) await recycleBinDeleteFile(target, useRecycleBin, 'library');
+      const binPath = target ? await recycleBinDeleteFile(target, useRecycleBin, 'library') : undefined;
+      if (target && binPath) {
+        moved = { name: path.basename(binPath), binPath, original: target };
+        if (snapshot) {
+          this.recordRestoreData(moved.name, snapshot, file);
+          recycleBinEntries.push(moved.name);
+        }
+      }
       console.log(`✅ Physical file deleted: ${original_file_path}`);
+
+      // Consume the last-copy decision under the same lock, before prompt or thumbnail cleanup can yield.
+      detached = db.transaction(() => {
+        const current = ImageFileModel.findById(fileId);
+        if (current && (current.original_file_path !== original_file_path || current.composite_hash !== composite_hash
+          || current.folder_id !== file.folder_id || current.file_size !== file.file_size || current.file_modified_date !== file.file_modified_date)) {
+          throw new Error('삭제 중 파일 등록이 바뀌었어. 목록을 새로고침한 뒤 다시 시도해줘.');
+        }
+        ImageFileModel.delete(fileId);
+        if (!composite_hash || db.prepare("SELECT 1 FROM image_files WHERE composite_hash = ? AND file_status = 'active' LIMIT 1").get(composite_hash)) return null;
+        const metadata = MediaMetadataModel.findByHash(composite_hash);
+        if (!metadata) return null;
+        const optimization = this.findVideoOptimization(composite_hash);
+        this.deleteMetadataWithFiles(composite_hash);
+        return { metadata, optimization };
+      }).immediate();
     } catch (error) {
-      console.error(`❌ Failed to delete physical file: ${original_file_path}`, error);
+      console.error(`❌ Failed to delete file: ${original_file_path}`, error);
+      // Like a hash deletion, a failed protected deletion puts the file back instead of stranding it in the bin.
+      if (moved) {
+        await moveFileWithoutReplacing(moved.binPath, moved.original);
+        forgetRecycleBinOrigins([moved.name]);
+      }
       throw error;
     }
-
-    // Consume the last-copy decision under the same lock, before prompt or thumbnail cleanup can yield.
-    const detached = db.transaction(() => {
-      const current = ImageFileModel.findById(fileId);
-      if (current && (current.original_file_path !== original_file_path || current.composite_hash !== composite_hash
-        || current.folder_id !== file.folder_id || current.file_size !== file.file_size || current.file_modified_date !== file.file_modified_date)) {
-        throw new Error('삭제 중 파일 등록이 바뀌었어. 목록을 새로고침한 뒤 다시 시도해줘.');
-      }
-      ImageFileModel.delete(fileId);
-      if (!composite_hash || db.prepare("SELECT 1 FROM image_files WHERE composite_hash = ? AND file_status = 'active' LIMIT 1").get(composite_hash)) return null;
-      const metadata = MediaMetadataModel.findByHash(composite_hash);
-      if (!metadata) return null;
-      const optimization = this.findVideoOptimization(composite_hash);
-      this.deleteMetadataWithFiles(composite_hash);
-      return { metadata, optimization };
-    }).immediate();
     if (detached && composite_hash) {
       const { metadata, optimization } = detached;
       this.cleanupGenerationHistoryForHash(composite_hash);
+      await this.removeHistorySidecars(history, useRecycleBin, recycleBinEntries);
       await this.cleanupPromptCollection(metadata.prompt, metadata.negative_prompt, metadata.character_prompt_text, metadata.auto_tags);
       if (!MediaMetadataModel.findByHash(composite_hash)) {
         if (metadata.thumbnail_path) await this.deleteThumbnailFile(metadata.thumbnail_path).catch(error => console.warn('⚠️ Failed to delete thumbnail:', error));
         await GeneratedVideoOptimizationService.removePlaybackCopy(optimization?.output_path);
       }
+    } else if (snapshot && recycleBinEntries.length) {
+      // Another copy keeps the media, its groups and history in the library: undoing this copy only re-registers its file row.
+      try {
+        this.recordRestoreData(recycleBinEntries[0], { ...snapshot, history: [], groups: [], folderGroups: [] }, file);
+      } catch (error) {
+        console.warn(`⚠️ Could not update restore data for file ${fileId}:`, error);
+      }
     }
 
     console.log(`✅ File ${fileId} deleted successfully`);
-    return true;
+    return recycleBinEntries;
   }
 
   /**
@@ -453,8 +529,8 @@ export class DeletionService {
       await this.deleteImage(history.composite_hash);
     }
 
-    // 1b. 이미지 API가 함께 저장한 사이드카 SVG 파일 정리
-    await deleteImageApiSvg(history.metadata);
+    // 1b. 이미지 API가 함께 저장한 사이드카 SVG 파일 정리 (연결된 이미지가 있으면 위 삭제가 이미 옮겼다)
+    await deleteImageApiSvg(history.metadata, settingsService.loadSettings().general.deleteProtection.enabled);
 
     // 2. 히스토리 레코드 삭제
     HistoryCommandService.delete(historyId);

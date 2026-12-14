@@ -5,6 +5,8 @@ import sharp from 'sharp';
 import type { NaiCharacterReference, NaiCharacterReferenceType } from '@conai/shared';
 import { publicUrls, runtimePaths } from '../config/runtimePaths';
 import { normalizeBase64ImageData } from '../utils/nai/requestBuilder';
+import { deleteFile, forgetRecycleBinOrigins, moveFileWithoutReplacing, recordRecycleBinCompanions } from '../utils/recycleBin';
+import { settingsService } from './settingsService';
 
 interface StoredNaiAssetImageFields {
   image_data_url?: string;
@@ -263,6 +265,7 @@ async function ensureCharacterReferenceAssetFiles(
   const assetId = path.basename(metadataPath, '.json');
   const imagePath = path.join(CHARACTER_REFERENCE_ROOT, `${assetId}.png`);
   const thumbnailPath = path.join(CHARACTER_REFERENCE_THUMBNAIL_ROOT, `${assetId}.webp`);
+  const letterboxedPath = path.join(CHARACTER_REFERENCE_LETTERBOX_ROOT, `${assetId}.png`);
   let changed = false;
 
   if (!(await fileExists(imagePath)) && record.image_data_url) {
@@ -274,6 +277,11 @@ async function ensureCharacterReferenceAssetFiles(
   if (await fileExists(imagePath) && !(await fileExists(thumbnailPath))) {
     await writeThumbnailFile(imagePath, thumbnailPath);
     changed = true;
+  }
+
+  if (record.has_letterbox && await fileExists(imagePath) && !(await fileExists(letterboxedPath))) {
+    await ensureDirectory(CHARACTER_REFERENCE_LETTERBOX_ROOT);
+    await fs.promises.writeFile(letterboxedPath, await buildLetterboxedPng(await fs.promises.readFile(imagePath)));
   }
 
   const nextImagePath = await fileExists(imagePath) ? toSaveRelativePath(imagePath) : undefined;
@@ -298,6 +306,44 @@ async function ensureCharacterReferenceAssetFiles(
   }
 
   return nextRecord;
+}
+
+/**
+ * Remove one asset's files. `kept` (the .json first, then its source image) cost an encoding or upload to recreate: with
+ * delete protection on they go to the RecycleBin as one restorable unit, all or nothing. `derived` files are rebuilt on load.
+ */
+async function deleteAssetFiles(kept: string[], derived: string[]): Promise<boolean> {
+  const existing = async (paths: string[]) => (await Promise.all(paths.map(async (filePath) => (await fileExists(filePath) ? filePath : null))))
+    .filter((filePath): filePath is string => filePath !== null);
+  const [keptFiles, derivedFiles] = await Promise.all([existing(kept), existing(derived)]);
+  if (!keptFiles.length && !derivedFiles.length) {
+    return false;
+  }
+
+  const useRecycleBin = settingsService.loadSettings().general.deleteProtection.enabled;
+  const moved: Array<[originalPath: string, binPath: string]> = [];
+  try {
+    for (const filePath of keptFiles) {
+      const binPath = await deleteFile(filePath, useRecycleBin, 'nai-asset');
+      if (binPath) moved.push([filePath, binPath]);
+    }
+    if (moved.length) {
+      recordRecycleBinCompanions(path.basename(moved[0][1]), moved.slice(1).map(([, binPath]) => path.basename(binPath)));
+    }
+  } catch (error) {
+    for (const [originalPath, binPath] of moved.reverse()) {
+      await moveFileWithoutReplacing(binPath, originalPath)
+        .then(() => forgetRecycleBinOrigins([path.basename(binPath)]))
+        .catch((rollbackError) => console.error(`Could not return ${path.basename(originalPath)} from the RecycleBin:`, rollbackError));
+    }
+    throw error;
+  }
+
+  for (const filePath of derivedFiles) {
+    // A locked thumbnail must not keep a deleted asset listed; a leftover one is reused or overwritten later.
+    await deleteFile(filePath, false).catch((error) => console.warn(`Could not delete ${path.basename(filePath)}:`, error));
+  }
+  return true;
 }
 
 /** Persist one encoded vibe payload so the user can reuse it without re-encoding. */
@@ -359,7 +405,8 @@ async function listNaiVibeAssetsUnlocked(model?: string) {
     for (const [assetId, filePath] of await getVibeAssetFileIndex()) {
       if ((targetModelDir && path.dirname(filePath) !== targetModelDir) || vibeSummaries.has(assetId)) continue;
       const record = await readJsonFile<StoredNaiVibeAsset>(filePath);
-      if (!record) continue;
+      // A copy renamed on restore still carries the live asset's id; listing it would show an undeletable duplicate.
+      if (!record || record.id !== assetId) continue;
       vibeSummaries.set(assetId, { filePath, record: vibeSummary(await ensureVibeAssetFiles(record, filePath)) });
     }
     if (targetModelDir) loadedVibeModels.add(targetModelDir);
@@ -407,19 +454,10 @@ async function deleteNaiVibeAssetUnlocked(assetId: string) {
   }
 
   const modelDir = path.dirname(filePath);
-  const targets = [
-    filePath,
-    path.join(modelDir, `${assetId}.png`),
-    path.join(modelDir, THUMBNAIL_DIRNAME, `${assetId}.webp`),
-  ];
-
-  let deleted = false;
-  for (const targetPath of targets) {
-    if (await fileExists(targetPath)) {
-      await fs.promises.unlink(targetPath);
-      deleted = true;
-    }
-  }
+  const deleted = await deleteAssetFiles(
+    [filePath, path.join(modelDir, `${assetId}.png`)],
+    [path.join(modelDir, THUMBNAIL_DIRNAME, `${assetId}.webp`)],
+  );
 
   if (deleted) {
     vibeAssetFileIndex?.delete(assetId);
@@ -501,7 +539,7 @@ async function listNaiCharacterReferenceAssetsUnlocked() {
     const summaries = new Map<string, CharacterSummary>();
     for (const [assetId, metadataPath] of await getCharacterAssetMetadataIndex()) {
       const record = await readJsonFile<StoredNaiCharacterReferenceAsset>(metadataPath);
-      if (!record) continue;
+      if (!record || record.id !== assetId) continue;
       summaries.set(assetId, characterSummary(await ensureCharacterReferenceAssetFiles(record, metadataPath)));
     }
     characterSummaries = summaries;
@@ -514,20 +552,16 @@ async function listNaiCharacterReferenceAssetsUnlocked() {
 
 /** Delete one stored character-reference asset and its derived files. */
 async function deleteNaiCharacterReferenceAssetUnlocked(assetId: string) {
-  const targets = [
-    path.join(CHARACTER_REFERENCE_ROOT, `${assetId}.png`),
-    path.join(CHARACTER_REFERENCE_ROOT, `${assetId}.json`),
-    path.join(CHARACTER_REFERENCE_LETTERBOX_ROOT, `${assetId}.png`),
-    path.join(CHARACTER_REFERENCE_THUMBNAIL_ROOT, `${assetId}.webp`),
-  ];
-
-  let deleted = false;
-  for (const targetPath of targets) {
-    if (await fileExists(targetPath)) {
-      await fs.promises.unlink(targetPath);
-      deleted = true;
-    }
+  // Resolve through the folder index so a route id like `../x` never names a file outside the store.
+  const metadataPath = (await getCharacterAssetMetadataIndex()).get(assetId);
+  if (!metadataPath) {
+    return false;
   }
+
+  const deleted = await deleteAssetFiles(
+    [metadataPath, path.join(CHARACTER_REFERENCE_ROOT, `${assetId}.png`)],
+    [path.join(CHARACTER_REFERENCE_LETTERBOX_ROOT, `${assetId}.png`), path.join(CHARACTER_REFERENCE_THUMBNAIL_ROOT, `${assetId}.webp`)],
+  );
 
   if (deleted) {
     characterAssetMetadataIndex?.delete(assetId);
@@ -541,8 +575,8 @@ async function updateNaiCharacterReferenceAssetUnlocked(assetId: string, input: 
   label?: string;
   description?: string;
 }) {
-  const metadataPath = path.join(CHARACTER_REFERENCE_ROOT, `${assetId}.json`);
-  if (!(await fileExists(metadataPath))) {
+  const metadataPath = (await getCharacterAssetMetadataIndex()).get(assetId);
+  if (!metadataPath || !(await fileExists(metadataPath))) {
     return null;
   }
 
@@ -561,6 +595,22 @@ async function updateNaiCharacterReferenceAssetUnlocked(assetId: string, input: 
   await writeJsonFile(metadataPath, nextRecord);
   characterSummaries?.set(assetId, characterSummary(nextRecord));
   return buildStoredAssetResponse(nextRecord);
+}
+
+/** Restored asset files come back behind the cached indexes; drop them so the next list or get rereads the folders. */
+export async function invalidateNaiAssetCaches(): Promise<void> {
+  await Promise.all([
+    withVibes(async () => {
+      vibeAssetFileIndex = null;
+      vibeSummaries = null;
+      loadedVibeModels.clear();
+      allVibeModelsLoaded = false;
+    }),
+    withCharacterReferences(async () => {
+      characterAssetMetadataIndex = null;
+      characterSummaries = null;
+    }),
+  ]);
 }
 
 export const saveNaiVibeAsset = (...args: Parameters<typeof saveNaiVibeAssetUnlocked>) => withVibes(() => saveNaiVibeAssetUnlocked(...args));

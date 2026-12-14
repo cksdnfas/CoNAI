@@ -6,6 +6,7 @@ export interface BulkDeleteImageFilesResult {
   deleted: number;
   failed: number;
   errors: string[];
+  recycleBinEntries: string[];
 }
 
 export interface BulkDeleteImagesResult {
@@ -56,21 +57,23 @@ export class ImageManagementService {
     return { done: result.done.map(({ name }) => ({ name })), failed: result.failed };
   }
 
-  /** Delete multiple image files one by one and collect per-file failures. */
-  static async deleteImageFilesBulk(fileIds: number[]): Promise<{ message: string; details: BulkDeleteImageFilesResult }> {
+  /** Delete multiple image files one by one and collect per-file failures; `permanent` skips the RecycleBin. */
+  static async deleteImageFilesBulk(fileIds: number[], options: { permanent?: boolean } = {}): Promise<{ message: string; details: BulkDeleteImageFilesResult }> {
     console.log(`🗑️ Bulk file deletion requested: ${fileIds.length} files`);
 
     const results: BulkDeleteImageFilesResult = {
       deleted: 0,
       failed: 0,
       errors: [],
+      recycleBinEntries: [],
     };
 
     for (const fileId of fileIds) {
       try {
-        const success = await DeletionService.deleteImageFile(fileId);
-        if (success) {
+        const recycleBinEntries = await DeletionService.deleteImageFile(fileId, options);
+        if (recycleBinEntries) {
           results.deleted += 1;
+          results.recycleBinEntries.push(...recycleBinEntries);
         } else {
           results.failed += 1;
           results.errors.push(`File ${fileId} not found`);

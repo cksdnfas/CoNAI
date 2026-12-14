@@ -19,4 +19,8 @@ export function ensureRecycleBinSchema(db: Database.Database): void {
   if (!columns.some((column) => column.name === 'library_restore_data')) {
     db.exec('ALTER TABLE recycle_bin_entries ADD COLUMN library_restore_data TEXT');
   }
+  // JSON array of bin names deleted together with this entry (restored with it).
+  if (!columns.some((column) => column.name === 'companions')) {
+    db.exec('ALTER TABLE recycle_bin_entries ADD COLUMN companions TEXT');
+  }
 }

@@ -285,51 +285,93 @@ export const SystemFolderService = {
     const result: SystemFolderBatchResult = { done: [], failed: [] };
     const origins = readRecycleBinOrigins(names);
     let roots: { binRoot: string; denied: string[] } | undefined;
-    for (const name of names) {
-      try {
-        const origin = origins.get(name);
-        const libraryData = origin?.source === 'library' ? readLibraryRestoreData(name) : null;
-        if (libraryOnly && !libraryData) {
-          throw new SystemFolderError('이 항목은 라이브러리 삭제 되돌리기 대상이 아니야.', 403);
-        }
-        if (!origin) throw new SystemFolderError('원래 위치 기록이 없어서 복원할 수 없어.', 409, 'no-origin');
-        roots ??= { binRoot: rootDirectory('recycle-bin'), denied: deniedAreas() };
-        const { absolute } = resolveFile('recycle-bin', [name]);
-        const original = path.resolve(origin.originalPath);
-        const targetDirectory = realOrResolved(path.dirname(original));
-        if (isDenied(targetDirectory, roots.denied) || within(roots.binRoot, targetDirectory)) throw new SystemFolderError('이 위치로는 복원할 수 없어.', 403);
-        await fs.promises.mkdir(path.dirname(original), { recursive: true });
-        // The move itself refuses an occupied name (EEXIST), so a file created after any check is never replaced.
-        let restoredTo = libraryData && (libraryOnly || conflict === 'rename')
-          ? await writeMediaFileWithUniqueName(
-            { directory: path.dirname(original), extension: path.extname(original), kind: 'keep', keepName: path.basename(original), ownHash: libraryRestoreHash(libraryData) },
-            (target) => moveFileWithoutReplacing(absolute, target),
-          )
-          : await restoreWithoutReplacing(absolute, original, conflict);
+    const attempted = new Set<string>();
+    let naiAssetRestored = false;
+    const restoreOne = async (name: string, origin: RecycleBinOrigin | undefined, strict: boolean) => {
+      const libraryData = origin?.source === 'library' ? readLibraryRestoreData(name) : null;
+      if (strict && !libraryData) {
+        throw new SystemFolderError('이 항목은 라이브러리 삭제 되돌리기 대상이 아니야.', 403);
+      }
+      if (!origin) throw new SystemFolderError('원래 위치 기록이 없어서 복원할 수 없어.', 409, 'no-origin');
+      roots ??= { binRoot: rootDirectory('recycle-bin'), denied: deniedAreas() };
+      const { absolute } = resolveFile('recycle-bin', [name]);
+      if (origin.source === 'generation') {
+        // An output the library never took: its recorded place is a removed temp job folder, so it becomes a new library item.
+        const mimeType = guessMime(name);
+        if (!mimeType?.startsWith('image/') && !mimeType?.startsWith('video/')) throw new SystemFolderError('라이브러리로 되살릴 수 없는 파일이야.', 409);
+        const { storeMediaBytesInLibrary } = await import('./libraryMediaIngest');
+        const { filePath } = await storeMediaBytesInLibrary({ bytes: await fs.promises.readFile(absolute), extension: path.extname(name).slice(1).toLowerCase(), mimeType, groupId: null });
         let warning: string | undefined;
-        if (libraryData) {
-          try {
-            const { DeletionService } = await import('./deletionService');
-            DeletionService.restoreLibraryEntry(libraryData, restoredTo);
-          } catch (error) {
-            if (libraryOnly) {
-              await moveFileWithoutReplacing(restoredTo, absolute);
-              reinstateLibraryOrigin(origin, libraryData);
-              throw error;
-            }
-            // Administrators must still be able to recover the file when its former DB links no longer exist.
-            warning = `파일은 복원했지만 라이브러리에 다시 연결하지 못했어: ${errorMessage(error)}`;
+        await unlinkWithTransientLockRetry(absolute).catch(() => { warning = '라이브러리에 넣었지만 휴지통 파일은 지우지 못했어.'; });
+        if (!warning) forgetRecycleBinOrigins([name]);
+        result.done.push({ name, restoredTo: filePath, ...(warning ? { warning } : {}) });
+        return;
+      }
+      const original = path.resolve(origin.originalPath);
+      const targetDirectory = realOrResolved(path.dirname(original));
+      if (isDenied(targetDirectory, roots.denied) || within(roots.binRoot, targetDirectory)) throw new SystemFolderError('이 위치로는 복원할 수 없어.', 403);
+      await fs.promises.mkdir(path.dirname(original), { recursive: true });
+      // The move itself refuses an occupied name (EEXIST), so a file created after any check is never replaced.
+      let restoredTo = libraryData && (strict || conflict === 'rename')
+        ? await writeMediaFileWithUniqueName(
+          { directory: path.dirname(original), extension: path.extname(original), kind: 'keep', keepName: path.basename(original), ownHash: libraryRestoreHash(libraryData) },
+          (target) => moveFileWithoutReplacing(absolute, target),
+        )
+        // NAI asset ids are content hashes: a renamed copy would be a hidden duplicate, so a taken name is a conflict.
+        : await restoreWithoutReplacing(absolute, original, origin.source === 'nai-asset' ? 'fail' : conflict);
+      let warning: string | undefined;
+      if (libraryData) {
+        try {
+          const { DeletionService } = await import('./deletionService');
+          DeletionService.restoreLibraryEntry(libraryData, restoredTo);
+        } catch (error) {
+          if (strict) {
+            await moveFileWithoutReplacing(restoredTo, absolute);
+            reinstateLibraryOrigin(origin, libraryData);
+            throw error;
           }
+          // Administrators must still be able to recover the file when its former DB links no longer exist.
+          warning = `파일은 복원했지만 라이브러리에 다시 연결하지 못했어: ${errorMessage(error)}`;
         }
-        if (origin.source === 'audio') {
-          const canonical = await reattachRestoredAudio(restoredTo);
-          if (canonical) restoredTo = canonical;
-          else warning = '파일은 복원했지만 오디오 목록에는 다시 연결하지 못했어.';
-        }
-        forgetRecycleBinOrigins([name]);
-        result.done.push({ name, restoredTo, ...(warning ? { warning } : {}) });
+      }
+      if (origin.source === 'audio') {
+        const canonical = await reattachRestoredAudio(restoredTo);
+        if (canonical) restoredTo = canonical;
+        else warning = '파일은 복원했지만 오디오 목록에는 다시 연결하지 못했어.';
+      }
+      if (origin.source === 'nai-asset') naiAssetRestored = true;
+      forgetRecycleBinOrigins([name]);
+      result.done.push({ name, restoredTo, ...(warning ? { warning } : {}) });
+    };
+    for (const name of names) {
+      if (attempted.has(name)) continue;
+      attempted.add(name);
+      const origin = origins.get(name);
+      try {
+        await restoreOne(name, origin, libraryOnly);
       } catch (error) {
         result.failed.push(failure(name, error));
+        continue;
+      }
+      // Files deleted together with this entry come back right after it; one that fails is reported but keeps it restored.
+      const companions = origin?.companions.length ? readRecycleBinOrigins(origin.companions) : new Map<string, RecycleBinOrigin>();
+      for (const [companion, companionOrigin] of companions) {
+        // Every copy of a hash deletion lists the same sidecar: try it once per batch.
+        if (attempted.has(companion) || !fs.existsSync(path.join(RECYCLE_BIN_PATH, companion))) continue;
+        attempted.add(companion);
+        try {
+          await restoreOne(companion, companionOrigin, false);
+        } catch (error) {
+          result.failed.push(failure(companion, error));
+        }
+      }
+    }
+    if (naiAssetRestored) {
+      try {
+        const { invalidateNaiAssetCaches } = await import('./naiAssetStore');
+        await invalidateNaiAssetCaches();
+      } catch (error) {
+        console.warn('⚠️ Restored NAI assets may stay hidden until restart:', error);
       }
     }
     return result;

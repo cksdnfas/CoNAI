@@ -28,7 +28,7 @@ const OPEN_TO_ANY_ACCOUNT: Record<string, string> = {
   'POST /api/public-workflows/:slug/queue': 'published workflow, bounded by its per-role queue limit',
   'POST /api/public-workflows/:slug/run': 'published workflow, bounded by its per-role queue limit',
   'POST /api/generation-history/download/batch': 'own runs only',
-  'DELETE /api/generation-history/:id': 'own run (with its files when asked)',
+  'DELETE /api/generation-history/:id': 'own run; deleting its files needs the delete right',
   'POST /api/generation-history/clear': 'own runs',
   'POST /api/generation-history/cleanup-failed': 'own failed runs',
   'POST /api/generation-queue': 'generation',

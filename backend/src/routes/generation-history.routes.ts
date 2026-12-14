@@ -1,10 +1,10 @@
-import express, { NextFunction, Request, Response } from 'express';
+import express, { NextFunction, Request, RequestHandler, Response } from 'express';
 import { routeParam } from './routeParam';
 import { GenerationHistoryService } from '../services/generationHistoryService';
 import { HistoryCommandService } from '../services/historyCommandService';
 import { buildGenerationHistoryRequestSnapshot } from '../services/generationHistoryRequestSnapshot';
 import { asyncHandler } from '../middleware/asyncHandler';
-import { requireAdmin, requireAuth } from '../middleware/authMiddleware';
+import { requireAdmin, requireAuth, requireDelete } from '../middleware/authMiddleware';
 import {
   applyHistoryAccessScope,
   authorizeHistoryRecordOrBlock,
@@ -28,6 +28,8 @@ const router = express.Router();
 // History is the account's own (applyHistoryAccessScope, canAccessHistoryRecord); signing in is all it needs.
 router.use(requireAuth);
 const CLEARABLE_HISTORY_STATUSES = ['completed', 'failed'] as const;
+/** Removing a run's files deletes library media, which needs the delete right on top of owning the run. */
+const requireDeleteForFiles: RequestHandler = (req, res, next) => (req.query.deleteFiles === 'true' ? requireDelete(req, res, next) : next());
 
 /**
  * GET /api/generation-history
@@ -260,7 +262,7 @@ router.get(
 
 /**
  * DELETE /api/generation-history/:id
- * Delete generation history (통합 삭제 서비스 사용). The record's owner or an administrator.
+ * Delete generation history (통합 삭제 서비스 사용). The record's owner or an administrator; with files also the delete right.
  *
  * Query Parameter:
  * - deleteFiles: true | false (기본값: false)
@@ -269,6 +271,7 @@ router.get(
  */
 router.delete(
   '/:id',
+  requireDeleteForFiles,
   asyncHandler(async (req: Request, res: Response) => {
     const id = routeParam(req.params.id);
     const deleteFiles = req.query.deleteFiles === 'true';

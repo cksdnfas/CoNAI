@@ -407,6 +407,53 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
     })
   })
 
+  await t.test('restoring a deleted image brings back its generation card and sidecar SVG', async (t) => {
+    const { settingsService } = await import('../src/services/settingsService')
+    const settings = settingsService.loadSettings()
+    t.mock.method(settingsService, 'loadSettings', () => ({ ...settings, general: { ...settings.general, deleteProtection: { ...settings.general.deleteProtection, enabled: true } } }))
+    const db = main.db
+    const historyDb = user.getUserSettingsDb()
+    const folderId = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
+    const hash = 'a9'.repeat(24)
+    const image = path.join(uploads, 'history-card.png')
+    const svg = path.join(uploads, 'API', 'svg', '2026-12-14', 'history-card.svg')
+    fs.mkdirSync(path.dirname(svg), { recursive: true })
+    fs.writeFileSync(image, 'png')
+    fs.writeFileSync(svg, '<svg/>')
+    db.prepare("INSERT INTO media_metadata (composite_hash, first_seen_date) VALUES (?, '2020-01-01 00:00:00')").run(hash)
+    db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, 3, 'image/png')").run(hash, image, folderId)
+    const svgRecord = { path: 'API/svg/2026-12-14/history-card.svg', file_name: 'history-card.svg', size_bytes: 6, sha256: '' }
+    const historyId = Number(historyDb.prepare(`INSERT INTO api_generation_history (service_type, generation_status, composite_hash, metadata, created_at)
+      VALUES ('image_api', 'completed', ?, ?, '2020-01-01 00:00:00')`).run(hash, JSON.stringify({ image_api_svg: svgRecord })).lastInsertRowid)
+    const historyRow = historyDb.prepare('SELECT * FROM api_generation_history WHERE id = ?')
+    const before = historyRow.get(historyId)
+
+    // Library delete + Undo.
+    const entries = (await call(`/api/images/${hash}`, adminId, 'DELETE')).body.data.recycleBinEntries
+    assert.equal(entries.length, 1)
+    assert.equal(historyRow.get(historyId), undefined)
+    assert.equal(fs.existsSync(svg), false, 'the SVG goes to the bin with the image')
+    const undo = await call('/api/images/restore', adminId, 'POST', { names: entries })
+    assert.deepEqual(undo.body.data.failed, [])
+    assert.equal(undo.body.data.done.length, 2, 'the image and its SVG')
+    assert.equal(fs.readFileSync(image, 'utf8'), 'png')
+    assert.equal(fs.readFileSync(svg, 'utf8'), '<svg/>')
+    assert.deepEqual(historyRow.get(historyId), before, 'the card comes back with its original id')
+
+    // Generation-page delete (history with files) + administrator restore.
+    const { DeletionService } = await import('../src/services/deletionService')
+    await DeletionService.deleteGenerationHistoryWithFiles(historyId)
+    assert.equal(historyRow.get(historyId), undefined)
+    assert.equal(fs.existsSync(svg), false)
+    const entry = [...recycle.readRecycleBinOrigins(fs.readdirSync(bin)).values()].find((origin) => origin.originalPath === path.resolve(image))!
+    assert.equal(entry.companions.length, 1)
+    const restored = await call('/api/system-folders/recycle-bin/restore', adminId, 'POST', { names: [entry.binName] })
+    assert.equal(restored.body.data.done.length, 2)
+    assert.ok(db.prepare('SELECT 1 FROM media_metadata WHERE composite_hash = ?').get(hash))
+    assert.equal(fs.readFileSync(svg, 'utf8'), '<svg/>')
+    assert.deepEqual(historyRow.get(historyId), before)
+  })
+
   await t.test('MCP uploads reject mismatched or undecodable media without creating library files or rows', async (t) => {
     const { createMcpServer } = await import('../src/mcp/server')
     const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client')
@@ -568,7 +615,7 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
       fs.writeFileSync(replacement, 'a')
       addFile.run(hash, replacement, folder)
     })
-    assert.equal(await DeletionService.deleteImageFile(id), true)
+    assert.ok(await DeletionService.deleteImageFile(id))
     assert.equal(db.prepare('SELECT original_file_path FROM image_files WHERE composite_hash = ?').pluck().get(hash), replacement)
     assert.ok(db.prepare('SELECT 1 FROM media_metadata WHERE composite_hash = ?').get(hash))
   })

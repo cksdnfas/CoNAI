@@ -311,6 +311,37 @@ export class HistoryCommandService {
     runHistoryCommandSideEffects(id);
   }
 
+  /**
+   * Put stored rows back (library restore). A row whose id still holds it (same creation time) is left alone; the
+   * original id is kept when free, otherwise the row gets a new one.
+   */
+  static restoreRows(rows: readonly GenerationHistoryRecord[]): number[] {
+    if (rows.length === 0) {
+      return [];
+    }
+
+    const columns = new Set((apiGenDb.prepare('PRAGMA table_info(api_generation_history)').all() as Array<{ name: string }>).map((column) => column.name));
+    const current = apiGenDb.prepare('SELECT created_at FROM api_generation_history WHERE id = ?');
+    const restoredIds = apiGenDb.transaction(() => {
+      const ids: number[] = [];
+      for (const row of rows) {
+        const occupant = current.get(row.id ?? null) as { created_at: string | null } | undefined;
+        if (occupant && occupant.created_at === (row.created_at ?? null)) continue;
+        const keys = Object.keys(row).filter((key) => columns.has(key) && (key !== 'id' || !occupant));
+        const values = keys.map((key) => (row as unknown as Record<string, unknown>)[key]);
+        const info = apiGenDb.prepare(`INSERT INTO api_generation_history (${keys.map((key) => `"${key}"`).join(', ')})
+          VALUES (${keys.map(() => '?').join(', ')})`).run(...values);
+        ids.push(Number(info.lastInsertRowid));
+      }
+      return ids;
+    })();
+
+    if (restoredIds.length > 0) {
+      runHistoryCommandSideEffects(restoredIds, { eventName: 'history.record.created' });
+    }
+    return restoredIds;
+  }
+
   static deleteByCompositeHash(compositeHash: string): number {
     const info = apiGenDb
       .prepare('DELETE FROM api_generation_history WHERE composite_hash = ?')

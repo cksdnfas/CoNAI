@@ -95,6 +95,13 @@ export class HistoryQueryRepository {
     return record || null;
   }
 
+  /** Stored rows linked to one media hash (one `idx_api_gen_composite_hash` lookup). */
+  static findByCompositeHash(compositeHash: string): GenerationHistoryRecord[] {
+    return apiGenDb
+      .prepare('SELECT * FROM api_generation_history WHERE composite_hash = ? ORDER BY id')
+      .all(compositeHash) as GenerationHistoryRecord[];
+  }
+
   static findAll(filters: GenerationHistoryFilterOptions = {}): GenerationHistoryRecord[] {
     let sql = 'SELECT * FROM api_generation_history WHERE 1=1';
     const params: HistoryFilterBinding[] = [];
