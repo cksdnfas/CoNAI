@@ -123,7 +123,7 @@ export function CharacterCatalogPage({ viewSwitch }: { viewSwitch: ReactNode }) 
   const openIndex = open ? items.findIndex((item) => item.tagId === open.tagId) : -1
   const available = summary.data?.database.available ?? true
   const copyrights = (summary.data?.tree ?? []).filter((node) => node.section === 'characters' && node.filter?.copyrightTagId !== undefined)
-  const shownCopyrights = copyrightText.trim() ? copyrights.filter((node) => `${node.label} ${node.translatedLabel ?? ''}`.toLowerCase().includes(copyrightText.trim().toLowerCase())) : copyrights
+  const shownCopyrights = copyrightText.trim() ? copyrights.filter((node) => `${node.label} ${node.translatedLabel ?? ''} ${node.translatedDescription ?? ''}`.toLowerCase().includes(copyrightText.trim().toLowerCase())) : copyrights
   // The catalog's filters are flat tags on the server; per dimension in the panel.
   const dimensionOf = new Map((facets.data?.dimensions ?? []).flatMap((dimension) => dimension.values.map((value) => [value.tag, dimension.key] as const)))
   const filters: CharacterSettingFilters = {}

@@ -333,8 +333,8 @@ export function PromptDanbooruBrowserPanel({ toolbarProps }: { toolbarProps: Pro
 
         {!summaryQuery.isLoading && !summaryQuery.isError && database && !isDanbooruDbAvailable ? <PromptDanbooruMissingNotice database={database} /> : null}
 
-        {isDanbooruDbAvailable && activeSection === 'tags' && language === 'ko' && selectedNode.translatedDescription ? (
-          <Text as="p" variant="caption" className="break-words">{selectedNode.translatedDescription}</Text>
+        {isDanbooruDbAvailable && activeSection === 'tags' && (language === 'ko' ? selectedNode.translatedDescription : selectedNode.description) ? (
+          <Text as="p" variant="caption" className="break-words">{language === 'ko' ? selectedNode.translatedDescription : selectedNode.description}</Text>
         ) : null}
 
         {isDanbooruDbAvailable && !activeQuery.isLoading && activeSection === 'tags' ? <TagsTable items={tagItems} language={language} /> : null}

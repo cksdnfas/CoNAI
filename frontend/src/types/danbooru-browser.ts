@@ -4,6 +4,7 @@ export type DanbooruBrowserRelatedTagCategory = 'general' | 'artist' | 'copyrigh
 export interface DanbooruBrowserTreeNode {
   id: string
   label: string
+  description?: string | null
   translatedLabel?: string | null
   translatedDescription?: string | null
   parentId: string | null
@@ -67,6 +68,7 @@ export interface DanbooruBrowserTagRecord {
   displayName: string
   translatedName?: string | null
   description?: string | null
+  descriptionEn?: string | null
   normalizedName: string
   usageCount: number
 }
@@ -76,6 +78,8 @@ export interface DanbooruBrowserArtistRecord {
   name: string
   displayName: string
   translatedName?: string | null
+  description?: string | null
+  descriptionEn?: string | null
   normalizedName: string
   worksCount: number
   danbooruUrl: string
@@ -110,6 +114,8 @@ export interface DanbooruBrowserCharacterRecord {
   name: string
   displayName: string
   translatedName?: string | null
+  description?: string | null
+  descriptionEn?: string | null
   normalizedName: string
   worksCount: number
   copyrights: DanbooruBrowserCopyrightRecord[]

@@ -272,20 +272,19 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
         try {
           dictionary.exec(`
             CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, normalized_name TEXT, display_name TEXT,
+              description_en TEXT, name_ko TEXT, description_ko TEXT,
               post_count INTEGER, category_code INTEGER, category_name TEXT, is_deprecated INTEGER);
             CREATE TABLE artists (tag_id INTEGER, name TEXT, normalized_name TEXT, post_count INTEGER);
             CREATE TABLE characters (tag_id INTEGER, name TEXT, normalized_name TEXT, post_count INTEGER);
             CREATE TABLE copyrights (tag_id INTEGER, name TEXT, post_count INTEGER);
-            CREATE TABLE tag_translations (tag_id INTEGER, locale TEXT, translated_name TEXT);
             CREATE TABLE character_copyright_links (character_tag_id INTEGER, copyright_tag_id INTEGER, confidence REAL, is_primary INTEGER);
             CREATE TABLE character_related_tags (character_tag_id INTEGER, related_tag_id INTEGER, score REAL);
-            INSERT INTO tags VALUES (1, 'blue_eyes', 'blue_eyes', 'blue eyes', 100, 0, 'general', 0);
-            INSERT INTO tags VALUES (2, 'blue_hero', 'blue_hero', 'blue hero', 50, 4, 'character', 0);
-            INSERT INTO tags VALUES (3, 'blue_hair', 'blue_hair', 'blue hair', 80, 0, 'general', 0);
+            INSERT INTO tags VALUES (1, 'blue_eyes', 'blue_eyes', 'blue eyes', NULL, NULL, NULL, 100, 0, 'general', 0);
+            INSERT INTO tags VALUES (2, 'blue_hero', 'blue_hero', 'blue hero', NULL, '파란 영웅', '푸른 용사', 50, 4, 'character', 0);
+            INSERT INTO tags VALUES (3, 'blue_hair', 'blue_hair', 'blue hair', NULL, NULL, NULL, 80, 0, 'general', 0);
             INSERT INTO characters VALUES (2, 'blue_hero', 'blue_hero', 50);
             INSERT INTO artists VALUES (4, 'blue_artist', 'blue_artist', 40);
             INSERT INTO copyrights VALUES (5, 'hero_story', 200);
-            INSERT INTO tag_translations VALUES (2, 'ko', '파란 영웅');
             INSERT INTO character_copyright_links VALUES (2, 5, 1, 1);
             INSERT INTO character_related_tags VALUES (2, 1, 0.9), (2, 3, 0.8);
           `)

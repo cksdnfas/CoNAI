@@ -10,9 +10,8 @@ import Database from 'better-sqlite3'
 function writeDictionary(file: string) {
   const db = new Database(file)
   db.exec(`
-    CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, normalized_name TEXT, display_name TEXT, category_code INTEGER, category_name TEXT, post_count INTEGER, is_deprecated INTEGER DEFAULT 0);
+    CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, normalized_name TEXT, display_name TEXT, description_en TEXT, name_ko TEXT, description_ko TEXT, category_code INTEGER, category_name TEXT, post_count INTEGER, is_deprecated INTEGER DEFAULT 0);
     CREATE TABLE tag_aliases (alias_normalized_name TEXT, target_tag_id INTEGER, status TEXT);
-    CREATE TABLE tag_translations (tag_id INTEGER, locale TEXT, translated_name TEXT);
     CREATE TABLE taxonomy_nodes (id INTEGER PRIMARY KEY, node_key TEXT, node_type TEXT);
     CREATE TABLE taxonomy_tag_memberships (taxonomy_node_id INTEGER, tag_id INTEGER);
     CREATE TABLE characters (tag_id INTEGER PRIMARY KEY, name TEXT, normalized_name TEXT, post_count INTEGER);
@@ -26,7 +25,7 @@ function writeDictionary(file: string) {
   for (const [id, key] of [[10, 'appearance__hair__hair_color'], [11, 'wardrobe__uniforms_costumes'], [12, 'appearance__expression'], [13, 'appearance__hair__hair_style']] as const) node.run(id, key)
   const member = db.prepare('INSERT INTO taxonomy_tag_memberships VALUES (?, ?)')
   for (const [nodeId, tagId] of [[10, 1], [11, 2], [12, 3], [13, 6]]) member.run(nodeId, tagId)
-  db.prepare("INSERT INTO tag_translations VALUES (1, 'ko', '물빛 머리')").run()
+  db.prepare("UPDATE tags SET name_ko = '물빛 머리' WHERE id = 1").run()
   db.prepare("INSERT INTO characters VALUES (4, 'hatsune_miku', 'hatsune_miku', 100)").run()
   db.prepare("INSERT INTO copyrights VALUES (5, 'vocaloid', 'vocaloid', 50)").run()
   db.prepare('INSERT INTO character_copyright_links VALUES (4, 5, 1, 1)').run()
@@ -278,8 +277,7 @@ test('character looks: dictionary sorting, legacy text, tag search and filters, 
     dictionaryDb.prepare("INSERT INTO characters VALUES (27, 'hina_sample', 'hina_sample', 100)").run()
     const addRelated = dictionaryDb.prepare('INSERT INTO character_related_tags VALUES (27, ?, ?)')
     for (const tagId of [20, 21, 22, 23, 24, 25, 26, 29]) addRelated.run(tagId, 0.3)
-    dictionaryDb.exec('ALTER TABLE tag_translations ADD COLUMN description TEXT')
-    dictionaryDb.prepare("INSERT INTO tag_translations VALUES (21, 'ko', '고양이 귀', '머리에 돋아난 뾰족한 고양이 형태의 귀')").run()
+    dictionaryDb.prepare("UPDATE tags SET name_ko = '고양이 귀', description_ko = '머리에 돋아난 뾰족한 고양이 형태의 귀' WHERE id = 21").run()
     dictionaryDb.close()
     danbooruBrowserService.close()
 

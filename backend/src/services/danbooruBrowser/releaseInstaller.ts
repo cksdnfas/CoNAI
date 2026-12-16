@@ -50,13 +50,11 @@ function validateDatabase(filePath: string): void {
   try {
     if (db.pragma('quick_check', { simple: true }) !== 'ok') throw new Error('Downloaded database is damaged.');
     const columns: Record<string, string> = {
-      tags: 'id, name, normalized_name, display_name, post_count, category_code, category_name, is_deprecated',
+      tags: 'id, name, normalized_name, display_name, description_en, name_ko, description_ko, post_count, category_code, category_name, is_deprecated',
       artists: 'tag_id, name, normalized_name, post_count',
       characters: 'tag_id, name, normalized_name, post_count',
       copyrights: 'tag_id, name, normalized_name, post_count',
-      tag_translations: 'tag_id, locale, translated_name',
-      taxonomy_nodes: 'id, node_key, node_type, title, description, direct_member_tag_count, member_tag_count',
-      taxonomy_node_translations: 'node_key, locale, translated_title',
+      taxonomy_nodes: 'id, node_key, node_type, title_en, description_en, title_ko, description_ko, direct_member_tag_count, member_tag_count',
       character_copyright_links: 'character_tag_id, copyright_tag_id, confidence, is_primary',
       character_related_tags: 'character_tag_id, related_tag_id, score',
       taxonomy_tag_memberships: 'taxonomy_node_id, tag_id',

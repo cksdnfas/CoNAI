@@ -48,11 +48,10 @@ export function ensureDanbooruGroupingDbAttached(): DanbooruBrowserDatabaseInfo 
 
 export function getDanbooruTaxonomyRows(): DanbooruTaxonomyNodeRow[] {
   return db.prepare(`
-    SELECT n.id, n.node_key, n.title, nt.translated_title, n.member_tag_count
+    SELECT n.id, n.node_key, n.title_en AS title, n.title_ko AS translated_title, n.member_tag_count
     FROM danbooru.taxonomy_nodes n
-    LEFT JOIN danbooru.taxonomy_node_translations nt ON nt.node_key = n.node_key AND nt.locale = 'ko'
     WHERE n.node_type = 'manual_group'
-    ORDER BY n.member_tag_count DESC, n.title ASC
+    ORDER BY n.member_tag_count DESC, n.title_en ASC
   `).all() as DanbooruTaxonomyNodeRow[];
 }
 
@@ -90,7 +89,7 @@ export function getDanbooruPromptMatches(type: PromptCollectionType, options: No
         END
       ) AS node_key,
       COALESCE(
-        n.title,
+        n.title_en,
         CASE LOWER(COALESCE(pm.category_name, 'other'))
           WHEN 'general' THEN 'General Tags'
           WHEN 'artist' THEN 'Artist Tags'
@@ -101,12 +100,12 @@ export function getDanbooruPromptMatches(type: PromptCollectionType, options: No
         END
       ) AS title,
       COALESCE(
-        nt.translated_title,
+        n.title_ko,
         CASE LOWER(COALESCE(pm.category_name, 'other'))
           WHEN 'general' THEN '일반 태그'
           WHEN 'artist' THEN '작가 태그'
           WHEN 'copyright' THEN '작품 태그'
-          WHEN 'character' THEN COALESCE(cp_tt.translated_name, REPLACE(cp.name, '_', ' '), '미분류 캐릭터')
+          WHEN 'character' THEN COALESCE(cp_t.name_ko, REPLACE(cp.name, '_', ' '), '미분류 캐릭터')
           WHEN 'meta' THEN '메타 태그'
           ELSE COALESCE(pm.category_name, '기타') || ' 태그'
         END
@@ -114,10 +113,9 @@ export function getDanbooruPromptMatches(type: PromptCollectionType, options: No
     FROM prompt_matches pm
     LEFT JOIN danbooru.taxonomy_tag_memberships m INDEXED BY idx_taxonomy_tag_memberships_tag ON m.tag_id = pm.tag_id
     LEFT JOIN danbooru.taxonomy_nodes n ON n.id = m.taxonomy_node_id AND n.node_type = 'manual_group'
-    LEFT JOIN danbooru.taxonomy_node_translations nt ON nt.node_key = n.node_key AND nt.locale = 'ko'
     LEFT JOIN danbooru.character_copyright_links ccl ON ccl.character_tag_id = pm.tag_id AND ccl.is_primary = 1
     LEFT JOIN danbooru.copyrights cp ON cp.tag_id = ccl.copyright_tag_id
-    LEFT JOIN danbooru.tag_translations cp_tt ON cp_tt.tag_id = cp.tag_id AND cp_tt.locale = 'ko'
+    LEFT JOIN danbooru.tags cp_t ON cp_t.id = cp.tag_id
     GROUP BY pm.prompt_id
     ORDER BY pm.usage_count DESC, pm.prompt ASC
   `).all(...assignmentFilter.params, ...assignmentFilter.params) as DanbooruPromptMatchRow[];

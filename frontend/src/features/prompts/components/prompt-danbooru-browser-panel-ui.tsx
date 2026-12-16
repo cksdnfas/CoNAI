@@ -43,7 +43,7 @@ export interface CharacterRelatedTagOptionsState {
   limitInput: string
 }
 
-export type DanbooruBrowserSelectedNode = Pick<DanbooruBrowserTreeNode, 'id' | 'section' | 'label' | 'translatedLabel' | 'translatedDescription' | 'count' | 'filter'>
+export type DanbooruBrowserSelectedNode = Pick<DanbooruBrowserTreeNode, 'id' | 'section' | 'label' | 'description' | 'translatedLabel' | 'translatedDescription' | 'count' | 'filter'>
 
 export const FALLBACK_TREE: DanbooruBrowserTreeNode[] = [
   { id: 'tags', label: 'Tags', parentId: null, section: 'tags', count: 0 },
@@ -209,17 +209,20 @@ export function TagsTable({ items, language }: { items: DanbooruBrowserTagRecord
 
   return (
     <SettingsResourceTable gridClassName="grid-cols-[minmax(0,1fr)_120px] gap-4" minWidthClassName="min-w-0" headers={[t({ ko: '태그', en: 'Tag' }), <span className="block text-right" key="usage">{t({ ko: '사용량', en: 'Usage' })}</span>]}>
-      {items.map((item) => (
-        <div key={item.id} className="grid grid-cols-[minmax(0,1fr)_120px] items-center gap-4 px-4 py-3 text-sm transition-colors hover:bg-surface-high/60">
-          <div className="min-w-0 space-y-0.5">
-            <div className="font-medium text-foreground break-words" title={item.name}>{getLocalizedGeneralTagLabel(item, language)}</div>
-            {language === 'ko' && item.description ? (
-              <Text as="p" variant="caption" className="break-words">{item.description}</Text>
-            ) : null}
+      {items.map((item) => {
+        const description = language === 'ko' ? item.description : item.descriptionEn
+        return (
+          <div key={item.id} className="grid grid-cols-[minmax(0,1fr)_120px] items-center gap-4 px-4 py-3 text-sm transition-colors hover:bg-surface-high/60">
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-medium text-foreground break-words" title={item.name}>{getLocalizedGeneralTagLabel(item, language)}</div>
+              {description ? (
+                <Text as="p" variant="caption" className="break-words">{description}</Text>
+              ) : null}
+            </div>
+            <div className="text-right font-mono text-muted-foreground tabular-nums" title={formatNumber(item.usageCount)}>{formatCompactCount(item.usageCount, formatNumber)}</div>
           </div>
-          <div className="text-right font-mono text-muted-foreground tabular-nums" title={formatNumber(item.usageCount)}>{formatCompactCount(item.usageCount, formatNumber)}</div>
-        </div>
-      ))}
+        )
+      })}
     </SettingsResourceTable>
   )
 }
@@ -230,13 +233,21 @@ export function ArtistsTable({ items, language }: { items: DanbooruBrowserArtist
 
   return (
     <SettingsResourceTable gridClassName="grid-cols-[minmax(0,1fr)_120px_64px] gap-4" minWidthClassName="min-w-0" headers={[t({ ko: '아티스트', en: 'Artist' }), <span className="block text-right" key="works">{t({ ko: '작품 수', en: 'Works' })}</span>, t({ ko: '링크', en: 'Link' })]}>
-      {items.map((item) => (
-        <div key={item.tagId} className="grid grid-cols-[minmax(0,1fr)_120px_64px] items-center gap-4 px-4 py-3 text-sm transition-colors hover:bg-surface-high/60">
-          <div className="min-w-0 font-medium text-foreground break-words" title={item.name}>{getLocalizedGeneralTagLabel(item, language)}</div>
-          <div className="text-right font-mono text-muted-foreground tabular-nums" title={formatNumber(item.worksCount)}>{formatCompactCount(item.worksCount, formatNumber)}</div>
-          <div className="flex justify-center"><DanbooruLinkButton href={item.danbooruUrl} label={t({ ko: 'Danbooru에서 {name} 열기', en: 'Open {name} on Danbooru' }, { name: item.name })} /></div>
-        </div>
-      ))}
+      {items.map((item) => {
+        const description = language === 'ko' ? item.description : item.descriptionEn
+        return (
+          <div key={item.tagId} className="grid grid-cols-[minmax(0,1fr)_120px_64px] items-center gap-4 px-4 py-3 text-sm transition-colors hover:bg-surface-high/60">
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-medium text-foreground break-words" title={item.name}>{getLocalizedGeneralTagLabel(item, language)}</div>
+              {description ? (
+                <Text as="p" variant="caption" className="break-words">{description}</Text>
+              ) : null}
+            </div>
+            <div className="text-right font-mono text-muted-foreground tabular-nums" title={formatNumber(item.worksCount)}>{formatCompactCount(item.worksCount, formatNumber)}</div>
+            <div className="flex justify-center"><DanbooruLinkButton href={item.danbooruUrl} label={t({ ko: 'Danbooru에서 {name} 열기', en: 'Open {name} on Danbooru' }, { name: item.name })} /></div>
+          </div>
+        )
+      })}
     </SettingsResourceTable>
   )
 }
@@ -429,7 +440,12 @@ export function CharactersTable({ items, language }: { items: DanbooruBrowserCha
             className="grid grid-cols-[88px_minmax(150px,0.85fr)_110px_minmax(140px,0.85fr)_minmax(220px,1.8fr)_72px] items-start gap-4 px-4 py-3 text-sm transition-colors hover:bg-surface-high/60"
           >
             <CharacterImageCell item={item} />
-            <div className="min-w-0 font-medium text-foreground break-words" title={item.name}>{getLocalizedGeneralTagLabel(item, language)}</div>
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-medium text-foreground break-words" title={item.name}>{getLocalizedGeneralTagLabel(item, language)}</div>
+              {(language === 'ko' ? item.description : item.descriptionEn) ? (
+                <Text as="p" variant="caption" className="break-words">{language === 'ko' ? item.description : item.descriptionEn}</Text>
+              ) : null}
+            </div>
             <div className="pt-0.5 text-left font-mono text-muted-foreground tabular-nums" title={formatNumber(item.worksCount)}>{formatCompactCount(item.worksCount, formatNumber)}</div>
             <div className="min-w-0 whitespace-pre-wrap break-words text-muted-foreground">
               {item.copyrights.length > 0 ? item.copyrights.map((copyright) => getLocalizedGeneralTagLabel(copyright, language)).join('\n') : '—'}

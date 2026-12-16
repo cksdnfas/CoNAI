@@ -43,6 +43,7 @@ export function DanbooruCharacterPicker({ initialQuery, onPick, onClose }: {
                 <button type="button" onClick={() => onPick(item)}>
                   <span className="min-w-0 truncate">{item.displayName}</span>
                   {language === 'ko' && item.translatedName ? <span className="min-w-0 truncate text-muted-foreground">{item.translatedName}</span> : null}
+                  {language === 'ko' && item.description ? <span className="min-w-0 truncate text-xs text-muted-foreground">({item.description})</span> : null}
                   {item.copyrights[0] ? <span className="min-w-0 truncate text-xs text-muted-foreground">{item.copyrights[0].displayName}</span> : null}
                 </button>
               </ListRow>
