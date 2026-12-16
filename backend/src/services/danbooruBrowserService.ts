@@ -4,6 +4,7 @@ import {
   type DanbooruBrowserCharacterImageRecord,
 } from './danbooruBrowser/characterImages';
 import {
+  isCurrentDanbooruSchemaFile,
   resolveDanbooruDbInfo,
   type DanbooruBrowserDatabaseInfo,
 } from './danbooruBrowser/dbResolver';
@@ -312,9 +313,11 @@ class DanbooruBrowserService {
     this.taxonomyTags.clear();
   }
 
-  /** Whether a dictionary is installed (the library's filters and fills need it). */
+  /** Whether a compatible dictionary is installed (the library's filters and fills need it). */
   isAvailable(): boolean {
-    return this.hasAvailableDb();
+    const database = resolveDanbooruDbInfo();
+    if (this.db && (!database.available || this.db.name !== database.path)) this.close();
+    return database.available && isCurrentDanbooruSchemaFile(database.path);
   }
 
   /**
@@ -323,7 +326,7 @@ class DanbooruBrowserService {
    */
   describeTags(names: readonly string[]): Map<string, DanbooruTagDescription> {
     const result = new Map<string, DanbooruTagDescription>();
-    if (!names.length || !this.hasAvailableDb()) return result;
+    if (!names.length || !this.isAvailable()) return result;
     const missing = [...new Set(names)].filter((name) => !this.tagDescriptions.has(name));
     if (missing.length) {
       if (this.tagDescriptions.size + missing.length > TAG_DESCRIPTION_CACHE_MAX) this.tagDescriptions.clear();
@@ -370,7 +373,7 @@ class DanbooruBrowserService {
   }
 
   private findCharacter(rawName: string) {
-    if (!this.hasAvailableDb()) return null;
+    if (!this.isAvailable()) return null;
     const db = this.getDb();
     const normalized = normalizeQuery(rawName);
     const trimmed = rawName.trim();
@@ -416,7 +419,7 @@ class DanbooruBrowserService {
 
   /** Tags of taxonomy groups (key prefixes, subgroups included), most used first, with Korean names. Cached. */
   listTaxonomyTags(prefixes: readonly string[]): DanbooruTaxonomyTag[] {
-    if (!this.hasAvailableDb()) return [];
+    if (!this.isAvailable()) return [];
     const key = prefixes.join(' ');
     const cached = this.taxonomyTags.get(key);
     if (cached) return cached;
@@ -451,7 +454,8 @@ class DanbooruBrowserService {
 
     const nextDb = new Database(database.path, { readonly: true, fileMustExist: true });
     nextDb.pragma('query_only = ON');
-    if (!hasTableColumn(nextDb, 'tags', 'name_ko')) {
+    if (!hasTableColumn(nextDb, 'tags', 'name_ko')
+      || (hasTableColumn(nextDb, 'taxonomy_nodes', 'title') && !hasTableColumn(nextDb, 'taxonomy_nodes', 'title_en'))) {
       nextDb.close();
       throw new Error('Installed Danbooru database uses an outdated schema. Please update the Danbooru database.');
     }
@@ -464,7 +468,7 @@ class DanbooruBrowserService {
     if (!Number.isFinite(parsedTagId) || !fileName || fileName.includes('/') || fileName.includes('\\')) {
       return null;
     }
-    if (!this.hasAvailableDb()) {
+    if (!this.isAvailable()) {
       return null;
     }
 
@@ -482,10 +486,12 @@ class DanbooruBrowserService {
 
   getSummary() {
     const database = resolveDanbooruDbInfo();
-    if (!database.available) {
+    const outdatedSchema = database.available && !isCurrentDanbooruSchemaFile(database.path);
+    if (!database.available || outdatedSchema) {
+      if (outdatedSchema) this.close();
       return {
         dbPath: database.path,
-        database,
+        database: outdatedSchema ? { ...database, available: false, outdatedSchema: true } : database,
         counts: {
           tags: 0,
           artists: 0,
@@ -679,7 +685,7 @@ class DanbooruBrowserService {
 
   /** Expand one parsed tag-group token (`__tag:hair_color|1-2|1k+__`) into random tags; empty when unresolved. */
   expandPromptGroupToken(spec: Pick<PromptRandomTokenSpec, 'name' | 'pick' | 'usage'>): string {
-    if (!this.hasAvailableDb()) {
+    if (!this.isAvailable()) {
       return '';
     }
 
@@ -921,7 +927,7 @@ class DanbooruBrowserService {
   /** Tag autocomplete: exact match first, then prefix, then contains, each ordered by post count. */
   suggestTags(rawQuery: string, limit: number): DanbooruBrowserTagRecord[] {
     const q = normalizeQuery(rawQuery);
-    if (!q || !this.hasAvailableDb()) {
+    if (!q || !this.isAvailable()) {
       return [];
     }
 
@@ -956,7 +962,7 @@ class DanbooruBrowserService {
   /** Character autocomplete with related tags: exact, prefix, Korean prefix, then Korean name/localized-name contains. */
   async suggestCharacters(rawQuery: string, limit: number, relatedTagLimit: number): Promise<DanbooruBrowserCharacterRecord[]> {
     const q = normalizeQuery(rawQuery);
-    if (q.length < 2 || !this.hasAvailableDb()) {
+    if (q.length < 2 || !this.isAvailable()) {
       return [];
     }
 

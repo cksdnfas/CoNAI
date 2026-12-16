@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import Database from 'better-sqlite3';
 
 import { runtimePaths } from '../../config/runtimePaths';
 
@@ -32,12 +33,37 @@ export function readInstalledDanbooruRelease(): InstalledDanbooruRelease | null 
 
 export interface DanbooruBrowserDatabaseInfo {
   available: boolean;
+  outdatedSchema?: boolean;
   path: string;
   expectedPath: string;
   expectedDirectory: string;
   downloadUrl: string;
   filePatterns: string[];
   matchedBy: 'configured' | 'managed' | 'default' | 'discovered' | 'missing';
+}
+
+let cachedSchemaCheck: { key: string; current: boolean } | null = null;
+
+/** Check whether a Danbooru SQLite file uses the current flat EN/KO schema (cached by file stat). */
+export function isCurrentDanbooruSchemaFile(filePath: string): boolean {
+  try {
+    const stat = fs.statSync(filePath);
+    const key = `${filePath}:${stat.mtimeMs}:${stat.size}`;
+    if (cachedSchemaCheck?.key === key) return cachedSchemaCheck.current;
+    const db = new Database(filePath, { readonly: true, fileMustExist: true });
+    try {
+      const tagCols = new Set((db.prepare('PRAGMA table_info(tags)').all() as Array<{ name: string }>).map((col) => col.name));
+      const nodeCols = new Set((db.prepare('PRAGMA table_info(taxonomy_nodes)').all() as Array<{ name: string }>).map((col) => col.name));
+      const current = tagCols.has('name_ko') && tagCols.has('description_ko') && tagCols.has('description_en')
+        && !(nodeCols.has('title') && !nodeCols.has('title_en'));
+      cachedSchemaCheck = { key, current };
+      return current;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return false;
+  }
 }
 
 /** Database info with the server file-system locations removed, for non-admin viewers. */

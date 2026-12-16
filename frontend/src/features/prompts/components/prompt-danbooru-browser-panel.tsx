@@ -306,7 +306,7 @@ export function PromptDanbooruBrowserPanel({ toolbarProps }: { toolbarProps: Pro
       )}
     >
       <div className="space-y-4">
-        {isDanbooruDbAvailable && canManageDatabase ? <PromptDanbooruInstallation available /> : null}
+        {(isDanbooruDbAvailable || summaryQuery.isError) && canManageDatabase ? <PromptDanbooruInstallation available={isDanbooruDbAvailable} outdated={summaryQuery.isError} /> : null}
         <CharacterRelatedTagOptionsPopup
           open={activeSection === 'characters' && isRelatedTagOptionsOpen}
           anchorRef={relatedTagOptionsAnchorRef}

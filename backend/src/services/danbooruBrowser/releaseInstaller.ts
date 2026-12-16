@@ -8,6 +8,7 @@ import Database from 'better-sqlite3';
 import {
   danbooruReleaseDirectory,
   danbooruReleaseManifestPath,
+  isCurrentDanbooruSchemaFile,
   readInstalledDanbooruRelease,
   type InstalledDanbooruRelease,
 } from './dbResolver';
@@ -115,8 +116,14 @@ class DanbooruReleaseInstaller {
 
   async status(refresh = false) {
     const customPath = Boolean(process.env.DANBOORU_SQLITE_PATH?.trim());
-    if (!customPath) await this.getLatest(refresh).catch(() => undefined);
     const installed = customPath ? null : readInstalledDanbooruRelease();
+    const installedOutdated = Boolean(installed && !isCurrentDanbooruSchemaFile(path.join(danbooruReleaseDirectory, installed.fileName)));
+    const needsFreshRelease = Boolean(
+      installedOutdated
+      && !this.running
+      && (!this.latest || this.latest.sha256 === installed?.sha256 || this.latest.version === installed?.version),
+    );
+    if (!customPath) await this.getLatest(refresh || needsFreshRelease).catch(() => undefined);
     return {
       ...this.job,
       canInstall: !customPath,
@@ -124,7 +131,7 @@ class DanbooruReleaseInstaller {
       installedRevision: installed?.fileName ?? null,
       latestVersion: this.latest?.version ?? null,
       latestSize: this.latest?.size ?? null,
-      updateAvailable: Boolean(this.latest && (!installed || installed.sha256 !== this.latest.sha256 || installed.version !== this.latest.version)),
+      updateAvailable: Boolean(this.latest && (!installed || installedOutdated || installed.sha256 !== this.latest.sha256 || installed.version !== this.latest.version)),
       releaseError: this.releaseError,
     };
   }
@@ -165,7 +172,8 @@ class DanbooruReleaseInstaller {
     try {
       const release = await this.getLatest(true);
       const installed = readInstalledDanbooruRelease();
-      if (installed?.sha256 === release.sha256 && installed.version === release.version) {
+      const installedCurrent = Boolean(installed && isCurrentDanbooruSchemaFile(path.join(danbooruReleaseDirectory, installed.fileName)));
+      if (installedCurrent && installed?.sha256 === release.sha256 && installed.version === release.version) {
         return;
       }
       this.job.phase = 'downloading';

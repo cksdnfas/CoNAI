@@ -3,6 +3,7 @@ import {
   getPromptCollectionTableName as getPromptTableName,
 } from '../../utils/promptTables';
 import {
+  isCurrentDanbooruSchemaFile,
   resolveDanbooruDbInfo,
   type DanbooruBrowserDatabaseInfo,
 } from '../danbooruBrowser/dbResolver';
@@ -23,11 +24,18 @@ function escapeSqliteString(value: string): string {
 }
 
 export function getDanbooruGroupingDatabaseInfo(): DanbooruBrowserDatabaseInfo {
-  return resolveDanbooruDbInfo();
+  const database = resolveDanbooruDbInfo();
+  if (database.available && !isCurrentDanbooruSchemaFile(database.path)) {
+    return { ...database, available: false, outdatedSchema: true };
+  }
+  return database;
 }
 
 export function ensureDanbooruGroupingDbAttached(): DanbooruBrowserDatabaseInfo {
-  const database = resolveDanbooruDbInfo();
+  const database = getDanbooruGroupingDatabaseInfo();
+  if (database.outdatedSchema) {
+    throw new Error('Installed Danbooru database uses an outdated schema. Please update the Danbooru database.');
+  }
   if (!database.available) {
     throw new Error(`Danbooru database not found. Place a DB file matching ${database.filePatterns.join(' or ')} in ${database.expectedDirectory}. Download guide: ${database.downloadUrl}`);
   }

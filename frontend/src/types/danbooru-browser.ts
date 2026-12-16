@@ -27,6 +27,7 @@ export interface DanbooruBrowserPagination {
 
 export interface DanbooruBrowserDatabaseInfo {
   available: boolean
+  outdatedSchema?: boolean
   /** Server file-system locations: only sent to admins (or the local owner before any account exists). */
   path?: string
   expectedPath?: string

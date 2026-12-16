@@ -208,17 +208,49 @@ test('Danbooru installs track latest releases and publish only verified database
     assert.equal((await finish()).installedVersion, 'test-3', 'retry succeeds after an external failure')
   })
 
-  await t.test('external database paths, outdated DB rejection, and another process installation are protected', async () => {
+  await t.test('external database paths, outdated DB upgrade flow, and another process installation are protected', async () => {
     const outdatedPath = path.join(root, 'outdated.sqlite')
     fs.writeFileSync(outdatedPath, databaseBytes('old_tag', { legacy: true }))
     process.env.DANBOORU_SQLITE_PATH = outdatedPath
     browser.close()
+    assert.equal(browser.isAvailable(), false, 'outdated DB is reported unavailable for graceful degradation')
+    const outdatedSummary = browser.getSummary()
+    assert.equal(outdatedSummary.database.available, false)
+    assert.equal(outdatedSummary.database.outdatedSchema, true)
     assert.throws(() => browser.listTags({}), /outdated schema/)
     process.env.DANBOORU_SQLITE_PATH = path.join(root, 'external.sqlite')
     assert.equal((await installer.status()).canInstall, false)
     assert.throws(() => installer.start(), /custom Danbooru database path/)
     assert.equal(resolver.resolveDanbooruDbInfo().path, process.env.DANBOORU_SQLITE_PATH)
     delete process.env.DANBOORU_SQLITE_PATH
+
+    // Managed outdated DB (existing user upgrading CoNAI before updating DB): status bypasses cache, flags updateAvailable, and upgrades cleanly.
+    const legacyBytes = databaseBytes('legacy_managed_tag', { legacy: true })
+    const legacyFile = '00000000-0000-0000-0000-000000000001.sqlite'
+    fs.writeFileSync(path.join(resolver.danbooruReleaseDirectory, legacyFile), legacyBytes)
+    fs.writeFileSync(resolver.danbooruReleaseManifestPath, JSON.stringify({
+      version: 'test-3',
+      sha256: createHash('sha256').update(legacyBytes).digest('hex'),
+      size: legacyBytes.length,
+      fileName: legacyFile,
+    }))
+    browser.close()
+    assert.equal(browser.isAvailable(), false)
+    assert.equal(browser.getSummary().database.outdatedSchema, true)
+    version = 'test-4'
+    bytes = databaseBytes('upgraded_tag', { withDescriptions: true })
+    const outdatedStatus = await installer.status()
+    assert.equal(outdatedStatus.updateAvailable, true, 'outdated managed DB must force-refresh release status and offer update')
+    assert.equal(outdatedStatus.latestVersion, 'test-4')
+    installer.start()
+    const upgraded = await finish()
+    assert.equal(upgraded.phase, 'completed', upgraded.error ?? '')
+    assert.equal(upgraded.installedVersion, 'test-4')
+    assert.equal(browser.isAvailable(), true)
+    assert.equal(browser.getSummary().database.available, true)
+    assert.equal(browser.getSummary().database.outdatedSchema, undefined)
+    assert.equal(browser.listTags({ category: '0' }).items[0].name, 'upgraded_tag')
+
     const lock = path.join(resolver.danbooruReleaseDirectory, 'install.lock')
     fs.writeFileSync(lock, '')
     installer.start()
