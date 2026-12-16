@@ -1,4 +1,4 @@
-import type { SearchChip, SearchOperator, SearchScope } from '@/features/search/search-types'
+import type { SearchAiToolGroup, SearchChip, SearchOperator, SearchScope } from '@/features/search/search-types'
 import { createAIToolSearchChip, createSearchChipId, normalizeAIToolGroupValue } from '@/features/search/search-utils'
 
 interface FilterConditionLike {
@@ -64,7 +64,7 @@ function buildSearchChipFromCondition(condition: FilterConditionLike, operator: 
   }
 
   if (scope === 'tool') {
-    const chip = createAIToolSearchChip(value as 'nai' | 'comfyui' | 'other', { operator })
+    const chip = createAIToolSearchChip(value as SearchAiToolGroup, { operator })
     return chip ? { ...chip, id: createSearchChipId('tool') } : null
   }
 

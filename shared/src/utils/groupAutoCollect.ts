@@ -7,7 +7,7 @@ import type { ComplexFilter, FilterCondition } from '../types/filter'
  */
 export const GROUP_AUTO_COLLECT_SCOPES = ['positive', 'negative', 'auto_tag', 'model', 'lora', 'ai_tool'] as const
 export const GROUP_AUTO_COLLECT_OPERATORS = ['AND', 'OR', 'NOT'] as const
-export const GROUP_AUTO_COLLECT_AI_TOOLS = ['nai', 'comfyui', 'other'] as const
+export const GROUP_AUTO_COLLECT_AI_TOOLS = ['nai', 'codex', 'api', 'comfyui', 'other'] as const
 export const GROUP_AUTO_COLLECT_RULE_LIMIT = 64
 
 export type GroupAutoCollectScope = typeof GROUP_AUTO_COLLECT_SCOPES[number]

@@ -61,8 +61,8 @@ export function useGroupChatPage(input: GroupChatPageInput) {
   const imageHashes = canReadImages ? input.images.flatMap((image) => image.composite_hash ? [image.composite_hash] : []).slice(0, 100) : []
   const assignableIds = input.assignableGroups.slice(0, 200).map((group) => group.id)
   const ruleHelp = t({
-    ko: '자동수집 규칙: scope는 positive/negative(프롬프트에 포함된 글), auto_tag(오토 태그, 예: misty_(pokemon)), model, lora, ai_tool(nai/comfyui/other). operator는 AND(모두 만족), OR(하나 이상), NOT(제외).',
-    en: 'Auto-collect rules: scope positive/negative (prompt text), auto_tag (tagger tag, e.g. misty_(pokemon)), model, lora, ai_tool (nai/comfyui/other). operator AND (all), OR (any), NOT (exclude).',
+    ko: '자동수집 규칙: scope는 positive/negative(프롬프트에 포함된 글), auto_tag(오토 태그, 예: misty_(pokemon)), model, lora, ai_tool(nai/codex/api/comfyui/other). operator는 AND(모두 만족), OR(하나 이상), NOT(제외).',
+    en: 'Auto-collect rules: scope positive/negative (prompt text), auto_tag (tagger tag, e.g. misty_(pokemon)), model, lora, ai_tool (nai/codex/api/comfyui/other). operator AND (all), OR (any), NOT (exclude).',
   })
 
   useChatPageRegistration({

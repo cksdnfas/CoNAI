@@ -3,6 +3,7 @@ import { RatingWeights } from '../../types/rating';
 import { ImageSafetyService } from '../imageSafetyService';
 import { MediaPostprocessVisibilityService } from '../mediaPostprocessVisibilityService';
 import { buildSqlContainsPattern, SQL_LIKE_ESCAPE_CLAUSE } from '../../utils/sqlLike';
+import { buildAiToolGroupConditionSql } from '../../utils/aiToolGroup';
 import { buildComplexFilterAutoTagCondition } from './complexFilterAutoTagSql';
 import { buildOnOrAfterDateSql, buildOnOrBeforeDateSql } from '../../utils/sqlDateRange';
 import { buildInGroupsSql } from '../../utils/groupExclusion';
@@ -326,18 +327,7 @@ function buildBasicConditionSQL(condition: FilterCondition, params: any[]): stri
     return 'im.ai_tool = ?';
   }
   if (condition.type === 'ai_tool_group') {
-    const normalizedValue = String(condition.value).trim().toLowerCase();
-
-    if (normalizedValue === 'nai') {
-      return `LOWER(COALESCE(im.ai_tool, '')) = 'novelai'`;
-    }
-    if (normalizedValue === 'comfyui') {
-      return `LOWER(COALESCE(im.ai_tool, '')) = 'comfyui'`;
-    }
-    if (normalizedValue === 'other') {
-      return `COALESCE(TRIM(im.ai_tool), '') != '' AND LOWER(im.ai_tool) NOT IN ('novelai', 'comfyui')`;
-    }
-    return null;
+    return buildAiToolGroupConditionSql(condition.value, 'im.ai_tool', 'im.model_name');
   }
   if (condition.type === 'model_name') {
     params.push(buildSqlContainsPattern(String(condition.value)));

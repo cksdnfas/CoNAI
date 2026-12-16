@@ -5,7 +5,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useI18n } from '@/i18n'
 import { clearSearchHistory, deleteSearchHistory, getSearchHistory, saveSearchHistory } from '@/lib/api-search'
-import { SEARCH_SCOPE_LABEL_KEYS } from '@/features/search/search-constants'
+import { SEARCH_SCOPE_LABEL_KEYS, SEARCH_TAB_SCOPES_WITH_MEANING } from '@/features/search/search-constants'
 import type { SearchAiToolGroup, SearchChip, SearchHistoryEntry, SearchOperator, SearchScope } from '@/features/search/search-types'
 import { appendUniqueSearchChip, buildSearchHistoryLabel, createAIToolSearchChip, createTextSearchChip, cycleSearchOperator, getMeaningSearchText, isFixedOperatorChip } from '@/features/search/search-utils'
 import { buildHomeSearchString, decodeSearchChipsParam, encodeSearchChipsParam, readHomeSortParam, readSearchChipsParam, type HomeSortOrder } from './home-search-url'
@@ -205,7 +205,10 @@ export function HomeSearchProvider({ children }: { children: ReactNode }) {
     }
 
     const nextDraftChips = appendUniqueSearchChip(draftChips, chip)
-    setSearchScopeState(scope)
+    // A LoRA chip (a tag click) keeps the current tab: LoRA has no tab of its own.
+    if (SEARCH_TAB_SCOPES_WITH_MEANING.includes(scope)) {
+      setSearchScopeState(scope)
+    }
 
     if (options?.apply) {
       commitSearchChips(nextDraftChips)

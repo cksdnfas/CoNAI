@@ -107,7 +107,7 @@ export function getMeaningSearchText(chips: SearchChip[]) {
   return chips.find((chip) => chip.scope === 'meaning')?.value.trim() || null
 }
 
-/** Create a fixed AI-tool group chip (NAI / ComfyUI / Other). */
+/** Create a fixed AI-tool group chip (NAI / Codex / API / ComfyUI / Other). */
 export function createAIToolSearchChip(tool: SearchAiToolGroup, options?: { operator?: SearchOperator }) {
   const option = SEARCH_AI_TOOL_OPTION_BY_VALUE.get(tool)
   if (!option) {
@@ -132,15 +132,8 @@ export function normalizeAIToolGroupValue(value: string): SearchAiToolGroup | nu
     return null
   }
 
-  if (normalized === 'nai' || normalized === 'novelai') {
-    return 'nai'
-  }
-
-  if (normalized === 'comfyui') {
-    return 'comfyui'
-  }
-
-  return null
+  // A raw tool name maps to its group; nothing maps to Other (an unknown name stays a JSON condition).
+  return SEARCH_AI_TOOL_OPTIONS.find((option) => option.value !== 'other' && option.aliases.some((alias) => alias.toLowerCase() === normalized))?.value ?? null
 }
 
 /** Create a rating-tier search chip using the shared rating semantics. */

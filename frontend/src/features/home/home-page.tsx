@@ -23,7 +23,7 @@ import { ImageListColumnFloatingControl } from '@/features/images/components/ima
 import { useImageListColumnPreference } from '@/features/images/components/image-list/image-list-column-preferences'
 import { SelectionBarAction } from '@/components/common/selection-action-bar'
 import { SearchChipStrip } from '@/features/search/components/search-chip-strip'
-import { SEARCH_SCOPE_TABS, SEARCH_SCOPE_TABS_WITH_MEANING, SEARCH_TEXT_INPUT_SCOPES } from '@/features/search/search-constants'
+import { SEARCH_TAB_SCOPES, SEARCH_TAB_SCOPES_WITH_MEANING, SEARCH_TEXT_INPUT_SCOPES } from '@/features/search/search-constants'
 import type { SearchScope } from '@/features/search/search-types'
 import { useI18n } from '@/i18n'
 import { useChatPage, useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
@@ -138,7 +138,7 @@ export function HomePage() {
   // The chat gets the scopes the search drawer shows: 설명 (meaning) only while image search is on.
   const viewerSettingsQuery = useQuery({ queryKey: ['image-viewer-settings'], queryFn: getImageViewerSettings, staleTime: 60_000, enabled: canViewHome && !isAnonymousSession })
   const canSearchByMeaning = viewerSettingsQuery.data?.search?.imageSearch === true
-  const chatScopes: SearchScope[] = canSearchByMeaning ? SEARCH_SCOPE_TABS_WITH_MEANING : SEARCH_SCOPE_TABS.map((tab) => tab.value)
+  const chatScopes: SearchScope[] = canSearchByMeaning ? SEARCH_TAB_SCOPES_WITH_MEANING : SEARCH_TAB_SCOPES
   const chatTextScopes = SEARCH_TEXT_INPUT_SCOPES.filter((scope) => chatScopes.includes(scope)) as TextSearchScope[]
   const chatHistory = historyEntries.slice(0, 20)
   const chatGroups = groupsQuery.data ?? []
@@ -151,7 +151,7 @@ export function HomePage() {
         ? { id: 'sortOrder', label: t({ ko: '정렬 (설명 검색은 뜻이 가까운 순 고정, 설명 칩을 빼면 최신·오래된 순)', en: 'Sort (a description search is ordered by meaning; remove its chip for newest/oldest)' }), type: 'select', value: 'meaning', options: ['meaning'], editable: false }
         : { id: 'sortOrder', label: t({ ko: '정렬 (newest: 최신순, oldest: 오래된순)', en: 'Sort (newest or oldest)' }), type: 'select', value: sortOrder, options: ['newest', 'oldest'] },
       { id: 'searchInput', label: t({ ko: '검색어 입력 (Enter로 검색 실행)', en: 'Search draft (press Enter to search)' }), type: 'text', value: searchInput },
-      { id: 'searchScope', label: t({ ko: '검색 범위 (positive·negative 프롬프트, auto 자동 태그, model, lora, meaning 설명=뜻으로 찾기)', en: 'Search scope (prompts, auto tags, model, LoRA, meaning = by description)' }), type: 'select', value: searchScope, options: [...new Set([...chatScopes, searchScope])] },
+      { id: 'searchScope', label: t({ ko: '검색 범위 (프롬프트 탭: positive·negative 프롬프트, auto 자동 태그 / model / rating 평가 / meaning 설명=뜻으로 찾기)', en: 'Search scope (prompt tab: positive/negative prompts, auto tags / model / rating / meaning = by description)' }), type: 'select', value: searchScope, options: [...new Set([...chatScopes, searchScope])] },
       { id: 'columns', label: t({ ko: '한 줄의 이미지 수', en: 'Images per row' }), type: 'number', value: homeColumnCount, min: minHomeColumnCount, max: maxHomeColumnCount, integer: true, viewOnly: true },
       { id: 'hideGroups', label: t({ ko: '그룹 숨김 켜기 (data.hiddenGroups를 갤러리에서 뺌)', en: 'Hide groups (leave data.hiddenGroups out of the gallery)' }), type: 'boolean', value: hidingEnabled },
     ],
@@ -194,7 +194,7 @@ export function HomePage() {
       }
       // Applied straight away with the search drawer closed, so the chat panel stays where it is.
       if (id === 'library.search') {
-        const scope = typeof args.scope === 'string' ? args.scope as TextSearchScope : searchScope === 'rating' || searchScope === 'tool' ? 'positive' : searchScope
+        const scope = typeof args.scope === 'string' ? args.scope as TextSearchScope : chatTextScopes.includes(searchScope as TextSearchScope) ? searchScope as TextSearchScope : 'positive'
         if (!chatTextScopes.includes(scope)) throw new Error('설명 검색이 꺼져 있어.')
         if (!addScopedTextChip(scope, String(args.query), { apply: true })) throw new Error('검색어가 비었어.')
         return

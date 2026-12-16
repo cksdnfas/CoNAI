@@ -6,10 +6,10 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Textarea } from '@/components/ui/textarea'
 import { SearchChipList } from '@/features/search/components/search-chip-list'
 import { SearchScopeTabs } from '@/features/search/components/search-scope-tabs'
-import { SearchSuggestionList } from '@/features/search/components/search-suggestion-list'
+import { SearchSuggestionList, SearchSuggestionTabs } from '@/features/search/components/search-suggestion-list'
 import { SEARCH_SCOPE_LABEL_KEYS, isTextInputSearchScope } from '@/features/search/search-constants'
-import { useSearchSuggestionData } from '@/features/search/use-search-suggestion-data'
-import type { SearchChip, SearchOperator, SearchScope } from '@/features/search/search-types'
+import { useLastPromptScope, useSearchSuggestionData } from '@/features/search/use-search-suggestion-data'
+import type { SearchChip, SearchModelTool, SearchOperator, SearchScope } from '@/features/search/search-types'
 import {
   buildComplexFilterPayload,
   buildSearchChipKey,
@@ -53,8 +53,6 @@ function getSearchScopePlaceholder(scope: SearchScope, t: ReturnType<typeof useI
       return t({ ko: '오토 태그', en: 'Auto tag' })
     case 'model':
       return t({ ko: '모델명', en: 'Model name' })
-    case 'lora':
-      return t({ ko: 'LoRA 이름', en: 'LoRA name' })
     default:
       return ''
   }
@@ -71,17 +69,18 @@ export function AutoCollectChipEditor({ initialJsonText, onChange }: AutoCollect
   const [warningMessage, setWarningMessage] = useState<string | null>(null)
   const [isSuggestionPanelOpen, setIsSuggestionPanelOpen] = useState(false)
   const searchSectionRef = useRef<HTMLElement | null>(null)
+  const [modelTool, setModelTool] = useState<SearchModelTool>('all')
+  const promptScope = useLastPromptScope(searchScope)
 
   const {
     promptSuggestions,
+    promptCounts,
     filteredRatingTiers,
     modelSuggestions,
-    loraSuggestions,
     suggestionsLoading,
     ratingTiersLoading,
     modelSuggestionsLoading,
-    loraSuggestionsLoading,
-  } = useSearchSuggestionData(searchScope, searchInput)
+  } = useSearchSuggestionData(searchScope, searchInput, modelTool)
 
   useEffect(() => {
     const parsedState = parseAutoCollectChipState(initialJsonText)
@@ -170,9 +169,6 @@ export function AutoCollectChipEditor({ initialJsonText, onChange }: AutoCollect
     if (searchScope === 'rating') {
       return t('groups.components.auto.collect.chip.editor.rating.tier')
     }
-    if (searchScope === 'tool') {
-      return t({ ko: 'AI Tool', en: 'AI Tool' })
-    }
     return t({ ko: '{scopeLabel} 추천', en: '{scopeLabel} suggestions' }, { scopeLabel: t(SEARCH_SCOPE_LABEL_KEYS[searchScope]) })
   }, [searchScope, t])
 
@@ -214,7 +210,7 @@ export function AutoCollectChipEditor({ initialJsonText, onChange }: AutoCollect
               <div className="theme-floating-panel overflow-hidden rounded-sm">
                 <div className="flex items-center gap-2 px-(--theme-panel-padding-x) py-2.5">
                   <div className="min-w-0 flex-1">
-                    <SearchScopeTabs searchScope={searchScope} onChange={setSearchScope} />
+                    <SearchScopeTabs searchScope={searchScope} promptScope={promptScope} onChange={setSearchScope} />
                   </div>
 
                   <IconButton
@@ -227,6 +223,15 @@ export function AutoCollectChipEditor({ initialJsonText, onChange }: AutoCollect
                   </IconButton>
                 </div>
 
+                <SearchSuggestionTabs
+                  className="px-(--theme-panel-padding-x)"
+                  searchScope={searchScope}
+                  promptCounts={promptCounts}
+                  modelTool={modelTool}
+                  onChangeScope={setSearchScope}
+                  onChangeModelTool={setModelTool}
+                />
+
                 <div className="max-h-[420px] overflow-y-auto py-2">
                   <SearchSuggestionList
                     searchScope={searchScope}
@@ -234,11 +239,10 @@ export function AutoCollectChipEditor({ initialJsonText, onChange }: AutoCollect
                     promptSuggestions={promptSuggestions}
                     filteredRatingTiers={filteredRatingTiers}
                     modelSuggestions={modelSuggestions}
-                    loraSuggestions={loraSuggestions}
+                    modelTool={modelTool}
                     suggestionsLoading={suggestionsLoading}
                     ratingTiersLoading={ratingTiersLoading}
                     modelSuggestionsLoading={modelSuggestionsLoading}
-                    loraSuggestionsLoading={loraSuggestionsLoading}
                     onSubmitInput={submitSearchInput}
                     onSelectSuggestion={(item) => appendChip(createAutoCollectChip(searchScope, 'OR', item.prompt))}
                     onSelectMetadataSuggestion={(value) => appendChip(createAutoCollectChip(searchScope, 'OR', value))}

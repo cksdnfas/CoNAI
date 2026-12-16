@@ -10,6 +10,7 @@ import { MediaImageFeaturesModel } from './MediaImageFeaturesModel';
 import { MediaMetadataFileQueries } from './MediaMetadataFileQueries';
 import { AggregateCache, resolveSearchTotal } from '../../services/aggregateCache';
 import { placeholdersFor, sortedUniqueChunks } from '../../utils/sqlInChunks';
+import { buildAiToolGroupCaseSql, type AiToolGroup } from '../../utils/aiToolGroup';
 
 function normalizeSuggestionLimit(limit: number, fallback = 16, max = 50): number {
   if (!Number.isFinite(limit) || limit <= 0) {
@@ -329,6 +330,27 @@ export class MediaMetadataModel {
       ORDER BY count DESC, model_name ASC
     `).all() as SuggestionRow[]);
     return filterSuggestionRows(rows, normalizedQuery, normalizedLimit);
+  }
+
+  /**
+   * 검색 UI 모델 탭의 도구별 모델 후보 (one cached model × tool-group list, filtered like the whole list).
+   * `other` lists every model outside the four named tools, rows without a tool included, so no model goes missing.
+   */
+  static searchModelSuggestionsByTool(tool: AiToolGroup, query = '', limit = 16): Array<{ value: string; count: number }> {
+    const normalizedQuery = query.trim().toLowerCase();
+    const normalizedLimit = normalizeSuggestionLimit(limit);
+    const readyCondition = getReadyMediaMetadataCondition();
+
+    const rows = resolveLibraryAggregate(`suggest:model-tool:${readyCondition}`, () => db.prepare(`
+      SELECT model_name as value, ${buildAiToolGroupCaseSql('ai_tool', 'model_name')} as tool_group, COUNT(*) as count
+      FROM media_metadata
+      WHERE model_name IS NOT NULL
+        AND TRIM(model_name) != ''
+        AND ${readyCondition}
+      GROUP BY model_name, tool_group
+      ORDER BY count DESC, model_name ASC
+    `).all() as Array<SuggestionRow & { tool_group: AiToolGroup }>);
+    return filterSuggestionRows(rows.filter((row) => row.tool_group === tool), normalizedQuery, normalizedLimit);
   }
 
   /**

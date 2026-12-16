@@ -1,6 +1,6 @@
 import { createApiFallbackError } from '@/i18n/api-error-fallbacks'
 import { requestApiData, requestJson } from '@/lib/api-request'
-import type { RatingTierRecord, SearchChip, SearchHistoryEntry, SearchMetadataSuggestion } from '@/features/search/search-types'
+import type { RatingTierRecord, SearchChip, SearchHistoryEntry, SearchMetadataSuggestion, SearchModelTool } from '@/features/search/search-types'
 
 interface ApiResponse<T> {
   success: boolean
@@ -52,20 +52,14 @@ export async function getRatingTiers() {
   return requestApiData<RatingTierRecord[]>('/api/runtime-media-settings/rating-tiers', 'search.ratingTiers.load', undefined, { requireData: true })
 }
 
-/** Load distinct model suggestions from indexed image metadata. */
-export async function getSearchModelSuggestions(params?: { query?: string; limit?: number }) {
+/** Load distinct model suggestions from indexed image metadata, optionally of one generation tool. */
+export async function getSearchModelSuggestions(params?: { query?: string; limit?: number; tool?: SearchModelTool }) {
   const searchParams = new URLSearchParams()
   searchParams.set('q', params?.query ?? '')
   searchParams.set('limit', String(params?.limit ?? 16))
+  if (params?.tool && params.tool !== 'all') {
+    searchParams.set('tool', params.tool)
+  }
 
   return requestApiData<SearchMetadataSuggestion[]>(`/api/search-options/models?${searchParams.toString()}`, 'search.modelSuggestions.load', undefined, { requireData: true })
-}
-
-/** Load distinct LoRA suggestions from indexed image metadata. */
-export async function getSearchLoraSuggestions(params?: { query?: string; limit?: number }) {
-  const searchParams = new URLSearchParams()
-  searchParams.set('q', params?.query ?? '')
-  searchParams.set('limit', String(params?.limit ?? 16))
-
-  return requestApiData<SearchMetadataSuggestion[]>(`/api/search-options/loras?${searchParams.toString()}`, 'search.loraSuggestions.load', undefined, { requireData: true })
 }

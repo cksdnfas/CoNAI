@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { MediaMetadataModel } from '../models/Image/MediaMetadataModel';
+import { normalizeAiToolGroup } from '../utils/aiToolGroup';
 
 const router = Router();
 
@@ -22,7 +23,15 @@ router.get('/models', asyncHandler(async (req: Request, res: Response) => {
   try {
     const query = typeof req.query.q === 'string' ? req.query.q : '';
     const limit = parseLimit(req.query.limit);
-    const items = MediaMetadataModel.searchModelSuggestions(query, limit);
+    // `tool` narrows to one generation-tool group (the search drawer's model tabs); absent or `all` keeps the whole list.
+    const rawTool = typeof req.query.tool === 'string' ? req.query.tool.trim().toLowerCase() : '';
+    const tool = rawTool && rawTool !== 'all' ? normalizeAiToolGroup(rawTool) : null;
+    if (rawTool && rawTool !== 'all' && !tool) {
+      return res.status(400).json({ success: false, error: 'Unknown tool' } satisfies ApiResponse<never>);
+    }
+    const items = tool
+      ? MediaMetadataModel.searchModelSuggestionsByTool(tool, query, limit)
+      : MediaMetadataModel.searchModelSuggestions(query, limit);
 
     const response: ApiResponse<typeof items> = {
       success: true,

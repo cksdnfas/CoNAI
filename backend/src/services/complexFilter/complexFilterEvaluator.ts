@@ -7,6 +7,7 @@ import { normalizeAutoTagSearchTerm } from '../autoTagSearch/autoTagSearchTerms'
 import { ImageSafetyService } from '../imageSafetyService';
 import { ImageMetadataRecord } from '../../types/image';
 import { parseJsonOr } from '../../utils/json';
+import { matchesAiToolGroup } from '../../utils/aiToolGroup';
 
 export function matchesComplexFilterImage(filter: ComplexFilter, image: ImageMetadataRecord): boolean {
   if (ImageSafetyService.isHidden(image.rating_score)) {
@@ -77,19 +78,7 @@ function evaluateBasicCondition(
   }
 
   if (condition.type === 'ai_tool_group') {
-    const normalizedValue = value.trim().toLowerCase();
-    const aiTool = (image.ai_tool || '').trim().toLowerCase();
-
-    if (normalizedValue === 'nai') {
-      return aiTool === 'novelai';
-    }
-    if (normalizedValue === 'comfyui') {
-      return aiTool === 'comfyui';
-    }
-    if (normalizedValue === 'other') {
-      return aiTool !== '' && aiTool !== 'novelai' && aiTool !== 'comfyui';
-    }
-    return null;
+    return matchesAiToolGroup(value, image.ai_tool, image.model_name);
   }
 
   if (condition.type === 'model_name') {

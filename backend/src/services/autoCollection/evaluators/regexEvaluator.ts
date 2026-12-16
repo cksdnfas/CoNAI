@@ -9,6 +9,7 @@
 
 import { AutoCollectCondition } from '@conai/shared';
 import { ConditionEvaluator, EvaluableImage } from '../types';
+import { matchesAiToolGroup } from '../../../utils/aiToolGroup';
 
 // Typed require mirrors QueryCacheService: the legacy ambient declaration in
 // src/types/lru-cache.d.ts does not match the installed lru-cache v11 API.
@@ -107,7 +108,7 @@ export class RegexEvaluator implements ConditionEvaluator {
         );
 
       case 'ai_tool_group':
-        return this.evaluateAIToolGroup(image.ai_tool || '', value);
+        return matchesAiToolGroup(value, image.ai_tool, image.model_name) ?? false;
 
       case 'lora_model': {
         const loraValue = (image as { lora_models?: string | string[] | null }).lora_models;
@@ -182,26 +183,6 @@ export class RegexEvaluator implements ConditionEvaluator {
     const target = caseSensitive ? targetText : targetText.toLowerCase();
     const search = caseSensitive ? searchValue : searchValue.toLowerCase();
     return target === search;
-  }
-
-  /**
-   * Evaluate grouped AI tool options used by the shared search UI.
-   */
-  private evaluateAIToolGroup(targetText: string, searchValue: string): boolean {
-    const normalizedTarget = targetText.trim().toLowerCase();
-    const normalizedSearch = searchValue.trim().toLowerCase();
-
-    if (normalizedSearch === 'nai') {
-      return normalizedTarget === 'novelai';
-    }
-    if (normalizedSearch === 'comfyui') {
-      return normalizedTarget === 'comfyui';
-    }
-    if (normalizedSearch === 'other') {
-      return normalizedTarget.length > 0 && normalizedTarget !== 'novelai' && normalizedTarget !== 'comfyui';
-    }
-
-    return false;
   }
 
   /**

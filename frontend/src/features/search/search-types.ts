@@ -1,7 +1,11 @@
 /** `meaning` = a description matched by image embeddings (one per search, always included, orders the results). */
 export type SearchScope = 'positive' | 'negative' | 'auto' | 'rating' | 'model' | 'lora' | 'tool' | 'meaning'
 export type SearchOperator = 'OR' | 'AND' | 'NOT'
-export type SearchAiToolGroup = 'nai' | 'comfyui' | 'other'
+export type SearchAiToolGroup = 'nai' | 'codex' | 'api' | 'comfyui' | 'other'
+/** The library search's top tabs; 프롬프트 holds the positive · negative · auto scopes as its sub-tabs. */
+export type SearchTab = 'prompt' | 'model' | 'rating' | 'meaning'
+/** The model tab's tool tab. */
+export type SearchModelTool = 'all' | SearchAiToolGroup
 
 export interface SearchChip {
   id: string

@@ -1,15 +1,8 @@
 import type { TranslationDictionary } from '@/i18n'
-import type { SearchAiToolOption, SearchOperator, SearchScope } from './search-types'
+import type { SearchAiToolOption, SearchOperator, SearchScope, SearchTab } from './search-types'
 
-export const SEARCH_SCOPE_TABS: Array<{ value: SearchScope }> = [
-  { value: 'positive' },
-  { value: 'negative' },
-  { value: 'auto' },
-  { value: 'rating' },
-  { value: 'model' },
-  { value: 'lora' },
-  { value: 'tool' },
-]
+/** Scopes the search tabs reach: 프롬프트 (positive · negative · auto), 모델, 평가. LoRA and AI-tool chips still come from history, URLs and tag clicks. */
+export const SEARCH_TAB_SCOPES: SearchScope[] = ['positive', 'negative', 'auto', 'model', 'rating']
 
 export const SEARCH_SCOPE_LABEL_KEYS: Record<SearchScope, string> = {
   positive: 'search.search.constants.positive',
@@ -22,8 +15,31 @@ export const SEARCH_SCOPE_LABEL_KEYS: Record<SearchScope, string> = {
   meaning: 'search.search.constants.meaning',
 }
 
-/** The library search's tabs when image search is on: the chip scopes plus a description. */
-export const SEARCH_SCOPE_TABS_WITH_MEANING: SearchScope[] = [...SEARCH_SCOPE_TABS.map((tab) => tab.value), 'meaning']
+/** The library search's scopes when image search is on: the tab scopes plus a description. */
+export const SEARCH_TAB_SCOPES_WITH_MEANING: SearchScope[] = [...SEARCH_TAB_SCOPES, 'meaning']
+
+export const SEARCH_TAB_LABEL_KEYS: Record<SearchTab, string> = {
+  prompt: 'search.search.constants.prompt',
+  model: 'search.search.constants.model',
+  rating: 'search.search.constants.rating',
+  meaning: 'search.search.constants.meaning',
+}
+
+/** The top tab a scope sits under (legacy LoRA / AI-tool scopes under 모델). */
+export function getSearchTab(scope: SearchScope): SearchTab {
+  switch (scope) {
+    case 'positive':
+    case 'negative':
+    case 'auto':
+      return 'prompt'
+    case 'model':
+    case 'lora':
+    case 'tool':
+      return 'model'
+    default:
+      return scope
+  }
+}
 
 /** Plain-language chip operator labels (AND = must match, OR = any of, NOT = exclude). */
 export const SEARCH_OPERATOR_LABELS: Record<SearchOperator, TranslationDictionary> = {
@@ -47,6 +63,8 @@ export const SEARCH_TEXT_INPUT_SCOPES: SearchScope[] = ['positive', 'negative', 
 
 export const SEARCH_AI_TOOL_OPTIONS: SearchAiToolOption[] = [
   { value: 'nai', label: 'NAI', aliases: ['NovelAI', 'NAI'] },
+  { value: 'codex', label: 'Codex', aliases: ['Codex'] },
+  { value: 'api', label: 'API', aliases: ['OpenAI', 'Gemini', 'image_api', 'API'] },
   { value: 'comfyui', label: 'ComfyUI', aliases: ['ComfyUI'] },
   { value: 'other', label: 'Other', aliases: ['Other'] },
 ]

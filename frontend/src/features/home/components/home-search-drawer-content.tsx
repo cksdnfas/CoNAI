@@ -14,11 +14,11 @@ import { Text } from '@/components/ui/text'
 import { Tip } from '@/components/ui/tooltip'
 import { SearchChipList } from '@/features/search/components/search-chip-list'
 import { SearchScopeTabs } from '@/features/search/components/search-scope-tabs'
-import { SearchSuggestionList } from '@/features/search/components/search-suggestion-list'
-import { SEARCH_OPERATOR_DESCRIPTIONS, SEARCH_OPERATOR_LABELS, SEARCH_SCOPE_LABEL_KEYS, SEARCH_SCOPE_TABS_WITH_MEANING } from '@/features/search/search-constants'
+import { SearchSuggestionList, SearchSuggestionTabs } from '@/features/search/components/search-suggestion-list'
+import { SEARCH_OPERATOR_DESCRIPTIONS, SEARCH_OPERATOR_LABELS, SEARCH_SCOPE_LABEL_KEYS } from '@/features/search/search-constants'
 import { createRatingSearchChip, getSearchScopeStyle } from '@/features/search/search-utils'
-import type { RatingTierRecord } from '@/features/search/search-types'
-import { useSearchSuggestionData } from '@/features/search/use-search-suggestion-data'
+import type { RatingTierRecord, SearchModelTool } from '@/features/search/search-types'
+import { useLastPromptScope, useSearchSuggestionData } from '@/features/search/use-search-suggestion-data'
 import { useHomeSearch } from '@/features/home/home-search-context'
 import { useI18n } from '@/i18n'
 import { getImageViewerSettings } from '@/lib/api-settings'
@@ -41,6 +41,7 @@ interface HomeSearchSuggestionPanelProps {
 /** Render the shared suggestion panel below the drawer search input. */
 function HomeSearchSuggestionPanel({
   searchScope,
+  setSearchScope,
   searchInput,
   submitSearchFromInput,
   addSuggestionChip,
@@ -49,17 +50,17 @@ function HomeSearchSuggestionPanel({
   onClose,
   className,
   style,
-}: Omit<HomeSearchSuggestionPanelProps, 'setSearchScope'>) {
+}: HomeSearchSuggestionPanelProps) {
+  const [modelTool, setModelTool] = useState<SearchModelTool>('all')
   const {
     promptSuggestions,
+    promptCounts,
     filteredRatingTiers,
     modelSuggestions,
-    loraSuggestions,
     suggestionsLoading,
     ratingTiersLoading,
     modelSuggestionsLoading,
-    loraSuggestionsLoading,
-  } = useSearchSuggestionData(searchScope, searchInput)
+  } = useSearchSuggestionData(searchScope, searchInput, modelTool)
   const { t } = useI18n()
 
   return (
@@ -73,6 +74,15 @@ function HomeSearchSuggestionPanel({
         </div>
       ) : null}
 
+      <SearchSuggestionTabs
+        className="px-(--theme-panel-padding-x) pt-2"
+        searchScope={searchScope}
+        promptCounts={promptCounts}
+        modelTool={modelTool}
+        onChangeScope={setSearchScope}
+        onChangeModelTool={setModelTool}
+      />
+
       <div className="max-h-[420px] overflow-y-auto py-2">
         <SearchSuggestionList
           searchScope={searchScope}
@@ -80,11 +90,10 @@ function HomeSearchSuggestionPanel({
           promptSuggestions={promptSuggestions}
           filteredRatingTiers={filteredRatingTiers}
           modelSuggestions={modelSuggestions}
-          loraSuggestions={loraSuggestions}
+          modelTool={modelTool}
           suggestionsLoading={suggestionsLoading}
           ratingTiersLoading={ratingTiersLoading}
           modelSuggestionsLoading={modelSuggestionsLoading}
-          loraSuggestionsLoading={loraSuggestionsLoading}
           onSubmitInput={submitSearchFromInput}
           onSelectSuggestion={(item: PromptCollectionItem) => addSuggestionChip(item.prompt)}
           onSelectMetadataSuggestion={(value: string) => addSuggestionChip(value)}
@@ -133,6 +142,7 @@ export function HomeSearchDrawerContent({ active, onReturnFocus }: { active: boo
     enabled: active && isDrawerOpen,
   })
   const canSearchByMeaning = viewerSettingsQuery.data?.search?.imageSearch === true
+  const promptScope = useLastPromptScope(searchScope)
 
   const closeFromDrawer = useCallback(() => {
     onReturnFocus()
@@ -214,10 +224,6 @@ export function HomeSearchDrawerContent({ active, onReturnFocus }: { active: boo
     searchInputRef.current?.focus({ preventScroll: true })
   }
 
-  const handleAddAIToolChip = (tool: 'nai' | 'comfyui' | 'other') => {
-    addAIToolChip(tool)
-  }
-
   const handleAddRatingChip = (chip: ReturnType<typeof createRatingSearchChip>) => {
     addRatingChip(chip)
   }
@@ -266,16 +272,17 @@ export function HomeSearchDrawerContent({ active, onReturnFocus }: { active: boo
 
         <div className="theme-drawer-body flex-1 space-y-4 overflow-y-auto">
           <section ref={searchSectionRef} className="space-y-3">
-            <SearchScopeTabs searchScope={searchScope} onChange={setSearchScope} scopes={canSearchByMeaning ? SEARCH_SCOPE_TABS_WITH_MEANING : undefined} />
+            <SearchScopeTabs searchScope={searchScope} promptScope={promptScope} onChange={setSearchScope} withMeaning={canSearchByMeaning} />
             <SearchField ref={searchInputRef} value={searchInput} onChange={setSearchInput} onSubmit={handleSubmitSearchFromInput} placeholder={activeCountLabel} onFocus={handleOpenSuggestionPanel} />
 
             {isSuggestionPanelOpen ? (
               <HomeSearchSuggestionPanel
                 searchScope={searchScope}
+                setSearchScope={setSearchScope}
                 searchInput={searchInput}
                 submitSearchFromInput={handleSubmitSearchFromInput}
                 addSuggestionChip={handleAddSuggestionChip}
-                addAIToolChip={handleAddAIToolChip}
+                addAIToolChip={addAIToolChip}
                 addRatingChip={handleAddRatingChip}
                 onClose={handleCloseSuggestionPanel}
               />
