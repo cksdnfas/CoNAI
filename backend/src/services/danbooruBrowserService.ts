@@ -33,6 +33,7 @@ export interface DanbooruBrowserTreeNode {
   id: string;
   label: string;
   translatedLabel?: string | null;
+  translatedDescription?: string | null;
   parentId: string | null;
   section: DanbooruBrowserSection;
   count: number;
@@ -56,6 +57,7 @@ export interface DanbooruBrowserTagRecord {
   name: string;
   displayName: string;
   translatedName?: string | null;
+  description?: string | null;
   normalizedName: string;
   usageCount: number;
 }
@@ -114,6 +116,7 @@ interface TagRow {
   normalized_name: string;
   display_name: string | null;
   translated_name?: string | null;
+  description?: string | null;
   post_count: number;
   category_code?: number;
   category_name?: string;
@@ -141,6 +144,7 @@ interface TaxonomyNodeRow {
   title: string;
   description: string | null;
   translated_title?: string | null;
+  translated_description?: string | null;
   direct_member_tag_count: number;
   member_tag_count: number;
 }
@@ -259,6 +263,11 @@ function displayName(name: string, displayNameValue?: string | null): string {
   return displayNameValue || name.replace(/_/g, ' ');
 }
 
+function hasTableColumn(db: Database.Database, table: string, column: string): boolean {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return columns.some((entry) => entry.name === column);
+}
+
 function buildEmptyListPayload<T>(page: number, limit: number): { items: T[]; pagination: DanbooruBrowserPagination } {
   return {
     items: [],
@@ -273,6 +282,8 @@ function buildEmptyListPayload<T>(page: number, limit: number): { items: T[]; pa
 
 class DanbooruBrowserService {
   private db: Database.Database | null = null;
+  private hasTagTranslationDescription = false;
+  private hasTaxonomyNodeTranslatedDescription = false;
   private taxonomyDescendantIdsById: Map<number, number[]> | null = null;
   private characterImages = new DanbooruCharacterImageStore();
   /** Normalized name → its description, null when the dictionary has no such tag. */
@@ -282,6 +293,8 @@ class DanbooruBrowserService {
   close(): void {
     this.db?.close();
     this.db = null;
+    this.hasTagTranslationDescription = false;
+    this.hasTaxonomyNodeTranslatedDescription = false;
     this.taxonomyDescendantIdsById = null;
     this.characterImages.clear();
     this.tagDescriptions.clear();
@@ -315,7 +328,7 @@ class DanbooruBrowserService {
           (SELECT group_concat(n.node_key, ' ') FROM taxonomy_tag_memberships m JOIN taxonomy_nodes n ON n.id = m.taxonomy_node_id
             WHERE m.tag_id = t.id AND n.node_type = 'manual_group') AS node_keys
         FROM resolved r
-        JOIN tags t ON t.id = r.tag_id
+        JOIN tags t ON t.id = r.tag_id AND t.is_deprecated = 0
         LEFT JOIN tag_translations tt ON tt.tag_id = t.id AND tt.locale = 'ko'
       `).all(JSON.stringify(missing)) as Array<{ input_name: string; name: string; category_name: string; translated_name: string | null; node_keys: string | null }>;
       for (const name of missing) this.tagDescriptions.set(name, null);
@@ -409,6 +422,8 @@ class DanbooruBrowserService {
 
     const nextDb = new Database(database.path, { readonly: true, fileMustExist: true });
     nextDb.pragma('query_only = ON');
+    this.hasTagTranslationDescription = hasTableColumn(nextDb, 'tag_translations', 'description');
+    this.hasTaxonomyNodeTranslatedDescription = hasTableColumn(nextDb, 'taxonomy_node_translations', 'translated_description');
     this.db = nextDb;
     return nextDb;
   }
@@ -480,6 +495,7 @@ class DanbooruBrowserService {
           id: `taxonomy:${node.id}`,
           label: node.title,
           translatedLabel: node.translated_title,
+          translatedDescription: node.translated_description ?? null,
           parentId: parentId ? `taxonomy:${parentId}` : 'tags',
           section: 'tags' as const,
           count: node.member_tag_count,
@@ -513,8 +529,12 @@ class DanbooruBrowserService {
   }
 
   private getTaxonomyRows(): TaxonomyNodeRow[] {
-    return this.getDb().prepare(`
-      SELECT n.id, n.node_key, n.title, n.description, nt.translated_title, n.direct_member_tag_count, n.member_tag_count
+    const db = this.getDb();
+    const translatedDescriptionSelect = this.hasTaxonomyNodeTranslatedDescription
+      ? 'nt.translated_description'
+      : 'NULL AS translated_description';
+    return db.prepare(`
+      SELECT n.id, n.node_key, n.title, n.description, nt.translated_title, ${translatedDescriptionSelect}, n.direct_member_tag_count, n.member_tag_count
       FROM taxonomy_nodes n
       LEFT JOIN taxonomy_node_translations nt ON nt.node_key = n.node_key AND nt.locale = 'ko'
       WHERE n.node_type = 'manual_group'
@@ -605,7 +625,7 @@ class DanbooruBrowserService {
       WHERE ${clauses.join(' AND ')}
     `).get(...values) as { maxId: number | null } | undefined;
 
-    if (!maxRow?.maxId) {
+    if (maxRow?.maxId == null) {
       return [];
     }
 
@@ -647,7 +667,7 @@ class DanbooruBrowserService {
     return this.listPromptGroupTags(node, spec, pickCount).map((tag) => tag.replace(/_/g, ' ')).join(', ');
   }
 
-  listTags(params: { q?: string; category?: string; taxonomyNodeId?: string; page?: unknown; limit?: unknown }) {
+  listTags(params: { q?: string; category?: string; taxonomyNodeId?: string; page?: unknown; limit?: unknown; includeDescription?: boolean }) {
     const page = clampInteger(params.page, 1, 1, 100_000);
     const limit = clampInteger(params.limit, DEFAULT_PAGE_SIZE, 1, MAX_PAGE_SIZE);
     if (!this.hasAvailableDb()) {
@@ -655,6 +675,8 @@ class DanbooruBrowserService {
     }
 
     const db = this.getDb();
+    const includeDescription = params.includeDescription === true && this.hasTagTranslationDescription;
+    const descriptionSelect = includeDescription ? ', tt.description' : '';
     const offset = (page - 1) * limit;
     const q = normalizeQuery(params.q);
     const clauses = ['is_deprecated = 0'];
@@ -686,7 +708,7 @@ class DanbooruBrowserService {
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const total = (db.prepare(`SELECT COUNT(*) AS total FROM tags ${whereSql}`).get(...values) as CountRow).total;
     const rows = db.prepare(`
-      SELECT tags.id, tags.name, tags.normalized_name, tags.display_name, tt.translated_name, tags.post_count
+      SELECT tags.id, tags.name, tags.normalized_name, tags.display_name, tt.translated_name${descriptionSelect}, tags.post_count
       FROM tags
       LEFT JOIN tag_translations tt ON tt.tag_id = tags.id AND tt.locale = 'ko'
       ${whereSql}
@@ -701,6 +723,7 @@ class DanbooruBrowserService {
         normalizedName: row.normalized_name,
         displayName: displayName(row.name, row.display_name),
         translatedName: row.translated_name,
+        ...(includeDescription ? { description: row.description ?? null } : {}),
         usageCount: row.post_count,
       })),
       pagination: this.buildPagination(page, limit, total),
@@ -792,7 +815,7 @@ class DanbooruBrowserService {
 
     // Each tag narrows through the related-tag index first, instead of checking every character's tags.
     for (const tag of [...new Set(params.tags ?? [])]) {
-      clauses.push('c.tag_id IN (SELECT crt.character_tag_id FROM character_related_tags crt WHERE crt.related_tag_id = (SELECT id FROM tags WHERE normalized_name = ? LIMIT 1) AND crt.score >= ?)');
+      clauses.push('c.tag_id IN (SELECT crt.character_tag_id FROM character_related_tags crt WHERE crt.related_tag_id = (SELECT id FROM tags WHERE normalized_name = ? AND is_deprecated = 0 LIMIT 1) AND crt.score >= ?)');
       values.push(tag, DANBOORU_APPEARANCE_MIN_SCORE);
     }
 

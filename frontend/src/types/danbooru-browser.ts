@@ -5,6 +5,7 @@ export interface DanbooruBrowserTreeNode {
   id: string
   label: string
   translatedLabel?: string | null
+  translatedDescription?: string | null
   parentId: string | null
   section: DanbooruBrowserSection
   count: number
@@ -65,6 +66,7 @@ export interface DanbooruBrowserTagRecord {
   name: string
   displayName: string
   translatedName?: string | null
+  description?: string | null
   normalizedName: string
   usageCount: number
 }

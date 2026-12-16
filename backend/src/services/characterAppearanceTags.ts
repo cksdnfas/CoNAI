@@ -32,10 +32,10 @@ const PLACEMENT_RULES: Array<[Placement, string[]]> = [
   ['face', ['appearance__head_face']],
   ['body', ['appearance__body', 'appearance__body_shape_size']],
   ['skin', ['appearance__skin_markings']],
-  ['traits', ['subject__fantasy_species', 'subject__creatures_animals', 'subject__robots_nonhumans', 'subject__character_types', 'subject__roles_occupations']],
+  ['traits', ['appearance__nonhuman_features', 'subject__fantasy_species', 'subject__creatures_animals', 'subject__robots_nonhumans', 'subject__character_types', 'subject__roles_occupations']],
   ['outfit', ['wardrobe']],
-  // Expressions are the setting's expression images; poses, scenes and picture qualities belong to a prompt, not a look.
-  ['drop', ['appearance__expression', 'appearance__condition_state', 'action', 'scene', 'visual', 'meta', 'mood', 'relationship', 'sexual']],
+  // Expressions are the setting's expression images; poses, scenes, memes and picture qualities belong to a prompt, not a look.
+  ['drop', ['appearance__expression', 'appearance__condition_state', 'action', 'scene', 'visual', 'meta', 'mood', 'relationship', 'sexual', 'culture', 'franchise__crossover_fandom', 'franchise__songs_events_media']],
 ];
 
 function placementOf(description: DanbooruTagDescription | undefined): Placement {
@@ -141,13 +141,13 @@ export async function fillCharacterAppearance(input: unknown, canViewImages: boo
 const FACET_RULES: Array<[CharacterFacetKey, { categories?: string[]; nodes?: string[] }]> = [
   ['copyright', { categories: ['copyright'] }],
   ['character', { categories: ['character'] }],
-  ['subject', { nodes: ['subject__human_subjects'] }],
+  ['subject', { nodes: ['subject__human_subjects', 'subject__groups_counts'] }],
   ['hairColor', { nodes: ['appearance__hair__hair_color'] }],
   ['hairLength', { nodes: ['appearance__hair__hair_length'] }],
   ['hairStyle', { nodes: ['appearance__hair__hair_style'] }],
   ['eyeColor', { nodes: ['appearance__eyes__eye_color'] }],
   ['skinColor', { nodes: ['appearance__skin_markings__skin_color'] }],
-  ['species', { nodes: ['subject__fantasy_species', 'subject__creatures_animals', 'subject__robots_nonhumans'] }],
+  ['species', { nodes: ['appearance__nonhuman_features', 'subject__fantasy_species', 'subject__creatures_animals', 'subject__robots_nonhumans'] }],
   ['outfit', { nodes: ['wardrobe__uniforms_costumes', 'wardrobe__clothing'] }],
 ];
 export const CHARACTER_FACET_KEYS = FACET_RULES.map(([key]) => key);

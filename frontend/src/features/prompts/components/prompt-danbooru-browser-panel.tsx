@@ -6,6 +6,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { IconButton } from '@/components/ui/icon-button'
 import { SidebarGroupLabel, SidebarNav } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Text } from '@/components/ui/text'
 import {
   getDanbooruBrowserArtists,
   getDanbooruBrowserCharacters,
@@ -331,6 +332,10 @@ export function PromptDanbooruBrowserPanel({ toolbarProps }: { toolbarProps: Pro
         {isDanbooruDbAvailable && activeQuery.isLoading ? <TableLoading columns={activeSection === 'characters' ? 6 : activeSection === 'artists' ? 3 : 2} /> : null}
 
         {!summaryQuery.isLoading && !summaryQuery.isError && database && !isDanbooruDbAvailable ? <PromptDanbooruMissingNotice database={database} /> : null}
+
+        {isDanbooruDbAvailable && activeSection === 'tags' && language === 'ko' && selectedNode.translatedDescription ? (
+          <Text as="p" variant="caption" className="break-words">{selectedNode.translatedDescription}</Text>
+        ) : null}
 
         {isDanbooruDbAvailable && !activeQuery.isLoading && activeSection === 'tags' ? <TagsTable items={tagItems} language={language} /> : null}
         {isDanbooruDbAvailable && !activeQuery.isLoading && activeSection === 'artists' ? <ArtistsTable items={artistItems} language={language} /> : null}

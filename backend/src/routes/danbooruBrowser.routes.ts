@@ -44,6 +44,7 @@ router.get('/tags', asyncHandler(async (req: Request, res: Response) => {
     taxonomyNodeId: typeof req.query.taxonomyNodeId === 'string' ? req.query.taxonomyNodeId : undefined,
     page: req.query.page,
     limit: req.query.limit,
+    includeDescription: true,
   }));
 }));
 

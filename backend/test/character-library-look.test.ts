@@ -247,4 +247,52 @@ test('character looks: dictionary sorting, legacy text, tag search and filters, 
     assert.equal(activeMediaFile(deletedHash), null)
     assert.equal(images.db.prepare('SELECT 1 FROM image_groups WHERE group_id = ? AND composite_hash = ?').get(groupId, deletedHash), undefined)
   })
+
+  await t.test('26.12.16 taxonomy rules classify nonhuman features, subject counts, culture/franchise and guard deprecated duplicates', async () => {
+    const dictionaryDb = new Database(dictionary)
+    const addTag = dictionaryDb.prepare('INSERT INTO tags (id, name, normalized_name, category_code, category_name, post_count, is_deprecated) VALUES (?, ?, ?, 0, ?, 10, ?)')
+    for (const [id, name, normalized, category, deprecated] of [
+      [20, '1girl', '1girl', 'general', 0],
+      [21, 'cat_ears', 'cat_ears', 'general', 0],
+      [22, 'demon_wings', 'demon_wings', 'general', 0],
+      [23, 'redraw_meme', 'redraw_meme', 'general', 0],
+      [24, 'crossover', 'crossover', 'general', 0],
+      [25, 'theme_song', 'theme_song', 'general', 0],
+      [26, 'gap_(touhou)', 'gap_(touhou)', 'general', 0],
+      [27, 'hina_sample', 'hina_sample', 'character', 0],
+      [28, 'dup_tag', 'dup_tag', 'general', 1],
+      [29, 'dup-tag', 'dup_tag', 'general', 0],
+    ] as const) addTag.run(id, name, normalized, category, deprecated)
+    const addNode = dictionaryDb.prepare("INSERT INTO taxonomy_nodes (id, node_key, node_type) VALUES (?, ?, 'manual_group')")
+    for (const [id, key] of [
+      [20, 'subject__groups_counts__gender_counts'],
+      [21, 'appearance__nonhuman_features__animal_ears'],
+      [22, 'appearance__nonhuman_features__wings'],
+      [23, 'culture__memes__named_memes'],
+      [24, 'franchise__crossover_fandom'],
+      [25, 'franchise__songs_events_media'],
+      [26, 'franchise__lore_concepts'],
+    ] as const) addNode.run(id, key)
+    const addMember = dictionaryDb.prepare('INSERT INTO taxonomy_tag_memberships VALUES (?, ?)')
+    for (const id of [20, 21, 22, 23, 24, 25, 26]) addMember.run(id, id)
+    dictionaryDb.prepare("INSERT INTO characters VALUES (27, 'hina_sample', 'hina_sample', 100)").run()
+    const addRelated = dictionaryDb.prepare('INSERT INTO character_related_tags VALUES (27, ?, ?)')
+    for (const tagId of [20, 21, 22, 23, 24, 25, 26, 29]) addRelated.run(tagId, 0.3)
+    dictionaryDb.close()
+    danbooruBrowserService.close()
+
+    const filled = await fillCharacterAppearance({ source: 'danbooru', character: 'hina_sample' }, true)
+    assert.equal(filled.sections.identity, 'hina sample, 1girl')
+    assert.equal(filled.sections.traits, 'cat ears, demon wings')
+    assert.equal(filled.sections.other, 'gap (touhou), dup-tag')
+
+    const setting = library.createCharacterSetting({ folderId: null, name: 'Nonhuman facet check', appearance: '1girl, cat ears, demon wings' })
+    const updatedFacets = library.characterLibraryFacets({ query: 'Nonhuman facet check' })
+    assert.deepEqual(updatedFacets.dimensions.find((dimension) => dimension.key === 'subject')?.values.map((value) => value.tag), ['1girl'])
+    assert.deepEqual(updatedFacets.dimensions.find((dimension) => dimension.key === 'species')?.values.map((value) => value.tag), ['cat_ears', 'demon_wings'])
+    assert.equal(setting.sections.traits, 'cat ears, demon wings')
+
+    const activeDupSearch = await danbooruBrowserService.listCharacters({ tags: ['dup_tag'], relatedTagLimit: 0 })
+    assert.deepEqual(activeDupSearch.items.map((item) => item.name), ['hina_sample'])
+  })
 })

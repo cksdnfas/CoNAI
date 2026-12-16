@@ -7,9 +7,11 @@ import path from 'node:path'
 import { test } from 'node:test'
 import Database from 'better-sqlite3'
 
-function databaseBytes(tagName: string): Buffer {
+function databaseBytes(tagName: string, options: { withDescriptions?: boolean } = {}): Buffer {
   const db = new Database(':memory:')
   try {
+    const tagTranslationDescCol = options.withDescriptions ? ', description TEXT' : ''
+    const nodeTranslationDescCol = options.withDescriptions ? ', translated_description TEXT' : ''
     db.exec(`
       CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, normalized_name TEXT, display_name TEXT,
         post_count INTEGER, category_code INTEGER, category_name TEXT, is_deprecated INTEGER);
@@ -18,16 +20,25 @@ function databaseBytes(tagName: string): Buffer {
       CREATE TABLE artists (tag_id INTEGER, name TEXT, normalized_name TEXT, post_count INTEGER);
       CREATE TABLE characters (tag_id INTEGER, name TEXT, normalized_name TEXT, post_count INTEGER);
       CREATE TABLE copyrights (tag_id INTEGER, name TEXT, normalized_name TEXT, post_count INTEGER);
-      CREATE TABLE tag_translations (tag_id INTEGER, locale TEXT, translated_name TEXT);
+      CREATE TABLE tag_translations (tag_id INTEGER, locale TEXT, translated_name TEXT${tagTranslationDescCol});
       CREATE TABLE taxonomy_nodes (id INTEGER, node_key TEXT, node_type TEXT, title TEXT,
         description TEXT, direct_member_tag_count INTEGER, member_tag_count INTEGER);
-      CREATE TABLE taxonomy_node_translations (node_key TEXT, locale TEXT, translated_title TEXT);
+      CREATE TABLE taxonomy_node_translations (node_key TEXT, locale TEXT, translated_title TEXT${nodeTranslationDescCol});
       CREATE TABLE character_copyright_links (character_tag_id INTEGER, copyright_tag_id INTEGER, confidence REAL, is_primary INTEGER);
       CREATE TABLE character_related_tags (character_tag_id INTEGER, related_tag_id INTEGER, score REAL);
       CREATE TABLE taxonomy_tag_memberships (taxonomy_node_id INTEGER, tag_id INTEGER);
       CREATE INDEX idx_taxonomy_tag_memberships_tag ON taxonomy_tag_memberships(tag_id);
     `)
     db.prepare('INSERT INTO tags VALUES (1, ?, ?, ?, 10, 0, ?, 0)').run(tagName, tagName, tagName, 'general')
+    db.prepare("INSERT INTO taxonomy_nodes VALUES (10, 'appearance', 'manual_group', 'Appearance', NULL, 1, 1)").run()
+    db.prepare('INSERT INTO taxonomy_tag_memberships VALUES (10, 1)').run()
+    if (options.withDescriptions) {
+      db.prepare("INSERT INTO tag_translations VALUES (1, 'ko', '테스트 태그', '한국어 태그 설명')").run()
+      db.prepare("INSERT INTO taxonomy_node_translations VALUES ('appearance', 'ko', '외형', '한국어 분류 설명')").run()
+    } else {
+      db.prepare("INSERT INTO tag_translations VALUES (1, 'ko', '테스트 태그')").run()
+      db.prepare("INSERT INTO taxonomy_node_translations VALUES ('appearance', 'ko', '외형')").run()
+    }
     return db.serialize()
   } finally {
     db.close()
@@ -94,6 +105,8 @@ test('Danbooru installs track latest releases and publish only verified database
     assert.equal(status.updateAvailable, false)
     assert.equal(resolver.resolveDanbooruDbInfo().matchedBy, 'managed')
     assert.equal(browser.listTags({}).items[0].name, 'first_tag')
+    assert.equal('description' in browser.listTags({ includeDescription: true }).items[0], false, 'legacy DB without description column omits description safely')
+    assert.equal(browser.getSummary().tree.find((node) => node.id === 'taxonomy:10')?.translatedDescription, null)
     browser.close()
     assert.equal(browser.listTags({}).items[0].name, 'first_tag', 'installed file survives reopening the reader')
     const previousLookups = lookups
@@ -106,13 +119,16 @@ test('Danbooru installs track latest releases and publish only verified database
     const oldReader = new Database(oldPath, { readonly: true })
     try {
       version = 'test-2'
-      bytes = databaseBytes('second_tag')
+      bytes = databaseBytes('second_tag', { withDescriptions: true })
       assert.equal((await installer.status(true)).updateAvailable, true)
       installer.start()
       const status = await finish()
       assert.equal(status.phase, 'completed', status.error ?? '')
       assert.equal(status.installedVersion, 'test-2')
       assert.equal(browser.listTags({}).items[0].name, 'second_tag')
+      assert.equal('description' in browser.listTags({}).items[0], false, 'default tag lookup omits description for compact callers')
+      assert.equal(browser.listTags({ includeDescription: true }).items[0].description, '한국어 태그 설명')
+      assert.equal(browser.getSummary().tree.find((node) => node.id === 'taxonomy:10')?.translatedDescription, '한국어 분류 설명')
       assert.equal(oldReader.prepare('SELECT name FROM tags').pluck().get(), 'first_tag')
       assert.notEqual(resolver.resolveDanbooruDbInfo().path, oldPath)
       const downloadCount = downloads

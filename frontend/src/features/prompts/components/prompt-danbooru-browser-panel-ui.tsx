@@ -43,7 +43,7 @@ export interface CharacterRelatedTagOptionsState {
   limitInput: string
 }
 
-export type DanbooruBrowserSelectedNode = Pick<DanbooruBrowserTreeNode, 'id' | 'section' | 'label' | 'translatedLabel' | 'count' | 'filter'>
+export type DanbooruBrowserSelectedNode = Pick<DanbooruBrowserTreeNode, 'id' | 'section' | 'label' | 'translatedLabel' | 'translatedDescription' | 'count' | 'filter'>
 
 export const FALLBACK_TREE: DanbooruBrowserTreeNode[] = [
   { id: 'tags', label: 'Tags', parentId: null, section: 'tags', count: 0 },
@@ -211,7 +211,12 @@ export function TagsTable({ items, language }: { items: DanbooruBrowserTagRecord
     <SettingsResourceTable gridClassName="grid-cols-[minmax(0,1fr)_120px] gap-4" minWidthClassName="min-w-0" headers={[t({ ko: '태그', en: 'Tag' }), <span className="block text-right" key="usage">{t({ ko: '사용량', en: 'Usage' })}</span>]}>
       {items.map((item) => (
         <div key={item.id} className="grid grid-cols-[minmax(0,1fr)_120px] items-center gap-4 px-4 py-3 text-sm transition-colors hover:bg-surface-high/60">
-          <div className="min-w-0 font-medium text-foreground break-words" title={item.name}>{getLocalizedGeneralTagLabel(item, language)}</div>
+          <div className="min-w-0 space-y-0.5">
+            <div className="font-medium text-foreground break-words" title={item.name}>{getLocalizedGeneralTagLabel(item, language)}</div>
+            {language === 'ko' && item.description ? (
+              <Text as="p" variant="caption" className="break-words">{item.description}</Text>
+            ) : null}
+          </div>
           <div className="text-right font-mono text-muted-foreground tabular-nums" title={formatNumber(item.usageCount)}>{formatCompactCount(item.usageCount, formatNumber)}</div>
         </div>
       ))}

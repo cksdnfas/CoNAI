@@ -69,9 +69,14 @@ export function PromptDanbooruInstallation({ available }: { available: boolean }
     revision.current = status.installedRevision
     void queryClient.invalidateQueries({
       predicate: (query) => typeof query.queryKey[0] === 'string'
-        && query.queryKey[0].startsWith('danbooru-browser-') && query.queryKey[0] !== QUERY_KEY[0],
+        && (query.queryKey[0] === 'danbooru-browser' || query.queryKey[0].startsWith('danbooru-browser-'))
+        && query.queryKey[0] !== QUERY_KEY[0],
     })
     void queryClient.invalidateQueries({ queryKey: ['prompt-danbooru-grouping-preview'] })
+    void queryClient.invalidateQueries({ queryKey: ['character-library', 'facets'] })
+    void queryClient.invalidateQueries({ queryKey: ['character-library', 'catalog-fill'] })
+    void queryClient.invalidateQueries({ queryKey: ['character-library', 'danbooru-picker'] })
+    void queryClient.invalidateQueries({ queryKey: ['prompt-palette-peek', 'tag'] })
   }, [queryClient, status?.installedRevision])
 
   if (status?.canInstall === false) {
