@@ -193,7 +193,7 @@ router.get('/admin/model-slots', requireAdmin, (_req: Request, res: Response) =>
 /** One replacement compatible with every consumer of all rows being removed. */
 router.post('/admin/model-slots/replacement-candidates', requireAdmin, (req: Request, res: Response) => {
   try {
-    res.json({ success: true, data: { slotIds: ModelSlotStore.replacementCandidates(req.body?.slotIds) } })
+    res.json({ success: true, data: ModelSlotStore.replacementCandidateOptions(req.body?.slotIds, req.body?.pendingConnection) })
   } catch (error) { sendChatError(res, error) }
 })
 
@@ -209,7 +209,7 @@ router.post('/admin/model-slots', requireAdmin, (req: Request, res: Response) =>
 /** Sets a connection's models to exactly the given list; configured uses require a replacement or explicit blank. */
 router.put('/admin/connections/:providerName/models', requireAdmin, (req: Request, res: Response) => {
   try {
-    res.json({ success: true, data: ModelSlotStore.syncConnection(req.params.providerName, (req.body ?? {}).models, req.body?.replacementSlotId) })
+    res.json({ success: true, data: ModelSlotStore.syncConnection(req.params.providerName, (req.body ?? {}).models, req.body?.replacementSlotId, req.body?.replacementModel) })
   } catch (error) { sendChatError(res, error) }
 })
 

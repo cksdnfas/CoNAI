@@ -180,6 +180,109 @@ test('model rows: connection ▸ models, legacy pairs, resolution, sync, deletio
     ModelSlotStore.delete(route.id)
   })
 
+  await t.test('syncConnection swaps an in-use model directly onto a newly registered model atomically', async () => {
+    const { loadPostsSettings, updatePostsSettings } = await import('../src/services/posts/postsSettings')
+    const { loadContentEvaluationSettings, updateContentEvaluationSettings } = await import('../src/services/contentEvaluation/definitionStore')
+    const { ChatUserProfileStore } = await import('../src/services/codex-chat/chatUserProfiles')
+    const previousChat = ModelSlotStore.defaultTarget()!.id
+    const old = ModelSlotStore.ensure('conn-b', 'swap-old')!
+    const route = ModelSlotStore.createRoute({ name: 'swap route', targetSlotId: old })!
+    const profile = ChatProfileStore.create({ name: 'swap consumer', modelSlotId: old, reactionEnabled: true, reactionSlotId: old })
+    const preset = ChatJudgePresetStore.create({ name: 'swap judge', modelSlotId: old, escalationSlotId: old })
+    const user = ChatUserProfileStore.create(null, { name: 'swap user', modelSlotId: old })
+    updatePostsSettings({ knowledge: { judgeSlotId: old } })
+    const evaluation = loadContentEvaluationSettings()
+    updateContentEvaluationSettings({ ...evaluation, expectedRevision: evaluation.revision, modelSlotId: old })
+    ModelSlotStore.setDefault(old)
+    const baseModels = ModelSlotStore.ofConnection('conn-b').filter((slot) => slot.id !== old).map((slot) => slot.model)
+
+    assert.throws(() => ModelSlotStore.syncConnection('conn-b', [...baseModels, 'swap-new'], previousChat, 'swap-new'), /하나만/)
+    assert.equal(rowOf('conn-b', 'swap-new'), null)
+    assert.throws(() => ModelSlotStore.syncConnection('conn-b', [...baseModels, 'swap-new'], undefined, 'not-checked'), /삭제하지 않는/)
+    assert.equal(rowOf('conn-b', 'swap-new'), null)
+    assert.throws(() => ModelSlotStore.syncConnection('conn-b', [...baseModels, 'swap-new']), /쓰는 곳이 있어서 뺄 수 없어/)
+    assert.equal(rowOf('conn-b', 'swap-new'), null, 'validation failure rolls back the newly inserted model')
+    assert.throws(() => ModelSlotStore.syncConnection('conn-b', [...baseModels, 'swap-new'], old), /대체 모델/)
+    assert.equal(rowOf('conn-b', 'swap-new'), null)
+
+    db.exec(`CREATE TEMP TRIGGER fail_swap_removal BEFORE DELETE ON llm_model_slots WHEN OLD.id = ${old}
+      BEGIN SELECT RAISE(ABORT, 'test swap rollback'); END`)
+    assert.throws(() => ModelSlotStore.syncConnection('conn-b', [...baseModels, 'swap-new'], undefined, 'swap-new'), /test swap rollback/)
+    db.exec('DROP TRIGGER fail_swap_removal')
+    assert.equal(rowOf('conn-b', 'swap-new'), null, 'delete failure rolls back the newly inserted model')
+    assert.equal(ModelSlotStore.find(old)?.id, old)
+    assert.equal(ChatProfileStore.find(profile.id)!.modelSlotId, old)
+    assert.equal(ModelSlotStore.defaultTarget()!.id, old)
+
+    const synced = ModelSlotStore.syncConnection('conn-b', [...baseModels, 'swap-new'], undefined, 'swap-new')
+    const swapped = synced.find((slot) => slot.model === 'swap-new')!
+    assert.ok(swapped)
+    assert.equal(ModelSlotStore.find(old), null)
+    assert.equal(ChatProfileStore.find(profile.id)!.modelSlotId, swapped.id)
+    assert.equal(ChatProfileStore.find(profile.id)!.reactionSlotId, swapped.id)
+    assert.equal(ModelSlotStore.target(route.id)!.id, swapped.id)
+    assert.equal(ChatJudgePresetStore.find(preset.id)!.modelSlotId, swapped.id)
+    assert.equal(ChatJudgePresetStore.find(preset.id)!.escalationSlotId, swapped.id)
+    assert.equal(ChatUserProfileStore.find(null, user.id)!.modelSlotId, swapped.id)
+    assert.equal(loadContentEvaluationSettings().modelSlotId, swapped.id)
+    assert.equal(loadPostsSettings().knowledge.judgeSlotId, swapped.id)
+    assert.equal(ModelSlotStore.defaultTarget()!.id, swapped.id)
+
+    ModelSlotStore.setDefault(previousChat)
+    ChatProfileStore.delete(profile.id)
+    ChatJudgePresetStore.delete(preset.id)
+    ChatUserProfileStore.delete(null, user.id)
+    updatePostsSettings({ knowledge: { judgeSlotId: null } })
+    const latest = loadContentEvaluationSettings()
+    updateContentEvaluationSettings({ ...latest, expectedRevision: latest.revision, modelSlotId: null })
+    ModelSlotStore.delete(route.id)
+    ModelSlotStore.delete(swapped.id)
+  })
+
+  await t.test('replacementCandidateOptions evaluates pendingConnection compatibility for new models and kept slots', () => {
+    for (const invalid of ['bad', [], {}, { providerName: '', providerType: 'llm_ollama' }, { providerName: 'conn-b', providerType: '   ' }]) {
+      assert.throws(() => ModelSlotStore.replacementCandidateOptions([], invalid), ChatProfileError)
+    }
+    assert.deepEqual(ModelSlotStore.replacementCandidateOptions([]), { slotIds: [] })
+    assert.deepEqual(ModelSlotStore.replacementCandidateOptions([], { providerName: 'conn-b', providerType: 'llm_ollama' }), { slotIds: [], pendingAllowed: true })
+    assert.deepEqual(ModelSlotStore.replacementCandidateOptions([], { providerName: 'conn-b', providerType: 'general' }), { slotIds: [], pendingAllowed: false })
+
+    const old = ModelSlotStore.ensure('conn-b', 'pending-old')!
+    const kept = ModelSlotStore.ensure('conn-b', 'pending-kept')!
+    const keptRoute = ModelSlotStore.createRoute({ name: 'pending kept route', targetSlotId: kept })!
+    const otherConnSlot = rowOf('conn-a', 'conn-a-default')!
+
+    const profile = ChatProfileStore.create({ name: 'pending llm consumer', modelSlotId: old })
+    const llmPending = ModelSlotStore.replacementCandidateOptions([old], { providerName: 'conn-b', providerType: 'llm_ollama' })
+    assert.equal(llmPending.pendingAllowed, true)
+    assert.ok(llmPending.slotIds.includes(kept))
+    assert.ok(llmPending.slotIds.includes(keptRoute.id))
+    assert.ok(llmPending.slotIds.includes(otherConnSlot))
+
+    const typesafeForLlm = ModelSlotStore.replacementCandidateOptions([old], { providerName: 'conn-b', providerType: 'decision_typesafe' })
+    assert.equal(typesafeForLlm.pendingAllowed, false)
+    assert.ok(!typesafeForLlm.slotIds.includes(kept), 'kept slot on connection switching to TypeSafe cannot take LLM consumers')
+    assert.ok(!typesafeForLlm.slotIds.includes(keptRoute.id), 'route reaching kept slot on connection switching to TypeSafe is excluded')
+    assert.ok(typesafeForLlm.slotIds.includes(otherConnSlot))
+    ChatProfileStore.delete(profile.id)
+
+    const judgePreset = ChatJudgePresetStore.create({ name: 'pending judge only', modelSlotId: old })
+    const typesafeForJudge = ModelSlotStore.replacementCandidateOptions([old], { providerName: 'conn-b', providerType: 'decision_typesafe' })
+    assert.equal(typesafeForJudge.pendingAllowed, true)
+    assert.ok(typesafeForJudge.slotIds.includes(kept))
+    assert.ok(typesafeForJudge.slotIds.includes(keptRoute.id))
+
+    const generalForJudge = ModelSlotStore.replacementCandidateOptions([old], { providerName: 'conn-b', providerType: 'general' })
+    assert.equal(generalForJudge.pendingAllowed, false)
+    assert.ok(!generalForJudge.slotIds.includes(kept))
+    assert.ok(!generalForJudge.slotIds.includes(keptRoute.id))
+
+    ChatJudgePresetStore.delete(judgePreset.id)
+    ModelSlotStore.delete(keptRoute.id)
+    ModelSlotStore.delete(old)
+    ModelSlotStore.delete(kept)
+  })
+
   await t.test('blank removal disables affected profile roles and flags them until repaired', async () => {
     const old = ModelSlotStore.ensure('conn-b', 'blank-old')!
     const preset = ChatJudgePresetStore.create({ name: 'blank judge', modelSlotId: old })

@@ -16,7 +16,7 @@ import {
   type ExternalApiProviderRecord,
   type ExternalApiProviderType,
 } from '@/lib/api-external-api'
-import { MODEL_SLOTS_QUERY_KEY, listModelSlots, syncConnectionModels, type ModelReplacement } from '@/lib/api-codex-chat'
+import { MODEL_SLOTS_QUERY_KEY, listModelSlots, syncConnectionModels, type ModelReplacement, type SyncModelReplacement } from '@/lib/api-codex-chat'
 import { useI18n } from '@/i18n'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import { Field } from '@/components/ui/field'
@@ -28,7 +28,7 @@ import { SwitchLine } from '@/components/ui/switch-line'
 import { Tip } from '@/components/ui/tooltip'
 import { ResourceRow, ResourceRowStatus } from '@/components/ui/resource-row'
 import { SettingsSwitchRow } from '@/components/ui/settings-switch-row'
-import { ConnectionModelChecklist, slotHoldCount, useModelRemoval, type ConnectionModelsDraft } from './llm-connection-models'
+import { ConnectionModelChecklist, slotHoldCount, useModelRemoval, type ConnectionModelsDraft, type PendingReplacementModels } from './llm-connection-models'
 import { SettingsAdvancedSwitch, useSettingsAdvanced } from './settings-advanced'
 import {
   LLM_PROVIDER_OPTIONS,
@@ -354,7 +354,7 @@ export function LlmConnectionEditorModal({
   const addEndpointModel = (model: string) => setModelDraft((current) => (current.models.includes(model) ? current : { ...current, models: [...current.models, model] }))
 
   /** After the connection itself is saved: its models become exactly the checked ones, dropped rows in use moving to `replacement`. */
-  const saveModels = async (providerName: string, replacement: ModelReplacement = {}) => {
+  const saveModels = async (providerName: string, replacement: SyncModelReplacement = {}) => {
     await syncConnectionModels(providerName, modelDraft.models, replacement)
   }
   const removal = useModelRemoval()
@@ -386,7 +386,7 @@ export function LlmConnectionEditorModal({
   })
 
   const updateMutation = useMutation({
-    mutationFn: async (replacement: ModelReplacement) => {
+    mutationFn: async (replacement: SyncModelReplacement) => {
       if (!provider) {
         return
       }
@@ -478,8 +478,19 @@ export function LlmConnectionEditorModal({
       createMutation.mutate()
       return
     }
+    if (!provider) return
+    const savedModels = new Set(saved.map((slot) => slot.model))
+    const normalizedModels = [...new Set(modelDraft.models.map((model) => model.trim()).filter(Boolean))]
+    const addedModels = normalizedModels.filter((model) => !savedModels.has(model))
+    const pending: PendingReplacementModels = {
+      providerName: provider.provider_name,
+      providerLabel: provider.display_name || provider.provider_name,
+      providerType: draft.providerType,
+      ready: draft.isEnabled && draft.baseUrl.trim().length > 0,
+      models: addedModels,
+    }
     // Unchecked rows something holds need a replacement (or a deliberate blank) first.
-    const replacement = await removal.choose(saved.filter((slot) => !modelDraft.models.includes(slot.model)))
+    const replacement = await removal.chooseWithPending(saved.filter((slot) => !normalizedModels.includes(slot.model)), pending)
     if (replacement) updateMutation.mutate(replacement)
   }
   const remove = async () => {

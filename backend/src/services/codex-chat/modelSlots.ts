@@ -477,18 +477,38 @@ function clearOverrides(ids: number[]) {
   ]) db.prepare(`UPDATE ${table} SET ${column} = NULL WHERE ${column} IN (${ids.join(',')})`).run()
 }
 
+export type PendingConnectionOverride = { providerName: string; providerType: string }
+
+function parsePendingConnection(value: unknown): PendingConnectionOverride | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value) || !('providerName' in value) || !('providerType' in value)) {
+    throw new ChatProfileError('연결 정보를 다시 확인해줘.')
+  }
+  const providerName = typeof value.providerName === 'string' ? value.providerName.trim() : ''
+  const providerType = typeof value.providerType === 'string' ? value.providerType.trim() : ''
+  if (!providerName || !providerType) throw new ChatProfileError('연결 정보를 다시 확인해줘.')
+  return { providerName, providerType }
+}
+
+function removedConsumers(ids: number[], rows: Map<number, SlotRow>) {
+  return [...new Set([...ids, ...[...rows.values()].filter((row) => {
+    const reached = reachedId(row, rows)
+    return reached !== null && ids.includes(reached)
+  }).map((row) => row.id)])]
+}
+
 /** Shared, read-only validation for candidates and removal, including indirect consumers of the chat route. */
-function replacementFor(ids: number[], value: unknown, rows = allRows(), workflow = workflowNodeRefs()) {
+function replacementFor(ids: number[], value: unknown, rows = allRows(), workflow = workflowNodeRefs(), pendingConnection?: PendingConnectionOverride) {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || ids.includes(value)) throw new ChatProfileError('대체 모델을 다시 골라줘.')
   const replacement = ModelSlotStore.checked(value, MODEL_CONNECTION_TYPES)
   const target = ModelSlotStore.target(replacement)
   if (!target || ids.includes(target.id)) throw new ChatProfileError('삭제하지 않는 대체 모델을 골라줘.')
   // checked() above already refused a missing connection or one outside MODEL_CONNECTION_TYPES.
-  const type = ExternalApiProvider.findByName(target.providerName)!.provider_type
-  const consumers = [...new Set([...ids, ...[...rows.values()].filter((row) => {
-    const reached = reachedId(row, rows)
-    return reached !== null && ids.includes(reached)
-  }).map((row) => row.id)])]
+  const type = pendingConnection && target.providerName === pendingConnection.providerName
+    ? pendingConnection.providerType
+    : ExternalApiProvider.findByName(target.providerName)!.provider_type
+  if (!MODEL_CONNECTION_TYPES.includes(type)) throw new ChatProfileError('쓸 수 있는 연결의 모델을 골라줘.')
+  const consumers = removedConsumers(ids, rows)
   assertConsumerKinds(consumers, type, workflow)
   return { replacement, targetId: target.id, consumers, type }
 }
@@ -581,10 +601,16 @@ export function assertConnectionTypeChange(providerName: string, type: string) {
 }
 
 export const ModelSlotStore = {
-  replacementCandidates(slotIds: unknown): number[] {
-    if (!Array.isArray(slotIds) || slotIds.some((id) => typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0)) throw new ChatProfileError('삭제할 모델 목록을 다시 골라줘.')
-    const ids = [...new Set(slotIds)] as number[]
-    if (!ids.length) return []
+  replacementCandidateOptions(slotIds: unknown, pendingConnection?: unknown): { slotIds: number[]; pendingAllowed?: boolean } {
+    if (!Array.isArray(slotIds)) throw new ChatProfileError('삭제할 모델 목록을 다시 골라줘.')
+    const validIds: number[] = []
+    for (const id of slotIds) {
+      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) throw new ChatProfileError('삭제할 모델 목록을 다시 골라줘.')
+      validIds.push(id)
+    }
+    const pending = parsePendingConnection(pendingConnection)
+    const ids = [...new Set(validIds)]
+    if (!ids.length) return pending ? { slotIds: [], pendingAllowed: MODEL_CONNECTION_TYPES.includes(pending.providerType) } : { slotIds: [] }
     const rows = allRows()
     for (const id of ids) {
       const row = rows.get(id)
@@ -592,10 +618,23 @@ export const ModelSlotStore = {
       if (routeKeyOf(row) !== null) throw new ChatProfileError('기본 대표모델은 지울 수 없어.')
     }
     const workflow = workflowNodeRefs()
-    return [...rows.keys()].filter((id) => {
-      try { replacementFor(ids, id, rows, workflow); return true }
+    const candidates = [...rows.keys()].filter((id) => {
+      try { replacementFor(ids, id, rows, workflow, pending); return true }
       catch (error) { if (error instanceof ChatProfileError) return false; throw error }
     })
+    if (!pending) return { slotIds: candidates }
+    let pendingAllowed = MODEL_CONNECTION_TYPES.includes(pending.providerType)
+    if (pendingAllowed) {
+      try { assertConsumerKinds(removedConsumers(ids, rows), pending.providerType, workflow) }
+      catch (error) {
+        if (error instanceof ChatProfileError) pendingAllowed = false
+        else throw error
+      }
+    }
+    return { slotIds: candidates, pendingAllowed }
+  },
+  replacementCandidates(slotIds: unknown): number[] {
+    return ModelSlotStore.replacementCandidateOptions(slotIds).slotIds
   },
   /** A request-local, synchronous read batch; never retained across writes or async work. */
   withReadSnapshot<T>(read: () => T): T {
@@ -764,19 +803,32 @@ export const ModelSlotStore = {
 
   /**
    * Make a connection's rows exactly `models` (in that order): missing ones are added, the rest removed. A row still in
-   * use requires an explicit replacement (null clears and disables affected roles).
+   * use requires an explicit replacement (null clears and disables affected roles, or `replacementModel` targets a model
+   * in `models` registered in the same transaction).
    */
-  syncConnection(providerName: unknown, models: unknown, replacementSlotId?: unknown) {
+  syncConnection(providerName: unknown, models: unknown, replacementSlotId?: unknown, replacementModel?: unknown) {
     const connection = modelConnectionName(providerName)
     if (!Array.isArray(models)) throw new ChatProfileError('모델 목록이 필요해.')
+    if (replacementSlotId !== undefined && replacementModel !== undefined) throw new ChatProfileError('대체 모델을 하나만 골라줘.')
     const wanted = [...new Set(models.map(modelName))]
+    const replacementTargetModel = replacementModel === undefined ? undefined : modelName(replacementModel)
+    if (replacementTargetModel !== undefined && !wanted.includes(replacementTargetModel)) {
+      throw new ChatProfileError('삭제하지 않는 대체 모델을 골라줘.')
+    }
     const db = getUserSettingsDb()
     db.transaction(() => {
       const current = ModelSlotStore.ofConnection(connection)
-      removeRows(current.filter((slot) => !wanted.includes(slot.model)), replacementSlotId, '뺄')
+      const dropped = current.filter((slot) => !wanted.includes(slot.model))
       for (const model of wanted) {
         if (findRowId(connection, model) === null) insertRow(connection, model)
       }
+      let resolvedReplacement = replacementSlotId
+      if (replacementTargetModel !== undefined) {
+        const targetId = findRowId(connection, replacementTargetModel)
+        if (targetId === null) throw new ChatProfileError('대체 모델을 다시 골라줘.')
+        resolvedReplacement = targetId
+      }
+      removeRows(dropped, resolvedReplacement, '뺄')
       // Rows of this connection follow the order of the list, inside the connection's place in the overall order.
       const ids = wanted.map((model) => findRowId(connection, model) as number)
       const orders = (db.prepare(`SELECT sort_order FROM llm_model_slots WHERE id IN (${ids.map(() => '?').join(', ') || 'NULL'}) ORDER BY sort_order ASC`).all(...ids) as Array<{ sort_order: number }>).map((row) => row.sort_order)

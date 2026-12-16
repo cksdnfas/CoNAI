@@ -35,7 +35,9 @@ import {
   type ModelRouteKey,
   type ModelSlot,
   type ModelUseRole,
+  type SyncModelReplacement,
 } from '@/lib/api-codex-chat'
+import type { ExternalApiProviderType } from '@/lib/api-external-api'
 import { CONTENT_EVALUATION_QUERY_KEY } from '@/lib/api-content-evaluation'
 import { POSTS_QUERY_KEY } from '@/lib/api-posts'
 import { useI18n } from '@/i18n'
@@ -174,7 +176,17 @@ function connectionGroups(rows: ModelSlot[]) {
   return groups
 }
 
-type RemovalRequest = { rows: ModelSlot[]; resolve: (choice: ModelReplacement | null) => void }
+export type PendingReplacementModels = {
+  providerName: string
+  providerLabel: string
+  providerType: ExternalApiProviderType
+  ready: boolean
+  models: string[]
+}
+
+type RemovalRequest =
+  | { rows: ModelSlot[]; pending?: undefined; resolve: (choice: ModelReplacement | null) => void }
+  | { rows: ModelSlot[]; pending: PendingReplacementModels; resolve: (choice: SyncModelReplacement | null) => void }
 
 /**
  * Before model rows go: rows nothing holds go as they are (`{}`); otherwise a dialog lists who holds them and asks for
@@ -182,26 +194,38 @@ type RemovalRequest = { rows: ModelSlot[]; resolve: (choice: ModelReplacement | 
  */
 export function useModelRemoval() {
   const [request, setRequest] = useState<RemovalRequest | null>(null)
-  const choose = (rows: ModelSlot[]) => (rows.some((row) => slotHoldCount(row) > 0)
-    ? new Promise<ModelReplacement | null>((resolve) => setRequest({ rows, resolve }))
-    : Promise.resolve<ModelReplacement | null>({}))
-  const settle = (choice: ModelReplacement | null) => {
-    request?.resolve(choice)
+  const choose = (rows: ModelSlot[]): Promise<ModelReplacement | null> => (
+    rows.some((row) => slotHoldCount(row) > 0)
+      ? new Promise<ModelReplacement | null>((resolve) => setRequest({ rows, resolve }))
+      : Promise.resolve<ModelReplacement | null>({})
+  )
+  const chooseWithPending = (rows: ModelSlot[], pending: PendingReplacementModels): Promise<SyncModelReplacement | null> => (
+    rows.some((row) => slotHoldCount(row) > 0)
+      ? new Promise<SyncModelReplacement | null>((resolve) => setRequest({ rows, pending, resolve }))
+      : Promise.resolve<SyncModelReplacement | null>({})
+  )
+  const settle = (choice: SyncModelReplacement | null) => {
+    if (request) {
+      if (request.pending) request.resolve(choice)
+      else if (choice === null || choice.replacementModel === undefined) request.resolve(choice)
+      else request.resolve(null)
+    }
     setRequest(null)
   }
-  return { choose, dialog: <ModelReplacementDialog request={request} onSettle={settle} /> }
+  return { choose, chooseWithPending, dialog: <ModelReplacementDialog request={request} onSettle={settle} /> }
 }
 
-function ModelReplacementDialog({ request, onSettle }: { request: RemovalRequest | null; onSettle: (choice: ModelReplacement | null) => void }) {
+function ModelReplacementDialog({ request, onSettle }: { request: RemovalRequest | null; onSettle: (choice: SyncModelReplacement | null) => void }) {
   const { t } = useI18n()
   const describe = useDescribeUse()
   const rows = request?.rows ?? []
+  const pending = request?.pending
   const slotIds = rows.map((row) => row.id)
   const slotsQuery = useQuery({ queryKey: MODEL_SLOTS_QUERY_KEY, queryFn: listModelSlots, enabled: request !== null })
   // The server decides which rows may take over (the same checks the removal runs).
   const candidatesQuery = useQuery({
-    queryKey: ['codex-chat-model-replacement-candidates', ...slotIds],
-    queryFn: () => listReplacementCandidates(slotIds),
+    queryKey: ['codex-chat-model-replacement-candidates', pending?.providerName ?? '', pending?.providerType ?? '', ...slotIds],
+    queryFn: () => listReplacementCandidates(slotIds, pending ? { providerName: pending.providerName, providerType: pending.providerType } : undefined),
     enabled: request !== null,
     staleTime: 0,
     gcTime: 0,
@@ -210,10 +234,20 @@ function ModelReplacementDialog({ request, onSettle }: { request: RemovalRequest
   useEffect(() => { if (request) setChoice('') }, [request])
   const allowed = new Set(candidatesQuery.data?.slotIds ?? [])
   const candidates = (slotsQuery.data ?? []).filter((slot) => allowed.has(slot.id))
+  const pendingModels = pending && candidatesQuery.data?.pendingAllowed ? pending.models : []
   const routes = candidates.filter((slot) => slot.kind === 'route')
   const groups = connectionGroups(candidates.filter((slot) => slot.kind === 'model'))
+  const isCandidateReady = (slot: ModelSlot) => (
+    pending && slot.providerName === pending.providerName && slot.model !== ''
+      ? pending.ready
+      : slot.ready !== false
+  )
   const label = t({ ko: '대신 쓸 모델', en: 'Replacement model' })
-  const confirm = () => onSettle({ replacementSlotId: choice === 'blank' ? null : Number(choice) })
+  const confirm = () => {
+    if (choice === 'blank') { onSettle({ replacementSlotId: null }); return }
+    if (choice.startsWith('new:')) { onSettle({ replacementModel: choice.slice(4) }); return }
+    if (choice.startsWith('slot:')) { onSettle({ replacementSlotId: Number(choice.slice(5)) }); return }
+  }
 
   return (
     <Modal open={request !== null} onClose={() => onSettle(null)} title={t({ ko: '쓰는 곳이 있는 모델 삭제', en: 'Delete a model in use' })} size="md">
@@ -228,14 +262,19 @@ function ModelReplacementDialog({ request, onSettle }: { request: RemovalRequest
           <Select variant="settings" value={choice} aria-label={label} disabled={!slotsQuery.isSuccess || !candidatesQuery.isSuccess} onChange={(event) => setChoice(event.target.value)}>
             <option value="" disabled>{t({ ko: '선택', en: 'Select' })}</option>
             <option value="blank">{t({ ko: '비워 두기', en: 'Leave blank' })}</option>
+            {pendingModels.length > 0 && pending ? (
+              <optgroup label={t({ ko: '추가할 모델', en: 'Models to add' })}>
+                {pendingModels.map((model) => <option key={model} value={`new:${model}`} disabled={!pending.ready}>{`${pending.providerLabel} · ${model}`}</option>)}
+              </optgroup>
+            ) : null}
             {routes.length > 0 ? (
               <optgroup label={t({ ko: '대표모델', en: 'Representative models' })}>
-                {routes.map((slot) => <option key={slot.id} value={String(slot.id)} disabled={slot.ready === false}>{slot.model ? `${slot.label} (${slot.model})` : slot.label}</option>)}
+                {routes.map((slot) => <option key={slot.id} value={`slot:${slot.id}`} disabled={!isCandidateReady(slot)}>{slot.model ? `${slot.label} (${slot.model})` : slot.label}</option>)}
               </optgroup>
             ) : null}
             {groups.map((group) => (
               <optgroup key={group.key} label={group.label}>
-                {group.rows.map((slot) => <option key={slot.id} value={String(slot.id)} disabled={slot.ready === false}>{slot.label}</option>)}
+                {group.rows.map((slot) => <option key={slot.id} value={`slot:${slot.id}`} disabled={!isCandidateReady(slot)}>{slot.label}</option>)}
               </optgroup>
             ))}
           </Select>

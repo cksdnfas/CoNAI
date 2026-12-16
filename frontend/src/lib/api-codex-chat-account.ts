@@ -93,8 +93,15 @@ export function listModelSlots() {
  */
 export type ModelReplacement = { replacementSlotId?: number | null }
 
-/** Sets a connection's models to exactly `models`, in order; dropped rows in use move to `replacementSlotId` (or blank). */
-export function syncConnectionModels(providerName: string, models: string[], replacement: ModelReplacement = {}) {
+/** Connection model sync may also move dropped rows straight onto a model registered in the same save. */
+export type SyncModelReplacement =
+  | { replacementSlotId?: number | null; replacementModel?: undefined }
+  | { replacementSlotId?: undefined; replacementModel: string }
+
+export type PendingReplacementConnection = { providerName: string; providerType: string }
+
+/** Sets a connection's models to exactly `models`, in order; dropped rows in use move to `replacementSlotId`, `replacementModel`, or blank. */
+export function syncConnectionModels(providerName: string, models: string[], replacement: SyncModelReplacement = {}) {
   return requestApiData<ModelSlot[]>(`/api/codex-chat/admin/connections/${encodeURIComponent(providerName)}/models`, { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ models, ...replacement }) })
 }
 
@@ -123,8 +130,12 @@ export function deleteModelSlot(slotId: number, replacement: ModelReplacement = 
 }
 
 /** The rows the server accepts as the single replacement when removing all of `slotIds` (never one of them). */
-export function listReplacementCandidates(slotIds: number[]) {
-  return requestApiData<{ slotIds: number[] }>('/api/codex-chat/admin/model-slots/replacement-candidates', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ slotIds }) })
+export function listReplacementCandidates(slotIds: number[], pendingConnection?: PendingReplacementConnection) {
+  return requestApiData<{ slotIds: number[]; pendingAllowed?: boolean }>('/api/codex-chat/admin/model-slots/replacement-candidates', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ slotIds, ...(pendingConnection ? { pendingConnection } : {}) }),
+  })
 }
 
 export function getModelUsage() {
