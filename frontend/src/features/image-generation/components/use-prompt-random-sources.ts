@@ -13,6 +13,7 @@ export type PromptRandomSourceEntry = {
   /** Name written into the token. */
   name: string
   translatedName: string | null
+  description?: string | null
   count: number
   wildcard?: FlattenedWildcardRecord
   taxonomyNodeId?: number
@@ -71,7 +72,7 @@ export function usePromptRandomSources({ flattenedWildcards, wildcardsReady, ena
       .map((record) => ({ id: `wildcard:${record.id}`, source: 'wildcard' as const, name: record.name, translatedName: record.path.length > 1 ? record.path.slice(0, -1).join(' / ') : null, count: Object.values(record.itemCounts).reduce((sum, count) => sum + count, 0), wildcard: record })),
     ...(summaryQuery.data?.tree ?? [])
       .filter((node) => node.section === 'tags' && node.filter?.taxonomyNodeId !== undefined)
-      .map((node) => ({ id: `tag:${node.id}`, source: 'tag' as const, name: node.label, translatedName: node.translatedLabel ?? null, count: node.count, taxonomyNodeId: node.filter?.taxonomyNodeId })),
+      .map((node) => ({ id: `tag:${node.id}`, source: 'tag' as const, name: node.label, translatedName: node.translatedLabel ?? null, description: node.translatedDescription ?? null, count: node.count, taxonomyNodeId: node.filter?.taxonomyNodeId })),
     ...(myGroupsQuery.data ?? [])
       .filter((group) => group.id > 0)
       .map((group) => ({ id: `my:${group.id}`, source: 'my' as const, name: group.group_name, translatedName: null, count: group.prompt_count ?? 0, groupId: group.id })),

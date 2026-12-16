@@ -159,11 +159,14 @@ type ListScope = { folderId?: number | null; query?: string; favorite?: boolean;
 const ORDER_BY = { name: 'name COLLATE NOCASE, id', updated: 'updated_at DESC, id DESC', created: 'created_at DESC, id DESC', created_asc: 'created_at, id' } as const
 const likePattern = (text: string) => `%${text.replace(/[\\%_]/g, '\\$&')}%`
 
-/** Library tags whose Korean dictionary name contains the query; translations are Korean only, so other text skips it. */
+/** Library tags whose Korean dictionary name or description contains the query; translations are Korean only, so other text skips it. */
 function translatedTagMatches(query: string): string[] {
   if (!/[^\u0000-\u007f]/.test(query) || !danbooruBrowserService.isAvailable()) return []
+  const needle = query.toLowerCase()
   const tags = (getUserSettingsDb().prepare('SELECT DISTINCT tag FROM character_setting_tags').all() as Array<{ tag: string }>).map((row) => row.tag)
-  return [...danbooruBrowserService.describeTags(tags)].filter(([, description]) => description.translated?.includes(query)).map(([tag]) => tag)
+  return [...danbooruBrowserService.describeTags(tags)]
+    .filter(([, entry]) => entry.translated?.toLowerCase().includes(needle) || entry.description?.toLowerCase().includes(needle))
+    .map(([tag]) => tag)
 }
 
 /** WHERE over character_settings for a scope; `excluded` leaves one dimension's selection out (its own counts). */

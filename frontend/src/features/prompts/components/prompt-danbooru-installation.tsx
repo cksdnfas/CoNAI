@@ -85,6 +85,12 @@ export function PromptDanbooruInstallation({ available }: { available: boolean }
 
   const busy = install.isPending || isRunning(status?.phase)
   const error = install.error?.message || check.error?.message || status?.error || status?.releaseError || statusQuery.error?.message
+  const upToDate = Boolean(available && status?.installedVersion && !status.updateAvailable && !busy && !error)
+
+  if (available && ((statusQuery.isLoading && !busy && !error) || upToDate)) {
+    return null
+  }
+
   const megabytes = (bytes: number) => formatNumber(Math.round(bytes / 1_000_000))
   const phaseLabel = status?.phase === 'downloading'
     ? t({ ko: '다운로드 중', en: 'Downloading' })
@@ -110,7 +116,7 @@ export function PromptDanbooruInstallation({ available }: { available: boolean }
             </IconButton>
             <FieldInfo>{t({ ko: '다른 위치를 쓰려면 DANBOORU_SQLITE_PATH 환경변수로 파일 경로를 지정해.', en: 'Set DANBOORU_SQLITE_PATH to use a file from another location.' })}</FieldInfo>
           </>
-        ) : <span className="text-xs text-muted-foreground">{t({ ko: '최신 버전을 사용 중이야.', en: 'Your database is up to date.' })}</span>}
+        ) : null}
         {available ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '업데이트 확인', en: 'Check for updates' })} disabled={busy || check.isPending || statusQuery.isLoading} onClick={() => { install.reset(); check.mutate() }}>
           <RefreshCw className={check.isPending ? 'animate-spin' : undefined} />
         </IconButton> : null}
@@ -121,6 +127,7 @@ export function PromptDanbooruInstallation({ available }: { available: boolean }
           <p className="text-xs text-muted-foreground">{phaseLabel}{status?.phase === 'downloading' ? ` · ${megabytes(status.downloadedBytes)} / ${megabytes(status.totalBytes)} MB` : ''}</p>
         </div>
       ) : null}
-      {error ? <p className="text-xs text-destructive" role="alert">{error}</p> : null}    </div>
+      {error ? <p className="text-xs text-destructive" role="alert">{error}</p> : null}
+    </div>
   )
 }

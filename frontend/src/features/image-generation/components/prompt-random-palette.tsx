@@ -77,7 +77,16 @@ export function filterPromptPaletteEntries(entries: PromptRandomSourceEntry[], t
     .filter((entry) => tab === 'all' || entry.source === tab)
     .map((entry) => {
       const haystacks = [entry.name, entry.translatedName ?? ''].map((text) => text.toLowerCase().replace(/\s+/g, '_'))
-      const score = !normalizedQuery ? 1 : haystacks.some((text) => text.startsWith(normalizedQuery)) ? 2 : haystacks.some((text) => text.includes(normalizedQuery)) ? 1 : 0
+      const descriptionText = (entry.description ?? '').toLowerCase().replace(/\s+/g, '_')
+      const score = !normalizedQuery
+        ? 1
+        : haystacks.some((text) => text.startsWith(normalizedQuery))
+          ? 3
+          : haystacks.some((text) => text.includes(normalizedQuery))
+            ? 2
+            : descriptionText.includes(normalizedQuery)
+              ? 1
+              : 0
       return { entry, score, recent: recentRank(entry) }
     })
     .filter(({ score }) => score > 0)
@@ -137,7 +146,7 @@ export function PromptRandomPalette({ tab, entries, recents, activeIndex, isLoad
   onHoverIndex: (index: number) => void
   onInsert: (entry: PromptRandomSourceEntry, openEditor: boolean) => void
 }) {
-  const { t } = useI18n()
+  const { t, language } = useI18n()
   const labels = usePromptRandomSourceLabels()
   const activeEntry = entries[activeIndex] ?? null
   const peek = usePaletteEntryPeek(activeEntry, tool, promptType)
@@ -199,6 +208,9 @@ export function PromptRandomPalette({ tab, entries, recents, activeIndex, isLoad
                   ? t({ ko: `${labels[activeEntry.source]} · ${activeEntry.count}개 중 일부`, en: `${labels[activeEntry.source]} · sample of ${activeEntry.count}` })
                   : t({ ko: `${labels[activeEntry.source]} · 비어 있음`, en: `${labels[activeEntry.source]} · empty` })}
               </div>
+              {language === 'ko' && activeEntry.description ? (
+                <div className="mb-2 break-words text-xs text-muted-foreground">{activeEntry.description}</div>
+              ) : null}
               {peek.isLoading ? (
                 <div className="text-xs text-muted-foreground">{t({ ko: '불러오는 중…', en: 'Loading…' })}</div>
               ) : peek.isError ? (

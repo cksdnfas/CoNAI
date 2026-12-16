@@ -278,6 +278,8 @@ test('character looks: dictionary sorting, legacy text, tag search and filters, 
     dictionaryDb.prepare("INSERT INTO characters VALUES (27, 'hina_sample', 'hina_sample', 100)").run()
     const addRelated = dictionaryDb.prepare('INSERT INTO character_related_tags VALUES (27, ?, ?)')
     for (const tagId of [20, 21, 22, 23, 24, 25, 26, 29]) addRelated.run(tagId, 0.3)
+    dictionaryDb.exec('ALTER TABLE tag_translations ADD COLUMN description TEXT')
+    dictionaryDb.prepare("INSERT INTO tag_translations VALUES (21, 'ko', '고양이 귀', '머리에 돋아난 뾰족한 고양이 형태의 귀')").run()
     dictionaryDb.close()
     danbooruBrowserService.close()
 
@@ -291,6 +293,7 @@ test('character looks: dictionary sorting, legacy text, tag search and filters, 
     assert.deepEqual(updatedFacets.dimensions.find((dimension) => dimension.key === 'subject')?.values.map((value) => value.tag), ['1girl'])
     assert.deepEqual(updatedFacets.dimensions.find((dimension) => dimension.key === 'species')?.values.map((value) => value.tag), ['cat_ears', 'demon_wings'])
     assert.equal(setting.sections.traits, 'cat ears, demon wings')
+    assert.deepEqual(ids({ query: '고양이 형태의 귀' }), [setting.id], 'character library Korean search also matches tag descriptions')
 
     const activeDupSearch = await danbooruBrowserService.listCharacters({ tags: ['dup_tag'], relatedTagLimit: 0 })
     assert.deepEqual(activeDupSearch.items.map((item) => item.name), ['hina_sample'])

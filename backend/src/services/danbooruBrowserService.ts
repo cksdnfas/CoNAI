@@ -183,12 +183,13 @@ interface PromptGroupTagRow {
   post_count: number;
 }
 
-/** A dictionary tag as the character library sorts it: category, taxonomy group keys (deepest) and Korean name. */
+/** A dictionary tag as the character library sorts it: category, taxonomy group keys (deepest), Korean name and description. */
 export interface DanbooruTagDescription {
   name: string;
   category: string;
   nodeKeys: string[];
   translated: string | null;
+  description: string | null;
 }
 
 export interface DanbooruTaxonomyTag {
@@ -316,7 +317,9 @@ class DanbooruBrowserService {
     const missing = [...new Set(names)].filter((name) => !this.tagDescriptions.has(name));
     if (missing.length) {
       if (this.tagDescriptions.size + missing.length > TAG_DESCRIPTION_CACHE_MAX) this.tagDescriptions.clear();
-      const rows = this.getDb().prepare(`
+      const db = this.getDb();
+      const descriptionSelect = this.hasTagTranslationDescription ? ', tt.description' : ', NULL AS description';
+      const rows = db.prepare(`
         WITH input(n) AS (SELECT DISTINCT value FROM json_each(?)),
         resolved AS (
           SELECT input.n AS input_name, COALESCE(
@@ -324,16 +327,22 @@ class DanbooruBrowserService {
             (SELECT target_tag_id FROM tag_aliases WHERE alias_normalized_name = input.n AND status = 'active' LIMIT 1)
           ) AS tag_id FROM input
         )
-        SELECT r.input_name, t.name, t.category_name, tt.translated_name,
+        SELECT r.input_name, t.name, t.category_name, tt.translated_name${descriptionSelect},
           (SELECT group_concat(n.node_key, ' ') FROM taxonomy_tag_memberships m JOIN taxonomy_nodes n ON n.id = m.taxonomy_node_id
             WHERE m.tag_id = t.id AND n.node_type = 'manual_group') AS node_keys
         FROM resolved r
         JOIN tags t ON t.id = r.tag_id AND t.is_deprecated = 0
         LEFT JOIN tag_translations tt ON tt.tag_id = t.id AND tt.locale = 'ko'
-      `).all(JSON.stringify(missing)) as Array<{ input_name: string; name: string; category_name: string; translated_name: string | null; node_keys: string | null }>;
+      `).all(JSON.stringify(missing)) as Array<{ input_name: string; name: string; category_name: string; translated_name: string | null; description: string | null; node_keys: string | null }>;
       for (const name of missing) this.tagDescriptions.set(name, null);
       for (const row of rows) {
-        this.tagDescriptions.set(row.input_name, { name: row.name, category: row.category_name, nodeKeys: row.node_keys ? row.node_keys.split(' ') : [], translated: row.translated_name });
+        this.tagDescriptions.set(row.input_name, {
+          name: row.name,
+          category: row.category_name,
+          nodeKeys: row.node_keys ? row.node_keys.split(' ') : [],
+          translated: row.translated_name,
+          description: row.description ?? null,
+        });
       }
     }
     for (const name of names) {
@@ -681,12 +690,22 @@ class DanbooruBrowserService {
     const q = normalizeQuery(params.q);
     const clauses = ['is_deprecated = 0'];
     const values: Array<string | number> = [];
+    let orderValues: Array<string | number> = [];
+    let orderBySql = 'tags.post_count DESC, tags.name ASC';
 
     if (q) {
-      clauses.push('(normalized_name LIKE ? ESCAPE \'\\\' OR display_name LIKE ? ESCAPE \'\\\' OR EXISTS (SELECT 1 FROM tag_translations tq WHERE tq.tag_id = tags.id AND tq.locale = \'ko\' AND tq.translated_name LIKE ? ESCAPE \'\\\'))');
       const pattern = buildSqlContainsPattern(q);
+      const displayPattern = pattern.replace(/_/g, ' ');
       const translatedPattern = buildSqlContainsPattern(String(params.q ?? '').trim().toLowerCase());
-      values.push(pattern, pattern.replace(/_/g, ' '), translatedPattern);
+      if (this.hasTagTranslationDescription) {
+        clauses.push('(normalized_name LIKE ? ESCAPE \'\\\' OR display_name LIKE ? ESCAPE \'\\\' OR tags.id IN (SELECT tq.tag_id FROM tag_translations tq WHERE +tq.locale = \'ko\' AND (tq.translated_name LIKE ? ESCAPE \'\\\' OR tq.description LIKE ? ESCAPE \'\\\')))');
+        values.push(pattern, displayPattern, translatedPattern, translatedPattern);
+        orderBySql = 'CASE WHEN tags.normalized_name LIKE ? ESCAPE \'\\\' OR tags.display_name LIKE ? ESCAPE \'\\\' OR COALESCE(tt.translated_name, \'\') LIKE ? ESCAPE \'\\\' THEN 0 ELSE 1 END ASC, tags.post_count DESC, tags.name ASC';
+        orderValues = [pattern, displayPattern, translatedPattern];
+      } else {
+        clauses.push('(normalized_name LIKE ? ESCAPE \'\\\' OR display_name LIKE ? ESCAPE \'\\\' OR tags.id IN (SELECT tq.tag_id FROM tag_translations tq WHERE +tq.locale = \'ko\' AND tq.translated_name LIKE ? ESCAPE \'\\\'))');
+        values.push(pattern, displayPattern, translatedPattern);
+      }
     }
 
     if (params.category !== undefined && params.category !== null && params.category !== '') {
@@ -712,9 +731,9 @@ class DanbooruBrowserService {
       FROM tags
       LEFT JOIN tag_translations tt ON tt.tag_id = tags.id AND tt.locale = 'ko'
       ${whereSql}
-      ORDER BY tags.post_count DESC, tags.name ASC
+      ORDER BY ${orderBySql}
       LIMIT ? OFFSET ?
-    `).all(...values, limit, offset) as TagRow[];
+    `).all(...values, ...orderValues, limit, offset) as TagRow[];
 
     return {
       items: rows.map((row) => ({
@@ -894,8 +913,15 @@ class DanbooruBrowserService {
       (count) => db.prepare(`${select} WHERE tags.is_deprecated = 0 AND ((tags.normalized_name >= ? AND tags.normalized_name < ?) OR tags.normalized_name LIKE ? ESCAPE '\\') ORDER BY tags.post_count DESC LIMIT ?`)
         .all(q, `${q}\uffff`, `%\\_${escapeSqlLikePattern(q)}%`, count) as TagRow[],
       (count) => db.prepare(`${select} WHERE tags.is_deprecated = 0 AND tt.translated_name LIKE ? ESCAPE '\\' ORDER BY tags.post_count DESC LIMIT ?`).all(`${escapeSqlLikePattern(translated)}%`, count) as TagRow[],
-      (count) => (q.length < 2 ? [] : db.prepare(`${select} WHERE tags.is_deprecated = 0 AND (tags.normalized_name LIKE ? ESCAPE '\\' OR tt.translated_name LIKE ? ESCAPE '\\') ORDER BY tags.post_count DESC LIMIT ?`)
+      (count) => (q.length < 2 ? [] : db.prepare(`${select} WHERE tags.is_deprecated = 0 AND (tags.normalized_name LIKE ? ESCAPE '\\' OR tags.id IN (SELECT tq.tag_id FROM tag_translations tq WHERE +tq.locale = 'ko' AND tq.translated_name LIKE ? ESCAPE '\\')) ORDER BY tags.post_count DESC LIMIT ?`)
         .all(buildSqlContainsPattern(q), buildSqlContainsPattern(translated), count) as TagRow[]),
+      (count) => (!this.hasTagTranslationDescription || translated.length < 2 ? [] : db.prepare(`
+        SELECT tags.id, tags.name, tags.normalized_name, tags.display_name, tt.translated_name, tags.post_count
+        FROM tag_translations tt
+        JOIN tags ON tags.id = tt.tag_id
+        WHERE +tt.locale = 'ko' AND tt.description LIKE ? ESCAPE '\\' AND tags.is_deprecated = 0
+        ORDER BY tags.post_count DESC LIMIT ?
+      `).all(buildSqlContainsPattern(translated), count) as TagRow[]),
     ]);
 
     return rows.map((row) => ({

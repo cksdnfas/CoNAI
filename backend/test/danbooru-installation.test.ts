@@ -29,11 +29,15 @@ function databaseBytes(tagName: string, options: { withDescriptions?: boolean } 
       CREATE TABLE taxonomy_tag_memberships (taxonomy_node_id INTEGER, tag_id INTEGER);
       CREATE INDEX idx_taxonomy_tag_memberships_tag ON taxonomy_tag_memberships(tag_id);
     `)
-    db.prepare('INSERT INTO tags VALUES (1, ?, ?, ?, 10, 0, ?, 0)').run(tagName, tagName, tagName, 'general')
+    db.prepare('INSERT INTO tags VALUES (1, ?, ?, ?, 100, 0, ?, 0)').run(tagName, tagName, tagName, 'general')
     db.prepare("INSERT INTO taxonomy_nodes VALUES (10, 'appearance', 'manual_group', 'Appearance', NULL, 1, 1)").run()
     db.prepare('INSERT INTO taxonomy_tag_memberships VALUES (10, 1)').run()
     if (options.withDescriptions) {
+      db.prepare("INSERT INTO tags VALUES (2, 'desc_only_tag', 'desc_only_tag', 'desc only tag', 50, 0, 'general', 0)").run()
+      db.prepare("INSERT INTO tags VALUES (3, 'low_name_tag', 'low_name_tag', 'low name tag', 5, 0, 'general', 0)").run()
       db.prepare("INSERT INTO tag_translations VALUES (1, 'ko', '테스트 태그', '한국어 태그 설명')").run()
+      db.prepare("INSERT INTO tag_translations VALUES (2, 'ko', '다른 이름', '순위비교가 포함된 어깨 아래 스타일 설명')").run()
+      db.prepare("INSERT INTO tag_translations VALUES (3, 'ko', '순위비교 이름', '기타 설명')").run()
       db.prepare("INSERT INTO taxonomy_node_translations VALUES ('appearance', 'ko', '외형', '한국어 분류 설명')").run()
     } else {
       db.prepare("INSERT INTO tag_translations VALUES (1, 'ko', '테스트 태그')").run()
@@ -106,6 +110,8 @@ test('Danbooru installs track latest releases and publish only verified database
     assert.equal(resolver.resolveDanbooruDbInfo().matchedBy, 'managed')
     assert.equal(browser.listTags({}).items[0].name, 'first_tag')
     assert.equal('description' in browser.listTags({ includeDescription: true }).items[0], false, 'legacy DB without description column omits description safely')
+    assert.equal(browser.listTags({ q: '테스트' }).items[0].name, 'first_tag', 'legacy DB tag search works without description column')
+    assert.equal(browser.suggestTags('테스트', 5)[0].name, 'first_tag', 'legacy DB tag autocomplete works without description column')
     assert.equal(browser.getSummary().tree.find((node) => node.id === 'taxonomy:10')?.translatedDescription, null)
     browser.close()
     assert.equal(browser.listTags({}).items[0].name, 'first_tag', 'installed file survives reopening the reader')
@@ -128,6 +134,9 @@ test('Danbooru installs track latest releases and publish only verified database
       assert.equal(browser.listTags({}).items[0].name, 'second_tag')
       assert.equal('description' in browser.listTags({}).items[0], false, 'default tag lookup omits description for compact callers')
       assert.equal(browser.listTags({ includeDescription: true }).items[0].description, '한국어 태그 설명')
+      assert.deepEqual(browser.listTags({ q: '어깨 아래', includeDescription: true }).items.map((item) => item.name), ['desc_only_tag'])
+      assert.deepEqual(browser.listTags({ q: '순위비교' }).items.map((item) => item.name), ['low_name_tag', 'desc_only_tag'], 'direct name/translation matches rank ahead of higher-count description-only matches')
+      assert.deepEqual(browser.suggestTags('어깨 아래', 5).map((item) => item.name), ['desc_only_tag'], 'autocomplete falls back to Korean tag descriptions')
       assert.equal(browser.getSummary().tree.find((node) => node.id === 'taxonomy:10')?.translatedDescription, '한국어 분류 설명')
       assert.equal(oldReader.prepare('SELECT name FROM tags').pluck().get(), 'first_tag')
       assert.notEqual(resolver.resolveDanbooruDbInfo().path, oldPath)
