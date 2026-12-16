@@ -76,6 +76,9 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
       rememberChatPage(admin, files)
       assert.notEqual((await bridge.call('list_files', {})).isError, true, 'the files page opens the file tools')
       assert.equal((await bridge.call('search_images', {})).isError, true, 'leaving the library closes its tools')
+      assert.equal((await bridge.call('search_danbooru', { query: 'cat' })).isError, true)
+      rememberChatPage(admin, normalizeChatPageSnapshot({ ...page, instanceId: 'catalog-prompts', kind: 'prompt_search', path: '/prompts' }))
+      assert.notEqual((await bridge.call('search_danbooru', { query: 'cat' })).isError, true)
       const editor = normalizeChatPageSnapshot({ ...page, instanceId: 'catalog-editor', kind: 'workflow', path: '/generation', resourceId: 'workflow:draft:catalog', workflow: { revision: 'catalog-graph', name: 'Draft', description: '', nodes: [], edges: [] } })
       rememberChatPage(admin, editor)
       assert.notEqual((await bridge.call('list_workflow_modules', {})).isError, true, 'an initially ordinary page can enter the node editor')
@@ -212,6 +215,49 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
     }
   })
 
+  await t.test('프로필과 프리셋의 기존 검색 권한만 한 번 이관하고 이후 해제를 보존한다', async () => {
+    const { default: Database } = await import('better-sqlite3')
+    const { createUserSettingsSchema } = await import('../src/database/userSettingsSchema')
+    const db = new Database(':memory:')
+    try {
+      createUserSettingsSchema(db)
+      const markers = ['migration:search_danbooru_allowlist', 'migration:get_danbooru_character_allowlist']
+      const starter = JSON.parse(db.prepare("SELECT tool_allowlist FROM chat_tool_presets WHERE name = '검색만'").pluck().get() as string)
+      assert.ok(starter.includes('search_danbooru') && starter.includes('get_danbooru_character'))
+      for (const marker of markers) db.prepare('DELETE FROM user_preferences WHERE key = ?').run(marker)
+      const tables = ['llm_chat_profiles', 'chat_tool_presets']
+      const unchanged = [null, '[]', '["search_images"]', '["search_prompts","search_danbooru","get_danbooru_character"]', 'invalid', '{"tool":"search_prompts"}']
+      const allowlist = (table: string, name: string) => db.prepare(`SELECT tool_allowlist FROM ${table} WHERE name = ?`).pluck().get(name)
+      for (const table of tables) {
+        const insert = db.prepare(`INSERT INTO ${table} (name, tool_allowlist) VALUES (?, ?)`)
+        insert.run('legacy', '["search_prompts"]')
+        insert.run('dictionary', '["search_danbooru"]')
+        unchanged.forEach((value, index) => insert.run(`other-${index}`, value))
+      }
+      createUserSettingsSchema(db)
+      for (const marker of markers) assert.equal(db.prepare('SELECT value FROM user_preferences WHERE key = ?').pluck().get(marker), '1')
+      for (const table of tables) {
+        assert.equal(allowlist(table, 'legacy'), '["search_prompts","search_danbooru","get_danbooru_character"]')
+        assert.equal(allowlist(table, 'dictionary'), '["search_danbooru","get_danbooru_character"]')
+        assert.deepEqual(db.prepare(`SELECT tool_allowlist FROM ${table} WHERE name LIKE 'other-%' ORDER BY id`).pluck().all(), unchanged)
+        db.prepare(`UPDATE ${table} SET tool_allowlist = '["search_prompts"]' WHERE name = 'legacy'`).run()
+        db.prepare(`UPDATE ${table} SET tool_allowlist = '["search_danbooru"]' WHERE name = 'dictionary'`).run()
+      }
+      createUserSettingsSchema(db)
+      for (const table of tables) {
+        assert.equal(allowlist(table, 'legacy'), '["search_prompts"]')
+        assert.equal(allowlist(table, 'dictionary'), '["search_danbooru"]')
+      }
+      // A database that already ran the search_danbooru grant gets only the detail tool; the removed search tool stays off.
+      db.prepare('DELETE FROM user_preferences WHERE key = ?').run(markers[1])
+      createUserSettingsSchema(db)
+      for (const table of tables) {
+        assert.equal(allowlist(table, 'legacy'), '["search_prompts","get_danbooru_character"]')
+        assert.equal(allowlist(table, 'dictionary'), '["search_danbooru","get_danbooru_character"]')
+      }
+    } finally { db.close() }
+  })
+
   // HTTP clients keep the flat list; a chat gets the contents.
   const http = createMcpServer({ scopes: [...CHAT_SCOPES] as never, source: 'http' })
   assert.deepEqual(catalogToolNames(http), [])
@@ -233,7 +279,15 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
     assert.match(contents, /- audio: .*\n\s+.*order_audio.*\+\d+ more/)
     assert.ok(!contents.includes('create_audio_folder'), 'the contents name only the main tools of a large category')
     assert.ok(listed.length < catalogued.length, 'the catalog is the smaller list')
-    assert.match(contents, /Danbooru/)
+    assert.match(contents, /Danbooru \(단부루\).*\n\s+search_danbooru, get_danbooru_character, search_prompts/)
+    for (const query of ['단부루', 'danbooru db']) {
+      const opened = await client.callTool({ name: CATALOG_OPEN_TOOL, arguments: { query } })
+      assert.notEqual(opened.isError, true, text(opened))
+      const found = JSON.parse(text(opened)).tools.map((tool: { name: string }) => tool.name)
+      for (const tool of ['search_danbooru', 'get_danbooru_character', 'search_prompts']) assert.ok(found.includes(tool), `${query}: ${tool}`)
+    }
+    const { rawTokenEstimate } = await import('@conai/shared')
+    t.diagnostic(`open_tools: ${contents.length} chars, ~${rawTokenEstimate(contents)} tokens`)
 
     await t.test('prompt previews preserve positive and negative group domains through the catalog', async () => {
       const { PromptGroupModel } = await import('../src/models/PromptGroup')
@@ -258,16 +312,21 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
       const originalPath = process.env.DANBOORU_SQLITE_PATH
       const dictionaryPath = path.join(root, 'dictionary.sqlite')
       process.env.DANBOORU_SQLITE_PATH = dictionaryPath
-      const search = async (args: Record<string, unknown>) => {
-        const result = await client.callTool({ name: CATALOG_RUN_TOOL, arguments: { tool: 'search_prompts', arguments: args } })
+      const search = async (args: Record<string, unknown>, tool = 'search_prompts') => {
+        const result = await client.callTool({ name: CATALOG_RUN_TOOL, arguments: { tool, arguments: args } })
         assert.notEqual(result.isError, true, text(result))
         return JSON.parse(text(result))
       }
+      const dictionarySearch = (args: Record<string, unknown>) => search(args, 'search_danbooru')
+      const detail = (args: Record<string, unknown>) => search(args, 'get_danbooru_character')
       try {
         main.db.prepare('INSERT INTO prompt_collection (prompt, usage_count) VALUES (?, ?)').run('blue eyes', 7)
         const missing = await search({ query: 'blue' })
         assert.equal(missing.prompts[0].prompt, 'blue eyes')
         assert.equal(missing.danbooru.status, 'not_installed')
+        assert.match(missing.danbooru.install_hint, /prompts\?tab=danbooru/)
+        assert.equal((await dictionarySearch({ query: 'blue' })).status, 'not_installed')
+        assert.equal((await detail({ name: 'blue_hero' })).status, 'not_installed')
         const dictionary = new Database(dictionaryPath)
         try {
           dictionary.exec(`
@@ -279,30 +338,91 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
             CREATE TABLE copyrights (tag_id INTEGER, name TEXT, post_count INTEGER);
             CREATE TABLE character_copyright_links (character_tag_id INTEGER, copyright_tag_id INTEGER, confidence REAL, is_primary INTEGER);
             CREATE TABLE character_related_tags (character_tag_id INTEGER, related_tag_id INTEGER, score REAL);
-            INSERT INTO tags VALUES (1, 'blue_eyes', 'blue_eyes', 'blue eyes', NULL, NULL, NULL, 100, 0, 'general', 0);
+            INSERT INTO tags VALUES (1, 'blue_eyes', 'blue_eyes', 'blue eyes', 'Azure irises', '파란 눈', '푸른 눈동자', 100, 0, 'general', 0);
             INSERT INTO tags VALUES (2, 'blue_hero', 'blue_hero', 'blue hero', NULL, '파란 영웅', '푸른 용사', 50, 4, 'character', 0);
             INSERT INTO tags VALUES (3, 'blue_hair', 'blue_hair', 'blue hair', NULL, NULL, NULL, 80, 0, 'general', 0);
             INSERT INTO characters VALUES (2, 'blue_hero', 'blue_hero', 50);
             INSERT INTO artists VALUES (4, 'blue_artist', 'blue_artist', 40);
+            INSERT INTO tags VALUES (5, 'hero_story', 'hero_story', 'hero story', NULL, NULL, NULL, 200, 3, 'copyright', 0);
+            INSERT INTO tags VALUES (6, 'mint_idol', 'mint_idol', 'mint idol', NULL, '민트 아이돌 (NT)', NULL, 30, 4, 'character', 0);
+            INSERT INTO characters VALUES (6, 'mint_idol', 'mint_idol', 30);
             INSERT INTO copyrights VALUES (5, 'hero_story', 200);
             INSERT INTO character_copyright_links VALUES (2, 5, 1, 1);
-            INSERT INTO character_related_tags VALUES (2, 1, 0.9), (2, 3, 0.8);
+            INSERT INTO character_related_tags VALUES (2, 1, 0.9), (2, 5, 0.5), (2, 3, 0.13305569390135294);
+            WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<30)
+              INSERT INTO tags SELECT 100+n, 'hair_'||n, 'hair_'||n, 'hair '||n, NULL,
+                CASE WHEN n%2=0 THEN '머리 '||n END, NULL, n, 0, 'general', 0 FROM seq;
+            INSERT INTO tags SELECT id+100, 'sky_'||id, 'sky_'||id, 'sky '||id, NULL, '하늘', '하늘색', id, 0, 'general', 0
+              FROM tags WHERE id BETWEEN 101 AND 120;
+            INSERT INTO artists SELECT id+100, 'sky_artist_'||id, 'sky_artist_'||id, id FROM tags WHERE id BETWEEN 201 AND 220;
+            INSERT INTO characters SELECT id+200, 'sky_hero_'||id, 'sky_hero_'||id, id FROM tags WHERE id BETWEEN 201 AND 220;
+            INSERT INTO character_copyright_links SELECT tag_id, 5, 1, 1 FROM characters WHERE tag_id > 400;
+            INSERT INTO character_related_tags SELECT c.tag_id, t.id, 0.8 FROM characters c CROSS JOIN tags t
+              WHERE c.tag_id > 400 AND (t.id BETWEEN 101 AND 130 OR t.id BETWEEN 201 AND 220);
           `)
         } finally { dictionary.close() }
+        assert.equal(danbooruBrowserService.suggestTags('blue eyes', 1)[0].match, 'exact')
+        assert.equal((await danbooruBrowserService.suggestCharacters('파란 영웅', 1, 0))[0].match, 'exact')
         const combined = await search({ query: 'blue' })
         assert.equal(combined.total, 1, 'the saved prompt total keeps its original meaning')
         assert.equal(combined.prompts[0].usage_count, 7)
         assert.equal(combined.danbooru.status, 'ready')
+        assert.equal(combined.limit, 20)
+        assert.equal(combined.danbooru.tags.pagination.limit, 10)
         assert.equal(combined.danbooru.tags.pagination.total, 3)
         assert.equal(combined.danbooru.artists.items[0].name, 'blue_artist')
         const character = combined.danbooru.characters.items[0]
         assert.equal(character.name, 'blue_hero')
         assert.equal(character.copyrights[0].name, 'hero_story')
-        assert.deepEqual(character.relatedTags.map((tag: { name: string }) => tag.name), ['blue_eyes', 'blue_hair'])
-        assert.equal(character.relatedTags[0].score, 0.9)
+        assert.equal(character.relatedTags, undefined, 'lists leave related tags to get_danbooru_character')
         assert.equal(character.images, undefined)
-        const korean = await search({ query: '파란 영웅', source: 'danbooru', danbooru_section: 'characters', related_tag_limit: 1 })
-        assert.equal(korean.danbooru.characters.items[0].relatedTags.length, 1)
+        assert.equal(character.aliases, '푸른 용사')
+        assert.equal(character.match, 'name')
+        assert.equal(combined.danbooru.tags.items[0].description, '푸른 눈동자')
+        assert.equal(combined.danbooru.tags.items[2].aliases, '푸른 용사')
+        const english = await dictionarySearch({ query: 'AZURE' })
+        assert.deepEqual(english.tags.items[0], {
+          id: 1, name: 'blue_eyes', category: 'general', usageCount: 100, translatedName: '파란 눈', description: 'Azure irises', match: 'description',
+        })
+        assert.match(english.note, /description/)
+        assert.equal((await search({ query: 'AZURE' })).danbooru.note, english.note)
+        const alias = await dictionarySearch({ query: '푸른 용사', section: 'characters' })
+        assert.equal(alias.characters.items[0].match, 'alias')
+        assert.equal(alias.characters.items[0].aliases, '푸른 용사')
+        assert.equal(alias.note, undefined)
+        assert.equal(alias.tags, undefined)
+        const big = await client.callTool({ name: CATALOG_RUN_TOOL, arguments: { tool: 'search_danbooru', arguments: { query: 'sky' } } })
+        const raw = text(big)
+        const all = JSON.parse(raw)
+        assert.deepEqual([all.query, all.section, all.page, all.limit, all.prompts], ['sky', 'all', 1, 10, undefined])
+        for (const section of [all.tags, all.artists, all.characters]) {
+          assert.equal(section.pagination.total, 20)
+          assert.equal(section.items.length, 10)
+        }
+        assert.doesNotMatch(raw, /relatedTags/)
+        assert.doesNotMatch(raw, /danbooruUrl|normalizedName|displayName|images|:null/)
+        t.diagnostic(`search_danbooru: ${raw.length} chars`)
+        assert.ok(raw.length <= 8000, `${raw.length} chars`)
+        assert.deepEqual((await search({ query: 'sky' })).danbooru.characters, all.characters)
+        const singleRaw = text(await client.callTool({ name: CATALOG_RUN_TOOL, arguments: { tool: 'search_danbooru', arguments: { query: 'sky', section: 'characters' } } }))
+        const single = JSON.parse(singleRaw)
+        assert.equal(single.limit, 20)
+        assert.equal(single.characters.items.length, 20)
+        assert.doesNotMatch(singleRaw, /relatedTags/)
+        t.diagnostic(`search_danbooru characters: ${singleRaw.length} chars`)
+        assert.ok(singleRaw.length <= 8000, `${singleRaw.length} chars`)
+        for (const section of ['tags', 'artists'] as const) {
+          assert.equal((await dictionarySearch({ query: 'sky', section }))[section].items.length, 20, section)
+        }
+        const explicit = await dictionarySearch({ query: 'sky', limit: 12 })
+        assert.equal(explicit.characters.items.length, 12)
+        const wide = await dictionarySearch({ query: 'sky', section: 'characters', limit: 100 })
+        assert.equal(wide.characters.pagination.limit, 100)
+        assert.equal(wide.characters.items[0].relatedTags, undefined)
+        assert.equal((await dictionarySearch({ query: 'sky', page: 10 })).hint, undefined)
+        const korean = await search({ query: '파란 영웅', source: 'danbooru', danbooru_section: 'characters' })
+        assert.equal(korean.danbooru.characters.items[0].relatedTags, undefined)
+        assert.equal(korean.danbooru.characters.pagination.limit, 20)
         assert.equal(korean.danbooru.tags, undefined)
         assert.deepEqual(korean.prompts, [])
         assert.equal((await search({ query: 'blue eyes', source: 'danbooru' })).danbooru.tags.items[0].name, 'blue_eyes')
@@ -311,12 +431,56 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
         assert.equal(secondPage.danbooru.tags.items[0].name, 'blue_hair')
         assert.equal(secondPage.danbooru.tags.pagination.totalPages, 3)
         assert.equal((await search({ query: 'unmatched' })).danbooru.status, 'ready')
+        const empty = await dictionarySearch({ query: 'unmatched' })
+        assert.match(empty.hint, /No matches/)
+        assert.equal((await search({ query: 'unmatched' })).danbooru.hint, empty.hint)
+
+        const hero = await detail({ name: 'blue_hero' })
+        assert.deepEqual(hero, { available: true, status: 'ready', character: {
+          tagId: 2, name: 'blue_hero', translatedName: '파란 영웅', aliases: '푸른 용사', worksCount: 50,
+          copyrights: [{ name: 'hero_story', isPrimary: true }],
+          relatedTags: [
+            { name: 'blue_eyes', translatedName: '파란 눈', categoryName: 'general', score: 0.9 },
+            { name: 'hero_story', categoryName: 'copyright', score: 0.5 },
+            { name: 'blue_hair', categoryName: 'general', score: 0.133 },
+          ],
+        } }, 'one character with three-decimal scores and no URL, images or nulls')
+        assert.deepEqual(await detail({ name: '푸른 용사' }), hero, 'Korean localized alias')
+        assert.deepEqual(await detail({ name: '파란 영웅' }), hero, 'Korean name')
+        assert.equal((await detail({ name: '민트 아이돌 (nt)' })).character.name, 'mint_idol', 'Korean names match case-insensitively')
+        assert.deepEqual((await detail({ name: 'blue_hero', categories: 'general' })).character.relatedTags.map((tag: { name: string }) => tag.name), ['blue_eyes', 'blue_hair'])
+        assert.deepEqual((await detail({ name: 'blue_hero', related_tag_limit: 1 })).character.relatedTags.map((tag: { name: string }) => tag.name), ['blue_eyes'])
+        const skyHero = await detail({ name: 'sky_hero_220' })
+        assert.equal(skyHero.character.relatedTags.length, 30, 'default 30 of 50 related tags')
+        assert.equal((await detail({ name: 'sky_hero_220', related_tag_limit: 100 })).character.relatedTags.length, 50)
+        assert.deepEqual((await detail({ name: 'sky_hero_220', related_tag_limit: 0 })).character.relatedTags, [])
+        assert.equal((await client.callTool({ name: CATALOG_RUN_TOOL, arguments: { tool: 'get_danbooru_character', arguments: { name: 'blue_hero', related_tag_limit: 101 } } })).isError, true)
+        t.diagnostic(`get_danbooru_character: ${JSON.stringify(skyHero).length} chars`)
+        const missingCharacter = await detail({ name: 'sky hero' })
+        assert.equal(missingCharacter.status, 'not_found')
+        assert.match(missingCharacter.hint, /search_danbooru/)
+        assert.equal(missingCharacter.candidates.length, 5)
+        assert.ok(missingCharacter.candidates.every((item: Record<string, unknown>) => /^sky_hero_/.test(item.name as string) && item.relatedTags === undefined && Array.isArray(item.copyrights)))
+        assert.deepEqual((await detail({ name: 'nobody_here' })).candidates, [])
         danbooruBrowserService.close()
+        const legacy = new Database(dictionaryPath)
+        try { legacy.exec('ALTER TABLE tags DROP COLUMN name_ko') } finally { legacy.close() }
+        const outdated = await dictionarySearch({ query: 'blue' })
+        assert.equal(outdated.available, false)
+        assert.equal(outdated.status, 'outdated_schema')
+        assert.match(outdated.error, /prompts\?tab=danbooru/)
+        assert.equal((await search({ query: 'blue' })).danbooru.status, 'outdated_schema')
+        const outdatedDetail = await detail({ name: 'blue_hero' })
+        assert.equal(outdatedDetail.status, 'outdated_schema')
+        assert.match(outdatedDetail.error, /prompts\?tab=danbooru/)
         fs.writeFileSync(dictionaryPath, 'invalid database')
         const broken = await search({ query: 'blue' })
         assert.equal(broken.prompts[0].prompt, 'blue eyes')
         assert.equal(broken.danbooru.status, 'error')
         assert.ok(!JSON.stringify(broken).includes(root), 'dictionary failures do not expose server paths')
+        const brokenDetail = await detail({ name: 'blue_hero' })
+        assert.equal(brokenDetail.status, 'error')
+        assert.ok(!JSON.stringify(brokenDetail).includes(root), 'detail failures do not expose server paths')
         assert.equal((await search({ query: 'blue', source: 'stored' })).danbooru, undefined)
       } finally {
         danbooruBrowserService.close()

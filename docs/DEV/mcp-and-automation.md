@@ -39,6 +39,16 @@ HTTP MCP는 설정에서 활성화하고 키로 인증한다. 외부 노출·계
 
 ComfyUI 라이브러리 입력은 계정의 `content.read`를 검사한다. 계정 없는 HTTP MCP 작업은 `queueMcpImageGrant.ts`의 서버 서명으로 키·그룹·워크플로·입력을 묶고 등록, 디스패치, 관리자 재시도 때 키의 **현재** 그룹 권한을 다시 읽는다. 키 삭제나 현재 그룹의 조회 권한 회수는 거부되지만, 다른 그룹으로 옮겨도 그 그룹에 `content.read`가 있으면 허용된다. 그래프의 라이브러리 읽기는 `graphImageAuthority.ts`가 매번 같은 현재 권한을 확인한다. stdio MCP와 계정 없는 레거시 예약은 서버가 기록한 신뢰 출처를 사용하고, 로그인 해제 시 기존 내부 접근 정책을 유지한다.
 
+### 단부루 사전 조회
+
+[promptTools.ts](../../backend/src/mcp/tools/promptTools.ts)의 `search_danbooru`와 `search_prompts`는 같은 `searchDanbooru`로 관련 태그 없는 목록(`relatedTagLimit: 0`)을 만든다. 전자는 `query, section, page, limit`과 사전 결과를 최상위에, 후자는 저장 프롬프트와 별도로 `danbooru`에 사전 결과를 둔다. 전체 검색의 기본값은 섹션별 10개, 단일 섹션은 20개다. 저장 프롬프트 기본값은 20개다. 명시한 `limit`은 양쪽에 적용한다. 예전 `related_tag_limit` 인자는 없어졌고 보내면 무시한다.
+
+캐릭터 한 명의 상세는 `get_danbooru_character`가 `danbooruBrowserService.getCharacterDetail`로 읽는다. 태그 이름·별칭·한국어 이름(대소문자 무시)으로 한 명을 찾아 작품과 관련 태그(기본 30·최대 100, `categories` 필터)를 반환하고 샘플 이미지 파일은 읽지 않는다. 관련 태그 점수는 소수점 셋째 자리로 반올림한다. 못 찾으면 `not_found`와 목록 검색 후보 최대 5명을 돌려준다. 화면용 HTTP 목록(`/api/danbooru-browser/characters`)은 기존처럼 카드에 관련 태그와 이미지를 담는다.
+
+각 섹션은 `items`와 `pagination`을 반환한다. `match`는 `exact`, `name`, `translation`, `alias`, `description` 중 하나다. [검색 서비스](../../backend/src/services/danbooruBrowserService.ts)는 현재 페이지의 활성 별칭만 모아 `matchedAlias`를 조회한다. 캐릭터·작품은 한글 현지화명을 `aliases`로 구분한다. MCP는 URL·이미지·중복 이름을 생략하고 설명으로 찾은 페이지에는 `note`, 검색어가 있고 전체 결과가 없으면 `hint`를 붙인다. 세 도구는 `checkDanbooruDb`로 설치·스키마 상태를 같이 판정한다. `status`는 `ready`, `not_found`(상세만), `not_installed`, `outdated_schema`, `error`로 구분하고 서버 경로를 노출하지 않는다.
+
+세 도구는 `read` 범위와 프롬프트 화면 연결 규칙을 공유한다. [사용자 설정 초기화](../../backend/src/database/userSettingsSchema.ts)는 프로필·프리셋의 명시적 도구 배열에 `search_prompts`가 있으면 `search_danbooru`를(`migration:search_danbooru_allowlist`), `search_prompts`나 `search_danbooru`가 있으면 `get_danbooru_character`를(`migration:get_danbooru_character_allowlist`) 한 번씩 추가한다. 같은 트랜잭션에서 각 마커를 `user_preferences`에 기록하므로 이후 수동 해제는 유지된다.
+
 ## 지식·작업 기록·평가
 
 게시글/지식과 채팅 작업의 기존 기반을 확장한다. 별도 지식 저장소나 작업 관리 계층을 만들기 전에 아래 흐름을 확인한다.

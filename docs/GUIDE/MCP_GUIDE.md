@@ -191,9 +191,17 @@ stdio:
 
 | Tool | 용도 |
 | --- | --- |
-| `search_prompts` | positive/negative/auto 프롬프트 검색 |
+| `search_danbooru` | 설치된 단부루 사전에서 태그·작가·캐릭터 목록을 검색합니다. `section`은 `all`(기본), `tags`, `artists`, `characters` 중 하나입니다. |
+| `get_danbooru_character` | 캐릭터 한 명의 작품과 관련 태그(외형·의상)를 조회합니다. |
+| `search_prompts` | 저장한 positive/negative/auto 프롬프트와 단부루 사전을 함께 검색합니다. `source`로 `all`(기본), `stored`, `danbooru`를 선택하고 `danbooru_section`으로 사전 범위를 정합니다. |
 | `get_most_used_prompts` | 많이 사용된 프롬프트 조회 |
 | `list_prompt_groups` | 프롬프트 그룹과 프롬프트 수 조회 |
+
+세 도구 모두 `read` 범위입니다. 단부루 사전만 찾을 때는 `search_danbooru`에 `{"query":"파란 눈","section":"tags"}`처럼 한 번에 한 이름을 넣으세요. 설치·업데이트는 **프롬프트 → Danbooru** 탭(`/prompts?tab=danbooru`)에서 합니다.
+
+사전 검색은 목록만 반환합니다. 전체 검색은 섹션마다 10개, 한 섹션만 찾으면 20개가 기본이며 캐릭터에는 작품만 담고 관련 태그는 싣지 않습니다. 저장 프롬프트는 기본 20개이며 사전 결과는 `danbooru`에 따로 담깁니다. `page`는 1부터 시작하고 `limit`(1~100)을 지정할 수 있습니다. 섹션별 `pagination`을 확인하세요. `match`가 `description`이면 설명에서 찾은 결과이므로 태그로 쓰기 전에 뜻을 확인하세요.
+
+캐릭터의 관련 태그가 필요하면 목록에서 고른 이름으로 `get_danbooru_character`를 호출하세요. `name`은 태그 이름·별칭·한국어 이름을 받고, `related_tag_limit`(기본 30, 0~100)과 `categories`(`general`, `character`, `copyright`, `artist`, `meta`를 쉼표로 구분)로 관련 태그를 줄입니다. 점수는 소수점 셋째 자리까지 표시합니다. 정확히 맞는 캐릭터가 없으면 `status: "not_found"`와 후보 최대 5명을 돌려줍니다.
 
 ### 프롬프트 그룹 정리
 
@@ -363,7 +371,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 - 추가·이동·제외는 요청 단위 트랜잭션으로 처리합니다. DB 오류가 나면 해당 요청 전체를 되돌립니다. 없는 이미지나 소속은 위 규칙대로 건너뜁니다.
 - **이동·제외는 영구적인 자동수집 차단이 아닙니다.** 원본 그룹의 조건에 맞으면 자동수집 때 다시 들어올 수 있으며, 응답의 `auto_collection_may_readd: true`로 안내합니다.
 
-- 자동수집 규칙(`auto_collect_rules`)은 그룹 편집기의 칩과 같은 형식입니다. `scope`는 `positive`/`negative`(프롬프트에 포함된 글), `auto_tag`(오토 태그, 일반·캐릭터), `model`, `lora`, `ai_tool`(`nai`/`comfyui`/`other`)이고, `operator`는 `AND`(모두 만족, 기본값), `OR`(하나 이상), `NOT`(제외)입니다. 규칙을 주면 기존 조건 전체를 교체합니다.
+- 자동수집 규칙(`auto_collect_rules`)은 그룹 편집기의 칩과 같은 형식입니다. `scope`는 `positive`/`negative`(프롬프트에 포함된 글), `auto_tag`(오토 태그, 일반·캐릭터), `model`, `lora`, `ai_tool`(`nai`/`codex`/`api`/`comfyui`/`other`; `api`는 OpenAI·Gemini 등 이미지 API, `other`는 그 밖의 도구 이름이 있는 이미지)이고, `operator`는 `AND`(모두 만족, 기본값), `OR`(하나 이상), `NOT`(제외)입니다. 규칙을 주면 기존 조건 전체를 교체합니다.
 - 규칙으로 표현할 수 없는 조건(정규식, 등급 점수 등)이 저장된 그룹은 `get_image_group`이 `rules: null`과 원본 `custom_conditions`를 돌려줍니다. 이런 그룹에 규칙을 넘기면 기존 조건은 사라집니다.
 - 자동수집을 끄면 앞으로의 수집만 멈추고, 이미 모은 이미지와 저장된 조건은 남습니다. 다시 켜면 저장된 조건으로 다시 수집합니다. 그룹 이동·삭제 도구는 없습니다.
 - 채팅에서 그룹 페이지를 연결하면 그룹 고르기(`group.select`, 폴더 그룹 포함), 원천 전환(`group.source`), 이미지 선택(`group.select_images`)은 바로 실행됩니다. 만들기·수정·자동수집·이동·삭제(`group.create`, `group.update`, `group.auto_collect`, `group.move`, `group.delete`)와 이미지 추가·제거·삭제(`group.add_images`, `group.remove_images`, `group.delete_images`), 전체 자동수집(`group.auto_collect_all`), 폴더 다시 만들기(`group.rebuild_folders`)는 검토 카드로 제안되고, 사용자가 적용을 눌러야 실행됩니다.

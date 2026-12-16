@@ -232,7 +232,7 @@ export function registerImageTools(server: McpServer, context: McpRequestContext
   // 자동 태그 기반 이미지 검색
   server.registerTool(
     'search_images_by_tags',
-    { description: 'Search automatic booru-style tags; returns paged image summaries. Use search_images_by_meaning for plain descriptions. Correct reported filter errors before retrying.' + RATING_EXCLUDED_NOTE, inputSchema: z.object({
+    { description: 'Searches library images only (use search_danbooru for the Danbooru tag dictionary). Returns paged image summaries for automatic tags. Use search_images_by_meaning for plain descriptions. Correct reported filter errors before retrying.' + RATING_EXCLUDED_NOTE, inputSchema: z.object({
       tags: z.string().optional().describe('Comma-separated tag names to search (e.g. "long_hair, blue_eyes, school_uniform")'),
       min_tag_score: z.number().min(0).max(1).optional().describe('Minimum confidence score for tag matching (0-1)'),
       character: z.string().optional().describe('Character name to search for'),

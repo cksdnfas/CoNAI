@@ -94,7 +94,7 @@ export class CharacterAppearanceFillError extends Error {
 
 /** A Danbooru character's look: its tag and primary work, then its frequent appearance and outfit tags. */
 export function fillFromDanbooruCharacter(character: string): CharacterAppearanceFill {
-  if (!danbooruBrowserService.isAvailable()) throw new CharacterAppearanceFillError('Danbooru 사전이 설치되어 있지 않아. 설정 → 프롬프트에서 설치해줘.', 409);
+  if (!danbooruBrowserService.isAvailable()) throw new CharacterAppearanceFillError('Danbooru 사전이 설치되어 있지 않아. 프롬프트 → Danbooru 탭에서 설치해줘.', 409);
   const found = danbooruBrowserService.characterAppearance(character);
   if (!found) throw new CharacterAppearanceFillError('Danbooru 사전에서 그 캐릭터를 찾지 못했어. 영문 태그 이름이나 정확한 한국어 이름으로 찾아줘.', 404);
   const identity = [found.name, ...(found.copyright ? [found.copyright] : [])].map((name) => ({ text: formatDanbooruTagForPrompt(name), tag: name, placement: 'identity' as const }));

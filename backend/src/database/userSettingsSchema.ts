@@ -1652,8 +1652,28 @@ export function createUserSettingsSchema(db: Database.Database): void {
     migratePinnedMemoriesToChatBooks(db);
   }
 
+  migrateSearchDanbooruAllowlist(db);
   console.log('  ✅ User settings tables created');
 
+}
+
+/** Existing prompt readers already had dictionary access. Each grant runs once, so later edits (removal too) stay. */
+function migrateSearchDanbooruAllowlist(db: Database.Database): void {
+  const grantOnce = (marker: string, tool: string, from: readonly string[]) => db.transaction(() => {
+    if (db.prepare("SELECT 1 FROM user_preferences WHERE key = ? AND value = '1'").get(marker)) return;
+    for (const table of ['llm_chat_profiles', 'chat_tool_presets']) {
+      db.prepare(`
+        UPDATE ${table}
+        SET tool_allowlist = json_insert(tool_allowlist, '$[#]', @tool)
+        WHERE CASE WHEN json_valid(tool_allowlist) THEN json_type(tool_allowlist) = 'array' ELSE 0 END
+          AND EXISTS (SELECT 1 FROM json_each(tool_allowlist) WHERE value IN (SELECT value FROM json_each(@from)))
+          AND NOT EXISTS (SELECT 1 FROM json_each(tool_allowlist) WHERE value = @tool)
+      `).run({ tool, from: JSON.stringify(from) });
+    }
+    db.prepare("INSERT INTO user_preferences (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'").run(marker);
+  }).immediate();
+  grantOnce('migration:search_danbooru_allowlist', 'search_danbooru', ['search_prompts']);
+  grantOnce('migration:get_danbooru_character_allowlist', 'get_danbooru_character', ['search_prompts', 'search_danbooru']);
 }
 
 /** Legacy seeded dialogue becomes real opening messages once; other marked sections remain ordinary dialogue. */
@@ -1713,7 +1733,7 @@ function copyLinkedToolPresetsIntoProfiles(db: Database.Database): void {
  */
 function migrateProfileToolsToPresets(db: Database.Database): void {
   const starters: Array<{ name: string; scopes: string[]; tools: string[] | null }> = [
-    { name: '검색만', scopes: ['read'], tools: ['search_images', 'search_images_by_tags', 'get_image_metadata', 'view_images', 'list_image_groups', 'search_prompts', 'list_prompt_presets'] },
+    { name: '검색만', scopes: ['read'], tools: ['search_images', 'search_images_by_tags', 'get_image_metadata', 'view_images', 'list_image_groups', 'search_prompts', 'search_danbooru', 'get_danbooru_character', 'list_prompt_presets'] },
     { name: '그림 그리기', scopes: ['read', 'generate'], tools: ['search_images', 'view_images', 'list_prompt_presets', 'search_wildcards', 'list_workflows', 'get_workflow_details', 'get_generation_routing_options', 'submit_generation_job', 'wait_generation_job', 'get_generation_job', 'get_generation_artifacts', 'generate_nai', 'cancel_generation_job'] },
     { name: '전부', scopes: ['read', 'generate', 'organize'], tools: null },
   ];

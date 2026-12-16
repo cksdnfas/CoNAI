@@ -32,7 +32,7 @@ export const TOOL_CATEGORIES: Record<ToolCategoryId, string> = {
   wallpaper: 'Live wallpapers: list saved ones and the schedule, switch the live one, save the time schedule (widgets are edited on the wallpaper page)',
   generation: 'Generation: NovelAI, ComfyUI workflows, servers, RefMod library and entries, routing, jobs',
   workflows: 'Graph workflows and definitions: list, inspect, run, cancel, export/import; autoruns (예약) and chat routines: list, propose changes',
-  prompts: 'Saved prompts and Danbooru tags/artists/characters (including related tags), prompt groups, presets, wildcards, dropdown lists, backups; propose prompt/preset/wildcard changes',
+  prompts: 'Local Danbooru (단부루) DB for tags/artists/characters, saved prompts, groups, presets, wildcards, dropdown lists, backups; propose prompt/preset/wildcard changes',
   files: 'Shared file store: list, search, read/write/edit text docs, image generation metadata, folders, rename, move, delete/trash/restore, versions (look at stored images with view_images file_ids)',
   posts: 'Posts board and knowledge: search, read, evidence-based assessments, propose knowledge changes for human review, posts and comments, earlier versions',
   audio: 'Sound effects (오디오): projects, effects (groups), folders (UI 그룹), takes, review/memos, comments, orders, edits, export',
@@ -50,7 +50,7 @@ export const TOOL_CATEGORIES: Record<ToolCategoryId, string> = {
  * listed by opening it; any catalogued tool still runs by name. A category this small or smaller is named whole.
  */
 const CONTENTS_PRIMARY_TOOLS = new Set([
-  'search_prompts', 'list_prompt_presets', 'search_wildcards', 'preview_random_prompt',
+  'search_danbooru', 'get_danbooru_character', 'search_prompts', 'list_prompt_presets', 'search_wildcards', 'preview_random_prompt',
   'list_art_styles',
   'list_workflows', 'get_workflow_details', 'submit_generation_job', 'get_generation_job', 'generate_nai',
   'list_refmod_entries',

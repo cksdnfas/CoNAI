@@ -66,6 +66,10 @@
 
 [docs/DEV/character-library.md](docs/DEV/character-library.md)로 옮겼다.
 
+## 단부루 사전
+
+목록·자동완성의 순위와 별칭은 [danbooruBrowserService.ts](backend/src/services/danbooruBrowserService.ts), 사전 목록 `search_danbooru`·통합 `search_prompts`와 캐릭터 상세 `get_danbooru_character`의 응답은 [promptTools.ts](backend/src/mcp/tools/promptTools.ts)에서 관리한다. [응답 계약과 허용 목록 이관](docs/DEV/mcp-and-automation.md#단부루-사전-조회)은 `danbooru-installation.test.ts`와 `chat-tool-catalog.test.ts`로 확인한다.
+
 ## 선택 설치 확장
 
 [docs/DEV/plugins-and-extensions.md](docs/DEV/plugins-and-extensions.md)로 옮겼다.

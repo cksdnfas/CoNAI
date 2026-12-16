@@ -263,6 +263,10 @@ For compatibility, `/:id/prompts` clamps positive integer `limit` values above 1
 
 These are the existing HTTP contracts, not new MCP tool names. Their input schemas, revisions, response envelopes and permission rules remain native. Native calls never retry automatically: after an interrupted mutation, query the affected resource/job before issuing another write. For durable idempotent tool execution use `api.app.call/run` with a retained request ID. `api.app.wait(result.id, { signal, timeoutMs })` waits for a plugin app request; `api.app.cancel(result.id)` requests cancellation. A `pending` review is returned immediately by wait. A native job UUID uses `/api/jobs`, and an LLM job uses `api.llm.get/wait/cancel`.
 
+#### 단부루 사전
+
+`GET /api/danbooru-browser/tags`, `/artists`, `/characters`의 검색 결과에 선택 필드 `match`와 `matchedAlias`가 추가됩니다. 태그는 `categoryName`도 제공합니다. 구버전 호스트나 검색어가 없는 목록에서는 매칭 정보가 없을 수 있습니다. 기존 읽기 권한과 SDK를 그대로 사용합니다. [MCP 사전 검색](../docs/GUIDE/MCP_GUIDE.md#프롬프트-탐색)은 태그 분류를 `category`로 표기하고 이미지와 외부 URL을 생략합니다.
+
 #### Character library APIs
 
 Character-library pages can reuse the native REST API instead of maintaining their own look store:

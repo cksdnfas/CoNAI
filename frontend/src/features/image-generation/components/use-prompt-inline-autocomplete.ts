@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { formatDanbooruTagForPrompt } from '@conai/shared'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { getPromptSuggestions, type PromptSuggestResponse } from '@/lib/api-prompts'
-import type { DanbooruBrowserCharacterRecord, DanbooruBrowserRelatedTagRecord, DanbooruBrowserTagRecord } from '@/types/danbooru-browser'
+import type { DanbooruBrowserCharacterRecord, DanbooruBrowserRelatedTagRecord, DanbooruBrowserTagRecord, DanbooruSearchMatchKind } from '@/types/danbooru-browser'
 import type { PromptTypeFilter } from '@/types/prompt'
 import { resolveActivePromptTextQuery } from './prompt-inline-token-scanner'
 
@@ -19,6 +19,7 @@ export type PromptAutocompleteSuggestion = {
   label: string
   insertText: string
   translatedName?: string | null
+  match?: DanbooruSearchMatchKind
   secondaryText?: string
   usageCount?: number
   relatedTags?: DanbooruBrowserRelatedTagRecord[]
@@ -58,16 +59,13 @@ function normalizeAutocompleteLookup(value: string) {
 
 export { formatDanbooruTagForPrompt }
 
-/** 3 = exact, 2 = starts with the query, 1 = contains it. */
 function getAutocompleteMatchTier(suggestion: PromptAutocompleteSuggestion, normalizedQuery: string) {
-  const candidates = [suggestion.insertText, suggestion.label].map(normalizeAutocompleteLookup)
-  if (candidates.some((candidate) => candidate === normalizedQuery)) {
-    return 3
-  }
-  if (candidates.some((candidate) => candidate.startsWith(normalizedQuery))) {
-    return 2
-  }
-  return 1
+  if (suggestion.match === 'exact') return 5
+  if (suggestion.match === 'alias') return 2
+  if (suggestion.match === 'description') return 1
+  const candidates = [suggestion.insertText, suggestion.label, suggestion.translatedName ?? ''].map(normalizeAutocompleteLookup)
+  if (!suggestion.match && candidates.includes(normalizedQuery)) return 5
+  return candidates.some((candidate) => candidate.startsWith(normalizedQuery) || candidate.includes(`_${normalizedQuery}`)) ? 4 : 3
 }
 
 export function resolvePromptDetectedCharacterCandidates(value: string, limit = 8): PromptDetectedCharacterCandidate[] {
@@ -176,6 +174,7 @@ function buildPromptAutocompleteSuggestions({
       label: item.displayName,
       insertText: formatDanbooruTagForPrompt(item.name, tagUnderscores),
       translatedName: item.translatedName,
+      match: item.match,
       secondaryText: item.copyrights.map((copyright) => copyright.displayName).slice(0, 2).join(' · '),
       usageCount: item.worksCount,
       relatedTags: item.relatedTags
@@ -189,23 +188,16 @@ function buildPromptAutocompleteSuggestions({
       label: item.displayName,
       insertText: formatDanbooruTagForPrompt(item.name, tagUnderscores),
       translatedName: item.translatedName,
+      match: item.match,
       secondaryText: 'Danbooru tag',
       usageCount: item.usageCount,
     })),
   ]
 
-  // 정확히 일치 > 앞부분 일치 > 포함 순서. 같은 단계에서는 지금 프롬프트와 자주 함께 쓴 것, 내 프롬프트, 사용량 순
+  // 같은 삽입어는 일치도, 함께 쓴 횟수, 내 프롬프트, 사용량 순으로 가장 앞선 항목을 남긴다.
   const normalizedQuery = normalizeAutocompleteLookup(query)
   const seen = new Set<string>()
   return suggestions
-    .filter((suggestion) => {
-      const key = normalizeAutocompleteLookup(suggestion.insertText)
-      if (seen.has(key)) {
-        return false
-      }
-      seen.add(key)
-      return true
-    })
     .map((suggestion) => ({
       suggestion: { ...suggestion, relatedCount: relatedCountByTerm.get(normalizeAutocompleteLookup(suggestion.insertText)) },
       tier: getAutocompleteMatchTier(suggestion, normalizedQuery),
@@ -216,6 +208,12 @@ function buildPromptAutocompleteSuggestions({
       || Number(right.suggestion.kind === 'prompt') - Number(left.suggestion.kind === 'prompt')
       || getAutocompleteUsageCount(right.suggestion) - getAutocompleteUsageCount(left.suggestion)
     ))
+    .filter(({ suggestion }) => {
+      const key = normalizeAutocompleteLookup(suggestion.insertText)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
     .slice(0, PROMPT_AUTOCOMPLETE_LIST_SIZE)
     .map(({ suggestion }) => suggestion)
 }

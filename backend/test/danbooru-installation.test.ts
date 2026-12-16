@@ -51,6 +51,26 @@ function databaseBytes(tagName: string, options: { withDescriptions?: boolean; l
       db.prepare("INSERT INTO copyrights VALUES (5, 'cardcaptor_sakura', 'cardcaptor_sakura', 11000)").run()
       db.prepare('INSERT INTO character_copyright_links VALUES (4, 5, 1.0, 1)').run()
       db.prepare('INSERT INTO character_related_tags VALUES (4, 1, 0.8)').run()
+      db.exec(`
+        CREATE INDEX idx_alias_name ON tag_aliases(alias_normalized_name);
+        INSERT INTO tags VALUES
+          (6, 'cat', 'cat', 'cat', NULL, '고양이', NULL, 1, 0, 'general', 0),
+          (7, 'cat_ears', 'cat_ears', 'cat ears', NULL, NULL, NULL, 2, 0, 'general', 0),
+          (8, 'black_cat', 'black_cat', 'black cat', NULL, NULL, NULL, 3, 0, 'general', 0),
+          (9, 'bobcat', 'bobcat', 'bobcat', NULL, NULL, NULL, 4, 0, 'general', 0),
+          (10, 'feline', 'feline', 'feline', NULL, NULL, NULL, 5, 0, 'general', 0),
+          (11, 'pet', 'pet', 'pet', 'A cat or dog', NULL, NULL, 90, 0, 'general', 0),
+          (12, 'ink', 'ink', 'ink', NULL, '잉크', NULL, 1, 1, 'artist', 0),
+          (13, 'painter', 'painter', 'painter', 'Ink artist', NULL, NULL, 90, 1, 'artist', 0),
+          (14, 'rin', 'rin', 'rin', NULL, '작은 별빛', NULL, 1, 4, 'character', 0),
+          (15, 'karin', 'karin', 'karin', NULL, '카린', '별빛 소녀', 90, 4, 'character', 0),
+          (16, 'elena', 'elena', 'elena', '별빛', '엘레나', NULL, 100, 4, 'character', 0);
+        INSERT INTO artists SELECT id, name, normalized_name, post_count FROM tags WHERE category_name = 'artist';
+        INSERT INTO characters SELECT id, name, normalized_name, post_count FROM tags WHERE id BETWEEN 14 AND 16;
+        INSERT INTO tag_aliases VALUES
+          ('Wild_Cat', 'wild_cat', 10, 'active'), ('Catlike', 'catlike', 10, 'active'),
+          ('Cat', 'cat', 10, 'deleted'), ('Nib', 'nib', 12, 'active'), ('Star', 'star', 14, 'active');
+      `)
       db.prepare("INSERT INTO taxonomy_nodes VALUES (10, 'appearance', 'manual_group', 'Appearance', 'English group description', '외형', '한국어 분류 설명', 1, 1)").run()
     } else {
       db.prepare('INSERT INTO tags VALUES (1, ?, ?, ?, NULL, ?, NULL, 100, 0, ?, 0)').run(
@@ -184,6 +204,33 @@ test('Danbooru installs track latest releases and publish only verified database
     } finally {
       oldReader.close()
     }
+  })
+
+  await t.test('검색 출처별 순위와 활성 별칭을 목록과 자동완성에 반영한다', async () => {
+    const result = browser.listTags({ q: ' CAT ', category: '0' })
+    assert.equal(result.pagination.total, 6)
+    assert.deepEqual(result.items.map(item => [item.name, item.match]), [
+      ['cat', 'exact'], ['black_cat', 'name'], ['cat_ears', 'name'], ['bobcat', 'name'], ['feline', 'alias'], ['pet', 'description'],
+    ])
+    assert.equal(result.items[4].matchedAlias, 'Catlike')
+    assert.equal(result.items[4].categoryName, 'general')
+    assert.equal(browser.listTags({ q: 'wild cat' }).items[0].matchedAlias, 'Wild_Cat')
+    assert.equal(browser.listTags({ q: '고양이' }).items[0].match, 'exact')
+    assert.equal(browser.listTags({ q: '카드캡터 체리' }).items[0].match, 'alias')
+    assert.equal(browser.listTags({ q: '체리' }).items[0].match, 'alias')
+    assert.equal(browser.listTags({ q: '%' }).pagination.total, 0)
+    assert.deepEqual(browser.listArtists({ q: ' INK ' }).items.map(item => item.match), ['exact', 'description'])
+    assert.equal(browser.listArtists({ q: 'nib' }).items[0].matchedAlias, 'Nib')
+    assert.deepEqual((await browser.listCharacters({ q: 'rin' })).items.map(item => item.match), ['exact', 'name'])
+    assert.deepEqual((await browser.listCharacters({ q: 'rin', sort: 'name' })).items.map(item => item.match), ['name', 'exact'])
+    assert.equal((await browser.listCharacters({ q: 'star' })).items[0].matchedAlias, 'Star')
+    const tag = browser.suggestTags('wild cat', 1)[0]
+    assert.deepEqual([tag.name, tag.categoryName, tag.match, tag.matchedAlias], ['feline', 'general', 'alias', 'Wild_Cat'])
+    assert.equal(browser.suggestTags('cat', 1)[0].match, 'exact')
+    assert.equal(browser.suggestTags('순위비교', 1)[0].match, 'translation')
+    assert.equal(browser.suggestTags('어깨 아래', 1)[0].match, 'description')
+    assert.equal((await browser.suggestCharacters('star', 1, 0))[0].matchedAlias, 'Star')
+    assert.deepEqual((await browser.suggestCharacters('별빛', 3, 0)).map(item => item.match), ['translation', 'alias', 'description'])
   })
 
   await t.test('checksum mismatch, truncation, unsupported or legacy schema and GitHub failures keep the installed DB', async () => {

@@ -1,3 +1,4 @@
+export type DanbooruSearchMatchKind = 'exact' | 'name' | 'translation' | 'alias' | 'description'
 export type DanbooruBrowserSection = 'tags' | 'artists' | 'characters'
 export type DanbooruBrowserRelatedTagCategory = 'general' | 'artist' | 'copyright' | 'character' | 'meta'
 
@@ -64,6 +65,9 @@ export interface DanbooruBrowserSummary {
 }
 
 export interface DanbooruBrowserTagRecord {
+  categoryName?: string
+  match?: DanbooruSearchMatchKind
+  matchedAlias?: string | null
   id: number
   name: string
   displayName: string
@@ -75,6 +79,8 @@ export interface DanbooruBrowserTagRecord {
 }
 
 export interface DanbooruBrowserArtistRecord {
+  match?: DanbooruSearchMatchKind
+  matchedAlias?: string | null
   tagId: number
   name: string
   displayName: string
@@ -111,6 +117,8 @@ export interface DanbooruBrowserCharacterImageRecord {
 }
 
 export interface DanbooruBrowserCharacterRecord {
+  match?: DanbooruSearchMatchKind
+  matchedAlias?: string | null
   tagId: number
   name: string
   displayName: string

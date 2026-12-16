@@ -45,7 +45,7 @@ export interface DanbooruBrowserDatabaseInfo {
 let cachedSchemaCheck: { key: string; current: boolean } | null = null;
 
 /** Check whether a Danbooru SQLite file uses the current flat EN/KO schema (cached by file stat). */
-export function isCurrentDanbooruSchemaFile(filePath: string): boolean {
+export function isCurrentDanbooruSchemaFile(filePath: string, options?: { throwOnReadError?: boolean }): boolean {
   try {
     const stat = fs.statSync(filePath);
     const key = `${filePath}:${stat.mtimeMs}:${stat.size}`;
@@ -61,7 +61,8 @@ export function isCurrentDanbooruSchemaFile(filePath: string): boolean {
     } finally {
       db.close();
     }
-  } catch {
+  } catch (error) {
+    if (options?.throwOnReadError) throw error;
     return false;
   }
 }

@@ -148,20 +148,29 @@ export function PromptDanbooruBrowserPanel({ toolbarProps }: { toolbarProps: Pro
   const artistItems = useMemo(() => artistsQuery.data?.items ?? [], [artistsQuery.data?.items])
   const characterItems = useMemo(() => charactersQuery.data?.items ?? [], [charactersQuery.data?.items])
 
+  // The taxonomy can fill the entire page snapshot before the artist and character roots.
+  const priorities = [...FALLBACK_TREE, selectedNode, ...tree.slice(0, 100)]
+  const pageNodes = [...new Map(priorities.map((node) => [node.id, node])).values()].slice(0, 100)
   useChatPageRegistration({
     kind: 'prompt_search', title: 'Danbooru', resourceId: `danbooru:${selectedNode.id}`, fields: [],
     data: {
       available: isDanbooruDbAvailable, query: searchQuery, page, totalPages: pagination?.totalPages ?? 0,
-      nodes: tree.slice(0, 100).map((node) => ({ id: node.id, label: getLocalizedTreeLabel(node, language), section: node.section })),
-      items: activeSection === 'tags'
-        ? tagItems.slice(0, 40).map((item) => ({ id: item.id, name: item.name, count: item.usageCount }))
-        : activeSection === 'artists'
-          ? artistItems.slice(0, 40).map((item) => ({ id: item.tagId, name: item.name, count: item.worksCount }))
-          : characterItems.slice(0, 40).map((item) => ({ id: item.tagId, name: item.name, count: item.worksCount })),
+      nodes: pageNodes.map((node) => ({ id: node.id, label: getLocalizedTreeLabel(node, language), section: node.section })),
+      items: (activeQuery.data?.items ?? []).slice(0, 40).map((item) => {
+        const ko = item.description?.trim()
+        const en = item.descriptionEn?.trim()
+        const description = language === 'ko' ? ko || en : en || ko
+        return {
+          id: 'id' in item ? item.id : item.tagId,
+          name: item.name, count: 'usageCount' in item ? item.usageCount : item.worksCount,
+          translatedName: item.translatedName ?? null, match: item.match ?? null, matchedAlias: item.matchedAlias ?? null,
+          description: description?.replace(/\s+/g, ' ').slice(0, 120) || null,
+        }
+      }),
     },
     actions: [
       pageAction('prompt.search', t({ ko: 'Danbooru 검색', en: 'Search Danbooru' }), '', pageObject({ query: pageText() }, ['query'])),
-      pageAction('prompt.group', t({ ko: '분류 선택', en: 'Select category' }), '', pageObject({ groupId: pageChoice(tree.slice(0, 100).map((node) => node.id)) }, ['groupId'])),
+      pageAction('prompt.group', t({ ko: '분류 선택', en: 'Select category' }), '', pageObject({ groupId: pageChoice(pageNodes.map((node) => node.id)) }, ['groupId'])),
       pageAction('prompt.page', t({ ko: '결과 페이지', en: 'Result page' }), '', pageObject({ page: pageNumber(1, Math.max(1, pagination?.totalPages ?? 1), true) }, ['page'])),
     ],
     apply: () => {},

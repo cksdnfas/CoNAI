@@ -283,6 +283,8 @@ CoNAI Docker 이미지는 헤드리스 렌더링용으로 `/usr/bin/chromium`과
 
 ### 현재 공용 연결 목록
 
+단부루 사전은 [검색 서비스](../../backend/src/services/danbooruBrowserService.ts)를 공유합니다. [HTTP 목록](../../backend/src/routes/danbooruBrowser.routes.ts)은 기존 필드에 검색 출처와 별칭을 더합니다. [MCP](MCP_GUIDE.md#프롬프트-탐색)의 `search_danbooru`는 사전 목록만, `search_prompts`는 저장 프롬프트와 사전 목록을 검색하고, `get_danbooru_character`는 캐릭터 한 명의 작품·관련 태그를 `getCharacterDetail`로 조회합니다. 목록에는 관련 태그를 싣지 않아 모델에 보낼 결과를 줄이며, 목록 도구의 예전 `related_tag_limit` 인자는 무시합니다. 기존 계정·읽기 권한을 따르는 조회라 승인·리비전·저장 작업이 없습니다. 취소 후 다시 조회할 수 있습니다. 구버전 호스트에는 새 도구와 선택 필드가 없으며 SDK 변경은 없습니다. `danbooru-installation.test.ts`와 `chat-tool-catalog.test.ts`에서 순위·응답·권한 이관을 검증합니다.
+
 호스트 검토 창은 선택한 요청 ID가 대기 목록에서 사라지면 닫힙니다. 다른 탭에서 시작한 작업을 중단하지 않도록 `plugin-app-requests.tsx`는 기존 `POST /api/plugins/app-requests/:requestId/cancel`에 `{ pendingOnly: true }`를 보냅니다. `pluginAppActions.ts`는 기존 소유자·관리자 검사를 거쳐 대기 중인 행만 취소하고 현재 상태를 반환합니다. 실패 후 대기 중이면 같은 요청을 다시 시도할 수 있습니다. 작업 기록에서 이 옵션을 생략하면 기존처럼 실행 중단도 요청할 수 있습니다. SDK·MCP와 승인·리비전 규칙은 유지합니다. 다른 탭에서 승인한 뒤 검토 취소를 눌러도 작업이 끝까지 실행되는지는 `backend/test/plugins.test.ts`에서 확인합니다.
 
 `pickMedia`를 사용하는 호스트 선택기는 최근 20쪽에 표시할 미디어가 24개 미만이면 **더 보기**로 이어갑니다. 선택 순서·최대 개수·취소 결과와 조회 권한은 그대로입니다.
