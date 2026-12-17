@@ -18,6 +18,14 @@ import type { McpRequestContext } from '../context';
 import { errorResult, textResult } from '../toolResults';
 import { mcpGroupPathSchema, resolveMcpTargetGroup } from './mcpTargetGroup';
 
+/** Tag count and the 10 strongest tag names, characters first; the full confidence maps stay in get_image_metadata. */
+function tagSummary(autoTags: unknown) {
+  const tagger = (autoTags as { tagger?: { general?: Record<string, number>; character?: Record<string, number> } } | null)?.tagger;
+  const ranked = (scores: Record<string, number> = {}) => Object.entries(scores).sort((left, right) => right[1] - left[1]).map(([tag]) => tag);
+  const tags = [...ranked(tagger?.character), ...ranked(tagger?.general)];
+  return { tag_count: tags.length, top_tags: tags.slice(0, 10) };
+}
+
 const compositeHashSchema = z.string().trim().regex(/^(?:[a-f0-9]{48}|[a-f0-9]{32})$/, 'Use a library composite hash from search_images or upload_image');
 const compositeHashesSchema = z.array(compositeHashSchema).min(1).max(500);
 const metadataPatchSchema = z.object({
@@ -117,7 +125,7 @@ export function registerImageLibraryTools(server: McpServer, context: McpRequest
 
   server.registerTool(
     'tag_images',
-    { description: 'Save automatic tags and ratings for library media; returns per-item results/errors. Hidden or model-rating-restricted tags are withheld. Fix reported file/tagger issues, then retry only failed hashes.', inputSchema: z.object({
+    { description: 'Save automatic tags and ratings for library media; returns per-item rating_score, tag_count and top_tags (full confidence maps: get_image_metadata) or errors. Hidden or model-rating-restricted tags are withheld. Fix reported file/tagger issues, then retry only failed hashes.', inputSchema: z.object({
       composite_hashes: z.array(compositeHashSchema).min(1).max(100).describe('Library image/video hashes; duplicates are processed once'),
     }) },
     async ({ composite_hashes }) => {
@@ -134,7 +142,7 @@ export function registerImageLibraryTools(server: McpServer, context: McpRequest
           const restricted = ImageSafetyService.isHidden(metadata.rating_score) || ratingRestrictedHashes(context, [compositeHash]).size > 0;
           results.push(restricted
             ? { composite_hash: compositeHash, success: true, rating_score: metadata.rating_score, rating_restricted: true }
-            : { ...result, rating_score: metadata.rating_score });
+            : { composite_hash: compositeHash, success: true, rating_score: metadata.rating_score, ...tagSummary(result.auto_tags) });
         } catch (error) {
           results.push({ composite_hash: compositeHash, success: false, error: error instanceof Error ? error.message : 'Failed to tag image' });
         }

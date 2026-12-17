@@ -86,7 +86,8 @@ const DEFAULT_GROUP = {
   save_video_frame: '영상 캡처', crop_images: '이미지 자르기', convert_images: '이미지 변환', clip_video: '영상 편집', join_videos: '영상 이어붙이기',
 }
 
-async function readableMedia(hash: string, limit: ContentRatingLimit): Promise<LibraryMedia> {
+/** A library item a model-driven job may read: ready, not hidden, within `limit`, with its file on disk. */
+export async function readableMedia(hash: string, limit: ContentRatingLimit): Promise<LibraryMedia> {
   const metadata = MediaMetadataModel.findByHash(hash)
   if (!metadata || !MediaPostprocessVisibilityService.isReadyRecord(metadata) || ImageSafetyService.isHidden(metadata.rating_score)) {
     throw new Error('Not an available media item.')

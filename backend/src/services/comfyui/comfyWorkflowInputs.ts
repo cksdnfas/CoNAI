@@ -108,7 +108,7 @@ export function isMissingRequiredWorkflowInput(field: MarkedField, value: unknow
   return Boolean(field.required) && !isHiddenWorkflowField(field) && !hasMeaningfulValue(value)
 }
 
-export function parseMcpMarkedFields(workflow: WorkflowRecord): MarkedField[] {
+export function parseMcpMarkedFields(workflow: Pick<WorkflowRecord, 'id' | 'marked_fields'>): MarkedField[] {
   if (!workflow.marked_fields) return []
   const parsed = JSON.parse(workflow.marked_fields)
   if (!Array.isArray(parsed)) {

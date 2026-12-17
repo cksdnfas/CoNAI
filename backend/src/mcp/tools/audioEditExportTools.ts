@@ -4,7 +4,7 @@ import { resolveMcpInlineWaitMs, type McpRequestContext } from '../context';
 import { runToolResult as run } from '../toolResults';
 import { McpArtifactService } from '../../services/mcpArtifactService';
 import { saveAudioEdit } from '../../services/audio/audioEdit';
-import { AudioServiceError, deleteAudioGroupCandidates, restoreAudioCandidates } from '../../services/audio/audioService';
+import { AudioServiceError, deleteAudioGroupCandidates, getAudioCandidate, restoreAudioCandidates } from '../../services/audio/audioService';
 import {
   AUDIO_EXPORT_INLINE_MAX_FILES,
   audioExportPlan,
@@ -12,7 +12,7 @@ import {
   resolveAudioExportOptions,
   type AudioExportOwner,
 } from '../../services/audio/audioExport';
-import { getAudioExportJob, startAudioExportJob } from '../../services/audio/audioExportJob';
+import { getAudioExportJob, startAudioExportJob, type AudioExportJobResult } from '../../services/audio/audioExportJob';
 import { waitForRuntimeJob } from '../../services/sprite/spriteService';
 import { candidateSummary, changed } from './audioTools';
 
@@ -22,6 +22,7 @@ import { candidateSummary, changed } from './audioTools';
  */
 
 const id = z.string().trim().min(1).max(64);
+const MANIFEST_FILE_LIMIT = 25;
 
 const exportOptionShape = {
   format: z.enum(['wav', 'ogg']).optional().describe('Default: the saved export setting (ogg unless changed)'),
@@ -48,10 +49,10 @@ async function exportDownload(context: McpRequestContext, exportId: string, down
 async function describeExportJob(context: McpRequestContext, jobId: string) {
   const job = getAudioExportJob(jobId, ownerOf(context));
   if (!job) throw new AudioServiceError(`Audio export job not found: ${jobId}`, 404);
-  const result = job.result as { export_id?: string; file_name?: string; count?: number; download_path?: string } | null;
+  const result = job.result as AudioExportJobResult | null;
   const base = { export_job_id: job.jobId, status: job.status, progress: job.progress, error: job.failureMessage ?? null };
   if (job.status !== 'completed' || !result?.export_id) return base;
-  return { ...base, file_name: result.file_name, count: result.count, ...(await exportDownload(context, result.export_id, result.download_path ?? '')) };
+  return { ...base, file_name: result.file_name, size_bytes: result.size_bytes, count: result.count, ...(await exportDownload(context, result.export_id, result.download_path ?? '')) };
 }
 
 export function registerAudioEditExportTools(server: McpServer, context: McpRequestContext): void {
@@ -77,7 +78,7 @@ export function registerAudioEditExportTools(server: McpServer, context: McpRequ
     ? restoreAudioCandidates(candidate_ids, group_id)
     : { deleted: deleteAudioGroupCandidates(group_id, candidate_ids, false).deleted }))));
 
-  server.registerTool('export_audio_selected', { description: `Export selected takes with group-label names: one WAV/OGG or a ZIP. Returns manifest/download, or export_job_id for get_audio_download when over ${AUDIO_EXPORT_INLINE_MAX_FILES} files. Options follow saved settings unless supplied; if empty, select takes first.`, inputSchema: z.object({
+  server.registerTool('export_audio_selected', { description: `Export selected takes with group-label names: one WAV/OGG or a ZIP. Returns download or export_job_id for get_audio_download when over ${AUDIO_EXPORT_INLINE_MAX_FILES} files. Manifest shows the first ${MANIFEST_FILE_LIMIT} files. Options follow saved settings unless supplied; if empty, select takes first.`, inputSchema: z.object({
     project_id: id,
     audio_group_id: id.optional().describe('Only this group of the project'),
     ...exportOptionShape,
@@ -85,14 +86,18 @@ export function registerAudioEditExportTools(server: McpServer, context: McpRequ
   }) }, ({ project_id, audio_group_id, wait_seconds, ...options }) => run(async () => {
     const resolved = resolveAudioExportOptions(options);
     const plan = audioExportPlan(project_id, audio_group_id ?? null, resolved);
-    const manifest = { project_name: plan.project_name, count: plan.count, files: plan.files.map(({ id: candidateId, group_name, filename }) => ({ candidate_id: candidateId, group_name, filename })), options: resolved };
+    const manifest = {
+      project_name: plan.project_name, count: plan.count, options: resolved,
+      ...(plan.count > MANIFEST_FILE_LIMIT ? { files_omitted: plan.count - MANIFEST_FILE_LIMIT } : {}),
+      files: plan.files.slice(0, MANIFEST_FILE_LIMIT).map(({ id: candidateId, group_name, filename }) => ({ candidate_id: candidateId, group_name, filename })),
+    };
     if (plan.count <= AUDIO_EXPORT_INLINE_MAX_FILES) {
       const result = await buildAudioExport(project_id, audio_group_id ?? null, resolved, ownerOf(context));
-      return { manifest, file_name: result.file_name, size_bytes: result.size_bytes, ...(await exportDownload(context, result.export_id, result.download_path)) };
+      return { status: 'completed', file_name: result.file_name, size_bytes: result.size_bytes, ...(await exportDownload(context, result.export_id, result.download_path)), manifest };
     }
     const job = startAudioExportJob({ projectId: project_id, groupId: audio_group_id ?? null, options: resolved, owner: ownerOf(context) }, plan.count);
     await waitForRuntimeJob(job.jobId, resolveMcpInlineWaitMs(context.source, wait_seconds));
-    return { manifest, ...(await describeExportJob(context, job.jobId)) };
+    return { ...(await describeExportJob(context, job.jobId)), manifest };
   }));
 
   server.registerTool('get_audio_download', { description: 'Get a download for one audio candidate\'s stored file (candidate_id), or the status and download of a background export (export_job_id).', inputSchema: z.object({
@@ -101,7 +106,10 @@ export function registerAudioEditExportTools(server: McpServer, context: McpRequ
   }) }, ({ candidate_id, export_job_id }) => run(async () => {
     if (Boolean(candidate_id) === Boolean(export_job_id)) throw new AudioServiceError('candidate_id 또는 export_job_id 중 하나만 줘.');
     if (export_job_id) return describeExportJob(context, export_job_id);
-    if (!context.baseUrl) return { download_path: `/api/audio/candidates/${candidate_id}/file?download=1` };
+    if (!context.baseUrl) {
+      if (getAudioCandidate(candidate_id!).deleted_at) throw new AudioServiceError('후보 파일을 찾을 수 없어.', 404);
+      return { download_path: `/api/audio/candidates/${candidate_id}/file?download=1` };
+    }
     const artifact = await McpArtifactService.createAudioDescriptor(candidate_id!, context.baseUrl, context.requester);
     if (!artifact) throw new AudioServiceError('후보 파일을 찾을 수 없어.', 404);
     return { artifact };

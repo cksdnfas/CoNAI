@@ -87,6 +87,13 @@ test('comfy chat authoring: seed rule, check_comfy_workflow, editor operations',
     assert.equal(neither.isError, true)
     assert.match(text(neither), /either workflow_id or workflow_json/)
 
+    const { ComfyUIServerModel } = await import('../src/models/ComfyUIServer')
+    const serverId = ComfyUIServerModel.create({ name: 'private-server', endpoint: 'http://10.0.0.9:8188', routing_tags_json: JSON.stringify(['gpu']) })
+    const servers = text(await http.client.callTool({ name: 'list_comfyui_servers', arguments: {} }))
+    ComfyUIServerModel.delete(serverId)
+    assert.deepEqual(JSON.parse(servers).find((server: { name: string }) => server.name === 'private-server').routing_tags, ['gpu'])
+    assert.doesNotMatch(servers, /10\.0\.0\.9|endpoint|routing_tags_json/, 'server listings keep private endpoints out')
+
     const apiWorkflow = JSON.stringify({ 1: { class_type: 'KSampler', inputs: { seed: 5 } } })
     const draft = await http.client.callTool({ name: 'check_comfy_workflow', arguments: { workflow_json: apiWorkflow } })
     assert.notEqual(draft.isError, true, text(draft))

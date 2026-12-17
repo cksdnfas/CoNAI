@@ -310,7 +310,7 @@ export async function searchLinked(places: LinkedPlace[], query: string, limit =
 }
 
 /** A UTF-8 text chunk of a linked file, as data; `nextOffset` continues. */
-export async function readLinked(places: LinkedPlace[], value: string, offset = 0, options: { source?: 'original' | 'extracted'; revision?: string; limit?: number; retry?: boolean } = {}) {
+export async function readLinked(places: LinkedPlace[], value: string, offset = 0, options: { source?: 'original' | 'extracted'; revision?: string; limit?: number; retry?: boolean; outputLimit?: number } = {}) {
   const resolved = splitLinkedPath(places, value)
   const entry = resolveEntry(resolved)
   if (!entry) throw new LinkedFileError(`Not found: ${resolved.display}`, 404)
@@ -318,14 +318,28 @@ export async function readLinked(places: LinkedPlace[], value: string, offset = 
   if (isImageName(entry.name)) throw new LinkedFileError(`${resolved.display} is an image; look at it with ${LINKED_TOOLS.view}.`)
   if (options.retry) await retryFileSearchIndex(resolved.place.owner, entry.id)
   const read = await FileStoreService.readText(resolved.place.owner, entry.id, offset, options.limit ?? READ_CHUNK_BYTES, options)
-  return [
+  const asData = (text: string) => text.replace(/^﻿/, '').replace(/\[\/파일\]/g, '[/ 파일]')
+  const body = asData(read.text)
+  const full = [
     ...(read.extracted ? [`Extracted document (${read.extractionState}); offsets count bytes of the extracted UTF-8 text.`, ...(read.note ? [read.note] : [])] : []),
     `[파일 ${resolved.display}]`,
-    // The file cannot end the data block early.
-    read.text.replace(/^﻿/, '').replace(/\[\/파일\]/g, '[/ 파일]'),
+    body,
     '[/파일]',
     ...(read.nextOffset !== null ? [`(Read up to byte ${read.nextOffset} of ${read.size}. To continue: ${LINKED_TOOLS.read}(target=${JSON.stringify(resolved.display)}, offset=${read.nextOffset}, source=${read.extracted ? 'extracted' : 'original'}${read.revision ? `, revision=${JSON.stringify(read.revision)}` : ''}))`] : []),
   ].join('\n')
+  if (options.outputLimit === undefined || full.length <= options.outputLimit) return full
+  // A long path may fill a small profile's budget by itself. Keep the source and revision for a safe continuation.
+  const source = read.extracted ? 'extracted' : 'original'
+  const compact = (text: string, next: number | null) => `[파일 ${read.extractionState ?? source}]\n${text}\n[/파일]`
+    + (next === null ? '' : `\n(Same target, offset=${next}, source=${source}, revision=${JSON.stringify(read.revision)})`)
+  const short = compact(body, read.nextOffset)
+  if (short.length <= options.outputLimit) return short
+  // Extracted revisions include the filename. Count only retained file bytes, before escaping data delimiters.
+  let end = read.text.length - (short.length - options.outputLimit)
+  if (end < 2) throw new LinkedFileError('The file metadata exceeds the chat tool output limit.')
+  if (/[\uD800-\uDBFF]/.test(read.text[end - 1])) end--
+  const next = (read.nextOffset ?? read.size) - Buffer.byteLength(read.text.slice(end))
+  return compact(asData(read.text.slice(0, end)), next)
 }
 
 export type LinkedImage = { display: string; id: string; filePath: string } | { display: string; error: string }

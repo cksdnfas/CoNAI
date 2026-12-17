@@ -14,7 +14,7 @@ CoNAI는 MCP(Model Context Protocol) 서버를 제공합니다. Claude Code, Her
 
 페이지 어시스턴트를 켜면 연결한 페이지의 조작 도구는 직접 목록에, 그 페이지의 도메인 도구는 카탈로그(`open_tools`/`run_tool`)에 올라오고, 둘 다 프로필의 도구 목록·범위와 상관없이 실행됩니다. 직접 목록의 페이지 도구는 `get_current_page`·`page_fill`·`page_act`·`read_page_data`·`propose_page_action`과 워크플로 편집기의 `get_workflow_editor`·`list_workflow_modules`·`workflow_edit`뿐입니다. 계정 권한은 그대로 검사하고, 직접 지우는 삭제 도구는 프로필의 삭제 범위도 필요합니다. 페이지 어시스턴트를 끄면 페이지 도구는 나오지 않고 도메인 도구는 프로필 설정을 따릅니다. `/characters`의 캐릭터 라이브러리만 캐릭터 도구를 추가하고 일반 `page` 종류 전체에는 추가하지 않습니다. 공개 페이지는 다른 영역의 도구를 얻지 못하며 생성 프리셋 제한도 유지됩니다.
 
-`open_tools`는 카탈로그 도구와 직접 제공된 도구의 스키마를 모두 조회합니다. 도구 이름(`tools`)을 주면 분류를 함께 줘도 그 도구만 엽니다. 직접 도구를 `run_tool`로 호출하면 직접 호출 방법을 안내합니다. 열어 보지 않은 도구를 `run_tool`로 호출해 실패하면 그 도구의 설명과 입력 스키마가 결과에 함께 옵니다. 작은 도구 목록에서는 설정 조회·제안도 직접 제공하므로 사라지지 않습니다. 페이지 이동 시 API 브리지는 시작 화면을 유지한 채 도구를 다시 연결하고 Claude는 현재 도구 호출의 요청 ID로 연결된 응답 스트림에 목록 변경 알림을 보냅니다. pi의 직접 도구 목록은 실행 시작 때 고정됩니다. 페이지를 연결했거나 페이지 어시스턴트를 켠 채팅은 도구가 적어도 카탈로그를 유지하므로 화면을 옮겨도 직접 목록이 바뀌지 않습니다. 프로필이 허용하지 않아 페이지가 빌려주는 도구는 `open_tools`로 열고 실행할 수 있지만 카탈로그 목차 문구에는 나오지 않습니다. Codex 세션 키에는 노드 편집기 여부·공개 여부만 포함되고, 화면 도구만 바뀌면 같은 세션에서 MCP 목록을 다시 읽어 같은 답변에서 새로 얻은 도구를 조회·실행합니다. 시작 화면이나 현재 화면 중 하나라도 공개이면 공개 제한은 계속 적용됩니다.
+`open_tools`는 카탈로그 도구와 직접 제공된 도구의 스키마를 모두 조회합니다. `detail`을 생략하고 `tools` 없이 분류나 검색어로 열면 한 페이지 안에 모두 들어갈 때는 전체 스키마를, 넘치면 전체 요약 목록과 이름으로 열기 안내를 돌려줍니다. 도구 이름(`tools`)을 주면 분류를 함께 줘도 그 도구만 엽니다. 직접 도구를 `run_tool`로 호출하면 직접 호출 방법을 안내합니다. 열어 보지 않은 도구를 `run_tool`로 호출해 실패하면 그 도구의 설명과 입력 스키마가 결과에 함께 옵니다. 작은 도구 목록에서는 설정 조회·제안도 직접 제공하므로 사라지지 않습니다. 페이지 이동 시 API 브리지는 시작 화면을 유지한 채 도구를 다시 연결하고 Claude는 현재 도구 호출의 요청 ID로 연결된 응답 스트림에 목록 변경 알림을 보냅니다. pi의 직접 도구 목록은 실행 시작 때 고정되며 턴 중 워크플로 편집기로 옮겨 새로 얻은 편집기 도구는 실시간 카탈로그(`open_tools`/`run_tool`)로 호출합니다. 페이지를 연결했거나 페이지 어시스턴트를 켠 채팅은 도구가 적어도 카탈로그를 유지하므로 화면을 옮겨도 직접 목록이 바뀌지 않습니다. 프로필이 허용하지 않아 페이지가 빌려주는 도구는 `open_tools`로 열고 실행할 수 있지만 카탈로그 목차 문구에는 나오지 않습니다. Codex 세션 키에는 노드 편집기 여부·공개 여부만 포함되고, 화면 도구만 바뀌면 같은 세션에서 MCP 목록을 다시 읽어 같은 답변에서 새로 얻은 도구를 조회·실행합니다. 시작 화면이나 현재 화면 중 하나라도 공개이면 공개 제한은 계속 적용됩니다.
 
 현재 화면의 입력을 쓰는 실행은 등록된 검토 카드 작업을 사용합니다. 카드 액션 `workflow.run`은 사용자가 카드를 확인해 적용해야 그래프를 큐에 넣고, MCP 도구 `execute_graph_workflow`([그래프 워크플로](#그래프노드-워크플로))는 카드 없이 바로 실행합니다. 프리셋 없는 작업형 채팅 프로필은 이 도구를 직접 호출할 수 있으며 비동기로 큐에 넣고 `graph_execution_id`만 돌려줍니다(결과는 끝나면 답변에 자동 첨부되므로 폴링·대기 금지). 생성 프리셋을 연결한 프로필과 게시판 호출 턴에서는 제공·실행하지 않습니다. `workflow.run`과 별개로, `submit_generation_job`이 제공되는 프로필은 `service_type="codex"`로 비동기 이미지 생성도 요청할 수 있습니다. 검토 카드의 대상과 입력값을 확인하고 적용하며, 만료된 미시작 카드는 새로 제안해야 합니다. 서버가 만료 전에 적용 시작을 확인했다면 완료 확인은 만료 뒤에도 허용합니다.
 
@@ -223,8 +223,8 @@ stdio:
 
 | Tool | 용도 |
 | --- | --- |
-| `list_workflows` | 등록된 ComfyUI 워크플로우 조회 (기본은 이미지 워크플로, `kind: "audio"`·`"all"`로 음향 포함) |
-| `list_comfyui_servers` | 등록된 ComfyUI 서버 조회 |
+| `list_workflows` | 등록된 ComfyUI 워크플로우 요약 목록 조회 (`query` 검색, 기본은 이미지 워크플로, `kind: "audio"`·`"all"`로 음향 포함) |
+| `list_comfyui_servers` | 등록된 ComfyUI 서버 공개 요약 조회 (내부 접속 주소 제외) |
 | `list_comfy_refmods` | 서버의 `models/refmods` RefMod 목록 조회(`workflow_id`·`server_id` 선택). 이름을 MiniMax H3 Director 입력의 `refmods[].name`에 사용 (REF2VA 전용, DaSiWa 팩 미설치 서버는 오류) |
 | `get_workflow_details` | 워크플로우 상세와 marked fields 조회 (필드 역할이 있으면 `role`, 시드 필드(`role: 'seed'` 또는 역할 없는 `seed`/`noise_seed` 입력)에는 `seed_rule` 표시). 드롭다운 필드는 받을 수 있는 값을 `options`로, 항목이 많은 드롭다운 목록은 `options_list`(`list_name`, `total`)로 알려 주며 후자는 `search_custom_dropdown_items`로 찾습니다. 노드 편집기 필드 중 MiniMax H3 Director(`minimax_h3_director_dasiwa`)와 SnapRef(`snapref_simple`)는 입력 형식을 `value_schema`로 알려 줍니다 |
 | `check_comfy_workflow` | 등록된 워크플로(`workflow_id`)나 초안(`workflow_json`, 일반 workflow는 먼저 API 형식으로 변환)을 저장·실행 없이 서버 검사 |
@@ -325,9 +325,9 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | Tool | 용도 |
 | --- | --- |
 | `search_images` | 프롬프트, 모델, 크기, 날짜, 그룹 등으로 이미지 검색 |
-| `get_image_metadata` | composite hash로 이미지 메타데이터 조회 |
+| `get_image_metadata` | composite hash로 이미지 메타데이터 조회 (`raw_nai_parameters`·내부 정규화/지문 컬럼은 `include_heavy_fields: true`로 조회) |
 | `get_media_download` | composite hash(최대 50개)로 라이브러리 원본 파일(저장된 스프라이트 시트, 애니메이션, 이미지·영상) 다운로드 링크. 링크는 약 15분 유효 |
-| `get_generation_history` | ComfyUI/NovelAI 생성 이력 조회 |
+| `get_generation_history` | ComfyUI/NovelAI 생성 이력 조회 (채팅 목록에서는 행별 `artifact` 생략, 단건 `history_id` 및 외부 MCP는 포함) |
 | `search_images_by_tags` | 자동 태거(WD 또는 PixAI) 태그, 캐릭터, 등급 조건으로 검색 |
 | `search_images_by_meaning` | 그림 내용을 문장으로 설명해 뜻이 가까운 이미지 검색(라이브러리 설명 검색과 같음). 이미지 임베딩이 켜져 있어야 함 |
 | `find_similar_images` | 이미지 하나와 내용(`content`, 이미지 임베딩) 또는 화풍(`style`, Kaloscope 화풍 벡터)이 비슷한 이미지 검색 |
@@ -340,7 +340,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | --- | --- | --- |
 | `upload_image` | base64 이미지·영상 `data_url`을 라이브러리에 추가(웹 업로드와 같은 형식 허용 목록·시그니처·디코딩 검사). 이름과 그룹 ID/경로 선택 가능. 새 항목은 후처리가 끝날 때까지 `processing`이라 `get_image_metadata`·`get_media_download`는 잠시 뒤 다시 호출 | `organize` |
 | `update_image_metadata` | 정지 이미지의 프롬프트·네거티브·모델·스텝·샘플러 수정(`null`은 지우기). `revision_conflict`가 나면 `get_image_metadata`로 다시 읽고 수정 | `organize` |
-| `tag_images` | 이미지·영상 최대 100개 자동 태깅. 항목별 태그·등급과 실패 반환 | `organize` |
+| `tag_images` | 이미지·영상 최대 100개 자동 태깅. 항목별 태그 수·상위 태그 10개·등급과 실패 반환 (전체 신뢰도 맵은 `get_image_metadata`) | `organize` |
 | `delete_images` | 사용자가 명시적으로 요청한 이미지·영상 최대 500개를 휴지통으로 이동. 복원용 `recycleBinEntries` 반환. 삭제 보호(휴지통)가 꺼져 있으면 거부 | `delete` |
 | `restore_deleted_images` | 삭제 결과의 `recycleBinEntries`를 `names`로 전달해 최대 1,000개 복원. 함께 지운 생성 이력 카드와 API 결과의 원본 `.svg`도 되살림. 새 파일을 덮어쓰지 않고 항목별 실패 반환 | `delete` |
 
@@ -430,7 +430,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | Tool | 용도 | 도구 범위 |
 | --- | --- | --- |
 | `list_emoticon_groups` | 이모티콘 그룹과 이미지·키워드 수 조회 | `read` |
-| `list_emoticons` | 그룹의 이미지별 키워드, 파일명, 상위 태그 조회 (`explicit: false`는 파일명 키워드) | `read` |
+| `list_emoticons` | 그룹의 이미지별 키워드·파일명 조회 (채팅 기본 25건·`include_tags: false`, 필요 시 `include_tags: true`로 상위 태그 포함, `explicit: false`는 파일명 키워드) | `read` |
 | `view_images` | 이미지(composite hash) 또는 파일 보관함 이미지(file id)를 최대 6개까지 작은 미리보기로 받아 보기 | `read` |
 | `view_media_frames` | 영상이나 움직이는 GIF·WebP 하나(composite hash 또는 file id)를 시간대별 프레임으로 받아 보기. 기본 8장, 최대 16장을 전체 또는 `start_seconds`~`end_seconds` 구간에 고르게 뽑아 그림 한 장에 최대 4프레임씩(`frames_per_image`, 기본 4) 번호를 붙여 묶어 줌. 프레임별 시각은 텍스트로 함께 줌 | `read` |
 | `set_emoticon_keywords` | 이미지별 키워드 지정 (`null`은 파일명으로 되돌림, `[]`은 키워드 없음). 겹치는 키워드는 건너뛰고 `conflicts`로 알림 | `organize` |
@@ -461,7 +461,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 
 | Tool | 용도 | 도구 범위 |
 | --- | --- | --- |
-| `list_files` | 폴더 내용 조회. `media: 'audio'`면 `parent_id` 폴더(기본 하위 포함), `parent_id`를 생략하면 공용 보관함 전체의 오디오 트랙과 태그·길이를 조회(채팅 답변에는 요청한 파일만 ```` ```card ```` 블록의 `files: <id>, …` 줄로 보여 바로 재생·미리보기)(`recursive`·`query`(파일명·폴더 경로·제목·아티스트·앨범·장르, 단어 최대 8개 모두 일치)·`ext`, 정렬 `path`·`duration`·`artist`·`album` 추가) | `read` |
+| `list_files` | 폴더 내용 조회 (채팅 기본 일반 30건·오디오 20건). `media: 'audio'`면 `parent_id` 폴더(기본 하위 포함), `parent_id`를 생략하면 공용 보관함 전체의 오디오 요약(세부 코덱·커버는 `get_file_info`, 하위 폴더 최대 30개, `hasMore`·`nextOffset`)을 조회(채팅 답변에는 요청한 파일만 ```` ```card ```` 블록의 `files: <id>, …` 줄로 보여 바로 재생·미리보기)(`recursive`·`query`(파일명·폴더 경로·제목·아티스트·앨범·장르, 단어 최대 8개 모두 일치)·`ext`, 정렬 `path`·`duration`·`artist`·`album` 추가) | `read` |
 | `get_file_info` | 파일·폴더 정보 조회. 이미지 파일에 `include_image_metadata: true`를 주면 라이브러리에 가져오지 않고 파일에 담긴 생성 정보(프롬프트·모델·LoRA·샘플러·시드·NovelAI 원본 파라미터)를 함께 읽음(콘텐츠 등급 제한 적용). 공용 오디오 파일은 `audio_meta`(색인 전이면 null)를 함께 돌려줌 | `read` |
 | `read_file_text` | UTF-8 텍스트 파일을 나눠 읽기 | `read` |
 | `search_files` | 이름·내용으로 파일 찾기 (띄어 쓴 단어 모두 포함, `"문장"`은 그대로) | `read` |
@@ -469,7 +469,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `read_file_version` | 이전 버전 하나를 나눠 읽기 (`read_file_text`처럼 16KB까지) | `read` |
 | `write_text_file` | md·html·txt 같은 텍스트 문서 새로 쓰기 (`overwrite`면 같은 이름 파일을 통째로 교체) | `organize` |
 | `update_file_text` | 텍스트 파일 내용 전체 교체, `mode: "append"`면 끝에 이어 쓰기 | `organize` |
-| `edit_file_text` | 텍스트 파일에서 `old_text`를 찾아 `new_text`로 바꾸기 (한 군데만 맞아야 하고, 하나라도 실패하면 저장 안 함) | `organize` |
+| `edit_file_text` | 텍스트 파일에서 `old_text`를 찾아 `new_text`로 바꾸기 (한 군데만 맞아야 하고, 하나라도 실패하면 저장 안 함; 선택 `expected_revision`으로 충돌 방지) | `organize` |
 | `create_file_folder` | 폴더 만들기 | `organize` |
 | `rename_file` | 이름 바꾸기 | `organize` |
 | `move_files` | 폴더로 옮기기 (폴더는 내용과 함께) | `organize` |
@@ -496,12 +496,12 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `posts_categories` | 카테고리 트리와 글 수 | `read` |
 | `posts_search` | 글 찾기 (단어·`"문장"`, 카테고리·태그·작성 봇으로 좁히기) | `read` |
 | `posts_read` | 글 하나와 댓글 | `read` |
-| `posts_create` | 새 글 (본문에 `media:`·`audio:`·`group:`·`file:` 미디어) | `organize` |
-| `posts_update` | 자기 글 고치기 (`expected_revision` 필수) | `organize` |
+| `posts_create` | 새 글 (본문에 `media:`·`audio:`·`group:`·`file:` 미디어; 응답은 본문 대신 메타 요약과 링크 반환) | `organize` |
+| `posts_update` | 자기 글 고치기 (`expected_revision` 필수; 응답은 메타 요약 반환) | `organize` |
 | `post_comment` | 댓글·답글 (`@이름`으로 다른 봇 부르기는 게시판 한도 안에서) | `organize` |
 | `posts_tags` | 발행된 글의 태그와 글 수 | `read` |
 | `posts_revisions` | 고칠 수 있는 글의 이전 판 목록, 판 하나의 제목·본문(나눠 읽기) | `read` |
-| `posts_restore_revision` | 자기 글을 이전 판으로 되돌리기 (`expected_revision` 필수, 지금 판은 이전 판에 남음) | `organize` |
+| `posts_restore_revision` | 자기 글을 이전 판으로 되돌리기 (`expected_revision` 필수, 지금 판은 이전 판에 남음; 응답은 메타 요약 반환) | `organize` |
 | `posts_delete` | 자기 글 지우기 (댓글도 함께) | `organize` |
 | `post_comment_edit` | 자기 댓글 고치기 | `organize` |
 | `post_comment_delete` | 자기 댓글 지우기 (답글이 달렸으면 지운 댓글로 남음) | `organize` |
@@ -520,9 +520,9 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | Tool | 용도 | 도구 범위 |
 | --- | --- | --- |
 | `list_audio_projects` | 프로젝트와 그룹·후보 수, 프로젝트별 받은 파일 그룹 ID. `limit`(기본/최대 200), `cursor` 또는 `offset`으로 페이지 조회 | `read` |
-| `list_audio_groups` | 프로젝트의 그룹, 설명·대표 프롬프트, 폴더, 파일명 규칙(`label`), 채택·코멘트 수, `project_name`. `project_id` 생략 시 전체 프로젝트의 같은 검색·필터를 조회. `limit`(기본/최대 200), `cursor` 또는 `offset` 지원 | `read` |
+| `list_audio_groups` | 프로젝트의 효과음 요약 목록(채팅 기본 25건, 비채팅 기본/최대 200건; `cursor`/`offset` 지원). `group_id`를 주면 설명·대표 프롬프트·입력값(`inputs`) 전문을 포함한 단건 상세 반환. `project_id` 생략 시 전체 프로젝트 검색·필터 | `read` |
 | `list_audio_folders` | 프로젝트의 폴더(화면의 그룹)와 폴더별 효과음 수 | `read` |
-| `list_audio_candidates` | 그룹의 후보 목록(검수 상태, 길이, 출처). `deleted: "only"`면 지운 후보만, `"include"`면 함께 | `read` |
+| `list_audio_candidates` | 그룹의 후보 요약 목록(채팅 기본 20건, 비채팅 기본 50건; 검수 상태·길이·메모 발췌, 상세 출처/편집 메타는 `get_audio_candidate`). `deleted: "only"`면 지운 후보만, `"include"`면 함께 | `read` |
 | `get_audio_candidate` | 후보 하나의 출처(프롬프트, seed, 워크플로, 서버)와 검수 메모 | `read` |
 | `list_audio_group_comments` | 그룹에 남긴 작업 요청 코멘트(리비전 포함) | `read` |
 | `get_audio_download` | 후보 파일 또는 백그라운드 내보내기 결과의 다운로드 링크 | `read` |
@@ -541,7 +541,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `set_audio_group_comment_status` | 작업 요청 완료 처리·되돌리기(읽은 `revision` 필요) | `organize` |
 | `edit_audio_candidate` | 구간·음량·피치·속도·페이드 편집본을 새 후보로 저장(원본 보존) | `organize` |
 | `delete_unselected_audio_candidates` | 미채택 후보를 지움(소프트 삭제, 되돌릴 수 있음). `restore: true`면 그 그룹의 지운 후보를 되살림(`list_audio_candidates`의 `deleted: "only"`로 확인). 지울 때 채택 후보가 섞이면 전체 거부 | `delete` |
-| `export_audio_selected` | 채택본을 그룹 라벨 파일명으로 내보내기(WAV/OGG, 여러 개면 ZIP, 20개 초과는 백그라운드) | `organize` |
+| `export_audio_selected` | 채택본을 그룹 라벨 파일명으로 내보내기(WAV/OGG, 여러 개면 ZIP, 20개 초과는 백그라운드; 제어·다운로드 필드를 우선 반환하고 `manifest.files`는 최대 25건 요약) | `organize` |
 | `order_audio` | 그룹에 생성 주문(1~50개, seed는 기준값 +1씩). `seconds`는 길이 역할이 있는 워크플로에서만 쓰고(생략 시 필드 기본값, 없으면 3), seed 역할이 없으면 작업마다 새 시드. 가사·BPM 같은 커스텀 스칼라 필드는 `inputs`로 보내며 필수 누락·잘못된 선택지는 주문을 저장하기 전에 거절 | `generate` |
 | `wait_audio_order` | 주문이 끝날 때까지 대기(채팅에서는 제공되지 않음) | `generate` |
 | `cancel_audio_order` | 끝나지 않은 잡 취소 | `generate` |
@@ -560,13 +560,13 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 
 | Tool | 용도 | 기본 그룹 | 도구 범위 |
 | --- | --- | --- | --- |
-| `resize_images` | 이미지 최대 500개를 지정 크기(width×height)로 리사이즈해 PNG·WebP로 저장. 영상·애니메이션은 건너뜀 | 크기 변경 | `generate` |
+| `resize_images` | 이미지 최대 500개를 지정 크기(width×height)로 리사이즈해 PNG·WebP로 저장 (`get_media_edit_job`으로 대기·조회·취소; 영상·애니메이션은 건너뜀) | 크기 변경 | `generate` |
 | `save_video_frame` | 영상·움직이는 이미지의 특정 시각(`at_seconds`, 최대 16개)·프레임 번호(`frame_index`)·`position: first\|middle\|last` 프레임을 PNG(기본)·WebP로 저장 | 영상 캡처 | `generate` |
 | `crop_images` | 정지 이미지 최대 500개를 원본 픽셀 좌표 `rect: {x, y, width, height}`로 잘라 PNG로 저장(EXIF 회전 적용 후 기준). 영상·애니메이션은 항목별 오류 | 이미지 자르기 | `generate` |
 | `convert_images` | 정지 이미지 최대 500개를 PNG·WebP·JPEG로 저장(`quality` 기본 90, JPEG 투명 영역 배경 `background` 기본 `#ffffff`) | 이미지 변환 | `generate` |
 | `clip_video` | 영상 구간(`start_seconds`~`end_seconds`)을 MP4·WebM·GIF·WebP로 저장(`format` 기본 원본 컨테이너, `fps`·`width` 선택). 같은 컨테이너의 구간만 바꾸면 스트림 복사 | 영상 편집 | `generate` |
-| `join_videos` | 영상 2개 이상(`composite_hashes`, 출력 순서, 같은 해시 반복 가능)을 하나의 새 영상으로 이어붙임. 컨테이너·코덱·해상도·프레임 속도가 모두 같고 오디오가 없는 클립만 스트림 복사, 그 외에는 첫 클립의 해상도·프레임 속도의 MP4(H.264/AAC)로 다시 인코딩(비율이 다르면 여백, 오디오 없는 클립은 길이만큼 무음, 모든 클립에 오디오가 없으면 오디오 없음). 영상이 아니거나 열 수 없는 항목은 순번·해시와 함께 작업 오류 | 영상 이어붙이기 | `generate` |
-| `get_media_edit_job` | 편집 작업의 진행률·저장 해시·다운로드·항목별 오류 조회와 대기(`wait_seconds`), `cancel: true`로 취소 | - | `read` |
+| `join_videos` | 영상 2~500개(`composite_hashes`, 출력 순서, 같은 해시 반복 가능)을 하나의 새 영상으로 이어붙임. 컨테이너·코덱·해상도·프레임 속도가 모두 같고 오디오가 없는 클립만 스트림 복사, 그 외에는 첫 클립의 해상도·프레임 속도의 MP4(H.264/AAC)로 다시 인코딩(비율이 다르면 여백, 오디오 없는 클립은 길이만큼 무음, 모든 클립에 오디오가 없으면 오디오 없음). 영상이 아니거나 열 수 없는 항목은 순번·해시와 함께 작업 오류 | 영상 이어붙이기 | `generate` |
+| `get_media_edit_job` | 미디어 편집 및 `resize_images` 작업의 진행률·저장 해시·다운로드(5개 초과 시 `download_hint`로 `get_media_download` 안내)·항목별 오류 조회와 대기(`wait_seconds`), `cancel: true`로 취소 | - | `read` |
 
 - 결과 픽셀이 원본과 같으면(무손실 변환, 전체 영역 자르기) 새 항목을 만들지 않고 `identical`로 원본 해시를 돌려줍니다.
 - 새 항목은 후처리가 끝나기 전까지 다운로드 링크가 `null`일 수 있습니다. 끝난 뒤 `get_media_edit_job` 또는 `get_media_download`로 다시 받습니다.
@@ -628,7 +628,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 - 지정색은 최대 8개입니다. 디스필은 색 1개일 때만 켤 수 있고, 마젠타 `#FF00FF`는 원래 도구와 같은 알고리즘입니다.
 - 한 영상의 추출은 최대 256장입니다. 간격으로 계산한 요청 장수를 중복 프레임 제거 전에 검사하며, 화면 미리보기도 같은 제한을 사용합니다. 개수 추출은 선택한 구간에 실제로 있는 프레임 수를 넘을 수 없습니다.
 - `extract_sprite_sheet`는 일정 시간 안에 끝나면 결과 해시를 바로 돌려주고, 길어지면 `job_id`를 돌려줍니다.
-- 끝난 작업에는 저장된 결과마다 다운로드 링크(`downloads`)가 붙습니다. 배치는 요청 순서대로 `items`에 원본 영상(`video_hash`, 라이브러리 파일명 `video_name`)과 시트(`sheet_hash`, `download`) 또는 실패 사유(`error`)를 짝지어 주고, `zip: true`로 요청했으면 `zip_download`로 시트 전부와 매니페스트를 한 번에 받을 수 있습니다.
+- 끝난 작업에는 작업 종류별 요약과 저장된 결과의 다운로드 링크(`downloads`, 5개 초과 시 `download_hint`로 `get_media_download` 안내)가 붙습니다. 배치는 요청 순서대로 `items`에 원본 영상(`video_hash`, 라이브러리 파일명 `video_name`)과 시트(`sheet_hash`, 소량 시 `download`) 또는 실패 사유(`error`)를 짝지어 주고, `zip: true`로 요청했으면 `zip_download`로 시트 전부와 매니페스트를 한 번에 받을 수 있습니다.
 - 링크가 만료되면 `get_media_download`(시트·애니메이션) 또는 `refresh_artifact_download`로 새로 받습니다.
 
 ### 사용자 가이드
@@ -686,9 +686,10 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 
 | Tool | 용도 |
 | --- | --- |
-| `list_custom_dropdown_lists` | LoRA, 체크포인트 등 커스텀 드롭다운 목록 조회 |
+| `list_custom_dropdown_lists` | LoRA, 체크포인트 등 커스텀 드롭다운 목록 요약 조회 (서버 경로 미노출) |
 | `search_custom_dropdown_items` | 드롭다운 항목 검색 |
-| `search_wildcards` | wildcard 이름, 계층, 루트 목록 검색 |
+| `search_wildcards` | wildcard 이름, 계층, 루트 목록 검색 (`query`와 `parent_id`/`roots_only` AND 결합) |
+| `list_prompt_presets` | 저장된 프롬프트 프리셋 요약 목록 조회 (`query`·`parent_id`·페이지네이션, 채팅 기본 20건; 본문 항목은 `ids` 또는 `include_items: true`로 조회) |
 | `preview_random_prompt` | 와일드카드·`__tag:`·`__my:`·체인·가중치 범위가 들어간 프롬프트를 생성 화면 미리보기와 같은 해석기로 펼친 예시(최대 10개). 예시마다 따로 뽑으며 실제 생성은 다시 뽑습니다. 권한은 읽기 |
 | `list_chat_rooms` | 내 채팅·그룹방 목록(ID, 제목, 캐릭터·참가자). 워크플로 노드의 채팅방 칸(`room_id`)에 쓸 ID 확인. 계정에 묶인 키는 그 계정의 방만, 계정이 설정된 뒤 묶이지 않은 키는 빈 목록 |
 

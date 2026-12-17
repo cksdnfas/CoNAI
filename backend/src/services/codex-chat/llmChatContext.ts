@@ -3,6 +3,7 @@ import { auxiliaryMaxTokens } from './chatAuxiliarySettings'
 import { readReplyHistory } from './chatJudge'
 import { summaryRuns } from './chatSummaryRuns'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { jsonStringPrefix } from '../../utils/json'
 import { loadChatSettings } from './chatSettings'
 import { resolveChatAccess } from './codexChatAccess'
 import { modelLanguageGuidance, replyTranslationPrompt, userTranslationPrompt } from './chatTranslation'
@@ -777,14 +778,9 @@ export function fitWorkspaceRead(content: string, length: number) {
     }
     let text = file.text
     if (JSON.stringify(text).length > room - frame) {
-      // Escaping can grow the text, so measure the encoded length; never split a surrogate pair.
-      let low = 0
-      let high = text.length
-      while (low < high) { const mid = Math.ceil((low + high) / 2); if (JSON.stringify(text.slice(0, mid)).length <= room - frame) low = mid; else high = mid - 1 }
-      if (low > 0 && /[\uD800-\uDBFF]/.test(text[low - 1])) low--
       // A BOM the decoder dropped still counts in the byte offsets.
       const dropped = (file.nextOffset ?? file.size) - file.offset - Buffer.byteLength(file.text)
-      text = text.slice(0, low)
+      text = jsonStringPrefix(text, room - frame)
       files.push({ ...file, text, nextOffset: file.offset + dropped + Buffer.byteLength(text) })
     } else files.push(file)
     room -= frame + JSON.stringify(text).length
@@ -792,13 +788,20 @@ export function fitWorkspaceRead(content: string, length: number) {
   return JSON.stringify({ ...value, files, remaining: [...remaining, ...(value.remaining ?? [])], truncated: true, note: 'Shortened to fit the chat: continue cut files from nextOffset with the same revision.' })
 }
 
+const TOOL_RESULT_META = new Set([
+  'id', 'total', 'count', 'offset', 'limit', 'page', 'size', 'revision', 'status', 'error', 'export_job_id',
+  'download_path', 'url', 'proposalId', 'note', 'hint', 'truncated', 'available', 'hasMore', 'has_more',
+])
+// These point past the original page, including rows that a compacted result may no longer show.
+const TOOL_RESULT_CURSORS = new Set(['nextOffset', 'next_offset', 'cursor', 'nextCursor', 'next_cursor', 'continue_with', 'nextPage', 'next_page'])
+
 /** A tool result cut to `length` characters, saying how much of it the model sees. */
 export function cutToolOutput(content: string, length: number) {
   if (content.length <= length) return content
   // Preserve valid JSON and mark omissions explicitly. Never hand a model a syntactically broken result.
   try {
     const value: unknown = JSON.parse(content)
-    const note = 'Partial result. Query a smaller page or selected fields for omitted data.'
+    const note = 'Result truncated; retry the same offset with a smaller limit or select fewer fields.'
     const envelope = JSON.stringify({ truncated: true, originalCharacters: content.length, data: null, note }).length
     // What fits is kept whole from the start and the rest is left out: ids, names and choices cut to a few characters
     // each still read as data but say nothing. The budget only shrinks when the omission marks themselves overflow.
@@ -808,8 +811,10 @@ export function cutToolOutput(content: string, length: number) {
         if (remaining <= 0 || depth > 8) return '(omitted)'
         if (typeof item === 'string') {
           const size = JSON.stringify(item).length
-          const shown = size <= remaining ? item : `${item.slice(0, Math.max(0, remaining - 16))}…(truncated)`
-          remaining -= size
+          if (size <= remaining) { remaining -= size; return item }
+          const marker = '…(truncated)'
+          const shown = jsonStringPrefix(item, remaining - marker.length) + marker
+          remaining -= JSON.stringify(shown).length
           return shown
         }
         if (Array.isArray(item)) {
@@ -827,11 +832,24 @@ export function cutToolOutput(content: string, length: number) {
         }
         if (item && typeof item === 'object') {
           remaining -= 2
-          const shown: Record<string, unknown> = {}
-          for (const [key, entry] of Object.entries(item)) {
-            if (remaining <= 0) break
-            remaining -= JSON.stringify(key).length + 2
-            Object.defineProperty(shown, key, { value: compact(entry, depth + 1), enumerable: true })
+          const shown: Record<string, unknown> = Object.create(null)
+          const record = item as Record<string, unknown>
+          const keys = Object.keys(record)
+          const meta = keys.filter(key => TOOL_RESULT_META.has(key) && (record[key] === null || typeof record[key] !== 'object'))
+          // A long note or error must not crowd out a short revision or job id.
+          meta.sort((a, b) => String(record[a]).length - String(record[b]).length)
+          let omitted = keys.length
+          for (const group of [meta, keys]) for (const key of group) {
+            if (key in shown || TOOL_RESULT_CURSORS.has(key)) continue
+            const cost = JSON.stringify(key).length + 2
+            if (remaining <= cost) break
+            remaining -= cost
+            shown[key] = compact(record[key], depth + 1)
+            omitted--
+          }
+          if (omitted) {
+            shown.omittedKeys = omitted
+            remaining -= JSON.stringify({ omittedKeys: omitted }).length - 1
           }
           return shown
         }
@@ -841,7 +859,7 @@ export function cutToolOutput(content: string, length: number) {
       const result = JSON.stringify({ truncated: true, originalCharacters: content.length, data: compact(value, 0), note })
       if (result.length <= length) return result
     }
-    return JSON.stringify({ truncated: true, note: 'Result omitted. Query a smaller page or selected fields.' })
+    return JSON.stringify({ truncated: true, note })
   } catch {
     // Plain text keeps the existing readable prefix and explicit cut marker.
   }

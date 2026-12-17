@@ -649,13 +649,16 @@ async function streamReply(turn: LlmTurn, requester: McpRequester, profile: Chat
         // Even on the final text-only round, recognized markup must not become assistant speech.
         const recovering = !target.transport
         const textFilter = textToolCallFilter(filter.push)
+        // pi creates customTools once for the entire run, even when a page action rebinds the bridge.
+        if (target.transport === 'pi') bridge?.freezeDirectTools()
         return streamChatCompletion({
           target,
           messages: request,
           tools,
           appTools: tools.some((tool) => !isChatOwnTool(tool.function.name)),
           refreshTools: lastRound ? undefined : refreshTools,
-          catalogued: cataloguedSet,
+          // The bridge rebinds after page_act, before pi recovers the next call and refreshTools runs again.
+          catalogued: target.transport === 'pi' && bridge ? bridge.catalogTools : cataloguedSet,
           ...(lastRound && tools.length > 0 ? { toolChoice: 'none' as const } : {}),
           signal: turn.controller.signal,
           allowCompatibilityFallback: !turn.toolDirective && !turn.reaction && !turn.research,

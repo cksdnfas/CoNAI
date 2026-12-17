@@ -29,6 +29,8 @@ export interface GenerationHistoryRequestSnapshot {
 }
 
 const OMITTED_TOP_LEVEL_PAYLOAD_KEYS = new Set(['_debug', 'imageSaveOptions']);
+// Internal grants and run links (__conaiChatGrant, __conaiMcpImageGrant, __conaiRefModEntry, …) carry server-side authority.
+const INTERNAL_TOP_LEVEL_KEY_PATTERN = /^__conai[A-Z]/;
 const INLINE_DATA_URL_PATTERN = /^data:[^,]*,/i;
 // Encoded vibes and legacy inline base64 inputs can be megabytes; no prompt or setting gets near this.
 const MAX_SNAPSHOT_STRING_LENGTH = 100_000;
@@ -55,7 +57,7 @@ export function sanitizeSnapshotValue(value: unknown, depth = 0): unknown {
 
     const sanitized: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (depth === 0 && OMITTED_TOP_LEVEL_PAYLOAD_KEYS.has(key)) {
+      if (depth === 0 && (OMITTED_TOP_LEVEL_PAYLOAD_KEYS.has(key) || INTERNAL_TOP_LEVEL_KEY_PATTERN.test(key))) {
         continue;
       }
       if (depth === 0 && key === 'references' && Array.isArray(entry)) {

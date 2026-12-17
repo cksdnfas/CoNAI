@@ -1,20 +1,28 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel';
 import { McpArtifactService } from '../../services/mcpArtifactService';
-import { mediaWithinContextRating } from '../../services/codex-chat/chatContentRating';
+import { contextContentLimit, mediaWithinContextRating } from '../../services/codex-chat/chatContentRating';
+import { ImageSafetyService } from '../../services/imageSafetyService';
+import { readableMedia } from '../../services/mediaEdit/mediaEditService';
 import { RuntimeJobStore } from '../../services/runtimeJobs/runtimeJobStore';
 import { findLibraryMedia, ingestVideoDataUrl, type SpriteGroupTarget } from '../../services/sprite/spriteLibrary';
 import {
   buildFramesZip,
   isSpriteJobKind,
   probeLibraryVideo,
+  requireBuild,
   startAnimationJob,
   startExtractBatchJob,
   startExtractJob,
   startNormalizeJob,
   startSourceNormalizeJob,
   waitForRuntimeJob,
+  type AnimationJobResult,
   type ExtractBatchItem,
+  type ExtractBatchJobResult,
+  type ExtractJobResult,
+  type NormalizeJobResult,
   type SpriteRequester,
 } from '../../services/sprite/spriteService';
 import type { SpriteExtractOptionsInput } from '../../services/sprite/spriteOptions';
@@ -114,6 +122,26 @@ function outputHashes(result: unknown): string[] {
     .filter((hash): hash is string => typeof hash === 'string');
 }
 
+/** Library inputs the model picks by hash must be ready, not hidden and within its content rating (as media edits). */
+async function requireReadableInputs(context: McpRequestContext, hashes: string[]) {
+  const limit = contextContentLimit(context);
+  for (const hash of hashes) {
+    await readableMedia(hash, limit).catch((error: Error) => { throw new Error(`${hash}: ${error.message}`); });
+  }
+}
+
+/** Whether every listed media may reach the model behind `context` bundled in a ZIP: not hidden, within its rating. */
+async function allShareable(context: McpRequestContext, hashes: string[]) {
+  for (const hash of hashes) {
+    if (!await mediaWithinContextRating(context, hash) || ImageSafetyService.isHidden(MediaMetadataModel.findByHash(hash)?.rating_score)) return false;
+  }
+  return true;
+}
+
+/** Above this many outputs, links are not signed inline; the caller asks get_media_download for the ones it needs. */
+const INLINE_DOWNLOAD_MAX = 5;
+const DOWNLOAD_HINT = 'More than 5 outputs: call get_media_download with the composite_hashes you need (up to 50 per call).';
+
 /** A download descriptor for a saved library file; null without the HTTP transport (no URL to give) or when it is gone. */
 async function mediaDownload(context: McpRequestContext, compositeHash: string) {
   if (!context.baseUrl || !await mediaWithinContextRating(context, compositeHash)) return null;
@@ -129,7 +157,9 @@ async function jobDownloads(context: McpRequestContext, job: RuntimeJobRecord, r
   if (job.kind === 'sprite-extract-batch') {
     const items = Array.isArray(result.items) ? result.items as ExtractBatchItem[] : [];
     const zip = result.zip as { workspaceId: string; fileName: string } | null | undefined;
+    const inline = items.filter((item) => item.compositeHash).length <= INLINE_DOWNLOAD_MAX;
     return {
+      ...(inline ? {} : { download_hint: DOWNLOAD_HINT }),
       items: await Promise.all(items.map(async (item) => ({
         video_hash: item.videoHash,
         video_name: findLibraryMedia(item.videoHash)?.name ?? null,
@@ -137,17 +167,49 @@ async function jobDownloads(context: McpRequestContext, job: RuntimeJobRecord, r
         sheet_hash: item.compositeHash ?? null,
         ...(item.frameCount !== undefined ? { frame_count: item.frameCount } : {}),
         ...(item.error ? { error: item.error } : {}),
-        ...(item.compositeHash ? { download: await mediaDownload(context, item.compositeHash) } : {}),
+        ...(item.compositeHash && inline ? { download: await mediaDownload(context, item.compositeHash) } : {}),
       }))),
-      ...(zip && context.baseUrl ? { zip_download: await McpArtifactService.createSpriteFramesDescriptor(zip.workspaceId, zip.fileName, context.baseUrl, context.requester).catch(() => null) } : {}),
+      ...(zip && context.baseUrl && await allShareable(context, items.flatMap((item) => item.compositeHash ? [item.compositeHash] : [])) ? { zip_download: await McpArtifactService.createSpriteFramesDescriptor(zip.workspaceId, zip.fileName, context.baseUrl, context.requester).catch(() => null) } : {}),
     };
   }
   const hashes = outputHashes(result);
   return {
-    ...(hashes.length ? { downloads: await Promise.all(hashes.map(async (hash) => ({ composite_hash: hash, download: await mediaDownload(context, hash) }))) } : {}),
-    ...(typeof result.workspaceId === 'string' && typeof result.zipFileName === 'string' && context.baseUrl
+    ...(hashes.length > INLINE_DOWNLOAD_MAX ? { download_hint: DOWNLOAD_HINT }
+      : hashes.length ? { downloads: await Promise.all(hashes.map(async (hash) => ({ composite_hash: hash, download: await mediaDownload(context, hash) }))) } : {}),
+    ...(typeof result.workspaceId === 'string' && typeof result.zipFileName === 'string' && context.baseUrl && await allShareable(context, hashes)
       ? { zip_download: await McpArtifactService.createSpriteFramesDescriptor(result.workspaceId, result.zipFileName, context.baseUrl, context.requester).catch(() => null) } : {}),
   };
+}
+
+/** Kind-specific facts of a finished job, instead of its raw result (internal workspace IDs, hashes listed elsewhere). */
+function jobSummary(kind: string, result: Record<string, unknown> | null) {
+  if (!result) return {};
+  if (kind === 'sprite-extract') {
+    const extract = result as unknown as ExtractJobResult;
+    return { frame_count: extract.frameCount, removed_frame_count: extract.removedFrameCount, frame_size: [extract.frameWidth, extract.frameHeight], sheet: extract.sheet, ...(extract.saved ? { group_id: extract.saved.groupId } : {}) };
+  }
+  if (kind === 'sprite-extract-batch') {
+    const { total, succeeded, failed, skipped, stopped } = result as unknown as ExtractBatchJobResult;
+    return { total, succeeded, failed, skipped, stopped };
+  }
+  if (kind === 'sprite-normalize') {
+    const normalized = result as unknown as NormalizeJobResult;
+    return {
+      sheets: normalized.sheets.map((sheet) => ({
+        source: sheet.source, output_filename: sheet.outputFilename, width: sheet.width, height: sheet.height,
+        ...(sheet.compositeHash ? { composite_hash: sheet.compositeHash } : {}),
+        ...(sheet.report ? { report: sheet.report } : {}),
+        ...(Array.isArray(sheet.warnings) && sheet.warnings.length ? { warnings: sheet.warnings } : {}),
+      })),
+      failures: normalized.failures,
+      ...(normalized.common ? { common: normalized.common } : {}),
+    };
+  }
+  if (kind === 'sprite-animation') {
+    const animation = result as unknown as AnimationJobResult;
+    return { mime_type: animation.mimeType, frame_count: animation.frameCount, frame_size: [animation.frameWidth, animation.frameHeight], ...(animation.saved ? { group_id: animation.saved.groupId } : {}) };
+  }
+  return {};
 }
 
 async function describeJob(context: McpRequestContext, job: RuntimeJobRecord) {
@@ -163,7 +225,7 @@ async function describeJob(context: McpRequestContext, job: RuntimeJobRecord) {
     ...(job.message ? { message: job.message } : {}),
     ...(job.failureMessage ? { error: job.failureMessage } : {}),
     ...(job.errors.length > 0 ? { item_errors: job.errors } : {}),
-    ...(done ? { composite_hashes: outputHashes(result), ...(await jobDownloads(context, job, result)), result } : { next: 'Call get_sprite_job with job_id and wait_seconds (it waits for the job, up to 30 in chat) until status is completed.' }),
+    ...(done ? { composite_hashes: outputHashes(result), ...jobSummary(job.kind, result), ...(await jobDownloads(context, job, result)) } : { next: 'Call get_sprite_job with job_id and wait_seconds (it waits for the job, up to 30 in chat) until status is completed.' }),
     ...(done && job.kind === 'sprite-extract' && result?.buildId ? { build_id: result.buildId, frames_download: 'download_sprite_frames with build_id (kept about 1 hour)' } : {}),
   };
 }
@@ -188,6 +250,7 @@ export function registerSpriteTools(server: McpServer, context: McpRequestContex
     { description: 'Probe a library video (or animated GIF/WebP) for sprite extraction: size, fps, duration, frame count.', inputSchema: z.object({ composite_hash: hashSchema }) },
     async ({ composite_hash }) => {
       try {
+        await requireReadableInputs(context, [composite_hash]);
         return textResult(await probeLibraryVideo(composite_hash));
       } catch (error) {
         return errorResult(error);
@@ -212,6 +275,7 @@ export function registerSpriteTools(server: McpServer, context: McpRequestContex
         if ((composite_hash === undefined) === (data_url === undefined)) throw new Error('Specify exactly one of composite_hash or data_url');
         const target = groupTarget(group_id, group_path);
         const requester = requesterOf(context);
+        if (composite_hash) await requireReadableInputs(context, [composite_hash]);
         const videoHash = composite_hash ?? await ingestVideoDataUrl(data_url as string);
         return await startAndWait(context, () => startExtractJob({
           videoHash,
@@ -240,6 +304,7 @@ export function registerSpriteTools(server: McpServer, context: McpRequestContex
       try {
         const target = groupTarget(group_id, group_path);
         const requester = requesterOf(context);
+        await requireReadableInputs(context, composite_hashes);
         return await startAndWait(context, () => startExtractBatchJob({ videoHashes: composite_hashes, options: toExtractOptions(options), save: target, zip: zip === true, requester }), wait_seconds ?? 0);
       } catch (error) {
         return errorResult(error);
@@ -289,6 +354,7 @@ export function registerSpriteTools(server: McpServer, context: McpRequestContex
       try {
         const target = groupTarget(args.group_id, args.group_path);
         const requester = requesterOf(context);
+        await requireReadableInputs(context, args.sheets.map((sheet) => sheet.composite_hash));
         const options = Object.fromEntries(Object.entries({
           mode: args.mode,
           delivery: args.delivery ? {
@@ -357,6 +423,7 @@ export function registerSpriteTools(server: McpServer, context: McpRequestContex
           workSize: args.work_size, canvasSize: args.canvas_size, bottomMargin: args.bottom_margin,
           anchor: args.anchor, keep: args.keep, scale: args.scale, offsetX: args.offset_x, offsetY: args.offset_y,
         }).filter(([, value]) => value !== undefined));
+        await requireReadableInputs(context, args.composite_hashes);
         return await startAndWait(context, () => startSourceNormalizeJob({
           hashes: args.composite_hashes, options, requester: requesterOf(context),
           save: args.save === false ? null : groupTarget(args.group_id, args.group_path),
@@ -385,6 +452,7 @@ export function registerSpriteTools(server: McpServer, context: McpRequestContex
       try {
         const target = groupTarget(args.group_id, args.group_path);
         const requester = requesterOf(context);
+        await requireReadableInputs(context, [args.composite_hash]);
         const options = Object.fromEntries(Object.entries({
           columns: args.columns,
           rows: args.rows,
@@ -403,7 +471,7 @@ export function registerSpriteTools(server: McpServer, context: McpRequestContex
 
   server.registerTool(
     'get_sprite_job',
-    { description: 'Get or wait for a sprite job; returns status, progress, results and saved hashes/downloads. Wait instead of repeated checks. If missing, verify the returned job_id; do not restart a pending job.', inputSchema: z.object({ job_id: z.string().uuid(), wait_seconds: z.number().min(0).max(600).optional().describe('Seconds to wait for the job to finish before answering (default 0; external max 600, chat max 30)') }) },
+    { description: 'Get or wait for a sprite job; returns status, progress, a result summary and saved hashes, with downloads for up to 5 outputs (more: get_media_download). Wait instead of repeated checks. If missing, verify the returned job_id; do not restart a pending job.', inputSchema: z.object({ job_id: z.string().uuid(), wait_seconds: z.number().min(0).max(600).optional().describe('Seconds to wait for the job to finish before answering (default 0; external max 600, chat max 30)') }) },
     async ({ job_id, wait_seconds }) => {
       try {
         const job = requireSpriteJob(job_id, requesterOf(context));
@@ -427,6 +495,8 @@ export function registerSpriteTools(server: McpServer, context: McpRequestContex
     async ({ build_id, format, quality, crop }) => {
       try {
         if (!context.baseUrl) throw new Error('Artifact downloads require the Streamable HTTP transport');
+        const source = requireBuild(build_id, requesterOf(context)).meta.source.compositeHash;
+        if (source && !await allShareable(context, [source])) throw new Error('Frames ZIP is not available');
         const zip = await buildFramesZip(build_id, { format, quality, crop }, requesterOf(context));
         const artifact = await McpArtifactService.createSpriteFramesDescriptor(zip.workspaceId, zip.file.split(/[\\/]/).pop() as string, context.baseUrl, context.requester);
         if (!artifact) throw new Error('Frames ZIP is not available');

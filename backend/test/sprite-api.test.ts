@@ -33,8 +33,12 @@ test('sprite REST + MCP: permissions, ownership, library save and artifacts', { 
   const { saveSpriteOutputToLibrary, readSpriteSettings } = await import('../src/services/sprite/spriteLibrary')
   const { GroupPathService } = await import('../src/services/groupPathService')
   const { McpArtifactService } = await import('../src/services/mcpArtifactService')
+  const { BackgroundProcessorService } = await import('../src/services/backgroundProcessorService')
+  const { MediaMetadataModel } = await import('../src/models/Image/MediaMetadataModel')
+  const { MediaPostprocessVisibilityService } = await import('../src/services/mediaPostprocessVisibilityService')
   registerSpriteJobHandlers()
   t.after(async () => {
+    await BackgroundProcessorService.stopAndDrain()
     await shutdownSpriteWorker()
     auth.close()
     user.closeUserSettingsDb()
@@ -360,7 +364,7 @@ test('sprite REST + MCP: permissions, ownership, library save and artifacts', { 
       const large = RuntimeJobStore.create({ kind: 'sprite-normalize', singletonKey: null, requestedByAccountId: makerId })
       const largeResult = {
         workspaceId: '00000000-0000-4000-8000-000000000000',
-        sheets: Array.from({ length: 500 }, (_, index) => ({ source: `sprite-${index}.png`, outputFilename: `sprite-${index}-normalized.png`, width: 1, height: 1, warnings: ['원본 셀 경계를 확인하세요.'.repeat(8)] })),
+        sheets: Array.from({ length: 500 }, (_, index) => ({ source: `sprite-${index}.png`, outputFilename: `sprite-${index}-normalized.png`, width: 1, height: 1, compositeHash: index.toString(16).padStart(48, '0'), warnings: ['원본 셀 경계를 확인하세요.'.repeat(8)] })),
         failures: [], common: null,
       }
       RuntimeJobStore.markCompleted(large.jobId, largeResult)
@@ -370,7 +374,11 @@ test('sprite REST + MCP: permissions, ownership, library save and artifacts', { 
       assert.deepEqual((await call('GET', `/api/jobs/${large.jobId}`, makerId)).json.data.result, largeResult)
       assert.equal((await call('GET', `/api/jobs/${large.jobId}`, otherMakerId)).status, 403)
       const largeTool = text(await maker.client.callTool({ name: 'get_sprite_job', arguments: { job_id: large.jobId, wait_seconds: 600 } }))
-      assert.deepEqual(largeTool.result, largeResult, 'MCP retrieves the complete result as well')
+      assert.equal(largeTool.sheets.length, 500, 'MCP reads the complete result file as well')
+      assert.equal(largeTool.result, undefined, 'a summary replaces the raw result')
+      assert.ok(!JSON.stringify(largeTool).includes(largeResult.workspaceId), 'internal workspace IDs stay out of MCP')
+      assert.equal(largeTool.downloads, undefined, 'more than 5 outputs are not signed inline')
+      assert.match(largeTool.download_hint, /get_media_download/)
       assert.equal((await other.client.callTool({ name: 'get_sprite_job', arguments: { job_id: large.jobId } })).isError, true)
       const resultFile = path.join(root, 'artifacts', 'runtime-job-results', `${large.jobId}.json`)
       assert.ok(fs.existsSync(resultFile), 'result survives independently of a sprite workspace')
@@ -381,15 +389,15 @@ test('sprite REST + MCP: permissions, ownership, library save and artifacts', { 
       const extracted = text(await maker.client.callTool({ name: 'extract_sprite_sheet', arguments: { composite_hash: videoHash, options: { sample_count: 4, key_colors: ['#FF00FF'] }, wait_seconds: 60 } }))
       assert.equal(extracted.status, 'completed', JSON.stringify(extracted))
       assert.equal(extracted.composite_hashes.length, 1)
-      assert.equal(extracted.result.frameCount, 4)
+      assert.equal(extracted.frame_count, 4)
       const sourceImage = text(await maker.client.callTool({ name: 'normalize_sprite_sources', arguments: {
         composite_hashes: extracted.composite_hashes, key_color: '#123456', work_size: 32, canvas_size: 64,
         bottom_margin: 2, group_path: 'sprite-test/sources', wait_seconds: 60,
       } }))
       assert.equal(sourceImage.status, 'completed', JSON.stringify(sourceImage))
       assert.equal(sourceImage.composite_hashes.length, 2)
-      assert.deepEqual(sourceImage.result.sheets.map((sheet: any) => [sheet.width, sheet.height]), [[32, 32], [64, 64]])
-      assert.deepEqual(sourceImage.result.sheets[1].report, { borderExact: true, nearKeyCount: 0, passed: true })
+      assert.deepEqual(sourceImage.sheets.map((sheet: any) => [sheet.width, sheet.height]), [[32, 32], [64, 64]])
+      assert.deepEqual(sourceImage.sheets[1].report, { borderExact: true, nearKeyCount: 0, passed: true })
       assert.ok(sourceImage.zip_download?.download_url)
       const unavailableZip = t.mock.method(McpArtifactService, 'createSpriteFramesDescriptor', async () => { throw new Error('ZIP cleaned up while opening it') })
       try {
@@ -405,6 +413,9 @@ test('sprite REST + MCP: permissions, ownership, library save and artifacts', { 
           bytes: fs.readFileSync(path.join(__dirname, `fixtures/av-golden/sprite/animation/sheet_a.${extension}`)),
           extension, mimeType: `image/${extension}`, group: { groupPath: 'sprite-test/inputs' },
         })
+        for (let attempt = 0; attempt < 50 && !MediaPostprocessVisibilityService.isReadyRecord(MediaMetadataModel.findByHash(animated.compositeHash)); attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+        }
         const unsupported = await maker.client.callTool({ name: 'normalize_sprite_sources', arguments: {
           composite_hashes: [animated.compositeHash], input: 'last_frame', wait_seconds: 0,
         } })
@@ -417,15 +428,15 @@ test('sprite REST + MCP: permissions, ownership, library save and artifacts', { 
       } }))
       assert.equal(pose.status, 'completed', JSON.stringify(pose))
       assert.equal(pose.composite_hashes.length, 1)
-      assert.deepEqual(pose.result.sheets[0].report, { borderExact: true, nearKeyCount: 0, passed: true })
+      assert.deepEqual(pose.sheets[0].report, { borderExact: true, nearKeyCount: 0, passed: true })
       const delivery = text(await maker.client.callTool({ name: 'normalize_sprite_sheets', arguments: {
-        sheets: [{ composite_hash: extracted.composite_hashes[0], columns: extracted.result.sheet.columns, rows: extracted.result.sheet.rows, frame_count: 4 }],
+        sheets: [{ composite_hash: extracted.composite_hashes[0], columns: extracted.sheet.columns, rows: extracted.sheet.rows, frame_count: 4 }],
         mode: 'delivery', delivery: { frame_size: [64, 64], body_height: 24, bottom_margin: 4, scale_by_frame: true },
         wait_seconds: 60,
       } }))
       assert.equal(delivery.status, 'completed', JSON.stringify(delivery))
       assert.equal(delivery.composite_hashes.length, 1)
-      assert.equal(delivery.result.sheets[0].width, extracted.result.sheet.columns * 64)
+      assert.equal(delivery.sheets[0].width, extracted.sheet.columns * 64)
       const denied = await other.client.callTool({ name: 'get_sprite_job', arguments: { job_id: extracted.job_id } })
       assert.equal(denied.isError, true)
       const download = text(await maker.client.callTool({ name: 'download_sprite_frames', arguments: { build_id: extracted.build_id } }))

@@ -97,8 +97,8 @@ export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_H
     ? createToolCatalog(server, registerDirect, context.toolCatalogBudget, chatContext, !!chatContext && (!!chatContext.page || !!ChatProfileStore.pageAssistEnabled(chatContext.profileId))) : null;
   // The same context without its page: a domain tool it does not allow is only lent by the page for now.
   let pagelessContext: McpRequestContext | undefined;
-  const lentByPage = (toolName: string) => !!chatContext?.page && !CHAT_PAGE_TOOLS.has(toolName) && isConnectedChatPageTool(context, toolName)
-    && !isContextToolAllowed(pagelessContext ??= { ...context, chatContext: { ...chatContext, page: undefined } }, toolName);
+  const lentByPage = (toolName: string) => !!chatContext?.page && isConnectedChatPageTool(context, toolName)
+    && (CHAT_PAGE_TOOLS.has(toolName) || !isContextToolAllowed(pagelessContext ??= { ...context, chatContext: { ...chatContext, page: undefined } }, toolName));
   let category: ToolCategoryId = 'chat';
   const inCategory = (id: ToolCategoryId, register: () => void) => { category = id; register(); category = 'chat'; };
   if (isChatMcpSource(context.source) && context.generationPresetSnapshot === undefined) context.generationPresetSnapshot = JSON.stringify(ChatGenerationPresetStore.resolve(context.generationPresetIds ?? []));
@@ -164,8 +164,10 @@ export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_H
   });
   inCategory('files', () => registerSelected(registerFileStoreTools));
   inCategory('files', () => registerSelected(registerWorkspaceTools));
-  if (!context.omitPluginTools) inCategory('files', () => registerSelected(registerPluginTools));
-  if (!context.omitPluginTools) inCategory('plugins', () => registerSelected(registerPluginAuthoringTools));
+  if (!context.omitPluginTools) inCategory('plugins', () => {
+    registerSelected(registerPluginTools);
+    registerSelected(registerPluginAuthoringTools);
+  });
   inCategory('posts', () => registerSelected(registerPostTools));
   inCategory('image_groups', () => registerSelected(registerImageGroupTools));
   inCategory('emoticons', () => registerSelected(registerEmoticonTools));

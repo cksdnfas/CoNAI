@@ -2,10 +2,12 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { runtimePaths } from '../../config/runtimePaths'
+import { CONTENT_RATING_BLOCKED, type ContentRatingLimit } from '../contentRating'
+import { readableMedia } from '../mediaEdit/mediaEditService'
 import { RuntimeJobRunner, type RuntimeJobContext } from '../runtimeJobs/runtimeJobRunner'
 import type { RuntimeJobRecord } from '../../types/runtimeJob'
 import { SpriteError } from '../sprite/spriteErrors'
-import { findLibraryMedia, resolveSpriteGroup, saveSpriteOutputToLibrary } from '../sprite/spriteLibrary'
+import { findLibraryMedia, resolveSpriteGroup, saveSpriteOutputToLibrary, type LibraryMedia } from '../sprite/spriteLibrary'
 import { MAX_IMAGE_PIXELS, MAX_SHEET_DIMENSION, validateImageOutput, type SpriteImageFormat } from '../sprite/spriteOptions'
 import { runSpriteTask } from '../sprite/spriteWorkerClient'
 
@@ -30,6 +32,8 @@ export interface ImageBatchResizeParams extends ImageBatchResizeOptions {
   groupId?: number | null
   groupPath?: string | null
   requestedByAccountId?: number | null
+  /** The calling model's ceiling (MCP); the library UI passes none. */
+  contentRatingLimit?: ContentRatingLimit
 }
 
 export interface ImageBatchResizeResult {
@@ -87,13 +91,14 @@ async function runImageBatchResize(ctx: RuntimeJobContext<ImageBatchResizeParams
   ctx.flush({ processed: 0, total: hashes.length })
   for (const [index, source] of hashes.entries()) {
     ctx.throwIfCancelled()
-    const media = findLibraryMedia(source)
-    const reason = skipReason(media)
+    // Hidden, unready or above-ceiling items are skipped like missing ones; only a ceiling says so.
+    const media = await readableMedia(source, ctx.params.contentRatingLimit ?? null).catch((error: Error) => error)
+    const reason = media instanceof Error ? (media.message === CONTENT_RATING_BLOCKED ? media.message : skipReason(null)) : skipReason(media)
     if (reason) {
       result.skipped.push({ source, reason })
     } else {
       try {
-        const bytes = await resizeImageFile(media!.filePath, options, ctx.signal)
+        const bytes = await resizeImageFile((media as LibraryMedia).filePath, options, ctx.signal)
         const saved = await saveSpriteOutputToLibrary({ bytes, extension: options.format, mimeType: `image/${options.format}`, group: { groupId } })
         result.saved.push({ source, compositeHash: saved.compositeHash })
       } catch (error) {
@@ -135,6 +140,7 @@ export function startImageBatchResizeJob(params: ImageBatchResizeParams): Runtim
     groupId: params.groupId ?? null,
     groupPath: params.groupPath?.trim() || null,
     requestedByAccountId: params.requestedByAccountId ?? null,
+    contentRatingLimit: params.contentRatingLimit ?? null,
   }, { requestedByAccountId: params.requestedByAccountId ?? null, total: hashes.length })
 }
 

@@ -27,6 +27,7 @@ const onlyOneGroup = (input: { group_id?: number; group_path?: string }) => inpu
 type WithoutLimit<T> = T extends unknown ? Omit<T, 'contentRatingLimit'> : never
 
 type Download = Awaited<ReturnType<typeof McpArtifactService.createMediaDescriptor>>
+const INLINE_DOWNLOAD_MAX = 5
 const jobDownloads = new Map<string, { expires: number; items: Map<string, Promise<Download>> }>()
 
 async function downloadsFor(context: McpRequestContext, job: RuntimeJobRecord, result: MediaEditResult): Promise<Map<string, Download>> {
@@ -63,10 +64,13 @@ async function downloadsFor(context: McpRequestContext, job: RuntimeJobRecord, r
   return downloads
 }
 
-async function describeJob(context: McpRequestContext, job: RuntimeJobRecord) {
+/** Status of a media-edit or resize_images job (both results list saved/skipped/failed items). */
+export async function describeMediaEditJob(context: McpRequestContext, job: RuntimeJobRecord) {
   if (job.status === 'completed') job = RuntimeJobStore.get(job.jobId, { includeResultFile: true }) ?? job
   const result = job.result as MediaEditResult | null
-  const downloads = result ? await downloadsFor(context, job, result) : new Map<string, Download>()
+  // Large batches skip per-item signed links (hashing every output); the caller fetches the ones it needs.
+  const inline = !result || result.saved.length <= INLINE_DOWNLOAD_MAX
+  const downloads = result && inline ? await downloadsFor(context, job, result) : new Map<string, Download>()
   return {
     job_id: job.jobId, status: job.status, progress: job.progress,
     ...(job.failureMessage ? { error: job.failureMessage } : {}),
@@ -75,8 +79,9 @@ async function describeJob(context: McpRequestContext, job: RuntimeJobRecord) {
       saved: result.saved.map((item) => ({
         source_composite_hash: item.source, composite_hash: item.compositeHash,
         ...(item.seconds !== undefined ? { seconds: item.seconds } : {}),
-        download: downloads.get(item.compositeHash) ?? null,
+        ...(inline ? { download: downloads.get(item.compositeHash) ?? null } : {}),
       })),
+      ...(inline ? {} : { download_hint: `More than ${INLINE_DOWNLOAD_MAX} outputs: call get_media_download with the composite_hashes you need (up to 50 per call).` }),
       identical: (result.identical ?? []).map((item) => ({ source_composite_hash: item.source, composite_hash: item.compositeHash })),
       skipped: result.skipped, failed: result.failed,
       ...(result.streamCopy !== undefined ? { stream_copy: result.streamCopy } : {}),
@@ -91,7 +96,7 @@ export function registerMediaEditTools(server: McpServer, context: McpRequestCon
       if (context.requester) refreshMcpRequester(context.requester)
       const job = startMediaEditJob({ ...params, requestedByAccountId: context.requester?.accountId ?? null, contentRatingLimit: contextContentLimit(context) } as MediaEditParams)
       const budget = resolveMcpInlineWaitMs(context.source, waitSeconds)
-      return textResult(await describeJob(context, budget > 0 ? (await waitForRuntimeJob(job.jobId, budget)) ?? job : job))
+      return textResult(await describeMediaEditJob(context, budget > 0 ? (await waitForRuntimeJob(job.jobId, budget)) ?? job : job))
     } catch (error) { return errorResult(error) }
   }
   server.registerTool('save_video_frame', {
@@ -144,7 +149,7 @@ export function registerMediaEditTools(server: McpServer, context: McpRequestCon
   server.registerTool('join_videos', {
     description: 'Join library videos in the given order into one new video; returns hashes/downloads and stream_copy, or job_id for get_media_edit_job. Same-format clips without audio stream-copy; others re-encode to MP4 at the first clip\'s size and frame rate (letterboxed), with silence for clips lacking audio. Fix the reported items; wait on pending jobs, do not restart.',
     inputSchema: z.object({
-      composite_hashes: z.array(hash).min(2).describe('Library videos in output order; the same hash may repeat'),
+      composite_hashes: z.array(hash).min(2).max(500).describe('Library videos in output order; the same hash may repeat'),
       ...target,
       group_path: target.group_path.describe('Output group path, created if missing; excludes group_id; default group "영상 이어붙이기"'),
     }).refine(onlyOneGroup, 'Use group_id or group_path, not both'),
@@ -152,17 +157,17 @@ export function registerMediaEditTools(server: McpServer, context: McpRequestCon
     run({ operation: 'join_videos', compositeHashes: composite_hashes, groupId: group_id, groupPath: group_path }, wait_seconds))
 
   server.registerTool('get_media_edit_job', {
-    description: 'Read or wait for a media-edit job; returns progress, saved hashes/downloads and per-item failures. Correct reported inputs and retry only failed items; do not restart running jobs.',
+    description: 'Read or wait for a media-edit or resize_images job; returns progress, saved hashes (downloads for up to 5; more: get_media_download) and per-item failures. Correct reported inputs and retry only failed items; do not restart running jobs.',
     inputSchema: z.object({ job_id: z.string().uuid(), wait_seconds: z.number().min(0).max(120).default(0).describe('Seconds to wait; chat maximum 30'), cancel: z.boolean().default(false).describe('Request cancellation; completed saves remain') }),
   }, async ({ job_id, wait_seconds, cancel }) => {
     try {
       const ownership = RuntimeJobStore.getOwnership(job_id)
       const job = ownership ? RuntimeJobStore.get(job_id) : null
-      if (!job || job.kind !== 'media-edit') throw new Error('Media edit job not found.')
+      if (!job || (job.kind !== 'media-edit' && job.kind !== 'image-batch-resize')) throw new Error('Media edit job not found.')
       requireMcpResourceOwner(context, { requested_by_account_id: ownership!.requestedByAccountId })
-      if (cancel) return textResult(await describeJob(context, RuntimeJobRunner.cancel(job_id) ?? job))
+      if (cancel) return textResult(await describeMediaEditJob(context, RuntimeJobRunner.cancel(job_id) ?? job))
       const budget = resolveMcpInlineWaitMs(context.source, wait_seconds)
-      return textResult(await describeJob(context, budget > 0 ? (await waitForRuntimeJob(job_id, budget)) ?? job : job))
+      return textResult(await describeMediaEditJob(context, budget > 0 ? (await waitForRuntimeJob(job_id, budget)) ?? job : job))
     } catch (error) { return errorResult(error) }
   })
 }

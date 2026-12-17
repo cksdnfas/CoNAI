@@ -7,7 +7,7 @@ import { HistoryQueryRepository } from '../../repositories/history/HistoryQueryR
 import { AutoTagSearchService } from '../../services/autoTagSearchService';
 import { MediaPostprocessVisibilityService } from '../../services/mediaPostprocessVisibilityService';
 import { AutoTagSearchParams, TagFilter } from '../../types/autoTag';
-import type { McpRequestContext } from '../context';
+import { isChatMcpSource, type McpRequestContext } from '../context';
 import { McpArtifactService } from '../../services/mcpArtifactService';
 import { ImageSafetyService } from '../../services/imageSafetyService';
 import { CONTENT_RATING_BLOCKED, libraryMediaAllowed } from '../../services/contentRating';
@@ -20,9 +20,15 @@ import { errorResult, textResult } from '../toolResults';
 
 function sanitizeMetadata(metadata: Record<string, unknown>, includeHeavyFields: boolean) {
   const excluded = new Set(['original_file_path', 'thumbnail_path', 'storage_path', 'path']);
-  const heavy = new Set(['color_histogram', 'raw_metadata', 'raw_exif', 'metadata_json']);
+  // Raw dumps plus search/dedup index columns: same data as the prompt fields, or internal state.
+  const heavy = new Set([
+    'color_histogram', 'raw_metadata', 'raw_exif', 'metadata_json', 'raw_nai_parameters',
+    'pos_prompt_normalized', 'neg_prompt_normalized', 'auto_prompt_normalized',
+    'pos_prompt_fingerprint', 'neg_prompt_fingerprint', 'auto_prompt_fingerprint',
+    'perceptual_hash', 'dhash', 'ahash', 'pixel_hash', 'auto_tag_state', 'metadata_extraction_status', 'media_id',
+  ]);
   return Object.fromEntries(Object.entries(metadata).filter(([key]) => (
-    !excluded.has(key) && (includeHeavyFields || !heavy.has(key))
+    !excluded.has(key) && (includeHeavyFields || !(heavy.has(key) || /^(?:prompt_similarity|postprocess)_/.test(key)))
   )));
 }
 
@@ -134,7 +140,7 @@ export function registerImageTools(server: McpServer, context: McpRequestContext
     'get_image_metadata',
     { description: 'Get library metadata, including auto_tags tagger confidence and Kaloscope artist scores. If missing, confirm the hash with search_images.' + RATING_RESTRICTED_NOTE, inputSchema: z.object({
       composite_hash: z.string().describe('The 48-character composite hash of the image'),
-      include_heavy_fields: z.boolean().default(false).describe('Include histogram and raw metadata fields'),
+      include_heavy_fields: z.boolean().default(false).describe('Also include raw NAI parameters, raw metadata, histogram, normalized prompts and internal hashes/index state'),
     }) },
     async ({ composite_hash, include_heavy_fields }) => {
       try {
@@ -155,7 +161,7 @@ export function registerImageTools(server: McpServer, context: McpRequestContext
   // 이미지 생성 이력 조회
   server.registerTool(
     'get_generation_history',
-    { description: 'Get paged generation history summaries and artifacts. Use get_generation_history_request for reusable settings.' + RATING_RESTRICTED_NOTE, inputSchema: z.object({
+    { description: `Get paged generation history summaries${isChatMcpSource(context.source) ? '; lists omit download artifacts, pass history_id for one record\'s artifact' : ' and artifacts'}. Use get_generation_history_request for reusable settings.` + RATING_RESTRICTED_NOTE, inputSchema: z.object({
       service_type: z.enum(SERVICE_TYPES).optional().describe('Filter by service type'),
       generation_status: z.enum(['pending', 'processing', 'completed', 'failed']).optional().describe('Filter by generation status'),
       history_id: z.number().int().positive().optional().describe('Return one history record by ID'),
@@ -188,11 +194,12 @@ export function registerImageTools(server: McpServer, context: McpRequestContext
         const records = HistoryQueryRepository.findAllWithMetadata(filters);
         const total = HistoryQueryRepository.countListRecords(filters);
 
-        // 응답 크기를 줄이기 위해 핵심 필드만 추출
+        // 응답 크기를 줄이기 위해 핵심 필드만 추출; 채팅 목록은 행마다 서명 링크를 만들지 않는다(history_id 단건 조회에서 제공)
+        const chatList = !history_id && isChatMcpSource(context.source);
         const summary = await Promise.all(records.map(async (r) => {
           const workflowDeleted = r.workflow_deleted === true || r.workflow_deleted === 1;
-          const artifact = r.id && context.baseUrl && await historyWithinContextRating(context, r.id)
-            ? await McpArtifactService.createHistoryDescriptor(r.id, context.baseUrl)
+          const artifact = !chatList && r.id && context.baseUrl && await historyWithinContextRating(context, r.id)
+            ? await McpArtifactService.createHistoryDescriptor(r.id, context.baseUrl, context.requester)
             : null;
           return {
             id: r.id,
@@ -204,7 +211,6 @@ export function registerImageTools(server: McpServer, context: McpRequestContext
             workflow_id: r.workflow_id,
             workflow_name: r.workflow_name,
             workflow_deleted: workflowDeleted,
-            workflow_availability: workflowDeleted ? '삭제된 워크플로우(사용 불가)' : 'available',
             positive_prompt: r.positive_prompt ? (r.positive_prompt.length > 200 ? r.positive_prompt.substring(0, 200) + '...' : r.positive_prompt) : null,
             negative_prompt: r.negative_prompt ? (r.negative_prompt.length > 100 ? r.negative_prompt.substring(0, 100) + '...' : r.negative_prompt) : null,
             width: r.actual_width ?? r.width,
@@ -212,7 +218,7 @@ export function registerImageTools(server: McpServer, context: McpRequestContext
             nai_model: r.nai_model,
             nai_seed: r.nai_seed,
             composite_hash: r.actual_composite_hash ?? r.composite_hash,
-            artifact,
+            ...(chatList ? {} : { artifact }),
             error_message: r.error_message,
           };
         }));

@@ -577,14 +577,15 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
     const { ALL_MCP_HTTP_SCOPES } = await import('../src/mcp/context')
     const { Client } = await import('@modelcontextprotocol/client')
     const { InMemoryTransport } = await import('@modelcontextprotocol/client')
-    const connect = async (requester?: { accountId: number; accountType: 'admin' | 'guest' }) => {
-      const mcp = createMcpServer({ scopes: [...ALL_MCP_HTTP_SCOPES], source: 'http', ...(requester ? { requester } : {}) })
+    const connectServer = async (mcp: ReturnType<typeof createMcpServer>) => {
       const client = new Client({ name: 'audio-test', version: '1' })
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
       await Promise.all([mcp.connect(serverTransport), client.connect(clientTransport)])
       t.after(async () => { await client.close(); await mcp.close() })
       return client
     }
+    const connect = (requester: { accountId: number; accountType: 'admin' | 'guest' }) =>
+      connectServer(createMcpServer({ scopes: [...ALL_MCP_HTTP_SCOPES], source: 'http', requester }))
     const audioTools = async (client: Awaited<ReturnType<typeof connect>>) => (await client.listTools()).tools.map((tool) => tool.name).filter((name) => name.includes('audio')).sort()
 
     const listener = await connect({ accountId: listenerId, accountType: 'guest' })
@@ -608,8 +609,8 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
     assert.equal(summary.group_id, project.inbox_group_id)
     assert.equal(summary.origin, 'imported')
     assert.equal(summary.review, 'pending')
-    const invoke = async (name: string, args: Record<string, unknown>) => {
-      const response = await admin.callTool({ name, arguments: args }) as { isError?: boolean; content: Array<{ text: string }> }
+    const invoke = async (name: string, args: Record<string, unknown>, client = admin) => {
+      const response = await client.callTool({ name, arguments: args }) as { isError?: boolean; content: Array<{ text: string }> }
       return { error: response.isError === true, text: response.content[0]?.text, data: response.isError ? null : JSON.parse(response.content[0].text) }
     }
     const projectPage = await invoke('list_audio_projects', { limit: 1 })
@@ -624,6 +625,13 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
     assert.equal(groupPage.data.next_cursor, '1')
     const searched = await invoke('list_audio_groups', { search: 'über', limit: 1 })
     assert.equal(searched.data.items[0].id, otherGroup.id)
+    const bulk = service.createAudioGroup(project.id, { name: 'bulk', label: 'bulk_[00]', description: '눈'.repeat(300), prompt: 'snow', inputs: { lyrics: '가'.repeat(16000) } })
+    const groups = (await invoke('list_audio_groups', { project_id: project.id, search: 'bulk' })).data
+    assert.equal(groups.limit, 200)
+    const group = groups.items[0]
+    assert.deepEqual([group.id, group.name, group.candidate_count, group.description_excerpt, group.has_prompt], [bulk.id, bulk.name, 0, '눈'.repeat(160), true])
+    for (const key of ['description', 'prompt', 'inputs']) assert.ok(!(key in group))
+    assert.deepEqual((await invoke('list_audio_groups', { group_id: bulk.id })).data, bulk)
     for (const name of ['set_audio_candidate_review', 'delete_audio_candidate', 'create_audio_group_comment', 'update_audio_group_comment', 'delete_audio_group_comment']) {
       await assert.rejects(listener.callTool({ name, arguments: {} }), { code: -32602 }, name)
     }
@@ -631,10 +639,18 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
     const changes: unknown[] = []
     const stopEvents = subscribeToRuntimeEvents((event) => { if (event.name === 'audio.changed') { assert.equal(event.topic, 'audio'); changes.push(event.payload) } })
     try {
-      const reviewed = await invoke('set_audio_candidate_review', { candidate_id: summary.candidate_id, expected_revision: summary.revision, review: 'selected', notes: 'Use this take' })
+      const notes = 'Use this take'.repeat(30)
+      const reviewed = await invoke('set_audio_candidate_review', { candidate_id: summary.candidate_id, expected_revision: summary.revision, review: 'selected', notes })
       assert.equal(reviewed.error, false, reviewed.text)
       assert.equal(reviewed.data.review, 'selected')
-      assert.equal(reviewed.data.notes, 'Use this take')
+      assert.equal(reviewed.data.notes, notes)
+      const page = (await invoke('list_audio_candidates', { group_id: summary.group_id, review: 'selected' })).data
+      assert.deepEqual([page.limit, page.offset, page.total], [50, 0, page.candidates.length])
+      const take = page.candidates.find((item: { candidate_id: string }) => item.candidate_id === summary.candidate_id)
+      const detail = (await invoke('get_audio_candidate', { candidate_id: summary.candidate_id })).data
+      assert.deepEqual([take.has_notes, take.notes_excerpt, detail.notes], [true, notes.slice(0, 160), notes])
+      for (const key of ['name', 'candidate_id', 'duration_seconds', 'review', 'revision']) assert.equal(take[key], detail[key])
+      for (const key of ['provenance', 'edit', 'notes', 'audio_file_sha256', 'sample_rate', 'channels', 'size_bytes']) assert.ok(key in detail && !(key in take))
       assert.equal((await invoke('set_audio_candidate_review', { candidate_id: summary.candidate_id, expected_revision: summary.revision, review: 'rejected' })).error, true, 'stale review cannot overwrite the selected state')
       assert.equal((await invoke('delete_audio_candidate', { candidate_id: summary.candidate_id, expected_revision: summary.revision })).error, true, 'a changed review cannot be deleted with an old revision')
       assert.equal(service.getAudioCandidate(summary.candidate_id).deleted_at, null)
@@ -642,6 +658,7 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
       assert.equal(deleted.error, false, deleted.text)
       assert.equal(deleted.data.deleted, 1)
       assert.equal((await invoke('set_audio_candidate_review', { candidate_id: summary.candidate_id, expected_revision: reviewed.data.revision, review: 'pending' })).error, true)
+      assert.equal((await invoke('get_audio_download', { candidate_id: summary.candidate_id })).error, true, 'a deleted take has no download path')
 
       const created = await invoke('create_audio_group_comment', { group_id: summary.group_id, text: 'Please shorten the tail' })
       assert.equal(created.error, false, created.text)
@@ -651,12 +668,38 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
       assert.equal(edited.error, false, edited.text)
       assert.equal((await invoke('update_audio_group_comment', { ...args, text: 'Stale edit' })).error, true)
       assert.equal((await invoke('delete_audio_group_comment', args)).error, true, 'stale comment cannot be deleted')
-      const removed = await invoke('delete_audio_group_comment', { ...args, expected_revision: edited.data.revision })
+      const completed = await invoke('set_audio_group_comment_status', { ...args, expected_revision: edited.data.revision, status: 'completed', completion_note: 'Kept' })
+      assert.equal(completed.error, false, completed.text)
+      const removed = await invoke('delete_audio_group_comment', { ...args, expected_revision: completed.data.revision })
       assert.equal(removed.error, false, removed.text)
       assert.equal(removed.data.deleted, true)
-      assert.equal(changes.length, 5, 'only successful mutations publish refresh hints')
+      assert.equal(changes.length, 6, 'only successful mutations publish refresh hints')
       assert.ok(changes.every((value) => (value as { group_id: string }).group_id === summary.group_id), 'refresh is scoped to the affected group')
     } finally { stopEvents() }
 
+    const { registerAudioExportJobHandlers } = await import('../src/services/audio/audioExportJob')
+    registerAudioExportJobHandlers()
+    const insert = audioDb.prepare(`INSERT INTO audio_candidates (id, group_id, file_hash, origin, name, review, created_at, updated_at)
+      VALUES (?, ?, ?, 'uploaded', 'take', 'selected', '2020-01-01', '2020-01-01')`)
+    for (let index = 1; index <= 26; index++) insert.run(`bulk-${index}`, bulk.id, summary.audio_file_sha256)
+    const { McpServer } = await import('@modelcontextprotocol/server')
+    const { registerAudioTools } = await import('../src/mcp/tools/audioTools')
+    const chatServer = new McpServer({ name: 'audio-chat', version: '1' })
+    registerAudioTools(chatServer, { scopes: ['read'], source: 'llm-chat' })
+    const chat = await connectServer(chatServer)
+    assert.equal((await invoke('list_audio_groups', {}, chat)).data.limit, 25)
+    const takes = (await invoke('list_audio_candidates', { group_id: bulk.id }, chat)).data
+    assert.deepEqual([takes.limit, takes.candidates.length, takes.total], [20, 20, 26])
+    assert.equal('notes_excerpt' in takes.candidates[0], false)
+    assert.equal((await invoke('list_audio_candidates', { group_id: bulk.id, limit: 200, offset: 20 }, chat)).data.candidates.length, 6)
+
+    const exported = await invoke('export_audio_selected', { project_id: project.id, audio_group_id: bulk.id, format: 'wav', normalize: false, trim_silence: false })
+    assert.equal(exported.error, false, exported.text)
+    const { manifest, status, count, size_bytes, download_path } = exported.data
+    assert.deepEqual([status, count, manifest.count, manifest.files.length, manifest.files_omitted], ['completed', 26, 26, 25, 1])
+    assert.equal(manifest.files[24].filename, 'bulk_25.wav')
+    assert.ok(size_bytes > 0 && download_path)
+    assert.equal(Object.keys(exported.data)[0], 'export_job_id')
+    assert.equal(Object.keys(exported.data).at(-1), 'manifest')
   })
 })

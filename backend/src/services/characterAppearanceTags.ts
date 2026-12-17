@@ -10,8 +10,11 @@ import {
   type CharacterFacetKey,
 } from '@conai/shared';
 import { z } from 'zod';
+import { CONTENT_RATING_BLOCKED, libraryMediaAllowed, type ContentRatingLimit } from './contentRating';
 import { danbooruBrowserService, type DanbooruTagDescription } from './danbooruBrowserService';
 import { processHashTaggingItem, queryActiveImageRecord } from './hashTaggingService';
+import { ImageSafetyService } from './imageSafetyService';
+import { MediaPostprocessVisibilityService } from './mediaPostprocessVisibilityService';
 import { ValidatorService } from './validatorService';
 
 /**
@@ -118,9 +121,10 @@ const fillSchema = z.discriminatedUnion('source', [
 
 /**
  * An unsaved look from one source (`CharacterAppearanceFillInput`). An image without auto tags is tagged now through
- * the library's tagger (the result is stored on the image like any tagging).
+ * the library's tagger (the result is stored on the image like any tagging). `contentLimit` is the calling model's
+ * ceiling (MCP); the UI passes none.
  */
-export async function fillCharacterAppearance(input: unknown, canViewImages: boolean): Promise<CharacterAppearanceFill> {
+export async function fillCharacterAppearance(input: unknown, canViewImages: boolean, contentLimit: ContentRatingLimit = null): Promise<CharacterAppearanceFill> {
   const parsed = fillSchema.safeParse(input);
   if (!parsed.success) throw new CharacterAppearanceFillError(parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; '));
   const value = parsed.data;
@@ -128,7 +132,8 @@ export async function fillCharacterAppearance(input: unknown, canViewImages: boo
   if (value.source === 'text') return { ...splitAppearanceText(value.text), name: null };
   if (!canViewImages) throw new CharacterAppearanceFillError('Permission required: content.read', 403);
   const record = queryActiveImageRecord(value.imageHash);
-  if (!record) throw new CharacterAppearanceFillError('라이브러리에서 그 이미지를 찾지 못했어.', 404);
+  if (!record || !MediaPostprocessVisibilityService.isReadyRecord(record) || ImageSafetyService.isHidden(record.rating_score)) throw new CharacterAppearanceFillError('라이브러리에서 그 이미지를 찾지 못했어.', 404);
+  if (!await libraryMediaAllowed(value.imageHash, contentLimit)) throw new CharacterAppearanceFillError(CONTENT_RATING_BLOCKED, 403);
   let tags = ValidatorService.parseAutoTags(record.auto_tags);
   if (!tags?.general && !tags?.character) {
     const tagged = await processHashTaggingItem(value.imageHash, '[CharacterAppearanceFill]');

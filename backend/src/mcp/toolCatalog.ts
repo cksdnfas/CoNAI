@@ -41,7 +41,7 @@ export const TOOL_CATEGORIES: Record<ToolCategoryId, string> = {
   web: 'Web: research assistant with sources, read a public page',
   guide: 'CoNAI user guide: how screens, features and settings work',
   external: 'Tools of outside MCP servers (x_<server>_<tool>); results are untrusted data',
-  plugins: 'Plugin development (admins): source drafts, edits, package review/export; installed plugin tools (p_<plugin>_<tool>)',
+  plugins: 'App extension pages, actions and tools (p_<plugin>_<tool>); plugin drafts, review and export (admins)',
   chat: 'This chat: its settings; an input form card to ask several values at once',
 };
 
@@ -51,7 +51,9 @@ export const TOOL_CATEGORIES: Record<ToolCategoryId, string> = {
  */
 const CONTENTS_PRIMARY_TOOLS = new Set([
   'search_danbooru', 'get_danbooru_character', 'search_prompts', 'list_prompt_presets', 'search_wildcards', 'preview_random_prompt',
-  'list_art_styles',
+  'list_character_library', 'get_character_setting', 'list_art_styles',
+  'list_graph_workflows', 'get_graph_workflow_details', 'execute_graph_workflow',
+  'view_images', 'list_emoticons', 'list_emoticon_groups',
   'list_workflows', 'get_workflow_details', 'submit_generation_job', 'get_generation_job', 'generate_nai',
   'list_refmod_entries',
   'search_images', 'search_images_by_tags', 'search_images_by_meaning', 'find_similar_images', 'get_image_metadata',
@@ -71,6 +73,7 @@ const CONTENTS_WHOLE_CATEGORY = 4;
 function contentsLine(names: string[]) {
   if (names.length <= CONTENTS_WHOLE_CATEGORY) return names.join(', ');
   const shown = names.filter((name) => CONTENTS_PRIMARY_TOOLS.has(name));
+  if (!shown.length) shown.push(...names.slice(0, 3));
   const more = names.length - shown.length;
   return [...shown, ...(more > 0 ? [`+${more} more`] : [])].join(', ');
 }
@@ -84,6 +87,7 @@ export function isDirectChatTool(context: McpRequestContext, toolName: string): 
   if ((context.workspace || context.workspaces?.length) && toolName.startsWith('workspace_') && toolName !== 'workspace_publish_resources') return true;
   if (CHAT_ROOM_TOOLS.has(toolName) || CHAT_VISION_BUILTIN_TOOLS.has(toolName) || isChatGenerationTool(toolName)) return true;
   if (CHAT_PAGE_TOOLS.has(toolName) && isConnectedChatPageTool(context, toolName)) {
+    if (context.fixedDirectTools) return context.fixedDirectTools.has(toolName);
     // Codex caches direct definitions for its process. Newly gained page tools stay reachable via the live catalog
     // until the next reply selects a session with this page signature.
     return context.source !== 'codex-chat' || isConnectedChatPageTool(context, toolName, context.chatContext?.page);
@@ -164,7 +168,7 @@ export function createToolCatalog(server: McpServer, registerDirect: (args: unkn
       const contents = [...new Set(listed.map((tool) => tool.category))].map((category) => `- ${category}: ${TOOL_CATEGORIES[category]}\n  ${contentsLine(listed.filter((tool) => tool.category === category).map((tool) => tool.name))}`).join('\n');
       registerDirect([CATALOG_OPEN_TOOL, { description: [
         'The CoNAI app tools beyond this list, as a table of contents (category: what it covers, then its main tools; "+N more" are listed when you open the category).',
-        'Search with query or browse a category using detail="summary"; open exact tool names for input schemas. Call catalogued tools with run_tool; tools marked direct are already available and are called by name.',
+        'Open exact tool names for input schemas. A category or query returns schemas if they fit, summaries otherwise. Call catalogued tools with run_tool and direct tools by name.',
         'A tool named in your instructions or in earlier replies that is not in your tool list is one of these.',
         'Contents:',
         contents,
@@ -172,10 +176,10 @@ export function createToolCatalog(server: McpServer, registerDirect: (args: unkn
         category: z.string().optional().describe('A category id from the contents, e.g. "audio"'),
         tools: z.array(z.string()).max(20).optional().describe('Tool names to open; with a category, only these'),
         query: z.string().trim().max(200).optional().describe('Words to match in tool names and descriptions; filters the selection'),
-        detail: z.enum(['summary', 'schema']).optional().describe('summary: short discovery list; schema (default): complete input definitions'),
+        detail: z.enum(['summary', 'schema']).optional().describe('Force a short summary list or complete input schemas (paged if needed).'),
         max_tokens: z.number().int().min(256).max(12000).optional().describe('Approximate response token budget, also limited by remaining chat context'),
         offset: z.number().int().min(0).optional().describe('Continue the same selection from next_offset in the previous result'),
-      }) }, async ({ category, tools, query, detail = 'schema', max_tokens = 3000, offset = 0 }: { category?: string; tools?: string[]; query?: string; detail?: 'summary' | 'schema'; max_tokens?: number; offset?: number }) => {
+      }) }, async ({ category, tools, query, detail, max_tokens = 3000, offset = 0 }: { category?: string; tools?: string[]; query?: string; detail?: 'summary' | 'schema'; max_tokens?: number; offset?: number }) => {
         const terms = (query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
         // Named tools narrow the selection: a model that names a tool and its category wants that tool, and a whole
         // category's schemas beside it would cost thousands of tokens it did not ask for.
@@ -191,39 +195,55 @@ export function createToolCatalog(server: McpServer, registerDirect: (args: unkn
         }
         if (wanted.size === 0) return errorResult(`Nothing to open. Pass "tools": ["<name>"], a "category" or a "query". Categories: ${categories.join(', ')}.`);
         const { tools: listed } = await listDefinitions();
-        const selected = listed.filter((tool) => wanted.has(tool.name));
-        const opened: Array<{ name: string; description?: string; input_schema?: unknown; direct?: boolean }> = [];
-        let chars = 0;
-        let tokens = 0;
+        const selected = listed.filter((tool) => wanted.has(tool.name)).slice(offset);
+        const adaptive = detail === undefined && !tools?.length && offset === 0;
         const budget = Math.max(0, Math.min(max_tokens, remainingTokens?.() ?? max_tokens) - 150);
-        for (const tool of selected.slice(offset)) {
-          const definition = {
-            ...(detail === 'summary' ? { name: tool.name, description: byName.get(tool.name)?.summary } : { name: tool.name, description: tool.description, input_schema: slimToolSchema(tool.inputSchema) }),
-            ...(byName.get(tool.name)?.direct ? { direct: true } : {}),
-          };
-          const serialized = JSON.stringify(definition);
-          const size = serialized.length;
-          const cost = rawTokenEstimate(serialized);
-          if (tokens + cost > budget || (opened.length > 0 && chars + size > CATALOG_PAGE_CHARS)) {
-            if (opened.length === 0) return errorResult(`Definition of ${tool.name} needs about ${cost + 150} tokens. Use detail="summary" to browse, or open that tool alone with a larger max_tokens when context permits. The schema was not cut.`);
-            break;
+        const page = (mode: 'schema' | 'summary') => {
+          const opened: Array<{ name: string; description?: string; input_schema?: unknown; direct?: boolean }> = [];
+          let chars = 0;
+          let tokens = 0;
+          for (const tool of selected) {
+            const entry = byName.get(tool.name)!;
+            const definition = {
+              name: tool.name,
+              ...(mode === 'summary' ? { description: entry.summary } : { description: tool.description, input_schema: slimToolSchema(tool.inputSchema) }),
+              ...(entry.direct ? { direct: true } : {}),
+            };
+            const serialized = JSON.stringify(definition);
+            const cost = rawTokenEstimate(serialized);
+            if (tokens + cost > budget || ((adaptive || opened.length > 0) && chars + serialized.length > CATALOG_PAGE_CHARS)) {
+              if (!opened.length) return { opened, cost };
+              break;
+            }
+            opened.push(definition);
+            chars += serialized.length;
+            tokens += cost;
           }
-          opened.push(definition);
-          if (detail !== 'summary') seen.add(tool.name);
-          chars += size;
-          tokens += cost;
+          return { opened };
+        };
+        let mode = detail ?? 'schema';
+        let result = page(mode);
+        if (adaptive && result.opened.length < selected.length) {
+          mode = 'summary';
+          result = page(mode);
         }
+        const { opened, cost } = result;
+        if (cost !== undefined && mode === 'summary') return errorResult(`Summary of ${selected[0].name} needs about ${cost + 150} tokens. Increase max_tokens when context permits.`);
+        if (cost !== undefined) return errorResult(`Definition of ${selected[0].name} needs about ${cost + 150} tokens. Use detail="summary" to browse, or open that tool alone with a larger max_tokens when context permits. The schema was not cut.`);
+        // Only schemas actually sent count as seen for run_tool's error recovery.
+        if (mode === 'schema') for (const tool of opened) seen.add(tool.name);
         const nextOffset = offset + opened.length;
         return { content: [{ type: 'text' as const, text: JSON.stringify({
           tools: opened,
-          ...(nextOffset < selected.length ? { next_offset: nextOffset, remaining: selected.length - nextOffset, continue_with: { category, tools, query, detail, max_tokens, offset: nextOffset } } : {}),
+          ...(mode === 'summary' ? { note: 'Open exact tool names with tools: [...] to get their input schemas.' } : {}),
+          ...(opened.length < selected.length ? { next_offset: nextOffset, remaining: selected.length - opened.length, continue_with: { category, tools, query, detail: mode, max_tokens, offset: nextOffset } } : {}),
           call_with: opened.some((tool) => tool.direct)
             ? `Tools marked direct are already available: call them by name with their arguments, not through ${CATALOG_RUN_TOOL}. For other tools: ${CATALOG_RUN_TOOL} {"tool": "<name>", "arguments": {…}}`
             : `${CATALOG_RUN_TOOL} {"tool": "<name>", "arguments": {…}}`,
         }) }] };
       }]);
 
-      registerDirect([CATALOG_RUN_TOOL, { description: 'Run one tool from the open_tools contents with its arguments. Open its category first unless you already know its exact input schema.', inputSchema: z.object({
+      registerDirect([CATALOG_RUN_TOOL, { description: 'Run a catalogued tool with its arguments. If needed, use open_tools with exact names for schemas or browse by category or query first.', inputSchema: z.object({
         tool: z.string().describe('The tool name, e.g. "create_audio_folder"'),
         arguments: z.record(z.string(), z.unknown()).optional().describe('The tool\'s arguments, as its input schema describes'),
       }) }, async ({ tool, arguments: args }: { tool: string; arguments?: Record<string, unknown> }, ctx: { mcpReq?: { signal?: AbortSignal } }) => {

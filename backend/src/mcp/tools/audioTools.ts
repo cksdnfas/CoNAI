@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { publishRuntimeEvent } from '../../services/runtime-events/runtimeEventBus';
-import type { McpRequestContext } from '../context';
+import { isChatMcpSource, type McpRequestContext } from '../context';
 import { runToolResult as run } from '../toolResults';
 import { requireFileStoreOwner } from '../../services/fileStoreAccess';
 import {
@@ -19,6 +19,7 @@ import {
   deleteAudioProject,
   getAudioCandidate,
   getAudioFolder,
+  getAudioGroup,
   getAudioGroupInfo,
   getAudioProjectInfo,
   importAudioDataUrl,
@@ -51,30 +52,40 @@ export function changed(groupId: string, action: () => unknown) {
   return value;
 }
 
-/** The fields an agent needs to act on a candidate; ids are audio ids, not image hashes. */
-export function candidateSummary(candidate: AudioCandidate) {
+function audioExcerpt(text: string) {
+  return text.slice(0, 160).replace(/[\uD800-\uDBFF]$/, '');
+}
+
+function candidateFields(candidate: AudioCandidate) {
   return {
     candidate_id: candidate.id,
     revision: audioCandidateRevision(candidate),
-    group_id: candidate.group_id,
-    project_id: candidate.project_id,
     name: candidate.name,
     origin: candidate.origin,
     review: candidate.review,
+    duration_seconds: candidate.file.duration,
+    format: candidate.file.ext,
+    deleted: candidate.deleted_at !== null,
+    created_at: candidate.created_at,
+  };
+}
+
+/** Full detail for one take and mutation results. */
+export function candidateSummary(candidate: AudioCandidate) {
+  return {
+    ...candidateFields(candidate),
+    group_id: candidate.group_id,
+    project_id: candidate.project_id,
     notes: candidate.notes,
     parent_candidate_id: candidate.parent_id,
-    duration_seconds: candidate.file.duration,
     sample_rate: candidate.file.sample_rate,
     channels: candidate.file.channels,
-    format: candidate.file.ext,
     size_bytes: candidate.file.size,
     audio_file_sha256: candidate.file_hash,
     provenance: candidate.provenance,
     edit: candidate.edit,
     order_id: candidate.order_id,
     job_id: candidate.job_id,
-    deleted: candidate.deleted_at !== null,
-    created_at: candidate.created_at,
   };
 }
 
@@ -87,6 +98,7 @@ const listInputs = {
 
 export function registerAudioTools(server: McpServer, context: McpRequestContext): void {
   const accountId = context.requester?.accountId ?? null;
+  const chat = isChatMcpSource(context.source);
 
   server.registerTool('set_audio_candidate_review', { description: 'Record the requested review/memo; returns the candidate, omitted fields stay unchanged. Never claim to have listened without doing so. On revision conflict, reread get_audio_candidate before correcting.', inputSchema: z.object({
     candidate_id: id,
@@ -116,22 +128,38 @@ export function registerAudioTools(server: McpServer, context: McpRequestContext
   server.registerTool('list_audio_projects', { description: 'List sound-effect projects by creation time/id; returns items, group/candidate counts, 받은 파일 inbox IDs and next_cursor. Continue with cursor.', inputSchema: z.object(listInputs) },
     (input) => run(() => listAudioProjects(input)));
 
-  server.registerTool('list_audio_groups', { description: 'List sound groups (효과음), inbox first then creation time/id. Returns descriptions, prompts, folders, export labels, projects, candidate/review/comment counts and next_cursor. If no match, broaden search/filter.', inputSchema: z.object({
+  server.registerTool('list_audio_groups', { description: 'List sound group summaries (효과음), inbox first then creation time/id. Continue with next_cursor. Pass group_id to read one full group including description, prompt and inputs.', inputSchema: z.object({
     ...listInputs,
+    limit: listInputs.limit.describe('Page size; default 25 in chat, 200 otherwise.'),
+    group_id: id.optional().describe('Read one group by ID, ignoring list filters and pagination.'),
     project_id: id.optional().describe('Omit to search groups across all projects'),
     search: z.string().max(120).optional().describe('Unicode case-insensitive match on group name, label or description.'),
     filter: z.enum(['unselected', 'has_comments', 'pending_comments', 'completed_comments']).optional(),
-  }) }, ({ project_id, ...options }) => run(() => project_id ? listAudioGroups(project_id, options) : searchAudioGroups(options)));
+  }) }, ({ group_id, project_id, limit = chat ? 25 : 200, ...filters }) => run(() => {
+    if (group_id) return getAudioGroup(group_id);
+    const options = { ...filters, limit };
+    const page = project_id ? listAudioGroups(project_id, options) : searchAudioGroups(options);
+    return { ...page, items: page.items.map(group => ({
+      id: group.id, project_id: group.project_id, project_name: group.project_name, folder_id: group.folder_id,
+      name: group.name, label: group.label, is_inbox: group.is_inbox,
+      description_excerpt: audioExcerpt(group.description), has_prompt: Boolean(group.prompt),
+      candidate_count: group.candidate_count, selected_count: group.selected_count, pending_comment_count: group.pending_comment_count,
+    })) };
+  }));
 
-  server.registerTool('list_audio_candidates', { description: 'List sound candidates (generated takes, uploads, edits) in one audio group, newest first, with review state, duration and provenance. Show only the takes the user asked for as a `files: <candidate_id>, …` line in a ```card block, so they play in chat.', inputSchema: z.object({
+  server.registerTool('list_audio_candidates', { description: 'List sound candidates in one group, newest first, with review state and duration. Use get_audio_candidate for notes, provenance, edits and file details. Show only the takes the user asked for as a `files: <candidate_id>, …` line in a ```card block, so they play in chat.', inputSchema: z.object({
     group_id: id,
     review: z.enum(['pending', 'selected', 'rejected']).optional(),
     deleted: z.enum(['exclude', 'only', 'include']).optional().describe('Soft-deleted candidates; default exclude'),
     limit: z.number().int().min(1).max(200).optional(),
     offset: z.number().int().min(0).optional(),
-  }) }, ({ group_id, review, deleted, limit, offset }) => run(() => {
+  }) }, ({ group_id, review, deleted, limit = chat ? 20 : 50, offset }) => run(() => {
     const page = listAudioCandidates(group_id, { review, deleted, limit, offset });
-    return { total: page.total, limit: page.limit, offset: page.offset, candidates: page.items.map(candidateSummary) };
+    return { total: page.total, limit: page.limit, offset: page.offset, candidates: page.items.map(candidate => ({
+      ...candidateFields(candidate),
+      has_notes: Boolean(candidate.notes),
+      ...(candidate.notes ? { notes_excerpt: audioExcerpt(candidate.notes) } : {}),
+    })) };
   }));
 
   server.registerTool('get_audio_candidate', { description: 'Read one sound candidate with its provenance (prompt, seed, workflow, server) and review memo.', inputSchema: z.object({
@@ -244,5 +272,5 @@ export function registerAudioTools(server: McpServer, context: McpRequestContext
     status: z.enum(['pending', 'completed']),
     expected_revision: z.number().int().min(1),
     completion_note: z.string().max(2000).optional(),
-  }) }, ({ group_id, comment_id, status, expected_revision, completion_note }) => run(() => setAudioGroupCommentStatus(group_id, comment_id, { status, expected_revision, completion_note })));
+  }) }, ({ group_id, comment_id, status, expected_revision, completion_note }) => run(() => changed(group_id, () => setAudioGroupCommentStatus(group_id, comment_id, { status, expected_revision, completion_note }))));
 }

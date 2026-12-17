@@ -257,6 +257,40 @@ test('content rating ceilings: what a model may be shown', { timeout: 60000 }, a
     }
   })
 
+  await t.test('sprite and character inputs follow the ceiling; hidden media leaves emoticon and group listings', async () => {
+    const { createMcpServer } = await import('../src/mcp/server')
+    const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client')
+    const call = async (contentRatingLimit: number | null, name: string, args: Record<string, unknown>) => {
+      const server = createMcpServer({ scopes: ['read', 'generate'], requester: admin, contentRatingLimit })
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+      await server.connect(serverTransport)
+      const client = new Client({ name: 'test', version: '1.0.0' })
+      await client.connect(clientTransport)
+      try {
+        return await client.callTool({ name, arguments: args }) as { isError?: boolean; content: Array<{ text: string }> }
+      } finally {
+        await client.close()
+        await server.close()
+      }
+    }
+    const blocked = new RegExp(rating.CONTENT_RATING_BLOCKED)
+    assert.match((await call(teen, 'get_video_info', { composite_hash: explicit })).content[0].text, blocked)
+    assert.match((await call(teen, 'fill_character_appearance', { source: 'image', image_hash: explicit })).content[0].text, blocked)
+
+    const groupId = Number(main.db.prepare("INSERT INTO groups (name, emoticon_enabled) VALUES ('rating-emoticons', 1)").run().lastInsertRowid)
+    for (const [index, hash] of [safe, explicit].entries()) main.db.prepare("INSERT INTO image_groups (group_id, composite_hash, collection_type, order_index) VALUES (?, ?, 'manual', ?)").run(groupId, hash, index)
+    const shown = RatingScoreModel.getAllTiers().find((tier) => tier.id === nsfw)!.feed_visibility
+    RatingScoreModel.updateTier(nsfw, { feed_visibility: 'hide' })
+    try {
+      const listed = JSON.parse((await call(null, 'list_emoticons', { group_id: groupId })).content[0].text)
+      assert.deepEqual(listed.entries.map((entry: { composite_hash: string }) => entry.composite_hash), [safe])
+      assert.equal((await call(null, 'get_image_groups', { composite_hash: explicit })).isError, true)
+      assert.notEqual((await call(null, 'get_image_groups', { composite_hash: safe })).isError, true)
+    } finally {
+      RatingScoreModel.updateTier(nsfw, { feed_visibility: shown })
+    }
+  })
+
   await t.test('saving the tiers keeps their ids: ceilings follow renames and inserts; a deleted ceiling blocks all', async () => {
     const { RatingScoreService } = await import('../src/services/ratingScoreService')
     const before = RatingScoreModel.getAllTiers()

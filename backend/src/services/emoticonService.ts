@@ -2,6 +2,8 @@ import type Database from 'better-sqlite3'
 import path from 'path';
 import { db } from '../database/init';
 import { resolveUploadsPath } from '../config/runtimePaths';
+import { ImageSafetyService } from './imageSafetyService';
+import { MediaPostprocessVisibilityService } from './mediaPostprocessVisibilityService';
 
 /**
  * Emoticon groups: custom groups flagged `emoticon_enabled`, whose direct images carry keywords. A chat profile links
@@ -134,8 +136,12 @@ export const EmoticonService = {
     })
   },
 
-  listEntries(groupId: number, database: Database.Database = db): EmoticonEntry[] {
-    const rows = database.prepare(`${MEMBERSHIP_SELECT} WHERE ig.group_id = ? ORDER BY ig.order_index ASC, ig.added_date ASC, ig.id ASC`).all(groupId) as MembershipRow[]
+  /** `visibleOnly`: just ready media outside hidden rating tiers, as the library shows them (what a model may list). */
+  listEntries(groupId: number, database: Database.Database = db, options: { visibleOnly?: boolean } = {}): EmoticonEntry[] {
+    const visible = options.visibleOnly
+      ? ` AND mm.composite_hash IS NOT NULL AND ${MediaPostprocessVisibilityService.buildReadyCondition('mm')} AND ${ImageSafetyService.buildVisibleScoreCondition('mm.rating_score')}`
+      : ''
+    const rows = database.prepare(`${MEMBERSHIP_SELECT} WHERE ig.group_id = ?${visible} ORDER BY ig.order_index ASC, ig.added_date ASC, ig.id ASC`).all(groupId) as MembershipRow[]
     return rows.map(toEntry)
   },
 

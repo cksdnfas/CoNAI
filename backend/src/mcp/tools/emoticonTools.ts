@@ -11,12 +11,13 @@ import { EMOTICON_PROMPT_BUDGET, EmoticonService } from '../../services/emoticon
 import { requireFileStoreOwner } from '../../services/fileStoreAccess';
 import { FileStoreService } from '../../services/fileStoreService';
 import { GroupPathService } from '../../services/groupPathService';
+import { placeholdersFor, sortedUniqueChunks } from '../../utils/sqlInChunks';
 import { FRAMES_PER_SHEET_DEFAULT, FRAMES_PER_SHEET_MAX, MEDIA_FRAMES_DEFAULT, MEDIA_FRAMES_MAX, extractMediaFrames, frameSheets } from '../../services/mediaFrames';
 import { MediaPostprocessVisibilityService } from '../../services/mediaPostprocessVisibilityService';
 import { ImageSafetyService } from '../../services/imageSafetyService';
 import { CONTENT_RATING_BLOCKED, libraryMediaAllowed, storedFileAllowed } from '../../services/contentRating';
 import { contextContentLimit, RATING_RESTRICTED_TEXT, ratingRestrictedHashes } from '../../services/codex-chat/chatContentRating';
-import type { McpRequestContext } from '../context';
+import { isChatMcpSource, type McpRequestContext } from '../context';
 import { errorResult, textResult } from '../toolResults';
 
 const VIEW_MAX_IMAGES = 6;
@@ -31,19 +32,28 @@ function resolveGroup(groupId?: number, groupPath?: string) {
   return id;
 }
 
-function topTags(compositeHash: string) {
-  const rows = db.prepare(`
-    SELECT t.tag_key, t.tag_type
-    FROM media_metadata m
-    JOIN media_auto_tags mat ON mat.media_id = m.${MEDIA_ROW_ID_COLUMN}
-    JOIN auto_tag_terms t ON t.term_id = mat.term_id
-    WHERE m.composite_hash = ? AND t.tag_type IN ('general', 'character')
-    ORDER BY CASE t.tag_type WHEN 'character' THEN 0 ELSE 1 END, mat.score DESC LIMIT 10
-  `).all(compositeHash) as Array<{ tag_key: string; tag_type: string }>;
-  return rows.map((row) => row.tag_key);
+/** Up to 10 tags per image (characters first, then by score), for a whole page in one query per chunk. */
+function topTags(compositeHashes: string[]) {
+  const tags = new Map<string, string[]>();
+  for (const chunk of sortedUniqueChunks(compositeHashes)) {
+    const rows = db.prepare(`
+      SELECT composite_hash, tag_key FROM (
+        SELECT m.composite_hash, t.tag_key, ROW_NUMBER() OVER (
+          PARTITION BY m.composite_hash ORDER BY CASE t.tag_type WHEN 'character' THEN 0 ELSE 1 END, mat.score DESC
+        ) AS rank
+        FROM media_metadata m
+        JOIN media_auto_tags mat ON mat.media_id = m.${MEDIA_ROW_ID_COLUMN}
+        JOIN auto_tag_terms t ON t.term_id = mat.term_id
+        WHERE m.composite_hash IN (${placeholdersFor(chunk)}) AND t.tag_type IN ('general', 'character')
+      ) WHERE rank <= 10 ORDER BY composite_hash, rank
+    `).all(...chunk) as Array<{ composite_hash: string; tag_key: string }>;
+    for (const row of rows) tags.set(row.composite_hash, [...(tags.get(row.composite_hash) ?? []), row.tag_key]);
+  }
+  return tags;
 }
 
 export function registerEmoticonTools(server: McpServer, context: McpRequestContext): void {
+  const chat = isChatMcpSource(context.source);
   server.registerTool(
     'list_emoticon_groups',
     { description: 'List chat emoticon groups (custom groups whose images carry keywords a chat writes as &*keyword*&), with image and keyword counts.', inputSchema: z.object({}) },
@@ -58,19 +68,21 @@ export function registerEmoticonTools(server: McpServer, context: McpRequestCont
 
   server.registerTool(
     'list_emoticons',
-    { description: 'List group images, keywords, filenames and top tags; explicit=false means filename-derived keywords. Above the model content rating, rating_restricted hides tags. Use view_images to inspect; if the group is missing, list_image_groups.', inputSchema: z.object({
+    { description: `List group images, keywords and filenames; explicit=false means filename-derived keywords. include_tags adds top tags (default ${chat ? 'false' : 'true'}; one image's full tags: get_image_metadata). Above the model content rating, rating_restricted hides tags. Use view_images to inspect; if the group is missing, list_image_groups.`, inputSchema: z.object({
       group_id: groupIdSchema,
       group_path: groupPathSchema,
       offset: z.number().int().min(0).default(0),
-      limit: z.number().int().min(1).max(200).default(100),
+      limit: z.number().int().min(1).max(200).optional().describe(`Default ${chat ? 25 : 100}`),
+      include_tags: z.boolean().optional(),
     }) },
-    ({ group_id, group_path, offset, limit }) => {
+    ({ group_id, group_path, offset, limit = chat ? 25 : 100, include_tags = !chat }) => {
       try {
         const groupId = resolveGroup(group_id, group_path);
         const group = EmoticonService.findGroup(groupId);
-        const entries = EmoticonService.listEntries(groupId);
+        const entries = EmoticonService.listEntries(groupId, undefined, { visibleOnly: true });
         const page = entries.slice(offset, offset + limit);
         const restricted = ratingRestrictedHashes(context, page.map((entry) => entry.compositeHash));
+        const tags = include_tags ? topTags(page.flatMap((entry) => restricted.has(entry.compositeHash) ? [] : [entry.compositeHash])) : null;
         return textResult({
           group: { id: groupId, name: group?.name, emoticon_enabled: group?.emoticon_enabled === 1 },
           total: entries.length,
@@ -81,7 +93,7 @@ export function registerEmoticonTools(server: McpServer, context: McpRequestCont
             explicit: entry.explicit,
             file_name: entry.fileName,
             mime_type: entry.mimeType,
-            ...(restricted.has(entry.compositeHash) ? { tags: RATING_RESTRICTED_TEXT, rating_restricted: true } : { tags: topTags(entry.compositeHash) }),
+            ...(restricted.has(entry.compositeHash) ? { ...(tags ? { tags: RATING_RESTRICTED_TEXT } : {}), rating_restricted: true } : tags ? { tags: tags.get(entry.compositeHash) ?? [] } : {}),
           })),
         });
       } catch (error) {

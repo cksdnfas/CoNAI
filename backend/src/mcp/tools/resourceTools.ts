@@ -20,7 +20,6 @@ export function registerResourceTools(server: McpServer): void {
           description: list.description,
           item_count: list.items.length,
           is_auto_collected: list.is_auto_collected,
-          source_path: list.source_path,
         }));
 
         return textResult(summary);
@@ -75,7 +74,7 @@ export function registerResourceTools(server: McpServer): void {
   server.registerTool(
     'search_wildcards',
     { description: 'Search wildcards by name, browse hierarchy, or list root wildcards. Wildcards are prompt building blocks with General/ComfyUI/NAI variants.', inputSchema: z.object({
-      query: z.string().optional().describe('Search keyword for wildcard name (partial match)'),
+      query: z.string().optional().describe('Search keyword for wildcard name (partial match); combines with parent_id/roots_only'),
       parent_id: z.number().int().optional().describe('Filter by parent wildcard ID (for hierarchy browsing)'),
       roots_only: z.boolean().default(false).describe('Only return root-level wildcards (no parent)'),
       include_items: z.boolean().default(false).describe('Include wildcard items (prompt content) in results'),
@@ -88,29 +87,21 @@ export function registerResourceTools(server: McpServer): void {
         let wildcards: any[];
         let total: number;
 
-        if (params.query) {
+        if (params.query && params.parent_id === undefined && !params.roots_only) {
           // 이름 검색
           const result = WildcardModel.search(params.query, params.page, params.limit);
           wildcards = result.wildcards;
           total = result.total;
-        } else if (params.parent_id !== undefined) {
-          // 특정 부모의 자식 조회
-          const allChildren = WildcardModel.findByParentId(params.parent_id);
-          total = allChildren.length;
-          const offset = (params.page - 1) * params.limit;
-          wildcards = allChildren.slice(offset, offset + params.limit);
-        } else if (params.roots_only) {
-          // 루트만 조회
-          const allRoots = WildcardModel.findRoots();
-          total = allRoots.length;
-          const offset = (params.page - 1) * params.limit;
-          wildcards = allRoots.slice(offset, offset + params.limit);
         } else {
-          // 전체 조회 (페이지네이션)
-          const allWildcards = WildcardModel.findAll();
-          total = allWildcards.length;
+          // 특정 부모의 자식, 루트, 또는 전체; query가 있으면 그 안에서 이름을 함께 거른다
+          let matched = params.parent_id !== undefined
+            ? WildcardModel.findByParentId(params.parent_id)
+            : params.roots_only ? WildcardModel.findRoots() : WildcardModel.findAll();
+          const query = params.query?.toLowerCase();
+          if (query) matched = matched.filter(w => w.name.toLowerCase().includes(query));
+          total = matched.length;
           const offset = (params.page - 1) * params.limit;
-          wildcards = allWildcards.slice(offset, offset + params.limit);
+          wildcards = matched.slice(offset, offset + params.limit);
         }
 
         // 결과 구성

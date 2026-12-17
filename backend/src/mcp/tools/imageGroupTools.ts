@@ -4,6 +4,7 @@ import { db } from '../../database/init';
 import { GroupModel, ImageGroupModel } from '../../models/Group';
 import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel';
 import { MediaPostprocessVisibilityService } from '../../services/mediaPostprocessVisibilityService';
+import { ImageSafetyService } from '../../services/imageSafetyService';
 import { GroupPathError, GroupPathService } from '../../services/groupPathService';
 import { mcpGroupPathSchema, resolveMcpTargetGroup } from './mcpTargetGroup';
 import {
@@ -225,7 +226,7 @@ export function registerImageGroupTools(server: McpServer, context: McpRequestCo
     async ({ composite_hash }) => {
       try {
         const metadata = MediaMetadataModel.findByHash(composite_hash);
-        if (!MediaPostprocessVisibilityService.isReadyRecord(metadata)) {
+        if (!MediaPostprocessVisibilityService.isReadyRecord(metadata) || ImageSafetyService.isHidden(metadata?.rating_score)) {
           throw new Error(`Image with hash ${composite_hash} not found`);
         }
         const groups = ImageGroupModel.findGroupsByImage(composite_hash).map((membership) => ({

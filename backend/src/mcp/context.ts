@@ -59,6 +59,8 @@ export interface McpRequestContext {
   contentRatingLimit?: number | null;
   /** false: a chat source lists every tool directly instead of behind open_tools / run_tool (the admin tool picker). */
   toolCatalog?: boolean;
+  /** Direct names captured when a pi run starts. Only used to route newly available page tools. */
+  fixedDirectTools?: ReadonlySet<string>;
   /** Internal API-chat callback; never accepted from HTTP input. */
   toolCatalogBudget?: () => number;
   /** Host-only, non-executable listing of the upcoming send; never populated by HTTP/model input. */

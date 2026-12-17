@@ -25,6 +25,8 @@ export interface ImageTagRecord {
   file_mime_type?: string;
   mime_type?: string;
   auto_tags?: string | null;
+  rating_score?: number | null;
+  postprocess_status?: string | null;
 }
 
 export interface TaggingTarget {

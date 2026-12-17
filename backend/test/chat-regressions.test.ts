@@ -220,6 +220,68 @@ test('a stopped Codex compaction keeps the chat until its turn completes, so tha
   assert.equal(reply.content, '답장')
 })
 
+test('room history fits the profile budget and quotes match a full history without loading it', async t => {
+  const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client')
+  const { McpServer } = await import('@modelcontextprotocol/server')
+  const { registerChatRoomTools } = await import('../src/mcp/tools/chatRoomTools')
+  const { registerChatReply } = await import('../src/services/codex-chat/chatReplyRegistry')
+  const { buildReplyContext } = await import('../src/services/codex-chat/chatReplyContext')
+  const db = await import('../src/database/userSettingsDb')
+  db.initializeUserSettingsDb()
+  t.after(() => db.closeUserSettingsDb())
+  const profile = ChatProfileStore.create({ name: 'History', engine: 'codex', toolOutputLimit: 2000 })
+  const threadId = CodexChatStore.createThread(null, 'History', 'codex', profile.id)
+  const add = (content: string, tool_calls: CodexChatMessageRecord['tool_calls'] = []) => CodexChatStore.addMessage({
+    thread_id: threadId, role: tool_calls.length ? 'assistant' : 'user', content, tool_calls, status: 'completed', error: null,
+  })
+  const call = { id: 'one', tool: 'posts_read', status: 'completed' as const, arguments: { post_id: 1 }, summary: 'ok', historyIds: [], compositeHashes: [] }
+  add('earlier')
+  const long = add('"\\\n🎵'.repeat(800))
+  const target = add('target', [call, { ...call, id: 'two', arguments: { text: 'a'.repeat(5000) }, summary: null, output: 'b'.repeat(5000) }])
+  add('middle'.repeat(500))
+  const latest = add('latest')
+  const routing = { recipients: ['user' as const], replyTo: { messageId: target, role: 'assistant' as const, speakerProfileId: profile.id, speakerName: profile.name, alternative: 0, excerpt: 'target' } }
+  const messages = CodexChatStore.listMessages(threadId)
+  t.mock.method(CodexChatStore, 'listMessages', () => assert.fail('full history load'))
+  for (const kind of ['direct', 'group'] as const) {
+    const chatContext: import('@conai/shared').ChatExecutionContext = { threadId, profileId: profile.id, kind, replyId: 'history-budget' }
+    const close = registerChatReply(chatContext, new AbortController().signal, () => routing)
+    const server = new McpServer({ name: 'room', version: '1' })
+    registerChatRoomTools(server, { scopes: [], source: 'llm-chat', chatContext })
+    const client = new Client({ name: 'room-test', version: '1' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    try {
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+      const invoke = async (name: string, args: Record<string, unknown>, limit?: number) => {
+        const response = await client.callTool({ name, arguments: args }) as { isError?: boolean; content: Array<{ text: string }> }
+        const text = response.content[0].text
+        assert.notEqual(response.isError, true, text)
+        if (limit) assert.ok(text.length <= limit, String(text.length))
+        return JSON.parse(text)
+      }
+      const quote = await invoke('chat_reply_to', { message_id: target })
+      assert.equal(quote.context, buildReplyContext(messages, routing, { group: kind === 'group' }))
+      if (kind === 'group') continue
+      const [plain] = await invoke('room_history_read', { message_id: target, before: 0 }, profile.toolOutputLimit)
+      assert.equal(plain.text, 'target')
+      assert.ok(!('tools' in plain) && !('omitted_messages' in plain))
+      const history = await invoke('room_history_read', { message_id: target, after: 2, tools: true }, profile.toolOutputLimit)
+      assert.deepEqual(history.map((item: { id: number }) => item.id), [target, latest])
+      assert.equal(history[0].omitted_messages, 3)
+      const [small, large] = history[0].tools
+      assert.deepEqual(small.arguments, call.arguments)
+      assert.ok(large.arguments.truncated && JSON.stringify(large.arguments).length <= 600 && large.result.length <= 600)
+      chatContext.knowledgeOutputLimit = 500
+      const [excerpt] = await invoke('room_history_read', { message_id: long }, 500)
+      assert.equal(excerpt.id, long)
+      assert.ok(excerpt.text.endsWith('…') && excerpt.text.length > 1)
+      const [compact] = await invoke('room_history_read', { message_id: target, before: 0, tools: true }, 500)
+      assert.equal(compact.text, 'target')
+      assert.ok(compact.omitted_tools > 0)
+    } finally { close(); await client.close(); await server.close() }
+  }
+})
+
 test('Claude chat rejects unexpected host tools, keeps vision data and restricts OAuth links', () => {
   const tools = [{ type: 'function' as const, function: { name: 'search_images', parameters: { type: 'object' } } }]
   assert.doesNotThrow(() => verifyClaudeTools(['mcp__conai__search_images', 'EndConversation'], tools))
@@ -716,6 +778,30 @@ test('a JSON tool result over the limit keeps its leading entries whole instead 
   assert.ok(whole.length >= 10, 'about half of the entries fit')
   assert.deepEqual(whole.slice(0, -1), fields.slice(0, whole.length - 1), 'every entry before the cut reads exactly as it was returned')
   assert.match(String(shown.data.input_schema.at(-1)), /^\(\d+ more omitted\)$/)
+})
+
+test('잘린 JSON은 뒤쪽 제어 값과 누락 수를 남기고 중첩된 이어받기 위치도 제거한다', () => {
+  const meta = { id: 2, total: 300, count: 30, page: 1, offset: 0, limit: 30, revision: 'r2', status: 'ready', error: null,
+    export_job_id: 42, download_path: '/download/42', url: '/review', proposalId: 'p', note: 'source', hint: 'hint', truncated: false, available: true }
+  const cursors = { nextOffset: 30, next_offset: 30, cursor: 'skip', next_cursor: 'skip', continue_with: { offset: 30 } }
+  for (const body of ['"\\\n😀'.repeat(2000), Array.from({ length: 300 }, (_, id) => ({ id }))]) {
+    const content = JSON.stringify({ ...cursors, rows: [{ ...cursors, body, revision: 'nested' }], tail: 'omitted', ...meta })
+    assert.equal(cutToolOutput(content, content.length), content)
+    const cut = cutToolOutput(content, 1000)
+    assert.ok(cut.length <= 1000)
+    const { data, note, truncated } = JSON.parse(cut)
+    assert.equal(truncated, true)
+    assert.match(note, /retry the same offset with a smaller limit/)
+    for (const [key, value] of Object.entries(meta)) assert.equal(data[key], value)
+    for (const key of Object.keys(cursors)) {
+      assert.ok(!(key in data))
+      assert.ok(!(key in data.rows[0]))
+    }
+    assert.equal(data.rows[0].revision, 'nested')
+    assert.equal(data.rows[0].omittedKeys, 5)
+    assert.equal(data.omittedKeys, 6)
+    if (typeof body === 'string') assert.match(data.rows[0].body, /…\(truncated\)$/)
+  }
 })
 
 test('a tool round over the limit sheds old turns before the work in progress, then wraps up instead of failing', (t) => {

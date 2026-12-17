@@ -11,6 +11,7 @@ import { loadChatSettings } from '../../services/codex-chat/chatSettings';
 import { FileStoreService, applyTextEdits, fileOwnerKey } from '../../services/fileStoreService';
 import { loreKeyLanguageLabel, type FileWriteSource } from '@conai/shared';
 import { fileWriteSource, type McpRequestContext } from '../context';
+import { chatReadBudget } from '../chatReadBudget';
 import { isContextToolAllowed } from '../toolAccess';
 import { errorResult } from '../toolResults';
 
@@ -58,7 +59,7 @@ function withFiles(book: { entries: ChatLoreEntry[] }) {
  * The text file a lore entry links, as data: `[자료 <file>]` … `[/자료]`, at most READ_LORE_FILE_MAX_BYTES per call
  * (`nextOffset` continues). Only books attached to this chat's requests are searched.
  */
-export async function readLoreFile(chat: LoreChat, input: { book: string; title: string; offset?: number }) {
+export async function readLoreFile(chat: LoreChat, input: { book: string; title: string; offset?: number; limit?: number }) {
   const books = attachedBooks(chat);
   if (!hasLoreFiles(books)) throw new LoreFileError('No attached lorebook links a file yet (no entry is marked (자료) in the lore index), so there is nothing to read; use the entries themselves.', 404);
   const book = findBook(books, input.book);
@@ -73,7 +74,7 @@ export async function readLoreFile(chat: LoreChat, input: { book: string; title:
   if (!entry.file) throw new LoreFileError(`"${loreEntryTitle(entry)}" in "${book.label}" has no linked file; its text is the entry itself.`, 404);
   const file = loreEntryFile(book, entry);
   if (!file || !book.owner) throw new LoreFileError(`The file of "${loreEntryTitle(entry)}" (${entry.file}) is missing or not a text file.`, 404);
-  const read = await FileStoreService.readText(book.owner, file.id, input.offset ?? 0, READ_LORE_FILE_MAX_BYTES);
+  const read = await FileStoreService.readText(book.owner, file.id, input.offset ?? 0, input.limit ?? READ_LORE_FILE_MAX_BYTES);
   return {
     book: book.label,
     title: loreEntryTitle(entry),
@@ -121,16 +122,18 @@ export function editLoreFile(chat: LoreChat, input: EditLoreFileInput, source: F
 }
 
 /** The tool result: the file wrapped as data, then where to continue when there is more. */
-export function loreFileResultText(result: Awaited<ReturnType<typeof readLoreFile>>) {
-  return [
+export function loreFileResultText(result: Awaited<ReturnType<typeof readLoreFile>>, outputLimit = Infinity) {
+  const body = result.text.replace(/\[\/자료\]/g, '[/ 자료]');
+  const full = [
     `[자료 ${result.file}]`,
-    // The file cannot end the data block early.
-    result.text.replace(/\[\/자료\]/g, '[/ 자료]'),
+    body,
     '[/자료]',
     result.nextOffset !== null
       ? `(Read up to byte ${result.nextOffset} of ${result.size}. To continue: ${READ_LORE_FILE_TOOL}(book=${JSON.stringify(result.book)}, title=${JSON.stringify(result.title)}, offset=${result.nextOffset}))`
       : '',
   ].filter((line, index) => index < 3 || line).join('\n');
+  if (full.length <= outputLimit) return full;
+  return `[자료]\n${body}\n[/자료]` + (result.nextOffset === null ? '' : `\n(Continue with the same book and title, offset=${result.nextOffset})`);
 }
 
 /** Whether the profile speaking in this chat lets its model propose lore (save_lore). */
@@ -179,10 +182,13 @@ export function registerChatLoreTools(server: McpServer, context: McpRequestCont
       book: z.string().trim().min(1).max(120).describe(`Book name from the lore index; "${CHAT_BOOK_LABEL}" is this chat's own book.`),
       title: z.string().trim().min(1).max(120).describe('Entry title from the lore index'),
       offset: z.number().int().min(0).optional().describe('Byte offset to continue from (nextOffset of the previous call)'),
+      limit: z.number().int().min(4).max(READ_LORE_FILE_MAX_BYTES).optional().describe('Bytes, capped by the chat output limit.'),
     }) },
-    async ({ book, title, offset }) => {
+    async ({ book, title, offset, limit }) => {
       try {
-        return { content: [{ type: 'text' as const, text: loreFileResultText(await readLoreFile(chat, { book, title, offset })) }] };
+        const budget = chatReadBudget(chatContext, limit ?? READ_LORE_FILE_MAX_BYTES);
+        const read = await readLoreFile(chat, { book, title, offset, limit: budget.limit });
+        return { content: [{ type: 'text' as const, text: loreFileResultText(read, budget.outputLimit) }] };
       } catch (error) {
         return errorResult(error);
       }

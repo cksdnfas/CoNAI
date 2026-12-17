@@ -15,6 +15,14 @@ import { textResult as result } from '../toolResults';
 const LINK_HELP = 'Use the returned link in chat replies.';
 const EMBED_HELP = 'Markdown; preserve internal [title](post:ID) links. Media on separate lines: ![caption](media:<library hash>) for images/videos/animations, ![](audio:<candidate id>), ![](group:<image group id>), ![](file:<shared file id>). Consecutive media lines form a gallery.';
 
+function postWriteSummary(post: ReturnType<typeof PostStore.get>) {
+  return {
+    id: post.id, title: post.title, status: post.status, revision: post.revision,
+    category_id: post.categoryId, tags: post.tags, body_length: post.body.length,
+    link: `[${post.title.replace(/[[\]]/g, '')}](${postLink(post.id)})`,
+  };
+}
+
 /** How a post or comment reads to a model: short, with untrusted text marked as data. */
 function postForModel(post: ReturnType<typeof PostStore.get>) {
   return {
@@ -210,7 +218,7 @@ export function registerPostTools(server: McpServer, context: McpRequestContext)
     return { proposal_id: proposal.id, status: proposal.status, post_id: proposal.postId, title: proposal.title, review_on: '/posts', applied: false };
   }));
 
-  server.registerTool('posts_create', { description: `Create a board post as your profile/account; returns the post and link. Board settings may hold bot posts as drafts for review. ${LINK_HELP}`, inputSchema: z.object({
+  server.registerTool('posts_create', { description: `Create a board post as your profile/account; returns a summary and link. Board settings may hold bot posts as drafts for review. ${LINK_HELP}`, inputSchema: z.object({
     title: z.string().trim().min(1).max(200),
     body: z.string().max(200_000).describe(EMBED_HELP),
     category_id: z.number().int().positive().optional(),
@@ -218,10 +226,10 @@ export function registerPostTools(server: McpServer, context: McpRequestContext)
     status: z.enum(['published', 'draft']).optional(),
   }) }, ({ title, body, category_id, tags, status }) => run((current) => {
     const post = PostStore.create(current, { title, body, categoryId: category_id, tags, status }, context.chatContext ? 'chat' : 'mcp', origin());
-    return { ...postForModel(post), link: `[${post.title.replace(/[[\]]/g, '')}](${postLink(post.id)})` };
+    return postWriteSummary(post);
   }));
 
-  server.registerTool('posts_update', { description: 'Edit your own post; returns updated content, omitted fields stay unchanged. Existing knowledge requires posts_propose_knowledge instead. On revision conflict reread with posts_read.', inputSchema: z.object({
+  server.registerTool('posts_update', { description: 'Edit your own post; returns a summary and link, omitted fields stay unchanged. Existing knowledge requires posts_propose_knowledge instead. On revision conflict reread with posts_read.', inputSchema: z.object({
     post_id: z.number().int().positive(),
     expected_revision: z.number().int().positive().describe('Current revision from posts_read; rejects newer edits.'),
     title: z.string().trim().min(1).max(200).optional(),
@@ -229,7 +237,7 @@ export function registerPostTools(server: McpServer, context: McpRequestContext)
     category_id: z.number().int().positive().nullable().optional(),
     tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
     status: z.enum(['published', 'draft']).optional(),
-  }) }, ({ post_id, expected_revision, title, body, category_id, tags, status }) => run((current) => postForModel(PostStore.update(current, post_id, { title, body, categoryId: category_id, tags, status, expectedRevision: expected_revision }))));
+  }) }, ({ post_id, expected_revision, title, body, category_id, tags, status }) => run((current) => postWriteSummary(PostStore.update(current, post_id, { title, body, categoryId: category_id, tags, status, expectedRevision: expected_revision }))));
 
   server.registerTool('post_comment', { description: `Comment as your profile/account; returns comment IDs and link. Use @name to call a bot only when requested by the user; board call limits apply. ${LINK_HELP}`, inputSchema: z.object({
     post_id: z.number().int().positive(),
@@ -271,14 +279,14 @@ export function registerPostTools(server: McpServer, context: McpRequestContext)
     return { current_revision: PostStore.get(current, post_id).revision, revisions: revisions.map((item) => ({ revision: item.revision, title: item.title, excerpt: item.body.replace(/\s+/g, ' ').slice(0, 160), replaced_by: item.editedBy, replaced_at: item.createdAt })) };
   }));
 
-  server.registerTool('posts_restore_revision', { description: 'Restore an earlier title/body on your post; returns updated content and retains replaced text for undo. On revision conflict, reread with posts_read before retrying.', inputSchema: z.object({
+  server.registerTool('posts_restore_revision', { description: 'Restore an earlier title/body on your post; returns a summary and link and retains replaced text for undo. On revision conflict, reread with posts_read before retrying.', inputSchema: z.object({
     post_id: z.number().int().positive(),
     revision: z.number().int().positive(),
     expected_revision: z.number().int().positive().describe('Current post revision from posts_read; rejects newer edits.'),
   }) }, ({ post_id, revision, expected_revision }) => run((current) => {
     const found = PostStore.revisions(current, post_id, revision)[0];
     if (!found) throw new Error(`Post ${post_id} has no earlier version ${revision}.`);
-    return postForModel(PostStore.update(current, post_id, { title: found.title, body: found.body, expectedRevision: expected_revision }));
+    return postWriteSummary(PostStore.update(current, post_id, { title: found.title, body: found.body, expectedRevision: expected_revision }));
   }));
 
   server.registerTool('post_comment_edit', { description: 'Edit your own comment; returns its IDs and revision. If the ID is missing or inaccessible, check comments with posts_read.', inputSchema: z.object({

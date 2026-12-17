@@ -244,13 +244,37 @@ test('file store audio: uploads, indexing, covers, mounts, tag search and the re
     const call = async (args: Record<string, unknown>) => {
       const reply = await client.callTool({ name: 'list_files', arguments: { media: 'audio', ...args } }) as { isError?: boolean; content: Array<{ text: string }> }
       assert.equal(reply.isError, undefined, reply.content[0]?.text)
-      return JSON.parse(reply.content[0].text) as { tracks: Array<{ name: string; folderPath: string }>; total: number | null }
+      return JSON.parse(reply.content[0].text) as {
+        tracks: Array<{ id: string; name: string; folderPath: string; audio: Record<string, unknown> | null }>
+        subfolders: unknown[]; subfolders_omitted?: number
+        total: number | null; limit: number; hasMore: boolean; nextOffset: number | null
+      }
     }
     for (const args of [{}, { parent_id: null }]) {
       const listed = await call({ ...args, query: 'snow' })
       assert.deepEqual([listed.tracks.map((track) => [track.name, track.folderPath]), listed.total], [[['snow.mp3', '음악/OST']], 1], JSON.stringify(args))
+      assert.deepEqual([listed.limit, listed.hasMore, listed.nextOffset], [50, false, null])
+      const track = listed.tracks[0]
+      assert.equal(track.id, snow.id)
+      assert.deepEqual(track.audio, {
+        duration: audio.getStoredFileAudioMeta(snow.id)?.duration, title: 'Snow Song', artist: 'Aurora', album: 'ÉTÉ Winter', trackNumber: 3,
+      })
+    }
+    const info = await client.callTool({ name: 'get_file_info', arguments: { file_id: snow.id } }) as { content: Array<{ text: string }> }
+    assert.equal(JSON.parse(info.content[0].text).audio_meta.codec, 'mp3')
+    for (const offset of [0, 1, 2, 3]) {
+      const page = await call({ parent_id: music.id, limit: 1, offset })
+      assert.deepEqual([page.total, page.tracks.length, page.limit, page.hasMore, page.nextOffset],
+        [offset ? null : 3, offset < 3 ? 1 : 0, 1, offset < 2, offset < 2 ? offset + 1 : null])
     }
     assert.deepEqual((await call({ parent_id: music.id, query: 'snow' })).tracks.map((track) => track.folderPath), ['OST'], 'a folder keeps paths below it')
+    await audio.stopFileStoreAudioIndexing()
+    const albums = files.createFolder(me, null, 'albums')
+    const paths = Array.from({ length: 31 }, (_, index) => `album-${index}/track.wav`)
+    files.upload(me, albums.id, paths.map(() => stage('track.wav', wav)), false, undefined, paths)
+    const page = await call({ parent_id: albums.id })
+    assert.deepEqual([page.subfolders.length, page.subfolders_omitted, page.tracks[0].audio], [30, 1, null])
+    assert.equal(audio.listAudioTracks({ folderId: albums.id }).subfolders.length, 31)
   })
 
   await t.test('POST /api/graph-workflows/input-media/file: sign-in, read right, private files and input checks', async () => {

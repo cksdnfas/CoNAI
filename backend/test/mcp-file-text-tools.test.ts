@@ -132,6 +132,13 @@ test('mcp file text tools: write, replace, append and edit text documents', { ti
     const all = await call(writer, 'edit_file_text', { file_id: doc.id, edits: [{ old_text: '\n\n', new_text: '\n', replace_all: true }] })
     assert.equal(all.data.replaced, 3)
     assert.equal(await read(doc.id), '# 세계관\n수도는 벨노르.\n## 인물\n- 리나: 기사\n')
+
+    const same = [{ old_text: '벨노르', new_text: '벨노르' }]
+    const stale = await call(writer, 'edit_file_text', { file_id: doc.id, edits: same, expected_revision: '0'.repeat(64) })
+    assert.ok(stale.isError, 'an edit against an older revision is refused')
+    const { revision } = await FileStoreService.readText(me, doc.id, 0, 32000)
+    const current = await call(writer, 'edit_file_text', { file_id: doc.id, edits: same, expected_revision: revision })
+    assert.equal(current.isError, false, current.text)
   })
 
   await t.test('edit_file_text matches \\n edits against a CRLF file and keeps its line ends', async () => {

@@ -46,7 +46,7 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
   const { InMemoryTransport } = await import('@modelcontextprotocol/client')
 
   ExternalApiProvider.create({ provider_name: 'conn', display_name: 'Conn', provider_type: 'llm_openai_compatible', base_url: 'http://unused.invalid', is_enabled: true, additional_config: { default_model: 'm' } })
-  const profile = ChatProfileStore.create({ name: 'Catalog', engine: 'llm', providerName: 'conn', mcpEnabled: true, mcpScopes: [...CHAT_SCOPES] })
+  const profile = ChatProfileStore.create({ name: 'Catalog', engine: 'llm', providerName: 'conn', visionEnabled: true, mcpEnabled: true, mcpScopes: [...CHAT_SCOPES] })
   const threadId = CodexChatStore.createThread(null, 'catalog chat', 'llm', profile.id)
   const admin = { accountId: null, accountType: 'admin' as const }
   const chatContext = { threadId, profileId: profile.id, kind: 'direct' as const, replyId: 'catalog-reply' }
@@ -105,6 +105,36 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
       assert.equal(isContextToolAllowed(context, 'submit_generation_job', false), false)
       context.chatContext.page.path = '/public/workflows/example'
       assert.equal(isContextToolAllowed(context, 'get_generation_job', false), false)
+    } finally { await bridge.close(); release() }
+  })
+
+  await t.test('pi는 실행 중 편집기로 이동하면 새 도구를 카탈로그로 열고 실행한다', async () => {
+    const { rememberChatPage } = await import('../src/services/codex-chat/chatPageBridge')
+    const { recoverPiToolCalls } = await import('../src/services/codex-chat/piChatCompletion')
+    const { normalizeChatPageSnapshot } = await import('@conai/shared')
+    const pi = ChatProfileStore.create({ name: 'Pi', engine: 'llm', llmRuntime: 'pi', providerName: 'conn', mcpEnabled: false, pageAssist: true })
+    const page = normalizeChatPageSnapshot({ instanceId: 'pi-library', connectionId: 'pi-navigation', kind: 'library', path: '/', title: 'Library', resourceId: null, fields: [] })
+    const chat = { threadId: CodexChatStore.createThread(null, 'pi', 'llm', pi.id), profileId: pi.id, kind: 'direct' as const, replyId: 'pi-navigation', page }
+    const release = registerChatReply(chat, controller.signal, () => ({ replyTo: null, recipients: ['user'] }))
+    const bridge = await openChatMcpBridge(admin, [], [], { chatContext: chat })
+    try {
+      const tools = ['get_workflow_editor', 'list_workflow_modules', 'workflow_edit']
+      bridge.freezeDirectTools()
+      const available = { tools: [...bridge.tools], catalogued: bridge.catalogTools }
+      assert.ok(bridge.tools.every(tool => !tools.includes(tool.function.name)))
+      rememberChatPage(admin, normalizeChatPageSnapshot({ ...page, instanceId: 'pi-editor', kind: 'workflow', path: '/generation', resourceId: 'workflow:draft:pi', workflow: { revision: 'pi-graph', name: 'Draft', description: '', nodes: [], edges: [] } }))
+      await bridge.refresh()
+      const content = tools.map(name => ({ type: 'toolCall' as const, id: name, name, arguments: {} }))
+      const recovered = recoverPiToolCalls({ role: 'assistant', stopReason: 'toolUse', content } as Parameters<typeof recoverPiToolCalls>[0], available, { text: '', marked: false })
+      assert.deepEqual(recovered?.message.content, content.map(call => ({ ...call, name: CATALOG_RUN_TOOL, arguments: { tool: call.name, arguments: {} } })))
+      const opened = JSON.parse(text(await bridge.call(CATALOG_OPEN_TOOL, { tools })))
+      const result = await bridge.call(CATALOG_RUN_TOOL, { tool: 'list_workflow_modules' })
+      assert.notEqual(result.isError, true, text(result))
+      assert.deepEqual(opened.tools.map((tool: { name: string }) => tool.name).sort(), tools)
+      assert.ok(opened.tools.every((tool: { direct?: boolean; input_schema?: unknown }) => !tool.direct && tool.input_schema))
+      assert.deepEqual(bridge.tools, available.tools)
+      rememberChatPage(admin, page)
+      assert.equal((await bridge.call(CATALOG_RUN_TOOL, { tool: 'list_workflow_modules' })).isError, true)
     } finally { await bridge.close(); release() }
   })
 
@@ -258,6 +288,52 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
     } finally { db.close() }
   })
 
+  await t.test('텍스트 읽기는 출력 한도 안에서 닫는 태그와 실제 이어받기 위치를 보존한다', async () => {
+    const { FileStoreService, fileOwnerKey, chatAttachmentOwner } = await import('../src/services/fileStoreService')
+    const { LinkedFileStore } = await import('../src/services/codex-chat/chatLinkedFiles')
+    const { OwnedLorebookStore } = await import('../src/services/codex-chat/chatLorebookFiles')
+    const { createPluginDraft, changePluginDraft, readPluginDraft } = await import('../src/services/plugins/pluginAuthoring')
+    const id = CodexChatStore.createThread(null, '읽기', 'llm', profile.id)
+    const owner = fileOwnerKey(null)
+    const body = '"\\\n'.repeat(12_000)
+    const attachment = FileStoreService.writeText(chatAttachmentOwner(null), null, 'private.txt', '😀' + body)
+    CodexChatStore.addMessage({ thread_id: id, role: 'user', content: '읽기', tool_calls: [], status: 'completed', error: null }, [attachment.id])
+    const linked = FileStoreService.writeText(owner, null, 'l'.repeat(180) + '.txt', body)
+    LinkedFileStore.setThreadLinks(id, [{ id: linked.id, write: false }])
+    const book = OwnedLorebookStore.saveChatBook(id, [{ title: '자료', keys: ['자료'], content: '본문' }])!
+    const folder = FileStoreService.findChild(owner, book.folderId, '자료')!
+    FileStoreService.writeText(owner, folder.id, 'read.md', body)
+    OwnedLorebookStore.saveChatBook(id, [{ ...book.entries[0], file: '자료/read.md' }])
+    const draft = createPluginDraft(admin, { pluginId: 'read-test', requestId: 'draft-read-test' })
+    const source = { draftId: draft.id, target: 'app.js' }
+    changePluginDraft(admin, { draftId: draft.id, revision: draft.revision, requestId: 'write-read-test', operations: [{ kind: 'write', target: source.target, text: body }] })
+    assert.equal((readPluginDraft(admin, source) as { text: string }).text, body.slice(0, 32_768))
+    for (const cap of [profile.toolOutputLimit, 500]) {
+      const chat = { ...chatContext, threadId: id, replyId: 'chunk-' + cap, knowledgeOutputLimit: cap }
+      const release = registerChatReply(chat, controller.signal, () => ({ replyTo: null, recipients: ['user'] }))
+      const bridge = await openChatMcpBridge(admin, [...CHAT_SCOPES], null, { chatContext: chat })
+      try {
+        const read = async (name: string, args: Record<string, unknown>) => {
+          const result = await bridge.call(name, args)
+          const output = text(result)
+          assert.notEqual(result.isError, true, output)
+          assert.ok(output.length <= cap, name)
+          return output
+        }
+        const file = JSON.parse(await read('read_chat_attachment', { file_id: attachment.id }))
+        assert.equal(file.nextOffset, Buffer.byteLength(file.text))
+        assert.ok(file.text.startsWith('😀') && file.nextOffset <= 8000)
+        const draftFile = JSON.parse(await read('read_plugin_draft', { ...source, offset: 2, ...(cap === 500 ? { limit: 32_768 } : {}) }))
+        assert.equal(draftFile.nextOffset, 2 + draftFile.text.length)
+        assert.equal(draftFile.text, body.slice(2, draftFile.nextOffset))
+        const lore = { book: '이 채팅', title: '자료' }
+        assert.match(await read('read_lore_file', lore), /\[\/자료\]\n.*offset=\d+/)
+        assert.match(await read('read_lore_file', { ...lore, limit: 7 }), /\[\/자료\]\n.*offset=7\)/)
+        assert.match(await read('linked_read', { target: '[' + linked.name + ']' }), /\[\/파일\]\n.*offset=\d+.*revision=/)
+      } finally { await bridge.close(); release() }
+    }
+  })
+
   // HTTP clients keep the flat list; a chat gets the contents.
   const http = createMcpServer({ scopes: [...CHAT_SCOPES] as never, source: 'http' })
   assert.deepEqual(catalogToolNames(http), [])
@@ -277,6 +353,9 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
     assert.ok(catalogued.includes('create_audio_folder') && catalogued.includes('move_audio_candidates') && catalogued.includes('search_images'))
     const contents = listed.find((tool) => tool.name === CATALOG_OPEN_TOOL)!.description ?? ''
     assert.match(contents, /- audio: .*\n\s+.*order_audio.*\+\d+ more/)
+    assert.match(contents, /- workflows: .*\n\s+.*list_graph_workflows.*get_graph_workflow_details.*execute_graph_workflow/)
+    assert.match(contents, /- emoticons: .*\n\s+.*list_emoticon_groups.*list_emoticons.*view_images/)
+    assert.match(contents, /- characters: .*\n\s+.*list_character_library.*get_character_setting/)
     assert.ok(!contents.includes('create_audio_folder'), 'the contents name only the main tools of a large category')
     assert.ok(listed.length < catalogued.length, 'the catalog is the smaller list')
     assert.match(contents, /Danbooru \(단부루\).*\n\s+search_danbooru, get_danbooru_character, search_prompts/)
@@ -589,11 +668,20 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
       assert.deepEqual(normalizePresetAllowlist(['assign_prompts_to_group'], ['organize']), [], 'retired grants must not automatically grant the broader group move operation')
     })
 
-    // Open a category: descriptions and input schemas.
-    const opened = JSON.parse(text(await client.callTool({ name: CATALOG_OPEN_TOOL, arguments: { category: 'audio' } }))) as { tools: Array<{ name: string; input_schema: { properties?: Record<string, unknown> } }> }
-    const folder = opened.tools.find((tool) => tool.name === 'create_audio_folder')
-    assert.ok(folder && folder.input_schema.properties?.project_id, 'the schema comes with the tool')
-    assert.ok(opened.tools.every((tool) => catalogued.includes(tool.name)))
+    const open = async (args: Record<string, unknown>) => JSON.parse(text(await client.callTool({ name: CATALOG_OPEN_TOOL, arguments: args })))
+    const audio = await open({ category: 'audio' })
+    assert.equal(audio.next_offset, undefined)
+    assert.match(audio.note, /Open exact tool names/)
+    assert.ok(audio.tools.every((tool: { name: string; input_schema?: unknown }) => catalogued.includes(tool.name) && !tool.input_schema))
+    assert.ok(audio.tools.some((tool: { name: string }) => tool.name === 'create_audio_folder'))
+    const folder = await open({ tools: ['create_audio_folder'] })
+    assert.ok(folder.tools[0].input_schema.properties.project_id)
+    const plugins = await open({ category: 'plugins', detail: 'summary' })
+    const files = await open({ category: 'files', detail: 'summary' })
+    for (const name of ['list_plugin_pages', 'run_plugin_action', 'get_plugin_action', 'cancel_plugin_action']) {
+      assert.ok(plugins.tools.some((tool: { name: string }) => tool.name === name))
+      assert.ok(!files.tools.some((tool: { name: string }) => tool.name === name))
+    }
     const unknownCategory = await client.callTool({ name: CATALOG_OPEN_TOOL, arguments: { category: 'nope' } })
     assert.equal(unknownCategory.isError, true)
 
@@ -821,13 +909,27 @@ test('the tool catalog pages complete schemas and retains a single oversized def
   try {
     await server.connect(serverTransport)
     await client.connect(clientTransport)
-    let args: Record<string, unknown> = { category: 'files', max_tokens: 12000 }
+    const contents = (await client.listTools()).tools.find(tool => tool.name === 'open_tools')!.description
+    assert.match(contents!, /tool_0, tool_1, tool_2, \+8 more/)
+    const open = async (args: Record<string, unknown>) => {
+      const result = await client.callTool({ name: 'open_tools', arguments: args })
+      return JSON.parse((result.content as Array<{ text: string }>)[0].text)
+    }
+    for (const selection of [{ category: 'files' }, { query: 'test document' }]) {
+      const summary = await open(selection)
+      assert.equal(summary.tools.length, descriptions.length)
+      assert.equal(summary.next_offset, undefined)
+      assert.ok(summary.tools.every((tool: { input_schema?: unknown }) => !tool.input_schema))
+    }
+    assert.equal((await open({ query: 'tool_0', max_tokens: 12000 })).tools[0].input_schema, undefined)
+    assert.equal((await open({ query: 'tool_3' })).tools[0].input_schema.properties.text.description, descriptions[3])
+    assert.equal((await open({ category: 'files', offset: 1 })).tools[0].input_schema.properties.text.description, descriptions[1])
+    assert.equal((await open({ tools: ['tool_0'], max_tokens: 12000 })).tools[0].input_schema.properties.text.description, descriptions[0])
+    let args: Record<string, unknown> = { category: 'files', detail: 'schema', max_tokens: 12000 }
     const names: string[] = []
     let pages = 0
     for (;;) {
-      const result = await client.callTool({ name: 'open_tools', arguments: args })
-      const content = result.content as Array<{ type: string; text: string }>
-      const page = JSON.parse(content[0].text)
+      const page = await open(args)
       pages += 1
       assert.ok(page.tools.length > 0)
       for (const tool of page.tools) {
@@ -882,6 +984,9 @@ test('the tool catalog opens only the named tools, sends schemas without filler,
     const nothing = await client.callTool({ name: 'open_tools', arguments: { tool: 'tool_1' } })
     assert.ok(nothing.isError && text(nothing).includes('"tools"'), 'a wrong key is answered with the right one')
 
+    const summary = JSON.parse(text(await client.callTool({ name: 'open_tools', arguments: { category: 'files', max_tokens: 600 } })))
+    assert.equal(summary.tools.length, 11)
+    assert.ok(!summary.tools[2].input_schema)
     const blind = await client.callTool({ name: 'run_tool', arguments: { tool: 'tool_2', arguments: { id: 1 } } })
     assert.ok(blind.isError && text(blind).includes('Rows must be a list.'))
     assert.ok(text(blind).includes('Definition of tool_2') && text(blind).includes('Format: a list of rows.'), 'a tool this reply never opened fails with its definition')

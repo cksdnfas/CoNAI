@@ -163,7 +163,7 @@ export class PromptPresetModel {
     return getUserSettingsDb().transaction(() => this.withItems(this.findAll()))();
   }
 
-  private static withItems(rows: PromptPreset[]): PromptPresetWithItems[] {
+  static withItems(rows: PromptPreset[]): PromptPresetWithItems[] {
     if (!rows.length) return [];
     const items = getUserSettingsDb().prepare(`SELECT * FROM prompt_preset_items
       WHERE preset_id IN (SELECT value FROM json_each(?)) ORDER BY preset_id, order_index, id`)

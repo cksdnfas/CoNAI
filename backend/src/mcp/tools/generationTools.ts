@@ -74,10 +74,13 @@ function registerWorkflowListTools(server: McpServer): void {
     { description: 'List registered ComfyUI workflows with IDs, status and marked fields (graph: list_graph_workflows; audio: list_audio_workflows). Inputs: get_workflow_details.', inputSchema: z.object({
       active_only: z.boolean().default(false).describe('Show only active workflows'),
       kind: z.enum(['image', 'audio', 'all']).default('image').describe('Workflow kind to include'),
+      query: z.string().trim().min(1).optional().describe('Name or description keyword (partial match)'),
     }) },
-    async ({ active_only, kind }) => {
+    async ({ active_only, kind, query }) => {
       try {
-        const workflows = WorkflowModel.findAll(active_only, kind === 'all' ? undefined : kind);
+        const keyword = query?.toLowerCase();
+        const workflows = WorkflowModel.findAllSummaries(active_only, kind === 'all' ? undefined : kind)
+          .filter((w) => !keyword || w.name.toLowerCase().includes(keyword) || !!w.description?.toLowerCase().includes(keyword));
 
         const summary = workflows.map(w => {
           const markedFields = parseMcpMarkedFields(w);
@@ -87,7 +90,6 @@ function registerWorkflowListTools(server: McpServer): void {
             description: w.description,
             is_active: w.is_active,
             kind: w.kind,
-            api_endpoint: w.api_endpoint,
             input_fields: visibleWorkflowFields(markedFields).map(field => ({
               id: field.id,
               label: field.label,
@@ -114,9 +116,9 @@ function registerWorkflowListTools(server: McpServer): void {
     }) },
     async ({ active_only }) => {
       try {
-        const servers = ComfyUIServerModel.findAll(active_only);
-
-        return textResult(servers);
+        // Endpoints are private network addresses; MCP gets the public summary only (see generationJobRouting).
+        return textResult(ComfyUIServerModel.findAll(active_only).map(({ id, name, description, backend_type, capacity, routing_tags, is_active, is_default }) =>
+          ({ id, name, description: description ?? null, backend_type, capacity, routing_tags: routing_tags ?? [], is_active, is_default })));
       } catch (error) {
         return errorResult(`Error: ${(error as Error).message}`);
       }

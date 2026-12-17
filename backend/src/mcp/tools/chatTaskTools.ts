@@ -125,9 +125,9 @@ export function registerChatTaskTools(server: McpServer, context: McpRequestCont
     // A room has no page connection to wait for.
     for: (group ? z.enum(['approval', 'job', 'user']) : z.enum(['approval', 'job', 'page', 'user'])).describe('approval: review cards; job: generation or background job; page: reconnection; user: answer.'),
     reason: z.string().max(CHAT_TASK_LIMITS.note),
-    proposal_ids: z.array(z.number().int().positive()).min(1).optional().describe('approval only: IDs from results; omit for non-plan cards from this reply only.'),
-    job_ids: z.array(z.number().int().positive()).min(1).optional().describe('job only: IDs from results; omit for linked jobs from this reply only. Earlier-reply or saved asset-card jobs require explicit IDs.'),
-    runtime_job_ids: z.array(z.string().uuid()).min(1).optional().describe('job only: UUID job IDs of background plugin tasks or media edits from results (e.g. a page\'s published jobId); always explicit.'),
+    proposal_ids: z.array(z.number().int().positive()).min(1).max(50).optional().describe('approval only: IDs from results; omit for non-plan cards from this reply only.'),
+    job_ids: z.array(z.number().int().positive()).min(1).max(50).optional().describe('job only: IDs from results; omit for linked jobs from this reply only. Earlier-reply or saved asset-card jobs require explicit IDs.'),
+    runtime_job_ids: z.array(z.string().uuid()).min(1).max(50).optional().describe('job only: UUID job IDs of background plugin tasks or media edits from results (e.g. a page\'s published jobId); always explicit.'),
   }) }, async ({ for: wait, reason, proposal_ids, job_ids, runtime_job_ids }) => {
     try {
       const task = live()

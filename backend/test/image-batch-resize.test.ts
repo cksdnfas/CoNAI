@@ -209,8 +209,11 @@ test('image batch resize: parity, job, permissions and MCP', { timeout: 240000 }
       assert.notEqual(result.isError, true, result.content[0].text)
       const payload = JSON.parse(result.content[0].text)
       assert.equal(payload.status, 'completed')
-      assert.equal(payload.composite_hashes.length, 1)
+      assert.equal(payload.saved.length, 1)
       assert.equal(payload.saved[0].source_composite_hash, imageA)
+      const pending = await session.client.callTool({ name: 'resize_images', arguments: { composite_hashes: [imageB], width: 9, height: 9, wait_seconds: 0 } }) as { content: Array<{ text: string }> }
+      const followed = await edit('get_media_edit_job', { job_id: JSON.parse(pending.content[0].text).job_id })
+      assert.equal(followed.saved[0].source_composite_hash, imageB, 'a pending resize is read through get_media_edit_job')
       const pathInput = await session.client.callTool({ name: 'resize_images', arguments: { composite_hashes: ['not-a-hash'], width: 10, height: 10 } }) as { isError?: boolean }
       assert.equal(pathInput.isError, true)
     } finally {
@@ -409,11 +412,19 @@ test('image batch resize: parity, job, permissions and MCP', { timeout: 240000 }
       if (args[0] === outputPath) reads++
       return createReadStream(...args)
     })
+    const small = RuntimeJobStore.create({ kind: 'media-edit', params: {}, singletonKey: null, requestedByAccountId: makerId })
+    RuntimeJobStore.markCompleted(small.jobId, { ...result, saved: result.saved.slice(0, 5), skipped: [] })
+    for (const status of [await edit('get_media_edit_job', { job_id: small.jobId }), await edit('get_media_edit_job', { job_id: small.jobId })]) {
+      assert.ok(status.saved.every((item: { download?: { download_url?: string } }) => item.download?.download_url), 'up to 5 outputs come with links')
+    }
+    assert.equal(reads, 1, 'one descriptor hash shared by duplicate entries and repeated status calls')
     const restored = await edit('get_media_edit_job', { job_id: job.jobId })
     const polled = await edit('get_media_edit_job', { job_id: job.jobId })
     assert.equal(restored.saved.length, 40)
     assert.deepEqual(polled.saved, restored.saved)
-    assert.equal(reads, 1, 'one descriptor hash shared by duplicate entries and repeated status calls')
+    assert.ok(restored.saved.every((item: object) => !('download' in item)), 'a large batch signs no links inline')
+    assert.match(restored.download_hint, /get_media_download/)
+    assert.equal(reads, 1, 'nor hashes its outputs')
     assert.deepEqual(restored.skipped, result.skipped)
     assert.deepEqual(RuntimeJobStore.get(job.jobId, { includeResultFile: true })!.result, result)
     user.getUserSettingsDb().prepare("UPDATE runtime_jobs SET completed_at = '2000-01-01 00:00:00' WHERE job_id = ?").run(job.jobId)

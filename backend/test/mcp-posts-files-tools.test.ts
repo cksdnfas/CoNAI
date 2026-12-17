@@ -121,8 +121,11 @@ test('mcp posts and file version tools', { timeout: 120000 }, async (t) => {
   })
 
   await t.test('posts: revisions and restore, own comments, tags, delete', async () => {
-    const post = ok(await call(writer, 'posts_create', { title: '첫 판', body: '처음 본문', tags: ['일기'] }))
-    ok(await call(writer, 'posts_update', { post_id: post.id, expected_revision: 1, title: '둘째 판', body: '두 번째 본문 '.repeat(40) }))
+    const created = await call(writer, 'posts_create', { title: '첫 판', body: '처음 본문', tags: ['일기'] })
+    const post = ok(created)
+    assert.equal(Number(/"id":(\d+)/.exec(created.text)?.[1]), post.id)
+    const body = '두 번째 본문'.repeat(4000)
+    const edited = ok(await call(writer, 'posts_update', { post_id: post.id, expected_revision: 1, title: '둘째 판', body }))
     const listed = ok(await call(writer, 'posts_revisions', { post_id: post.id }))
     assert.equal(listed.current_revision, 2)
     assert.deepEqual(listed.revisions.map((item: { revision: number }) => item.revision), [1])
@@ -137,7 +140,13 @@ test('mcp posts and file version tools', { timeout: 120000 }, async (t) => {
     assert.equal((await call(writer, 'posts_restore_revision', { post_id: post.id, revision: 1, expected_revision: 1 })).isError, true, 'stale revision refused')
     const restored = ok(await call(writer, 'posts_restore_revision', { post_id: post.id, revision: 1, expected_revision: 2 }))
     assert.equal(restored.title, '첫 판')
-    assert.equal(restored.body, '처음 본문')
+    assert.deepEqual([post.body_length, edited.body_length, restored.body_length], ['처음 본문'.length, body.length, '처음 본문'.length])
+    for (const result of [post, edited, restored]) {
+      assert.equal(result.link, `[${result.title}](post:${post.id})`)
+      assert.deepEqual(result.tags, ['일기'])
+      for (const key of ['body', 'quality', 'sources']) assert.ok(!(key in result))
+    }
+    assert.equal(ok(await call(writer, 'posts_read', { post_id: post.id })).post.body, '처음 본문')
     assert.ok(ok(await call(writer, 'posts_revisions', { post_id: post.id })).revisions.some((item: { title: string }) => item.title === '둘째 판'), 'the restore can be undone')
 
     const comment = ok(await call(other, 'post_comment', { post_id: post.id, body: '좋아' }))
@@ -256,6 +265,9 @@ test('mcp posts and file version tools', { timeout: 120000 }, async (t) => {
     const [chatTransport, serverTransport] = InMemoryTransport.createLinkedPair()
     try {
       await Promise.all([chatServer.connect(serverTransport), chatClient.connect(chatTransport)])
+      assert.equal(ok(await call(chatClient, 'list_files', {})).limit, 30)
+      assert.equal(ok(await call(chatClient, 'list_files', { media: 'audio' })).limit, 20)
+      assert.equal(ok(await call(chatClient, 'list_files', { media: 'audio', limit: 100 })).limit, 100)
       ok(await call(chatClient, 'write_binary_file', { ...args, name: 'chat-binary.png' }))
     } finally { closeReply(); await chatClient.close(); await chatServer.close() }
   })

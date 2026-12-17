@@ -247,6 +247,9 @@ test('legacy image/mask encodings normalize without weakening new reference vali
     assert.equal((await parseCodexGenerationRequest({ prompt: 'legacy', image: legacy })).image, image)
     assert.deepEqual(sanitizeSnapshotValue({ image: legacy, mask: legacy }), { image: null, mask: null })
   }
+  // Internal grants never reach the reuse snapshot; node metadata the UI restores stays.
+  const director = { __conai_minimax_h3_director: { assets: [] } }
+  assert.deepEqual(sanitizeSnapshotValue({ prompt: 'p', __conaiChatGrant: { context: { scopes: ['generate'] } }, __conaiMcpImageGrant: 'signed', __conaiRefModEntry: 1, node: director }), { prompt: 'p', node: director })
   const jpeg = await sharp(buffer).jpeg().toBuffer()
   assert.equal((await parseCodexGenerationRequest({ prompt: 'jpg', image: `data:IMAGE/JPG;base64,${jpeg.toString('base64')}` })).image, `data:image/jpeg;base64,${jpeg.toString('base64')}`)
   const gif = await sharp(buffer).gif().toBuffer()

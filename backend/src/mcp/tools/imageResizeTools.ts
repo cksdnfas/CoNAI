@@ -1,45 +1,21 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import {
-  startImageBatchResizeJob,
-  waitForImageBatchResizeJob,
-  type ImageBatchResizeResult,
-} from '../../services/imageBatchResize/imageBatchResizeService';
-import type { RuntimeJobRecord } from '../../types/runtimeJob';
+import { contextContentLimit } from '../../services/codex-chat/chatContentRating';
+import { startImageBatchResizeJob, waitForImageBatchResizeJob } from '../../services/imageBatchResize/imageBatchResizeService';
 import { resolveMcpInlineWaitMs, type McpRequestContext } from '../context';
 import { refreshMcpRequester } from '../toolAccess';
 import { errorResult, textResult } from '../toolResults';
+import { describeMediaEditJob } from './mediaEditTools';
 
 /**
  * resize_images — the library selection action "크기 변경" for agents: resize library images to exactly W×H (Lanczos,
  * alpha kept) into NEW library items filed under a group. Originals are untouched; videos and animations are skipped.
  */
 
-function describeJob(job: RuntimeJobRecord | null) {
-  if (!job) return { status: 'missing' };
-  const result = job.result as ImageBatchResizeResult | null | undefined;
-  return {
-    job_id: job.jobId,
-    status: job.status,
-    processed: job.progress.processed,
-    total: job.progress.total,
-    ...(job.status === 'failed' ? { error: job.failureMessage } : {}),
-    ...(result
-      ? {
-        group_id: result.groupId,
-        composite_hashes: result.saved.map((item) => item.compositeHash),
-        saved: result.saved.map((item) => ({ source_composite_hash: item.source, composite_hash: item.compositeHash })),
-        skipped: result.skipped,
-        failed: result.failed,
-      }
-      : {}),
-  };
-}
-
 export function registerImageResizeTools(server: McpServer, context: McpRequestContext = { scopes: [] }) {
   server.registerTool(
     'resize_images',
-    { description: 'Stretch still images to exactly width×height with Lanczos and alpha; aspect ratio is not preserved. Saves new items; originals stay, videos/animations are skipped. Returns hashes or pending job_id; do not restart pending jobs. Correct reported input errors before retrying.', inputSchema: z.object({
+    { description: 'Stretch still images to exactly width×height with Lanczos and alpha; aspect ratio is not preserved. Saves new items; originals stay, videos/animations are skipped. Returns hashes/downloads or a pending job_id for get_media_edit_job; do not restart pending jobs. Correct reported input errors before retrying.', inputSchema: z.object({
       composite_hashes: z.array(z.string().trim().regex(/^[0-9a-f]{32,48}$/i, 'composite_hash must be a library media hash')).min(1).max(500)
         .describe('Library image hashes; no duplicates'),
       width: z.number().int().min(1).max(16384).describe('Output width in pixels'),
@@ -60,9 +36,10 @@ export function registerImageResizeTools(server: McpServer, context: McpRequestC
           quality: quality ?? 90,
           groupId: group_id ?? null,
           requestedByAccountId: context.requester?.accountId ?? null,
+          contentRatingLimit: contextContentLimit(context),
         });
         const budgetMs = resolveMcpInlineWaitMs(context.source, wait_seconds);
-        return textResult(describeJob(budgetMs > 0 ? await waitForImageBatchResizeJob(job.jobId, budgetMs) : job));
+        return textResult(await describeMediaEditJob(context, budgetMs > 0 ? (await waitForImageBatchResizeJob(job.jobId, budgetMs)) ?? job : job));
       } catch (error) {
         return errorResult(error);
       }

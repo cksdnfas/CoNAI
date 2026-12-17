@@ -8,6 +8,7 @@ import type { CharacterFacetKey } from '@conai/shared'
 import { characterFolderPath, characterLibraryFacets, createCharacterFolder, getCharacterSetting, listCharacterFolders, listCharacterSettings, patchCharacterFolder } from '../../services/characterLibrary'
 import { CHARACTER_FACET_KEYS, fillCharacterAppearance } from '../../services/characterAppearanceTags'
 import { EmoticonService } from '../../services/emoticonService'
+import { contextContentLimit } from '../../services/codex-chat/chatContentRating'
 import { characterLibraryProposalSchema, proposeCharacterLibrary } from '../../services/codex-chat/characterLibraryProposals'
 
 /** Library image hashes are shown and accepted only with the caller's content.read (unbound local callers see them). */
@@ -47,7 +48,7 @@ export function registerCharacterLibraryTools(server: McpServer, context: McpReq
   }, async ({ source, character, image_hash, text }) => {
     try {
       requireContextRight(context, 'read')
-      return textResult(await fillCharacterAppearance(source === 'danbooru' ? { source, character } : source === 'image' ? { source, imageHash: image_hash } : { source, text }, canViewImages()))
+      return textResult(await fillCharacterAppearance(source === 'danbooru' ? { source, character } : source === 'image' ? { source, imageHash: image_hash } : { source, text }, canViewImages(), contextContentLimit(context)))
     } catch (error) { return errorResult(error) }
   })
   server.registerTool('get_character_setting', {
