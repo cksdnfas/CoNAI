@@ -5,11 +5,11 @@
 **이미지·영상·생성물을 관리하고, 지식을 축적하며, AI 어시스턴트로 작업을 이어가는 개인화 앱**
 
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-2ea44f?style=for-the-badge)](https://cksdnfas.github.io/CoNAI/)
-[![Release](https://img.shields.io/badge/release-26.11.22-4f46e5?style=for-the-badge)](docs/RELEASE-MD/RELEASE_26.11.22.md)
+[![Release](https://img.shields.io/badge/release-26.12.17-4f46e5?style=for-the-badge)](docs/RELEASE-MD/RELEASE_26.12.17.md)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.13.0-339933?style=for-the-badge)](package.json)
 [![Docs Deploy](https://img.shields.io/github/actions/workflow/status/cksdnfas/CoNAI/docs-pages.yml?branch=main&label=pages&style=for-the-badge)](https://github.com/cksdnfas/CoNAI/actions/workflows/docs-pages.yml)
 
-[📘 GitHub Pages 문서](https://cksdnfas.github.io/CoNAI/) · [🚀 처음 시작하기](https://cksdnfas.github.io/CoNAI/GUIDE/START_HERE.html) · [🧩 MCP 가이드](https://cksdnfas.github.io/CoNAI/GUIDE/MCP_GUIDE.html) · [📝 26.11.22 릴리즈 노트](docs/RELEASE-MD/RELEASE_26.11.22.md)
+[📘 GitHub Pages 문서](https://cksdnfas.github.io/CoNAI/) · [🚀 처음 시작하기](https://cksdnfas.github.io/CoNAI/GUIDE/START_HERE.html) · [🧩 MCP 가이드](https://cksdnfas.github.io/CoNAI/GUIDE/MCP_GUIDE.html) · [📝 26.12.17 릴리즈 노트](docs/RELEASE-MD/RELEASE_26.12.17.md)
 
 </div>
 
@@ -25,15 +25,15 @@ CoNAI는 이미지·영상·생성물 관리를 기반으로 지식을 축적하
 
 ---
 
-## 26.11.22 릴리즈
+## 26.12.17 릴리즈
 
-- 플러그인: MOSS BBox Studio·Video Canvas·HyperFrames 공식 플러그인 포함, 플러그인 페이지 공용 공유와 선언 범위 권한
-- 채팅: 대화별·그룹 멤버별 모델 지정, 프로필 엔진 변경, 입력창 + 메뉴·생성 프리셋, 로어 개수 칩, 토큰 절감
-- 캐릭터: 그림 스타일 저장·불러오기·ZIP 이전, CoNAI에서 만든 RefMod 관리
-- 생성: MiniMax H3 Director 프롬프트 통합, SnapRef, 워크플로 숨김 필드·기본값 선택, 모델 자동수집 경로 확장
-- UI·안정성: 접근성·단축키·홈 검색 정리, 파일 보관함 강제 종료 복구
+- 생성: 이미지 API 엔진(OpenAI·Gemini 나노바나나), NAI · Codex · API · ComfyUI · 모듈 그래프를 한 생성 탭으로, 생성 로그 탭, 노드 워크플로 공용 페이지
+- 파일 보관함: 오디오 라이브러리·전역 미니 플레이어, 파일·라이브러리 통합 휴지통과 동반 복원, 저장 파일 이름 규칙
+- 권한 v3: 페이지 접근 + 읽기·수정·삭제, 채팅 봇 권한 = 계정 권한 ∩ 프로필 도구
+- 채팅·MCP: 입력 카드·표시 카드, 도구 보안·경량화, Claude Code·Codex API 키 인증
+- 검색: 단부루 한국어 검색, 라이브러리 검색 탭 정리, FTS5 사전필터
 
-자세한 내용은 [`docs/RELEASE-MD/RELEASE_26.11.22.md`](docs/RELEASE-MD/RELEASE_26.11.22.md)에서 확인합니다.
+업그레이드 전에 권한 v3 변환, 단부루 사전 업데이트, 총 화소 수 저장 제한 등 [업그레이드 전 확인](docs/RELEASE-MD/RELEASE_26.12.17.md#업그레이드-전-확인)을 읽어 주세요. 자세한 내용은 [`docs/RELEASE-MD/RELEASE_26.12.17.md`](docs/RELEASE-MD/RELEASE_26.12.17.md)에서 확인합니다.
 
 ---
 
@@ -48,8 +48,8 @@ CoNAI는 이미지·영상·생성물 관리를 기반으로 지식을 축적하
 | 이미지 생성 개요 | https://cksdnfas.github.io/CoNAI/GUIDE/GENERATION_OVERVIEW.html |
 | 워크플로우 편집 | https://cksdnfas.github.io/CoNAI/GUIDE/WORKFLOW_EDITOR.html |
 | MCP 가이드 | https://cksdnfas.github.io/CoNAI/GUIDE/MCP_GUIDE.html |
-| 최신 안정 릴리즈 | [GitHub Release 26.11.22](https://github.com/cksdnfas/CoNAI/releases/tag/26.11.22) |
-| 26.11.22 릴리즈 노트 | [`docs/RELEASE-MD/RELEASE_26.11.22.md`](docs/RELEASE-MD/RELEASE_26.11.22.md) |
+| 최신 안정 릴리즈 | [GitHub Release 26.12.17](https://github.com/cksdnfas/CoNAI/releases/tag/26.12.17) |
+| 26.12.17 릴리즈 노트 | [`docs/RELEASE-MD/RELEASE_26.12.17.md`](docs/RELEASE-MD/RELEASE_26.12.17.md) |
 | 전체 릴리즈 노트 | [`docs/RELEASE-MD/`](docs/RELEASE-MD) |
 
 ---
@@ -65,24 +65,29 @@ CoNAI는 이미지·영상·생성물 관리를 기반으로 지식을 축적하
 
 ### 검색과 정리
 
-- 프롬프트, 모델, 태그, 해상도, 날짜, 그룹 기반 검색
-- 프롬프트 목록, 프롬프트 그룹, wildcard 탐색
+- 프롬프트 · 모델 · 평가 탭 라이브러리 검색
+- 단부루 사전 한국어 이름·설명 검색, 프롬프트 그룹, wildcard 탐색
 - 감시 폴더와 백업 소스 기반 파일 등록
-- 휴지통/삭제 보호, trusted mode, 권한 기반 운영
+- 캐릭터·그림 스타일·RefMod 관리
 
 ### 생성과 워크플로우
 
-- ComfyUI / NovelAI 생성 요청과 생성 큐 관리
-- Codex 이미지 생성 흐름
-- 모듈 그래프 기반 워크플로우 편집·실행
-- 실행 이력, 최종 결과, 중간 artifact explorer
-- 예약 실행, 재시도, 취소, ETA/상태 추적
+- NAI · Codex · 이미지 API(OpenAI·Gemini 나노바나나) · ComfyUI를 한 생성 탭에서
+- 모듈 그래프 워크플로 편집·실행과 노드 워크플로 공용 페이지
+- 생성 큐·예약 실행·재시도·취소, 생성 로그 탭
 
-### 외부 연동
+### 파일 보관함과 오디오
 
-- 설정 → 계정 및 시스템에서 API 키 인증 MCP `POST /mcp` 활성화
-- Claude Code, Hermes Agent 등 MCP 클라이언트 연동
-- 프롬프트 검색, 이미지 조회, 생성 이력, NAI/ComfyUI 생성 도구 제공
+- 공용 파일함과 프로젝트 작업 공간
+- 폴더 마운트 오디오 라이브러리와 전역 미니 플레이어
+- 파일·라이브러리 통합 휴지통과 동반 복원
+
+### 채팅과 외부 연동
+
+- Codex·Claude Code·API LLM 채팅과 페이지 어시스턴트
+- 공식 플러그인(MOSS BBox Studio·Video Canvas·HyperFrames)과 공용 페이지
+- 권한 v3: 페이지 접근 + 읽기·수정·삭제
+- 설정 → 계정 및 시스템에서 API 키 인증 MCP `POST /mcp` 활성화, Claude Code·Hermes Agent 등 MCP 클라이언트 연동
 
 ---
 

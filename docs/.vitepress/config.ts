@@ -46,6 +46,7 @@ export default {
           { text: '채팅', link: '/GUIDE/CHAT' },
           { text: 'ComfyUI 생성', link: '/GUIDE/COMFYUI_GENERATION' },
           { text: '워크플로우 편집', link: '/GUIDE/WORKFLOW_EDITOR' },
+          { text: '스프라이트와 원본 정규화', link: '/GUIDE/SPRITE' },
           { text: '파일 보관함', link: '/GUIDE/FILES' },
           { text: '선택 설치 확장', link: '/GUIDE/PLUGINS' },
           { text: '플러그인 제작', link: '/GUIDE/PLUGIN_DEVELOPMENT' },
@@ -59,7 +60,7 @@ export default {
       {
         text: '릴리즈 노트',
         items: [
-          { text: '최신 안정 릴리즈 · 26.11.22', link: '/RELEASE-MD/RELEASE_26.11.22' },
+          { text: '최신 안정 릴리즈 · 26.12.17', link: '/RELEASE-MD/RELEASE_26.12.17' },
           { text: '전체 릴리즈 보기', link: '/RELEASE-MD/' },
         ],
       },
