@@ -51,6 +51,8 @@ The public workflow route has its own access flow; being inside the shell does n
 
 ## App shell navigation
 
+The library search drawer dismisses suggestions on an outside `click`. Collapsing the list on `pointerdown` moves the search, filter and history controls before the pointer is released.
+
 The skip link focuses the current main region without changing the router hash. A mobile sidebar keeps its opener for the entire open interval. `openDialogs()` excludes closed and inert surfaces so the top dialog owns Escape and background shortcuts resume on close.
 
 `components/layout/app-navigation.ts` is the one navigation model: each built-in page's path, pinnable header key,

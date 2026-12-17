@@ -162,16 +162,17 @@ export function HomeSearchDrawerContent({ active, onReturnFocus }: { active: boo
       searchInputRef.current?.focus({ preventScroll: true })
     })
 
-    const handlePointerDown = (event: PointerEvent) => {
+    // Collapsing on pointerdown moves the controls below the suggestions before the click lands.
+    const handleClick = (event: MouseEvent) => {
       if (!searchSectionRef.current?.contains(event.target as Node)) {
         setIsSuggestionPanelOpen(false)
       }
     }
 
-    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('click', handleClick, true)
     return () => {
       window.cancelAnimationFrame(rafId)
-      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('click', handleClick, true)
     }
   }, [isDrawerOpen])
 
