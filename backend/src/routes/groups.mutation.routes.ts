@@ -3,7 +3,7 @@ import { routeParam } from './routeParam';
 import { GroupModel, ImageGroupModel } from '../models/Group';
 import { GroupNotFoundError } from '../models/GroupMembershipCommands';
 import { GroupRematchJobService } from '../services/groupRematchJobService';
-import { GroupCreateData, GroupUpdateData, errorResponse, successResponse, validateId } from '@conai/shared';
+import { GroupCreateData, GroupUpdateData, ValidationError, errorResponse, successResponse, validateId } from '@conai/shared';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { createCustomGroup, deleteCustomGroups, GroupMutationError, moveCustomGroups, updateCustomGroup } from '../services/groupMutationService';
 import { getRequesterAccountId, isAdminRequest } from './requester-session-helpers';
@@ -251,6 +251,41 @@ router.post('/:id/images/bulk-remove', asyncHandler(async (req: Request, res: Re
     const errorMessage = error instanceof Error ? error.message : 'Failed to bulk remove images from group';
     const statusCode = errorMessage.includes('Invalid') ? 400 : 500;
     return res.status(statusCode).json(errorResponse(errorMessage));
+  }
+}));
+
+router.post('/:id/images/bulk-move', asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const sourceGroupId = parseRouteId(req.params.id);
+    // validateId는 문자열의 숫자 부분만 읽으므로 잘못된 ID로 다른 그룹을 변경하지 않도록 한다.
+    if (!Number.isSafeInteger(sourceGroupId) || !/^\d+$/.test(routeParam(req.params.id))) {
+      return sendRouteBadRequest(res, 'Invalid Group ID');
+    }
+    const target = req.body?.target_group_id;
+    if (typeof target !== 'number' && !(typeof target === 'string' && /^\d+$/.test(target))) {
+      return sendRouteBadRequest(res, 'Invalid Target group ID');
+    }
+    const targetGroupId = validateId(target, 'Target group ID');
+    if (!Number.isSafeInteger(targetGroupId)) return sendRouteBadRequest(res, 'Invalid Target group ID');
+    if (sourceGroupId === targetGroupId) return sendRouteBadRequest(res, 'Source and target groups must be different');
+    const composite_hashes = req.body?.composite_hashes;
+    if (!requireCompositeHashes(res, composite_hashes)) return;
+
+    const { movedCount, convertedCount, skippedCount, autoRemovedCount, errors } =
+      await ImageGroupModel.moveImagesBetweenGroupsInPages(sourceGroupId, targetGroupId, composite_hashes);
+    return res.json(successResponse({
+      message: `Bulk move completed: ${movedCount} moved, ${convertedCount} converted, ${skippedCount} skipped`,
+      moved_count: movedCount,
+      converted_count: convertedCount,
+      skipped_count: skippedCount,
+      auto_removed_count: autoRemovedCount,
+      errors: errors.length > 0 ? errors : undefined,
+    }));
+  } catch (error) {
+    if (error instanceof GroupNotFoundError) return res.status(404).json(errorResponse(error.message));
+    if (error instanceof ValidationError) return sendRouteBadRequest(res, error.message);
+    console.error('Error moving images between groups:', error);
+    return res.status(500).json(errorResponse('Failed to move images between groups'));
   }
 }));
 

@@ -1,4 +1,4 @@
-import { useRef, useState, type DragEvent } from 'react'
+import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useLibraryLocation } from '@/components/common/use-library-location'
 import { LibraryFolderContent, libraryFolderView } from '@/components/common/library-folder-content'
@@ -52,6 +52,8 @@ import {
   type ChatProfileFolder,
 } from '@/lib/api-codex-chat'
 import { getErrorMessage } from '@/lib/error-message'
+import { useMoveDrag } from '@/lib/move-drag'
+import { useDropTarget } from '@/lib/use-drop-target'
 import { ChatProfileRouteModal, type ChatProfileEditorState } from './chat-profile-editor'
 import { useChatProfileActions } from './use-chat-profile-actions'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
@@ -67,6 +69,9 @@ export function profileToolChip(profile: ChatProfile, t: ReturnType<typeof useI1
 
 type FolderName = { name: string; parentId: number | null; folder?: ChatProfileFolder }
 type MoveTarget = { kind: 'folder'; folder: ChatProfileFolder } | { kind: 'profile'; profile: ChatProfile }
+
+const CHAT_PROFILE_DRAG_TYPE = 'application/x-conai-chat-profile-ids'
+const CHAT_PROFILE_FOLDER_DRAG_TYPE = 'application/x-conai-chat-profile-folder-ids'
 
 /**
  * The chat profiles (Codex and API LLM) in their chat order, with their folders: what the list needs wherever it is
@@ -184,13 +189,56 @@ export function useChatProfileLibrary({ active = true }: { active?: boolean } = 
       showSnackbar({ message: getErrorMessage(error, t({ ko: '순서를 바꾸지 못했어.', en: 'Could not reorder.' })), tone: 'error' })
     },
   })
+  const profileDrag = useMoveDrag(CHAT_PROFILE_DRAG_TYPE)
+  const folderDrag = useMoveDrag(CHAT_PROFILE_FOLDER_DRAG_TYPE)
+  // A moved card leaves the list, so its own onDragEnd may never run.
+  useEffect(() => {
+    if (dragId === null) return
+    const clear = () => { setDragId(null); setOverId(null) }
+    document.addEventListener('dragend', clear, true)
+    document.addEventListener('drop', clear, true)
+    return () => {
+      document.removeEventListener('dragend', clear, true)
+      document.removeEventListener('drop', clear, true)
+    }
+  }, [dragId])
+  /** Reorders within the open folder page; the dragged id comes from the drop's payload. */
   const drop = (event: DragEvent, targetId: number) => {
     event.preventDefault()
-    if (query || reorderMutation.isPending || dragId === null || dragId === targetId) return
-    const ids = profiles.map((profile) => profile.id).filter((id) => id !== dragId)
-    ids.splice(ids.indexOf(targetId) + (profiles.findIndex((profile) => profile.id === dragId) < profiles.findIndex((profile) => profile.id === targetId) ? 1 : 0), 0, dragId)
+    const draggedId = Number(profileDrag.readDrop(event)?.[0])
+    if (query || reorderMutation.isPending || moveMutation.isPending || draggedId === targetId || !profiles.some((profile) => profile.id === draggedId)) return
+    const ids = profiles.map((profile) => profile.id).filter((id) => id !== draggedId)
+    ids.splice(ids.indexOf(targetId) + (profiles.findIndex((profile) => profile.id === draggedId) < profiles.findIndex((profile) => profile.id === targetId) ? 1 : 0), 0, draggedId)
     reorderMutation.mutate(ids)
   }
+  /**
+   * The move a drag would make into folder `to` (null: top level), when allowed. A search mixes folders, so a profile
+   * is compared with its own folder. `fromPayload`: read the drop's payload rather than the ids the drag started with.
+   */
+  const dragMoveTarget = (event: DragEvent, to: number | null, fromPayload: boolean): MoveTarget | null => {
+    if (moveMutation.isPending || reorderMutation.isPending) return null
+    if (profileDrag.isDrag(event)) {
+      const [id] = (fromPayload ? profileDrag.readDrop(event) : profileDrag.getDraggedIds()) ?? []
+      const profile = profiles.find((entry) => String(entry.id) === id)
+      return profile && (profile.folderId ?? null) !== to ? { kind: 'profile', profile } : null
+    }
+    if (folderDrag.isDrag(event)) {
+      const [id] = (fromPayload ? folderDrag.readDrop(event) : folderDrag.getDraggedIds()) ?? []
+      const folder = folders.find((entry) => String(entry.id) === id)
+      return folder && folder.parentId !== to && (to === null || !folderSubtreeIds(folders, folder.id).has(to)) ? { kind: 'folder', folder } : null
+    }
+    return null
+  }
+  const dropFolderId = (targetId: string) => (targetId === 'root' ? null : Number(targetId))
+  const dropTarget = useDropTarget({
+    dropEffect: 'move',
+    accepts: (targetId, event) => dragMoveTarget(event, dropFolderId(targetId), false) !== null,
+    onDrop: (targetId, event) => {
+      const to = dropFolderId(targetId)
+      const target = dragMoveTarget(event, to, true)
+      if (target) moveMutation.mutate({ target, to })
+    },
+  })
 
   // A connected chat can open the editor for a new or listed profile; it fills and saves from there.
   useChatPageRegistration(active ? {
@@ -248,6 +296,7 @@ export function useChatProfileLibrary({ active = true }: { active?: boolean } = 
     path, currentFolder, subfolders, folderMissing, profiles, profilesQuery, slots, healthOf,
     openEditor, copy, onError, folderMenu, profileMenu, setNameDialog, nameDialog, nameMutation, moving, setMoving, moveMutation, toggleMutation,
     imported, setImported, importRef, importMutation, dragId, setDragId, overId, setOverId, drop, reorderMutation,
+    profileDrag, folderDrag, dropTarget,
   }
 }
 
@@ -259,12 +308,20 @@ export function ChatSettingsProfiles() {
     t, folders, foldersQuery, folderId, query, page, searchText, setSearchText, update, openFolder, creationFolderId,
     path, currentFolder, subfolders, folderMissing, profilesQuery, slots, healthOf,
     openEditor, copy, onError, folderMenu, profileMenu, setNameDialog,
-    importRef, importMutation, dragId, setDragId, overId, setOverId, drop, reorderMutation,
+    importRef, importMutation, dragId, setDragId, overId, setOverId, drop, reorderMutation, moveMutation,
+    profileDrag, folderDrag, dropTarget,
   } = library
+  const canDragFolder = !moveMutation.isPending && !reorderMutation.isPending
+  const folderDragProps = {
+    canDragFolder,
+    onFolderPointerDown: (_: ChatProfileFolder, event: PointerEvent<HTMLElement>) => folderDrag.trackPointer(event),
+    onFolderDragStart: (folder: ChatProfileFolder, event: DragEvent<HTMLElement>) => { folderDrag.start(event, [String(folder.id)]) },
+    onFolderDragEnd: folderDrag.end,
+  }
   return (
     <PageWithSidebar storageKey="chat-profiles" sidebarLabel={t('characterLibraryPage.folders')}
-      sidebar={<CharacterFolderSidebar folders={folders} selectedId={query ? null : folderId} loading={foldersQuery.isPending} error={foldersQuery.error} onSelect={openFolder} onCreate={() => setNameDialog({ name: '', parentId: creationFolderId })} getMenu={folderMenu} />}
-      toolbar={<PageToolbar start={<>{query ? <Heading level={3} as="h2" className="truncate">{t({ ko: '‘{query}’ 검색 결과', en: 'Results for ‘{query}’' }, { query })}</Heading> : <PathBreadcrumbs ariaLabel={t({ ko: '폴더 경로', en: 'Folder path' })} items={[{ key: 'root', label: t({ ko: '최상위', en: 'Top level' }), onClick: () => openFolder(null) }, ...path.map((folder) => ({ key: String(folder.id), label: folder.name, onClick: () => openFolder(folder.id) }))]} />}</>}
+      sidebar={<CharacterFolderSidebar folders={folders} selectedId={query ? null : folderId} loading={foldersQuery.isPending} error={foldersQuery.error} onSelect={openFolder} onCreate={() => setNameDialog({ name: '', parentId: creationFolderId })} getMenu={folderMenu} dropTarget={dropTarget} rootDropId="root" {...folderDragProps} />}
+      toolbar={<PageToolbar start={<>{query ? <Heading level={3} as="h2" className="truncate">{t({ ko: '‘{query}’ 검색 결과', en: 'Results for ‘{query}’' }, { query })}</Heading> : <PathBreadcrumbs ariaLabel={t({ ko: '폴더 경로', en: 'Folder path' })} dropTarget={dropTarget} items={[{ key: 'root', label: t({ ko: '최상위', en: 'Top level' }), onClick: () => openFolder(null), dropId: 'root' }, ...path.map((folder) => ({ key: String(folder.id), label: folder.name, onClick: () => openFolder(folder.id), dropId: String(folder.id) }))]} />}</>}
         actions={<>
             <IconButton size="icon-sm" variant="ghost" label={t({ ko: '새 폴더', en: 'New folder' })} onClick={() => setNameDialog({ name: '', parentId: creationFolderId })}><FolderPlus /></IconButton>
             {currentFolder && !query ? <ActionMenuButton entries={folderMenu(currentFolder)} label={t({ ko: '폴더 작업', en: 'Folder actions' })} /> : null}
@@ -279,21 +336,22 @@ export function ChatSettingsProfiles() {
         <ToolbarSearchField value={searchText} onChange={setSearchText} placeholder={t({ ko: '프로필 이름 검색', en: 'Search profiles by name' })} />
       </PageToolbar>}
     >
-      <LibraryFolderContent folderMissing={folderMissing} subfolders={subfolders} query={query} rootLabel={t({ ko: '최상위', en: 'Top level' })} onOpen={openFolder} getMenu={folderMenu}>
+      <LibraryFolderContent folderMissing={folderMissing} subfolders={subfolders} query={query} rootLabel={t({ ko: '최상위', en: 'Top level' })} onOpen={openFolder} getMenu={folderMenu} dropTarget={dropTarget} {...folderDragProps}>
         <RowGroup heading={t({ ko: '프로필', en: 'Profiles' })} count={profilesQuery.data?.total}>
           <CharacterSettingGrid items={profilesQuery.data?.items} pending={profilesQuery.isPending} error={profilesQuery.isError ? profilesQuery.error : null} onRetry={() => void profilesQuery.refetch()} retrying={profilesQuery.isFetching}
             footer={<ListPager className="pt-3" hasPrevious={page > 0} hasNext={Boolean(profilesQuery.data?.hasMore)} onPrevious={() => update({ page: page > 1 ? String(page - 1) : null })} onNext={() => update({ page: String(page + 1) })} />}
             errorTitle={t({ ko: '프로필을 불러오지 못했어', en: 'Could not load profiles' })}
             empty={<EmptyState icon={UserRound} title={query ? t({ ko: '맞는 프로필이 없어', en: 'No matching profiles' }) : t({ ko: '여기엔 프로필이 없어', en: 'No profiles here' })} />}
             renderSetting={(profile) => <div key={profile.id} className="min-w-0"
-            onDragOver={(event) => { if (dragId !== null) { event.preventDefault(); setOverId(profile.id) } }}
+            onDragOver={(event) => { if (!query && !reorderMutation.isPending && !moveMutation.isPending && profileDrag.isDrag(event)) { event.preventDefault(); setOverId(profile.id) } }}
             onDragLeave={() => setOverId((current) => (current === profile.id ? null : current))}
             onDrop={(event) => { drop(event, profile.id); setDragId(null); setOverId(null) }}
           >
               <CharacterCard name={profile.name} onOpen={() => openEditor(profile)} selected={overId === profile.id && dragId !== profile.id} dimmed={!profile.isEnabled} menu={profileMenu(profile)}
-                draggable={!query && !reorderMutation.isPending}
-                onDragStart={(event) => { setDragId(profile.id); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', String(profile.id)) }}
-                onDragEnd={() => { setDragId(null); setOverId(null) }}
+                draggable={!reorderMutation.isPending && !moveMutation.isPending}
+                onPointerDown={profileDrag.trackPointer}
+                onDragStart={(event) => { if (profileDrag.start(event, [String(profile.id)])) setDragId(profile.id) }}
+                onDragEnd={() => { profileDrag.end(); setDragId(null); setOverId(null) }}
                 mediaSrc={profile.libraryReferenceHash ? characterThumbnailUrl(profile.libraryReferenceHash) : profile.avatarThumbnailUrl ?? (profile.hasAvatar ? chatProfileAssetUrl(profile.id, 'avatar', profile.assetVersion) : profile.avatar)}
                 crop={profile.libraryReferenceHash ? null : profile.avatarCrop}
                 leading={<ChatHealthDot down={healthOf(profile.id)}><ChatProfileAvatar name={profile.name} avatar={profile.avatar} profile={profile} engine={profile.engine} size="md" className="ring-2 ring-white/85" /></ChatHealthDot>}

@@ -103,6 +103,15 @@ export interface GroupBulkRemoveResult {
   errors?: string[]
 }
 
+export interface GroupBulkMoveResult {
+  message: string
+  moved_count: number
+  converted_count: number
+  skipped_count: number
+  auto_removed_count: number
+  errors?: string[]
+}
+
 export interface GroupAutoCollectResult {
   group_id: number
   group_name: string

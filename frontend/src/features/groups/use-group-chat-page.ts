@@ -31,6 +31,7 @@ interface GroupChatPageInput {
   selectSource: (source: 'custom' | 'folders') => void
   selectImages: (hashes: string[]) => void
   addImages: (groupId: number) => Promise<void>
+  moveImages: (groupId: number) => Promise<void>
   removeImages: () => Promise<void>
   deleteImages: () => Promise<void>
   autoCollectAll: () => Promise<void>
@@ -60,6 +61,7 @@ export function useGroupChatPage(input: GroupChatPageInput) {
   const groupIds = groups.slice(0, 511).map((group) => group.id)
   const imageHashes = canReadImages ? input.images.flatMap((image) => image.composite_hash ? [image.composite_hash] : []).slice(0, 100) : []
   const assignableIds = input.assignableGroups.slice(0, 200).map((group) => group.id)
+  const moveTargetIds = assignableIds.filter((id) => id !== selected?.id)
   const ruleHelp = t({
     ko: '자동수집 규칙: scope는 positive/negative(프롬프트에 포함된 글), auto_tag(오토 태그, 예: misty_(pokemon)), model, lora, ai_tool(nai/codex/api/comfyui/other). operator는 AND(모두 만족), OR(하나 이상), NOT(제외).',
     en: 'Auto-collect rules: scope positive/negative (prompt text), auto_tag (tagger tag, e.g. misty_(pokemon)), model, lora, ai_tool (nai/codex/api/comfyui/other). operator AND (all), OR (any), NOT (exclude).',
@@ -73,6 +75,12 @@ export function useGroupChatPage(input: GroupChatPageInput) {
       ...(groupIds.length ? [pageAction('group.select', t({ ko: '그룹 열기', en: 'Open group' }), t({ ko: '목록의 그룹을 열어. 연 화면이 바로 돌아오니 이어서 그 그룹을 다룰 수 있어.', en: 'Open a listed group; the opened screen comes back so you can continue with it.' }), pageObject({ id: pageChoice(groupIds) }, ['id']))] : []),
       ...(imageHashes.length ? [pageAction('group.select_images', t({ ko: '이미지 선택', en: 'Select images' }), t({ ko: '현재 불러온 이미지를 해시로 선택해. data.images는 첫 페이지만 보여 줘. 빈 목록은 선택을 지워.', en: 'Select loaded images by hash; data.images shows only the first page. An empty list clears the selection.' }), pageObject({ hashes: pageArray(pageText(48), 100) }, ['hashes']))] : []),
       ...(canAssignGroups && input.selectedImageIds.length && assignableIds.length ? [pageAction('group.add_images', t({ ko: '선택 이미지를 그룹에 추가', en: 'Add selected images to group' }), t({ ko: '선택한 이미지를 커스텀 그룹에 추가해.', en: 'Add selected images to a custom group.' }), pageObject({ groupId: pageChoice(assignableIds) }, ['groupId']), 'save', { inputFields: [], targets: [{ argument: 'groupId', collection: 'assignableGroups', id: 'id', keys: ['name'] }] })] : []),
+      ...(editable && selected && input.selectedImageIds.length && moveTargetIds.length ? [pageAction(
+        'group.move_images', t({ ko: '선택 이미지를 다른 그룹으로 이동', en: 'Move selected images to another group' }),
+        t({ ko: '현재 그룹과 하위 그룹에서 선택 이미지를 빼고 대상 커스텀 그룹으로 옮겨. 대상과 그 하위 그룹의 소속은 유지해.', en: 'Move selected images out of the current group and its subgroups into the target custom group, keeping memberships in the target branch.' }),
+        pageObject({ groupId: pageChoice(moveTargetIds) }, ['groupId']), 'save',
+        { inputFields: [], targets: [{ argument: 'groupId', collection: 'assignableGroups', id: 'id', keys: ['name'] }] },
+      )] : []),
       ...(editable && selected && input.selectedImageIds.length ? [pageAction('group.remove_images', t({ ko: '선택 이미지를 그룹에서 제거', en: 'Remove selected images from group' }), t({ ko: '선택한 이미지를 현재 그룹과 하위 그룹에서 제거해.', en: 'Remove selected images from the current group and its subgroups.' }), undefined, 'save', { inputFields: [] })] : []),
       ...(canDeleteImages && input.selectedImageHashes.length && deleteDescription ? [pageAction('group.delete_images', t({ ko: '선택 이미지 삭제', en: 'Delete selected images' }), deleteDescription, undefined, 'save', { inputFields: [] })] : []),
       ...(editable ? [pageAction('group.auto_collect_all', t({ ko: '전체 자동수집 실행', en: 'Run all auto-collects' }), t({ ko: '모든 커스텀 그룹의 자동수집을 실행해.', en: 'Run auto-collect for all custom groups.' }), undefined, 'save')] : []),
@@ -122,6 +130,7 @@ export function useGroupChatPage(input: GroupChatPageInput) {
         return
       }
       if (id === 'group.add_images') { await input.addImages(Number(args.groupId)); return }
+      if (id === 'group.move_images') { await input.moveImages(Number(args.groupId)); return }
       if (id === 'group.remove_images') { await input.removeImages(); return }
       if (id === 'group.delete_images') { await input.deleteImages(); return }
       if (id === 'group.auto_collect_all') { await input.autoCollectAll(); return }

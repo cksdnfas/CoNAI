@@ -69,6 +69,8 @@ export function MediaCard({ variant = 'flat', media, mediaClassName, overlay, le
     'group/media-card flex min-w-0 text-left outline-none disabled:cursor-default',
     row ? 'flex-row items-center gap-2.5' : 'flex-col',
     flat ? 'cursor-pointer' : 'overflow-hidden',
+    // A drop target (`useDropTarget().getTargetAttributes(id)` spread on the card) gets the navigation row's tint and ring.
+    'rounded-sm data-[drop-target=true]:bg-primary/20 data-[drop-target=true]:ring-2 data-[drop-target=true]:ring-primary/60',
     className,
   )
 

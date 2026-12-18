@@ -4,6 +4,7 @@ import { FolderInput, FolderMinus, FolderOpen, FolderPlus, ListChecks, Pencil, P
 import type { ActionMenuEntry } from '@/components/ui/action-menu'
 import { SelectionActionBar } from '@/components/common/selection-action-bar'
 import { GroupDeleteDialog } from './components/group-delete-dialog'
+import { GroupImageDropDialog, GroupImageDropPreferenceDialog } from './components/group-image-drop-dialog'
 import { GroupManageView } from './components/group-manage-view'
 import { GroupMoveDialog } from './components/group-move-dialog'
 import type { GroupWithHierarchy } from '@/types/group'
@@ -42,10 +43,11 @@ import { useGroupPageQueries, type GroupCollectionFilter } from './use-group-pag
 import { useGroupPageActions } from './use-group-page-actions'
 import { useI18n } from '@/i18n'
 import { useGroupChatPage } from './use-group-chat-page'
+import { useGroupDnd } from './use-group-dnd'
 import { GroupLinkedResources } from './components/group-linked-resources'
 
 export function GroupPage() {
-  const { canViewImages, canCreateImageCopies } = useImagePermissions()
+  const { canViewImages, canCreateImageCopies, canAssignGroups } = useImagePermissions()
   const navigate = useNavigate()
   const { showSnackbar } = useSnackbar()
   const { t, formatNumber } = useI18n()
@@ -64,6 +66,7 @@ export function GroupPage() {
   const selectedGroupImageIdSet = new Set(selectedGroupImageIds)
   const [visibleGroupImageIds, setVisibleGroupImageIds] = useState<string[]>([])
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false)
+  const [isDropPreferenceOpen, setIsDropPreferenceOpen] = useState(false)
   const [downloadScope, setDownloadScope] = useState<'group' | 'selection' | null>(null)
   const [groupImageCollectionFilter, setGroupImageCollectionFilter] = useState<GroupCollectionFilter>('all')
   // Root view only: the checkable group list for deleting / moving many groups at once.
@@ -136,6 +139,8 @@ export function GroupPage() {
     rebuildAutoFolderGroupsJob,
     downloadGroupArchiveMutation,
     assignToGroupMutation,
+    dropImagesToGroupMutation,
+    dropMoveImagesToGroupMutation,
     removeGroupImagesMutation,
     deleteSelectedImagesMutation,
     canDeleteImages,
@@ -162,7 +167,7 @@ export function GroupPage() {
     handleDeleteSelectedImages,
     handleOpenAssignModal,
     handleAssignSelectedImages,
-    handleDropImagesToGroup,
+    moveSelectedImagesToGroup,
     handleRemoveSelectedImages,
   } = useGroupPageActions({
     navigate,
@@ -221,6 +226,7 @@ export function GroupPage() {
       const result = await assignToGroupMutation.mutateAsync({ groupId, compositeHashes: selectedGroupCompositeHashes })
       if (result.errors?.length) throw new Error(result.errors.join(', '))
     },
+    moveImages: moveSelectedImagesToGroup,
     removeImages: async () => {
       if (!selectedGroupId || !selectedGroupCompositeHashes.length) throw new Error('선택한 이미지가 없어.')
       const result = await removeGroupImagesMutation.mutateAsync({ groupId: selectedGroupId, compositeHashes: selectedGroupCompositeHashes })
@@ -243,6 +249,7 @@ export function GroupPage() {
   useEffect(() => {
     setSelectedGroupImageIds([])
     setIsAssignModalOpen(false)
+    setIsDropPreferenceOpen(false)
     setDownloadScope(null)
     setGroupImageCollectionFilter('all')
     setIsManagingGroups(false)
@@ -250,6 +257,17 @@ export function GroupPage() {
   }, [selectedGroupId, selectedSource.key])
 
   const groupById = useMemo(() => new Map(allGroups.map((group) => [group.id, group] as const)), [allGroups])
+  const { groupDndProps, canStartDrag, preference, savePreference, pendingImageDrop, confirmImageDrop, cancelImageDrop } = useGroupDnd({
+    sourceKey: selectedSource.key,
+    canAssignGroups,
+    selectedGroupId,
+    allGroups,
+    groupById,
+    busy: moveGroupsMutation.isPending || dropImagesToGroupMutation.isPending || dropMoveImagesToGroupMutation.isPending,
+    onMoveGroups: (ids, parentId) => moveGroupsMutation.mutate({ ids, parentId }),
+    onAddImages: dropImagesToGroupMutation.mutate,
+    onMoveImages: dropMoveImagesToGroupMutation.mutate,
+  })
   const dialogGroups = (groupDialog?.ids ?? [])
     .map((id) => groupById.get(id))
     .filter((group): group is GroupWithHierarchy => group !== undefined)
@@ -280,12 +298,6 @@ export function GroupPage() {
     writeGroupImageDrag(event, compositeHashes, t({ ko: '{count}장', en: '{count} images' }, { count: formatNumber(compositeHashes.length) }))
   }, [formatNumber, groupImages, selectedGroupImageIds, t])
 
-  const groupNameById = useMemo(() => new Map(allGroups.map((group) => [group.id, group.name] as const)), [allGroups])
-  const handleDropImages = useCallback((targetGroupId: number, compositeHashes: string[]) => {
-    handleDropImagesToGroup(targetGroupId, groupNameById.get(targetGroupId) ?? '', compositeHashes)
-  }, [groupNameById, handleDropImagesToGroup])
-
-
   const sidebar = (
     <GroupExplorerSidebarPanel
       sourceKey={selectedSource.key}
@@ -297,7 +309,9 @@ export function GroupPage() {
       errorMessage={groupsQuery.error instanceof Error ? groupsQuery.error.message : null}
       onSelectSource={handleSelectSource}
       onSelectGroup={handleOpenGroup}
-      onDropImages={isCustomSource && isWideLayout ? handleDropImages : undefined}
+      onSelectRoot={handleOpenRoot}
+      rootLabel={rootLabel}
+      {...groupDndProps}
       getGroupMenu={getGroupMenu}
     />
   )
@@ -351,6 +365,10 @@ export function GroupPage() {
       rootLabel={rootLabel}
       countState={headerCountState}
       isCustomSource={isCustomSource}
+      canEdit={canAssignGroups}
+      dropTarget={groupDndProps.dropTarget}
+      imageDropPreference={preference}
+      onEditImageDropPreference={() => setIsDropPreferenceOpen(true)}
       canDelete={canDeleteImages}
       autoCollect={isCustomSource ? {
         enabled: Boolean(selectedGroupQuery.data.auto_collect_enabled),
@@ -396,11 +414,13 @@ export function GroupPage() {
               selectedIds={managedGroupIds}
               onSelectedIdsChange={setManagedGroupIds}
               onOpenGroup={handleOpenGroup}
+              {...groupDndProps}
             />
           ) : null}
 
           {!selectedGroupId && !showManageView ? (
             <GroupRootOverview
+              {...groupDndProps}
               groups={rootGroups}
               countMaps={groupCountMaps}
               sourceKey={selectedSource.key}
@@ -427,6 +447,7 @@ export function GroupPage() {
           {selectedGroupId && selectedGroupQuery.data ? (
             <>
               <GroupSubgroupStrip
+                {...groupDndProps}
                 groups={childGroups}
                 countMaps={groupCountMaps}
                 sourceKey={selectedSource.key}
@@ -477,7 +498,7 @@ export function GroupPage() {
                 collectionFilter={isCustomSource ? groupImageCollectionFilter : undefined}
                 onCollectionFilterChange={isCustomSource ? setGroupImageCollectionFilter : undefined}
                 collectionFilterCounts={isCustomSource ? collectionFilterTotals : undefined}
-                onItemDragStart={isCustomSource && isWideLayout ? handleImageDragStart : undefined}
+                onItemDragStart={canStartDrag ? handleImageDragStart : undefined}
               />}
             </>
           ) : null}
@@ -539,6 +560,26 @@ export function GroupPage() {
         onClose={() => setDownloadScope(null)}
         onDownload={(type) => void handleDownloadArchive(type, downloadScope)}
       />
+
+      {pendingImageDrop ? (
+        <GroupImageDropDialog
+          targetName={pendingImageDrop.targetName}
+          count={pendingImageDrop.compositeHashes.length}
+          onClose={cancelImageDrop}
+          onConfirm={confirmImageDrop}
+        />
+      ) : null}
+
+      {isDropPreferenceOpen && isCustomSource && canAssignGroups ? (
+        <GroupImageDropPreferenceDialog
+          preference={preference}
+          onClose={() => setIsDropPreferenceOpen(false)}
+          onSave={(value) => {
+            savePreference(value)
+            setIsDropPreferenceOpen(false)
+          }}
+        />
+      ) : null}
 
       <GroupAssignModal
         open={isAssignModalOpen}

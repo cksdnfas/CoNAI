@@ -14,6 +14,14 @@ export interface GroupBulkRemoveCounts {
   errors: string[];
 }
 
+export interface GroupBulkMoveCounts {
+  movedCount: number;
+  convertedCount: number;
+  skippedCount: number;
+  autoRemovedCount: number;
+  errors: string[];
+}
+
 export class GroupNotFoundError extends Error {
   constructor(id: number) { super(`Group ${id} not found`); }
 }
@@ -101,6 +109,70 @@ export async function removeImagesInPages(groupId: number, hashes: string[]): Pr
     }
   });
   for (const page of chunkArray(hashes)) {
+    apply.immediate(page);
+    await pageBoundary({});
+  }
+  return counts;
+}
+
+export async function moveImagesBetweenGroupsInPages(
+  sourceGroupId: number, targetGroupId: number, hashes: string[],
+): Promise<GroupBulkMoveCounts> {
+  if (sourceGroupId === targetGroupId) throw new Error('Source and target groups must be different');
+
+  const subtree = db.prepare(`WITH RECURSIVE subtree(id) AS (
+    SELECT ? UNION SELECT g.id FROM groups g JOIN subtree s ON g.parent_id = s.id
+  ) SELECT id FROM subtree`).pluck();
+  const write = manualPageWriter(targetGroupId);
+  const remove = db.prepare(`DELETE FROM image_groups WHERE composite_hash = ?
+    AND group_id IN (SELECT value FROM json_each(?))`);
+  const counts: GroupBulkMoveCounts = { movedCount: 0, convertedCount: 0, skippedCount: 0, autoRemovedCount: 0, errors: [] };
+
+  const apply = db.transaction((page: string[]) => {
+    requireGroup(sourceGroupId);
+    requireGroup(targetGroupId);
+    const sourceSubtree = new Set(subtree.all(sourceGroupId) as number[]);
+    const targetSubtree = new Set(subtree.all(targetGroupId) as number[]);
+    const targetIsDescendant = sourceSubtree.has(targetGroupId);
+    const deleteGroupIds = targetIsDescendant
+      ? new Set([...sourceSubtree].filter(id => !targetSubtree.has(id)))
+      : sourceSubtree;
+
+    // 한 쪽의 소속을 한 번만 읽고 각 이미지에서 실제로 지울 행만 모은다.
+    const sourceMembers = new Map<string, { ids: number[]; auto: number }>();
+    const alreadyManual = new Set<string>();
+    const rows = db.prepare(`SELECT composite_hash, group_id, collection_type FROM image_groups
+      WHERE composite_hash IN (${placeholders(page.length)})`).iterate(...page) as Iterable<{
+        composite_hash: string; group_id: number; collection_type: string;
+      }>;
+    for (const { composite_hash: hash, group_id: id, collection_type: type } of rows) {
+      if (id === targetGroupId && type === 'manual') alreadyManual.add(hash);
+      if (!sourceSubtree.has(id)) continue;
+      const member = sourceMembers.get(hash) ?? { ids: [], auto: 0 };
+      if (deleteGroupIds.has(id)) {
+        member.ids.push(id);
+        if (type === 'auto') member.auto++;
+      }
+      sourceMembers.set(hash, member);
+    }
+
+    const members = page.filter(hash => sourceMembers.has(hash));
+    counts.skippedCount += page.length - members.length;
+    if (!members.length) return;
+    const assigned = { added: 0, converted: 0, skipped: 0 };
+    write(members, assigned, hash => {
+      counts.errors.push(`Image ${hash}: Image not found`);
+      sourceMembers.delete(hash);
+    });
+    counts.convertedCount += assigned.converted;
+    for (const [hash, { ids, auto }] of sourceMembers) {
+      const deleted = ids.length ? remove.run(hash, JSON.stringify(ids)).changes : 0;
+      counts.autoRemovedCount += auto;
+      if (!alreadyManual.has(hash) || deleted > 0) counts.movedCount++;
+      else counts.skippedCount++;
+    }
+  });
+  for (const page of chunkArray([...new Set(hashes)])) {
     apply.immediate(page);
     await pageBoundary({});
   }

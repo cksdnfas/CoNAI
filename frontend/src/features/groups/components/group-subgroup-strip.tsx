@@ -5,8 +5,9 @@ import type { ImageRecord } from '@/types/image'
 import { getGroupHierarchyTotalCount, type GroupCountMaps } from '@/features/groups/group-count-utils'
 import { GroupColorDot } from './group-color-dot'
 import { GroupCoverMosaic } from './group-cover-mosaic'
+import type { GroupDndProps } from '../use-group-dnd'
 
-interface GroupSubgroupStripProps {
+interface GroupSubgroupStripProps extends GroupDndProps {
   groups: GroupWithHierarchy[]
   countMaps: GroupCountMaps
   sourceKey: 'custom' | 'folders'
@@ -15,7 +16,10 @@ interface GroupSubgroupStripProps {
 }
 
 /** The current group's direct children as one scrollable row of compact cover chips. */
-export function GroupSubgroupStrip({ groups, countMaps, sourceKey, loadCoverImages, onOpenGroup }: GroupSubgroupStripProps) {
+export function GroupSubgroupStrip({
+  groups, countMaps, sourceKey, loadCoverImages, onOpenGroup,
+  dropTarget, canDragGroup, onGroupPointerDown, onGroupDragStart, onGroupDragEnd,
+}: GroupSubgroupStripProps) {
   const { t, formatNumber } = useI18n()
 
   if (groups.length === 0) {
@@ -23,12 +27,17 @@ export function GroupSubgroupStrip({ groups, countMaps, sourceKey, loadCoverImag
   }
 
   return (
-    <nav aria-label={t({ ko: '하위 그룹', en: 'Subgroups' })} className="-mx-1 -mt-1 flex gap-4 scroll-x px-1 pt-1 pb-1">
+    <nav {...dropTarget?.containerProps} aria-label={t({ ko: '하위 그룹', en: 'Subgroups' })} className="-mx-1 -mt-1 flex gap-4 scroll-x px-1 pt-1 pb-1">
       {[...groups].sort((left, right) => left.name.localeCompare(right.name)).map((group) => {
         const totalCount = getGroupHierarchyTotalCount(group, countMaps)
         return (
           <MediaCard
             key={group.id}
+            {...dropTarget?.getTargetAttributes(String(group.id))}
+            draggable={canDragGroup || undefined}
+            onPointerDown={onGroupPointerDown}
+            onDragStart={(event) => onGroupDragStart?.(group.id, event)}
+            onDragEnd={onGroupDragEnd}
             inline
             className="shrink-0 py-1"
             onClick={() => onOpenGroup(group.id)}

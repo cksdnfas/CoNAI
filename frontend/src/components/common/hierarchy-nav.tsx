@@ -45,6 +45,12 @@ interface HierarchyNavProps<T> {
   onItemPointerLeave?: (item: T, state: HierarchyNavItemState, target: HTMLElement, event: PointerEvent<HTMLElement>) => void
   onItemFocus?: (item: T, state: HierarchyNavItemState, target: HTMLElement, event: FocusEvent<HTMLElement>) => void
   onItemBlur?: (item: T, state: HierarchyNavItemState, target: HTMLElement, event: FocusEvent<HTMLElement>) => void
+  /** Rows that can be dragged (the whole row: chevron, icon and label); the drag handlers below run for those. */
+  isItemDraggable?: (item: T, state: HierarchyNavItemState) => boolean
+  onItemDragStart?: (item: T, state: HierarchyNavItemState, event: DragEvent<HTMLElement>) => void
+  onItemDragEnd?: (item: T, state: HierarchyNavItemState, event: DragEvent<HTMLElement>) => void
+  /** On the draggable row element, e.g. to tell a mouse drag from a touch long-press. */
+  onItemPointerDown?: (item: T, state: HierarchyNavItemState, event: PointerEvent<HTMLElement>) => void
   expandable?: boolean
   expandOnSelect?: boolean | ((item: T, state: HierarchyNavItemState) => boolean)
   /** A drag resting on a collapsed row with children opens it after `DRAG_HOVER_EXPAND_MS`; leaving the row cancels. */
@@ -175,6 +181,10 @@ export function HierarchyNav<T>({
   onItemPointerLeave,
   onItemFocus,
   onItemBlur,
+  isItemDraggable,
+  onItemDragStart,
+  onItemDragEnd,
+  onItemPointerDown,
   expandable = false,
   expandOnSelect,
   expandOnDragHover = false,
@@ -404,6 +414,14 @@ export function HierarchyNav<T>({
           const rowAttributes = getItemDataAttributes?.(item, state)
           const navAttributes = { [NAV_TREE_ATTRIBUTE]: treeId, [NAV_ROW_ATTRIBUTE]: String(itemId) }
           const rowInteraction = {
+            ...(isItemDraggable?.(item, state)
+              ? {
+                draggable: true,
+                onPointerDown: (event: PointerEvent<HTMLElement>) => onItemPointerDown?.(item, state, event),
+                onDragStart: (event: DragEvent<HTMLElement>) => onItemDragStart?.(item, state, event),
+                onDragEnd: (event: DragEvent<HTMLElement>) => onItemDragEnd?.(item, state, event),
+              }
+              : null),
             onKeyDown: (event: KeyboardEvent<HTMLElement>) => handleRowKeyDown(event, itemId, parentId, hasChildren, isExpanded),
             ...(expandOnDragHover && hasChildren && collapsible && !isExpanded
               ? {

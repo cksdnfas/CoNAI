@@ -610,6 +610,11 @@ Hover = `bg-fill`. Only the top app nav uses primary text for the active item.
   drops, drawn with the same tint and ring as a navigation row. Without `dropTarget` nothing changes.
 - A drag that carries many items shows `setDragCountBadge(dataTransfer, label)` (`lib/drag-count-badge`) instead of the
   ghost: the primary count badge the group image drag uses.
+- Move-drag sources use `useMoveDrag(type)` (`lib/move-drag`): `start(event, ids, badgeLabel?)` sets the payload,
+  `getDraggedIds()` feeds `accepts`, `readDrop(event)` reads it, and `trackPointer` on `onPointerDown` keeps a touch/pen
+  long-press for the row's menu instead of a drag. HierarchyNav rows drag with `isItemDraggable` + `onItemDragStart`.
+- `MediaCard` (spread `getTargetAttributes(id)`) and `OverlayCard` (`dropAttributes`) draw a drop target with the same
+  tint and ring as a navigation row; on OverlayCard the whole card, ⋯ key included, is the target.
 
 ### Icons: one meaning each
 | Icon (lucide) | Means | Never |

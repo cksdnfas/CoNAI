@@ -389,4 +389,81 @@ test('group assistant tools: rules, page actions and MCP group create/update/run
     const cascade = await call('delete_image_groups', { group_ids: [inner.data.group_id, loose.data.group_id], confirm_names: ['Inner', 'Loose'], cascade: true })
     assert.equal(cascade.data.deleted, 2)
   })
+
+  await t.test('bulk image moves require edit and preserve only the destination branch when moving down', async (sub) => {
+    const express = (await import('express')).default
+    const { groupRoutes } = await import('../src/routes/groups')
+    const { GroupModel, ImageGroupModel } = await import('../src/models/Group')
+    const { AuthPermissionGroup } = await import('../src/models/AuthPermissionGroup')
+    const { invalidateConfiguredAuthCache } = await import('../src/services/auth/sessionAccess')
+    const account = authModule.getAuthDb().prepare("INSERT INTO auth_accounts(username,password_hash,account_type) VALUES(?,'unused',?)")
+    account.run('move-admin', 'admin')
+    const accountId = Number(account.run('move-guest', 'guest').lastInsertRowid)
+    const access = AuthPermissionGroup.createCustomGroup({ name: 'move-images', permissionKeys: ['content.read'] })
+    AuthPermissionGroup.addAccountMembership(access.id, accountId)
+    invalidateConfiguredAuthCache()
+
+    const app = express()
+    app.use(express.json())
+    app.use((req, _res, next) => {
+      Object.assign(req, { session: { authenticated: true, accountId } })
+      next()
+    })
+    app.use('/api/groups', groupRoutes)
+    const listener = app.listen(0)
+    sub.after(() => new Promise<void>(resolve => listener.close(() => resolve())))
+    const base = `http://127.0.0.1:${(listener.address() as { port: number }).port}/api/groups`
+    const move = (source: number, target: number, hashes: string[]) => fetch(`${base}/${source}/images/bulk-move`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_group_id: target, composite_hashes: hashes }),
+    })
+
+    const parent = GroupModel.create({ name: 'Move images' })
+    const child = GroupModel.create({ name: 'Child', parent_id: parent })
+    const leaf = GroupModel.create({ name: 'Leaf', parent_id: child })
+    const sibling = GroupModel.create({ name: 'Sibling', parent_id: parent })
+    const [shared, manual, auto, stale] = ['d', 'e', 'f', '1'].map(c => c.repeat(48))
+    const add = main.db.prepare('INSERT INTO image_groups(group_id,composite_hash,collection_type) VALUES(?,?,?)')
+    for (const hash of [shared, manual, auto, stale]) main.db.prepare('INSERT INTO media_metadata(composite_hash) VALUES(?)').run(hash)
+    for (const id of [parent, sibling, leaf]) add.run(id, shared, 'auto')
+    add.run(child, shared, 'manual')
+    add.run(child, manual, 'manual')
+    add.run(child, auto, 'auto')
+
+    assert.equal((await move(parent, child, [shared])).status, 403)
+    AuthPermissionGroup.updateCustomGroup(access.id, { name: access.name, permissionKeys: ['content.read', 'content.edit'] })
+    assert.equal((await move(parent, parent, [shared])).status, 400)
+    assert.equal((await move(parent, child, [])).status, 400)
+    assert.equal((await move(999999, child, [shared])).status, 404)
+    assert.equal((await move(parent, 999999, [shared])).status, 404)
+    assert.equal(ImageGroupModel.getCollectionType(parent, shared), 'auto')
+
+    const down = await move(parent, child, [shared, manual, auto, stale, shared])
+    assert.equal(down.status, 200)
+    assert.deepEqual((await down.json() as { data: unknown }).data, {
+      message: 'Bulk move completed: 2 moved, 1 converted, 2 skipped',
+      moved_count: 2, converted_count: 1, skipped_count: 2, auto_removed_count: 2,
+    })
+    const type = ImageGroupModel.getCollectionType
+    assert.equal(type(parent, shared), null)
+    assert.equal(type(sibling, shared), null)
+    assert.equal(type(child, shared), 'manual')
+    assert.equal(type(leaf, shared), 'auto')
+    assert.equal(type(child, manual), 'manual')
+    assert.equal(type(child, auto), 'manual')
+    assert.equal(type(child, stale), null)
+
+    assert.equal((await move(child, parent, [shared])).status, 200)
+    assert.equal(type(child, shared), null)
+    assert.equal(type(leaf, shared), null)
+    assert.equal(type(parent, shared), 'manual')
+
+    add.run(leaf, shared, 'auto')
+    const across = await move(child, sibling, [shared])
+    assert.equal(across.status, 200)
+    assert.equal((await across.json() as { data: { auto_removed_count: number } }).data.auto_removed_count, 1)
+    assert.equal(type(leaf, shared), null)
+    assert.equal(type(sibling, shared), 'manual')
+    assert.equal(type(parent, shared), 'manual')
+  })
 })

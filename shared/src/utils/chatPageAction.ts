@@ -143,7 +143,7 @@ const nativeActionScopes = {
   'group.select': 'read', 'group.create': 'organize', 'group.update': 'organize', 'group.auto_collect': 'organize',
   'group.move': 'organize', 'group.delete': 'delete',
   'group.source': 'read', 'group.select_images': 'read', 'group.add_images': 'organize',
-  'group.remove_images': 'organize', 'group.delete_images': 'delete', 'group.auto_collect_all': 'organize', 'group.rebuild_folders': 'organize',
+  'group.remove_images': 'organize', 'group.move_images': 'organize', 'group.delete_images': 'delete', 'group.auto_collect_all': 'organize', 'group.rebuild_folders': 'organize',
   // Chat profile editor (settings › chat). Saving goes through the editor's own admin-only API.
   'profile.open_create': null, 'profile.open_edit': null, 'profile.copy': 'configure', 'profile.section': null, 'profile.draft': null, 'profile.save': 'configure', 'profile.assets': 'generate',
   'profile.open_folder': null, 'profile.search': null, 'profile.folder_create': 'configure', 'profile.folder_rename': 'configure',
@@ -266,7 +266,7 @@ for (const id of ['refmod.create', 'refmod.save', 'refmod.delete', 'refmod.build
 for (const id of ['refmod.favorite', 'refmod.adopt']) DIRECT_ACTIONS.add(id)
 for (const id of ['profile.open_folder', 'profile.search']) VIEW_ACTIONS.add(id)
 for (const id of ['profile.folder_create', 'profile.folder_rename', 'profile.folder_move', 'profile.folder_delete', 'profile.move', 'profile.reorder']) COMMIT_ACTIONS.add(id)
-for (const id of ['library.assign_group', 'library.delete', 'group.add_images', 'group.remove_images', 'group.delete_images', 'group.auto_collect_all', 'group.rebuild_folders']) COMMIT_ACTIONS.add(id)
+for (const id of ['library.assign_group', 'library.delete', 'group.add_images', 'group.remove_images', 'group.move_images', 'group.delete_images', 'group.auto_collect_all', 'group.rebuild_folders']) COMMIT_ACTIONS.add(id)
 for (const id of ['nai.generate', 'codex.generate', 'imageapi.generate', 'comfy.generate']) COMMIT_ACTIONS.add(id)
 for (const id of ['image_detail.assign_group', 'image_detail.delete']) COMMIT_ACTIONS.add(id)
 for (const id of ['library.filters', 'group.source', 'group.select_images', 'image_detail.open_metadata', 'image_detail.step', 'image_detail.similar']) VIEW_ACTIONS.add(id)

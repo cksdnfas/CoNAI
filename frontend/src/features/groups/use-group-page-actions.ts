@@ -10,6 +10,7 @@ import {
   deleteGroups,
   downloadGroupArchive,
   moveGroups,
+  moveImagesBetweenGroups,
   removeImagesFromGroup,
   startAllGroupsAutoCollect,
   getLiveGroupAutoCollectJob,
@@ -25,7 +26,8 @@ import { deleteImagesBulk } from '@/lib/api-images'
 import type { GroupAutoCollectAllResult, GroupAutoCollectResult, GroupDownloadType, GroupMutationInput, GroupRecord, GroupWithHierarchy } from '@/types/group'
 import type { GroupEditorState, GroupSourceDefinition } from './group-page-shared'
 import { useI18n } from '@/i18n'
-import { formatGroupBulkAddNotice, formatGroupBulkRemoveNotice } from './group-bulk-result-messages'
+import { formatGroupBulkAddNotice, formatGroupBulkMoveNotice, formatGroupBulkRemoveNotice } from './group-bulk-result-messages'
+import type { GroupImageDrop } from './use-group-dnd'
 import { collectGroupSubtreeIds } from './group-option-utils'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 
@@ -302,16 +304,33 @@ export function useGroupPageActions({
     },
   })
 
-  // Drag-and-drop onto a tree row: same bulk add, but the selection and any open modal stay as they are.
+  // 드래그로 추가할 때는 이미지 선택을 유지한다.
   const dropImagesToGroupMutation = useMutation({
-    mutationFn: ({ groupId: targetGroupId, compositeHashes }: { groupId: number; groupName: string; compositeHashes: string[] }) => addImagesToGroup(targetGroupId, compositeHashes),
+    mutationFn: ({ targetGroupId, compositeHashes }: GroupImageDrop) => addImagesToGroup(targetGroupId, compositeHashes),
     onSuccess: async (result, variables) => {
       const notice = formatGroupBulkAddNotice(result, t, formatNumber)
-      showSnackbar({ ...notice, message: `${variables.groupName} · ${notice.message}` })
+      showSnackbar({ ...notice, message: `${variables.targetName} · ${notice.message}` })
       await refreshCustomGroupQueries()
     },
     onError: (error) => {
       showSnackbar({ message: error instanceof Error ? error.message : t('groups.use.group.page.actions.failed.to.add.to.group'), tone: 'error' })
+    },
+  })
+
+  const dropMoveImagesToGroupMutation = useMutation({
+    mutationFn: ({ sourceGroupId, targetGroupId, compositeHashes }: GroupImageDrop) =>
+      moveImagesBetweenGroups(sourceGroupId, targetGroupId, compositeHashes),
+    onSuccess: async (result, { sourceGroupId, targetName, compositeHashes }) => {
+      if (isCustomSource && sourceGroupId === selectedGroupId) {
+        const moved = new Set(compositeHashes)
+        setSelectedGroupImageIds((current) => current.filter((id) => !moved.has(id)))
+      }
+      const notice = formatGroupBulkMoveNotice(result, t, formatNumber)
+      showSnackbar({ ...notice, message: `${targetName} · ${notice.message}` })
+      await refreshCustomGroupQueries()
+    },
+    onError: (error) => {
+      showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '이미지를 옮기지 못했어.', en: 'Failed to move images.' }), tone: 'error' })
     },
   })
 
@@ -510,12 +529,15 @@ export function useGroupPageActions({
     })
   }
 
-  const handleDropImagesToGroup = (targetGroupId: number, groupName: string, compositeHashes: string[]) => {
-    if (compositeHashes.length === 0 || dropImagesToGroupMutation.isPending) {
-      return
+  const moveSelectedImagesToGroup = async (targetGroupId: number) => {
+    const target = allGroups.find((group) => group.id === targetGroupId)
+    if (!isCustomSource || !selectedGroupId || !target || targetGroupId === selectedGroupId || !selectedGroupCompositeHashes.length) {
+      throw new Error('옮길 이미지와 대상 그룹을 다시 확인해줘.')
     }
-
-    dropImagesToGroupMutation.mutate({ groupId: targetGroupId, groupName, compositeHashes })
+    const result = await dropMoveImagesToGroupMutation.mutateAsync({
+      sourceGroupId: selectedGroupId, targetGroupId, targetName: target.name, compositeHashes: selectedGroupCompositeHashes,
+    })
+    if (result.errors?.length) throw new Error(result.errors.join(', '))
   }
 
   const handleRemoveSelectedImages = async () => {
@@ -553,6 +575,7 @@ export function useGroupPageActions({
     downloadGroupArchiveMutation,
     assignToGroupMutation,
     dropImagesToGroupMutation,
+    dropMoveImagesToGroupMutation,
     removeGroupImagesMutation,
     deleteSelectedImagesMutation,
     canDeleteImages,
@@ -579,7 +602,7 @@ export function useGroupPageActions({
     handleDeleteSelectedImages,
     handleOpenAssignModal,
     handleAssignSelectedImages,
-    handleDropImagesToGroup,
+    moveSelectedImagesToGroup,
     handleRemoveSelectedImages,
   }
 }

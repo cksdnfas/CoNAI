@@ -11,8 +11,9 @@ import type { ImageRecord } from '@/types/image'
 import { getGroupHierarchyTotalCount, type GroupCountMaps } from '@/features/groups/group-count-utils'
 import { GroupColorDot } from './group-color-dot'
 import { GroupCoverMosaic } from './group-cover-mosaic'
+import type { GroupDndProps } from '../use-group-dnd'
 
-interface GroupRootOverviewProps {
+interface GroupRootOverviewProps extends GroupDndProps {
   groups: GroupWithHierarchy[]
   countMaps: GroupCountMaps
   sourceKey: 'custom' | 'folders'
@@ -35,6 +36,11 @@ export function GroupRootOverview({
   isLoading = false,
   error = null,
   onRetry,
+  dropTarget,
+  canDragGroup,
+  onGroupPointerDown,
+  onGroupDragStart,
+  onGroupDragEnd,
 }: GroupRootOverviewProps) {
   const { t, formatNumber } = useI18n()
   const hasError = error !== null && error !== undefined
@@ -56,12 +62,17 @@ export function GroupRootOverview({
       ) : null}
 
       {!isLoading && !hasError && groups.length > 0 ? (
-        <div className="grid grid-cols-2 gap-x-4 gap-y-5 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+        <div {...dropTarget?.containerProps} className="grid grid-cols-2 gap-x-4 gap-y-5 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {groups.map((group) => {
             const totalCount = getGroupHierarchyTotalCount(group, countMaps)
             return (
               <OverlayCard
                 key={group.id}
+                dropAttributes={dropTarget?.getTargetAttributes(String(group.id))}
+                draggable={canDragGroup || undefined}
+                onPointerDown={onGroupPointerDown}
+                onDragStart={(event) => onGroupDragStart?.(group.id, event)}
+                onDragEnd={onGroupDragEnd}
                 onOpen={() => onOpenGroup(group.id)}
                 menu={getGroupMenu(group)}
                 mediaClassName="aspect-4/3"

@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react'
 import { Check, Copy, SquarePen, Star } from 'lucide-react'
 import { CharacterCard } from '@/components/common/character-card'
 import { OverlayCardHoverOnly } from '@/components/common/overlay-card'
@@ -13,7 +14,7 @@ import { characterThumbnailUrl, localizedTagName } from '../character-library-sh
  * count over it. Thumbnails only; the originals load in the editor. Favorite and select float in the top corners;
  * edit and copy stay in the actions/context menu. A favorite without a key shows a star.
  */
-export function CharacterSettingCard({ setting, onOpen, onDoubleClick, menu, selected, open, disabled, onToggleFavorite, onToggleSelect, onCopyTags, onEdit }: {
+export function CharacterSettingCard({ setting, onOpen, onDoubleClick, menu, selected, open, disabled, onToggleFavorite, onToggleSelect, onCopyTags, onEdit, ...dragProps }: {
   setting: CharacterSettingSummary
   onOpen: () => void
   onDoubleClick?: () => void
@@ -26,12 +27,13 @@ export function CharacterSettingCard({ setting, onOpen, onDoubleClick, menu, sel
   onToggleSelect?: () => void
   onCopyTags?: () => void
   onEdit?: () => void
-}) {
+} & Pick<ComponentProps<typeof CharacterCard>, 'draggable' | 'onPointerDown' | 'onDragStart' | 'onDragEnd'>) {
   const { t, language } = useI18n()
   const favoriteLabel = setting.favorite ? t({ ko: '즐겨찾기 해제', en: 'Unfavorite' }) : t({ ko: '즐겨찾기', en: 'Favorite' })
   const subtitle = [setting.copyright ? localizedTagName(language, setting.copyright, setting.copyrightTranslated) : null, setting.outfitCount > 0 ? t({ ko: '의상 {count}벌', en: '{count} outfits' }, { count: setting.outfitCount }) : null].filter(Boolean).join(' · ')
   return (
     <CharacterCard
+      {...dragProps}
       name={setting.name}
       onOpen={onOpen}
       onDoubleClick={onDoubleClick}

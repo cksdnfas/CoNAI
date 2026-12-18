@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { FolderOpen } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { ErrorState } from '@/components/ui/error-state'
 import { SearchField } from '@/components/common/search-field'
 import { SegmentedControl } from '@/components/common/segmented-control'
@@ -7,13 +9,12 @@ import { usePageSidebar } from '@/components/ui/sidebar'
 import type { ActionMenuEntry } from '@/components/ui/action-menu'
 import type { GroupWithHierarchy } from '@/types/group'
 import type { GroupCountMaps } from '@/features/groups/group-count-utils'
-import { isGroupImageDrag, readGroupImageDrag } from '@/features/groups/group-image-drag'
+import { GROUP_ROOT_DROP_ID, type GroupDndProps } from '../use-group-dnd'
 import type { GroupSourceKey } from '@/features/groups/group-page-shared'
 import { GroupTree } from './group-tree'
 import { useI18n } from '@/i18n'
-import { useDropTarget } from '@/lib/use-drop-target'
 
-interface GroupExplorerSidebarPanelProps {
+interface GroupExplorerSidebarPanelProps extends GroupDndProps {
   sourceKey: GroupSourceKey
   groups: GroupWithHierarchy[]
   countMaps: GroupCountMaps
@@ -23,8 +24,8 @@ interface GroupExplorerSidebarPanelProps {
   errorMessage?: string | null
   onSelectSource: (sourceKey: GroupSourceKey) => void
   onSelectGroup: (groupId: number) => void
-  /** Custom groups only: images dropped on a tree row. */
-  onDropImages?: (groupId: number, compositeHashes: string[]) => void
+  rootLabel: string
+  onSelectRoot: () => void
   /** Custom groups only: a row's actions (edit, move, delete…), opened by right-click / long-press. */
   getGroupMenu?: (group: GroupWithHierarchy) => ActionMenuEntry[]
 }
@@ -43,8 +44,11 @@ export function GroupExplorerSidebarPanel({
   errorMessage,
   onSelectSource,
   onSelectGroup,
-  onDropImages,
+  rootLabel,
+  onSelectRoot,
+  dropTarget,
   getGroupMenu,
+  ...dragProps
 }: GroupExplorerSidebarPanelProps) {
   const { t } = useI18n()
   const pageSidebar = usePageSidebar()
@@ -54,17 +58,6 @@ export function GroupExplorerSidebarPanel({
     }
   }
   const [filterText, setFilterText] = useState('')
-  const canDrop = Boolean(onDropImages)
-  const drop = useDropTarget({
-    accepts: (_groupId, event) => canDrop && isGroupImageDrag(event.dataTransfer),
-    dropEffect: 'copy',
-    onDrop: (groupId, event) => {
-      const compositeHashes = readGroupImageDrag(event.dataTransfer)
-      if (compositeHashes.length > 0) {
-        onDropImages?.(Number(groupId), compositeHashes)
-      }
-    },
-  })
 
   const header = (
     <div className="space-y-2">
@@ -109,13 +102,29 @@ export function GroupExplorerSidebarPanel({
       ) : null}
 
       {!isLoading && !isError ? (
-        <div {...drop.containerProps}>
+        <div {...dropTarget?.containerProps}>
+          {!filterText.trim() ? (
+            <Button
+              variant="nav"
+              size="sm"
+              data-active={selectedGroupId === undefined ? 'true' : undefined}
+              {...dropTarget?.getTargetAttributes(GROUP_ROOT_DROP_ID)}
+              onClick={() => {
+                closeDrawer()
+                onSelectRoot()
+              }}
+            >
+              <FolderOpen />
+              {rootLabel}
+            </Button>
+          ) : null}
           <GroupTree
             groups={groups}
             countMaps={countMaps}
             selectedGroupId={selectedGroupId}
             filterText={filterText}
-            dropTarget={drop}
+            dropTarget={dropTarget}
+            {...dragProps}
             getGroupMenu={getGroupMenu}
             onSelectGroup={(groupId) => {
               closeDrawer()

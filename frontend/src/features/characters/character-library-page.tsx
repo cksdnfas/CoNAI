@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type DragEvent, type PointerEvent, type ReactNode } from 'react'
 import { useLibraryLocation, positiveLibraryId as positiveId } from '@/components/common/use-library-location'
 import { LibraryFolderContent, libraryFolderView } from '@/components/common/library-folder-content'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -51,6 +51,8 @@ import {
   type CharacterSettingSummary,
 } from '@/lib/api-character-library'
 import { getErrorMessage } from '@/lib/error-message'
+import { useMoveDrag } from '@/lib/move-drag'
+import { useDropTarget } from '@/lib/use-drop-target'
 import { LoadMoreSentinel } from '@/features/posts/post-attach-shared'
 import { folderSubtreeIds, loadNextBatch, refreshCharacterViews, useCharacterFacets, useCharacterFolders, useCharacterSettingsPages } from './character-library-shared'
 import { CharacterCatalogPage } from './character-catalog-page'
@@ -69,6 +71,9 @@ import type { CharacterAppearanceTab } from '@/features/settings/components/char
 
 type NameDialogState = { mode: 'create'; parentId: number | null; name: string } | { mode: 'rename'; folder: CharacterFolder; name: string }
 type MoveState = { kind: 'folder'; folder: CharacterFolder } | { kind: 'setting'; setting: CharacterSettingSummary }
+
+const CHARACTER_SETTING_DRAG_TYPE = 'application/x-conai-character-setting-ids'
+const CHARACTER_FOLDER_DRAG_TYPE = 'application/x-conai-character-folder-ids'
 
 /**
  * 캐릭터: the appearance library and the Danbooru character catalog. The library's URL holds the open folder
@@ -302,6 +307,48 @@ function AppearanceLibraryPage() {
     },
     onError: (error) => onError(error, t({ ko: '선택한 외형 설정을 바꾸지 못했어.', en: 'Could not change the selected settings.' })),
   })
+  const settingDrag = useMoveDrag(CHARACTER_SETTING_DRAG_TYPE)
+  const folderDrag = useMoveDrag(CHARACTER_FOLDER_DRAG_TYPE)
+  const canDragAndDrop = canEdit && !editor.busy && !moveMutation.isPending && !bulkMutation.isPending
+  /**
+   * What a drag would move into folder `to` (null: top level), when allowed. The selection outlives folder changes, so
+   * dragged settings move when any of them is elsewhere. `fromPayload`: read the drop's payload, not the started ids.
+   */
+  const dragMove = (event: DragEvent, to: number | null, fromPayload: boolean) => {
+    if (!canDragAndDrop) return null
+    if (settingDrag.isDrag(event)) {
+      const ids = (fromPayload ? settingDrag.readDrop(event) : settingDrag.getDraggedIds()) ?? []
+      const settings = ids.map(Number).map((id) => selected.get(id) ?? loaded?.find((item) => item.id === id)).filter((item): item is CharacterSettingSummary => Boolean(item))
+      return settings.some((setting) => setting.folderId !== to) ? { kind: 'settings' as const, settings } : null
+    }
+    if (folderDrag.isDrag(event)) {
+      const [id] = (fromPayload ? folderDrag.readDrop(event) : folderDrag.getDraggedIds()) ?? []
+      const folder = folders.find((entry) => String(entry.id) === id)
+      return folder && folder.parentId !== to && (to === null || !folderSubtreeIds(folders, folder.id).has(to)) ? { kind: 'folder' as const, folder } : null
+    }
+    return null
+  }
+  const dropFolderId = (targetId: string) => (targetId === 'root' ? null : Number(targetId))
+  const dropTarget = useDropTarget({
+    dropEffect: 'move',
+    accepts: (targetId, event) => dragMove(event, dropFolderId(targetId), false) !== null,
+    onDrop: (targetId, event) => {
+      const to = dropFolderId(targetId)
+      const move = dragMove(event, to, true)
+      if (!move) return
+      if (move.kind === 'folder') moveMutation.mutate({ state: { kind: 'folder', folder: move.folder }, to })
+      // A lone unselected card keeps the single move's revision check and leaves the selection alone.
+      else if (move.settings.length === 1 && !selected.has(move.settings[0].id)) moveMutation.mutate({ state: { kind: 'setting', setting: move.settings[0] }, to })
+      else bulkMutation.mutate({ action: 'move', ids: move.settings.map((setting) => setting.id), folderId: to })
+    },
+  })
+  const pageDropTarget = canEdit ? dropTarget : undefined
+  const folderDragProps = {
+    canDragFolder: canDragAndDrop,
+    onFolderPointerDown: (_: CharacterFolder, event: PointerEvent<HTMLElement>) => folderDrag.trackPointer(event),
+    onFolderDragStart: (folder: CharacterFolder, event: DragEvent<HTMLElement>) => { folderDrag.start(event, [String(folder.id)]) },
+    onFolderDragEnd: folderDrag.end,
+  }
   const toggleFavorite = (setting: CharacterSettingSummary) => bulkMutation.mutate({ action: 'favorite', ids: [setting.id], favorite: !setting.favorite })
   const deleteSelected = async () => {
     const settings = [...selected.values()]
@@ -400,7 +447,8 @@ function AppearanceLibraryPage() {
         {query ? <Heading level={3} as="h2" className="truncate">{t({ ko: '‘{query}’ 검색 결과', en: 'Results for ‘{query}’' }, { query })}</Heading> : filtering ? <Heading level={3} as="h2" className="truncate">{t({ ko: '라이브러리 전체 · 필터 결과', en: 'Whole library · filtered' })}</Heading> : path.length ? (
           <PathBreadcrumbs
             ariaLabel={t({ ko: '폴더 경로', en: 'Folder path' })}
-            items={[{ key: 'root', label: t({ ko: '최상위', en: 'Top level' }), onClick: () => openFolder(null) }, ...path.map((folder) => ({ key: String(folder.id), label: folder.name, onClick: () => openFolder(folder.id) }))]}
+            dropTarget={pageDropTarget}
+            items={[{ key: 'root', label: t({ ko: '최상위', en: 'Top level' }), onClick: () => openFolder(null), dropId: 'root' }, ...path.map((folder) => ({ key: String(folder.id), label: folder.name, onClick: () => openFolder(folder.id), dropId: String(folder.id) }))]}
           />
         ) : null}
       </>}
@@ -439,13 +487,13 @@ function AppearanceLibraryPage() {
       sidebarLabel={t('characterLibraryPage.folders')}
       sidebar={(
         <div className="space-y-3">
-          <CharacterFolderSidebar folders={folders} selectedId={query || filtering ? null : folderId} loading={foldersQuery.isPending} error={foldersQuery.isError ? foldersQuery.error : null} onSelect={(id) => openFolder(id)} onCreate={canEdit ? () => setNameDialog({ mode: 'create', parentId: folderId, name: '' }) : undefined} getMenu={canEdit ? folderMenu : undefined} />
+          <CharacterFolderSidebar folders={folders} selectedId={query || filtering ? null : folderId} loading={foldersQuery.isPending} error={foldersQuery.isError ? foldersQuery.error : null} onSelect={(id) => openFolder(id)} onCreate={canEdit ? () => setNameDialog({ mode: 'create', parentId: folderId, name: '' }) : undefined} getMenu={canEdit ? folderMenu : undefined} dropTarget={pageDropTarget} rootDropId="root" {...folderDragProps} />
           <CharacterFacetPanel facets={facetsQuery.data} filters={filters} loading={facetsQuery.isPending} onChange={(next) => setListView({ filters: next })} />
         </div>
       )}
       toolbar={toolbar}
     >
-      <LibraryFolderContent folderMissing={folderMissing} subfolders={filtering ? [] : subfolders} query={query} rootLabel={rootLabel} onOpen={openFolder} getMenu={folderMenu}>
+      <LibraryFolderContent folderMissing={folderMissing} subfolders={filtering ? [] : subfolders} query={query} rootLabel={rootLabel} onOpen={openFolder} getMenu={folderMenu} dropTarget={pageDropTarget} {...folderDragProps}>
           <RowGroup heading={t('characterLibraryPage.settings')} count={settingsTotal}>
             <CharacterSettingGrid
               errorTitle={t({ ko: '외형 설정을 불러오지 못했어', en: 'Could not load settings' })}
@@ -468,6 +516,13 @@ function AppearanceLibraryPage() {
                   onCopyTags={() => void copyTags(setting)}
                   onEdit={canEdit ? () => openSetting(setting.id) : undefined}
                   menu={settingMenu(setting)}
+                  draggable={canDragAndDrop}
+                  onPointerDown={settingDrag.trackPointer}
+                  onDragStart={(event) => {
+                    const ids = selected.has(setting.id) ? [...selected.keys()].map(String) : [String(setting.id)]
+                    settingDrag.start(event, ids, ids.length > 1 ? t({ ko: '{count}개 항목', en: '{count} items' }, { count: ids.length }) : undefined)
+                  }}
+                  onDragEnd={settingDrag.end}
                 />
               )}
               empty={(

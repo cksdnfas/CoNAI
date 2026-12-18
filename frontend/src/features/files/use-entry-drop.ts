@@ -1,6 +1,6 @@
-import { useRef, type DragEvent } from 'react'
+import type { DragEvent } from 'react'
+import { useMoveDrag } from '@/lib/move-drag'
 import { useDropTarget } from '@/lib/use-drop-target'
-import { droppedIds, isMoveDrag, startMoveDrag } from './file-drag'
 import { collectDroppedEntries, type UploadEntry } from './folder-upload'
 
 /**
@@ -20,17 +20,16 @@ export function useEntryDrop({ moveType, canMove, canUpload, busy, allowsMove, o
   /** With it, files and folders from the computer arrive as entries (folders walked) instead of through `onUpload`. */
   onUploadTree?: (entries: Promise<UploadEntry[]>, folderId: string) => void
 }) {
-  // What this list is dragging: a dragover cannot read the payload, only the types.
-  const dragged = useRef<string[]>([])
+  const move = useMoveDrag(moveType)
   const drop = useDropTarget({
     accepts: (folderId, event) => {
       if (busy) return false
-      if (isMoveDrag(event, moveType)) return canMove && allowsMove(folderId, dragged.current)
+      if (move.isDrag(event)) return canMove && allowsMove(folderId, move.getDraggedIds())
       return canUpload && event.dataTransfer.types.includes('Files')
     },
-    dropEffect: (_folderId, event) => (isMoveDrag(event, moveType) ? 'move' : 'copy'),
+    dropEffect: (_folderId, event) => (move.isDrag(event) ? 'move' : 'copy'),
     onDrop: (folderId, event) => {
-      const ids = droppedIds(event, moveType)
+      const ids = move.readDrop(event)
       if (ids) {
         if (ids.length > 0 && allowsMove(folderId, ids)) onMove(ids, folderId)
       } else if (onUploadTree) {
@@ -53,11 +52,8 @@ export function useEntryDrop({ moveType, canMove, canUpload, busy, allowsMove, o
   return {
     drop: { ...drop, containerProps: { ...drop.containerProps, onDragOver: refuseFiles(drop.containerProps.onDragOver), onDrop: refuseFiles(drop.containerProps.onDrop) } },
     startMove: (event: DragEvent, ids: string[]) => {
-      dragged.current = ids
-      startMoveDrag(event, moveType, ids)
+      move.start(event, ids)
     },
-    endMove: () => {
-      dragged.current = []
-    },
+    endMove: move.end,
   }
 }

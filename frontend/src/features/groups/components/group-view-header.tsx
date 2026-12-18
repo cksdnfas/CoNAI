@@ -1,4 +1,4 @@
-import { Bot, ChevronLeft, Download, FolderInput, FolderPlus, Pencil, Play, Trash2 } from 'lucide-react'
+import { Bot, ChevronLeft, Download, FolderInput, FolderPlus, MousePointer2, Pencil, Play, Trash2 } from 'lucide-react'
 import { PageToolbar } from '@/components/common/page-toolbar'
 import { PathBreadcrumbs } from '@/components/common/path-breadcrumbs'
 import { ActionMenuButton } from '@/components/ui/action-menu'
@@ -9,6 +9,9 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { COUNT_UNITS, type CountState } from '@/lib/count-display'
 import type { GroupBreadcrumbItem } from '@/types/group'
+import type { DropTarget } from '@/lib/use-drop-target'
+import { GROUP_IMAGE_DROP_LABELS, type GroupImageDropPreference } from '../group-image-drop-preference'
+import { GROUP_ROOT_DROP_ID } from '../use-group-dnd'
 import { GroupColorDot } from './group-color-dot'
 
 interface GroupViewHeaderProps {
@@ -19,6 +22,10 @@ interface GroupViewHeaderProps {
   rootLabel: string
   countState: CountState
   isCustomSource: boolean
+  canEdit: boolean
+  dropTarget?: DropTarget
+  imageDropPreference: GroupImageDropPreference
+  onEditImageDropPreference: () => void
   /** The account may delete groups (the delete right). */
   canDelete?: boolean
   autoCollect?: { enabled: boolean; conditionCount: number }
@@ -47,6 +54,10 @@ export function GroupViewHeader({
   rootLabel,
   countState,
   isCustomSource,
+  canEdit,
+  dropTarget,
+  imageDropPreference,
+  onEditImageDropPreference,
   canDelete = false,
   autoCollect,
   compact = false,
@@ -110,6 +121,10 @@ export function GroupViewHeader({
       <ActionMenuButton label={t({ ko: '더 보기', en: 'More' })} entries={[
         { key: 'download', icon: Download, onSelect: onDownload, disabled: isDownloadPending, label: isDownloadPending ? t('groups.components.group.detail.header.card.preparing') : t('groups.components.group.detail.header.card.download') },
         isCustomSource && { key: 'move', icon: FolderInput, onSelect: onMove, label: t({ ko: '다른 위치로 옮기기', en: 'Move to…' }) },
+        isCustomSource && canEdit && {
+          key: 'image-drop', icon: MousePointer2, onSelect: onEditImageDropPreference,
+          label: t({ ko: '이미지 드래그 동작 · {mode}', en: 'Image drop behavior · {mode}' }, { mode: t(GROUP_IMAGE_DROP_LABELS[imageDropPreference ?? 'ask']) }),
+        },
         '-',
         isCustomSource && canDelete && { key: 'delete', icon: Trash2, onSelect: onDelete, disabled: isDeletePending, destructive: true, label: t({ ko: '그룹 삭제', en: 'Delete group' }) },
       ]} />
@@ -137,7 +152,14 @@ export function GroupViewHeader({
     </div>
   ) : (
     <div className="flex min-w-0 items-center gap-1">
-      <PathBreadcrumbs ariaLabel={t({ ko: '그룹 경로', en: 'Group path' })} items={[{ key: 'root', label: rootLabel, onClick: onOpenRoot }, ...pathItems.map((item) => ({ key: String(item.id), label: item.name, onClick: () => onOpenGroup(item.id) }))]} />
+      <PathBreadcrumbs
+        ariaLabel={t({ ko: '그룹 경로', en: 'Group path' })}
+        dropTarget={dropTarget}
+        items={[
+          { key: 'root', dropId: GROUP_ROOT_DROP_ID, label: rootLabel, onClick: onOpenRoot },
+          ...pathItems.map((item) => ({ key: String(item.id), dropId: String(item.id), label: item.name, onClick: () => onOpenGroup(item.id) })),
+        ]}
+      />
       <GroupColorDot color={color} size="md" />
       <h1 className="sr-only">{name}</h1>
     </div>

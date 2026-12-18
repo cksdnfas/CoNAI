@@ -11,8 +11,9 @@ import { getGroupHierarchyTotalCount, type GroupCountMaps } from '@/features/gro
 import type { GroupWithHierarchy } from '@/types/group'
 import { GroupColorDot } from './group-color-dot'
 import { filterGroupsByName } from './group-tree'
+import type { GroupDndProps } from '../use-group-dnd'
 
-interface GroupManageViewProps {
+interface GroupManageViewProps extends GroupDndProps {
   groups: GroupWithHierarchy[]
   countMaps: GroupCountMaps
   selectedIds: number[]
@@ -45,7 +46,9 @@ function flattenGroupTree(groups: GroupWithHierarchy[]) {
 }
 
 /** Every custom group as a checkable row, for deleting or moving many groups at once (Shift+click picks a range). */
-export function GroupManageView({ groups, countMaps, selectedIds, onSelectedIdsChange, onOpenGroup }: GroupManageViewProps) {
+export function GroupManageView({
+  groups, countMaps, selectedIds, onSelectedIdsChange, onOpenGroup, dropTarget, canDragGroup, onGroupPointerDown, onGroupDragStart, onGroupDragEnd,
+}: GroupManageViewProps) {
   const { t, formatNumber } = useI18n()
   const [filterText, setFilterText] = useState('')
   const anchorIdRef = useRef<number | null>(null)
@@ -93,6 +96,7 @@ export function GroupManageView({ groups, countMaps, selectedIds, onSelectedIdsC
       {rows.length === 0 ? (
         <EmptyState size="compact" title={t({ ko: '맞는 그룹이 없어', en: 'No matching groups' })} />
       ) : (
+        <div {...dropTarget?.containerProps}>
         <DataTable
           head={(
             <>
@@ -113,7 +117,18 @@ export function GroupManageView({ groups, countMaps, selectedIds, onSelectedIdsC
           {rows.map(({ group, depth }) => {
             const selected = selectedSet.has(group.id)
             return (
-              <DataTr key={group.id} interactive selected={selected} className="cursor-pointer select-none" onClick={(event) => toggle(group.id, event.shiftKey)}>
+              <DataTr
+                key={group.id}
+                {...dropTarget?.getTargetAttributes(String(group.id))}
+                interactive
+                selected={selected}
+                className="cursor-pointer select-none"
+                draggable={canDragGroup || undefined}
+                onPointerDown={onGroupPointerDown}
+                onDragStart={canDragGroup && onGroupDragStart ? (event) => onGroupDragStart(selected ? selectedIds : [group.id], event) : undefined}
+                onDragEnd={canDragGroup ? onGroupDragEnd : undefined}
+                onClick={(event) => toggle(group.id, event.shiftKey)}
+              >
                 <DataCheckTd>
                   <Checkbox
                     checked={selected}
@@ -154,6 +169,7 @@ export function GroupManageView({ groups, countMaps, selectedIds, onSelectedIdsC
             )
           })}
         </DataTable>
+        </div>
       )}
     </section>
   )

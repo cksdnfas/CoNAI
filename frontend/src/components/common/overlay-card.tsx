@@ -22,7 +22,7 @@ export function OverlayCardHoverOnly({ shown = false, children }: { shown?: bool
  * the top corners, and `details` + `actions` unfold under the title on hover or focus (always on touch screens).
  * The picture is the open button; text layers let clicks through to it, so only real controls take their own clicks.
  */
-export function OverlayCard({ media, mediaClassName = 'aspect-[3/4]', label, title, subtitle, leading, meta, badges, topStart, topEnd, details, actions, menu, selected, current, dimmed = false, onOpen, className, ...buttonProps }: {
+export function OverlayCard({ media, mediaClassName = 'aspect-[3/4]', label, title, subtitle, leading, meta, badges, topStart, topEnd, details, actions, menu, selected, current, dimmed = false, onOpen, dropAttributes, className, ...buttonProps }: {
   /** Fills the media frame (img / mosaic / fallback). */
   media: ReactNode
   /** Frame size only (aspect), e.g. `aspect-4/3`. */
@@ -49,15 +49,18 @@ export function OverlayCard({ media, mediaClassName = 'aspect-[3/4]', label, tit
   current?: boolean
   dimmed?: boolean
   onOpen: () => void
+  /** `useDropTarget().getTargetAttributes(id)`: the whole card (⋯ key included) is the drop target. */
+  dropAttributes?: Record<`data-${string}`, string | undefined>
   /** The card's layout in its grid only. */
   className?: string
-} & Pick<ComponentProps<'button'>, 'onDoubleClick' | 'disabled' | 'draggable' | 'onDragStart' | 'onDragEnd'>) {
+} & Pick<ComponentProps<'button'>, 'onDoubleClick' | 'disabled' | 'draggable' | 'onDragStart' | 'onDragEnd' | 'onPointerDown'>) {
   const { t } = useI18n()
   const card = (
     <div
       data-slot="overlay-card"
       data-selected={selected ? 'true' : undefined}
       data-current={current ? 'true' : undefined}
+      {...dropAttributes}
       className={cn(
         'group/overlay-card relative isolate min-w-0 overflow-hidden rounded-md bg-fill transition-shadow hover:shadow-elevation-2',
         // Focus, selection and the open card are an inset ring on a layer above the picture, so a scrolling grid never
@@ -66,6 +69,8 @@ export function OverlayCard({ media, mediaClassName = 'aspect-[3/4]', label, tit
         'has-[>button:focus-visible]:after:ring-2 has-[>button:focus-visible]:after:ring-inset has-[>button:focus-visible]:after:ring-ring',
         selected && 'after:ring-2 after:ring-inset after:ring-primary',
         current && selected === undefined && 'after:ring-2 after:ring-inset after:ring-primary/60',
+        // After the selection rings, so a drop target over a selected card still reads as one.
+        'data-[drop-target=true]:bg-primary/15 data-[drop-target=true]:after:ring-2 data-[drop-target=true]:after:ring-inset data-[drop-target=true]:after:ring-primary/80',
         className,
       )}
     >

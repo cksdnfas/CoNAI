@@ -16,8 +16,8 @@ import {
   countVisibleImagesByGroupQuery,
 } from './GroupImageQueries';
 import { LIBRARY_BATCH_SIZE, pageBoundary, placeholders, type LibraryBatchHooks } from '../services/maintenance/libraryBatch';
-import { addImagesManuallyInPages, addImagesToGroupManually, removeImagesInPages } from './GroupMembershipCommands';
-export type { GroupBulkAddCounts, GroupBulkRemoveCounts } from './GroupMembershipCommands';
+import { addImagesManuallyInPages, addImagesToGroupManually, moveImagesBetweenGroupsInPages, removeImagesInPages } from './GroupMembershipCommands';
+export type { GroupBulkAddCounts, GroupBulkMoveCounts, GroupBulkRemoveCounts } from './GroupMembershipCommands';
 
 let autoCollectStageCounter = 0;
 
@@ -277,6 +277,7 @@ export class ImageGroupModel {
   static addImagesToGroupManually = addImagesToGroupManually;
   static addImagesManuallyInPages = addImagesManuallyInPages;
   static removeImagesInPages = removeImagesInPages;
+  static moveImagesBetweenGroupsInPages = moveImagesBetweenGroupsInPages;
 
   /**
    * 이미지를 그룹에 추가 (composite_hash 기반)

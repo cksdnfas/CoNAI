@@ -366,7 +366,8 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 - 이미지 식별자는 `search_images` 또는 생성 결과의 `composite_hash`입니다. 변경 도구는 `composite_hashes` 배열로 1~500개를 받으며 중복은 한 번만 처리합니다.
 - 그룹은 ID 또는 경로 중 하나로 지정합니다. 추가 도구의 `group_path`는 없는 그룹을 생성합니다. 이동·제외는 기존 그룹만 사용하므로, 새 대상 그룹이 필요하면 `resolve_image_group_path`로 먼저 생성합니다.
 - 추가는 다른 그룹 소속을 유지합니다. `added`, `converted`, `skipped`, `missing_hashes`를 반환하며, 없는 이미지는 `skipped`에도 포함됩니다.
-- 이동은 원본에 직접 속한 이미지만 처리합니다. 대상에 이미 있으면 원본 소속만 제거하고, 대상의 자동수집 소속은 수동으로 전환합니다. 원본과 대상이 같으면 오류입니다. `moved`, `added`, `converted`, `already_in_target`, `skipped`, `skipped_hashes`를 반환합니다.
+- 이동할 때 대상에 이미 있으면 원본 소속만 제거하고, 대상의 자동수집 소속은 수동으로 전환합니다. 원본과 대상이 같으면 오류입니다. `moved`, `added`, `converted`, `already_in_target`, `skipped`, `skipped_hashes`를 반환합니다.
+- MCP `move_images_between_groups`는 직접 소속만 옮기며, [그룹 화면](GROUPS_GUIDE.md#이미지-드래그로-추가하거나-이동하기)과 HTTP `POST /api/groups/:id/images/bulk-move`는 원본의 하위 그룹 소속도 옮깁니다. 하위로 옮길 때는 대상과 그 아래의 소속을 보존합니다.
 - 제외는 원본 파일을 삭제하지 않습니다. `removed`, `skipped`, `skipped_hashes`를 반환합니다. 하위 그룹 소속으로 상위 그룹 목록에 보이는 이미지는 실제 소속 그룹을 조회한 뒤 제거해야 합니다.
 - 추가·이동·제외는 요청 단위 트랜잭션으로 처리합니다. DB 오류가 나면 해당 요청 전체를 되돌립니다. 없는 이미지나 소속은 위 규칙대로 건너뜁니다.
 - **이동·제외는 영구적인 자동수집 차단이 아닙니다.** 원본 그룹의 조건에 맞으면 자동수집 때 다시 들어올 수 있으며, 응답의 `auto_collection_may_readd: true`로 안내합니다.

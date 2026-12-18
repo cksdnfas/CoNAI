@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type DragEvent, type PointerEvent } from 'react'
 import { FolderOpen, Plus } from 'lucide-react'
 import { HierarchyNav } from '@/components/common/hierarchy-nav'
 import { HierarchyPicker } from '@/components/common/hierarchy-picker'
@@ -13,6 +13,7 @@ import { Modal, ModalBody } from '@/components/ui/modal'
 import { usePageSidebar } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useI18n } from '@/i18n'
+import type { DropTarget } from '@/lib/use-drop-target'
 import { sortFoldersByName, type LibraryFolder } from '../character-library-shared'
 
 const getFolderId = (folder: LibraryFolder) => folder.id
@@ -42,7 +43,7 @@ function filterFolders<T extends LibraryFolder>(folders: T[], text: string) {
  * The page sidebar: the top level, a name filter and the folder tree (right-click / long-press for a folder's actions).
  * In the page's narrow-screen drawer a pick closes the drawer (`inDialog`: never, the tree sits in a picker).
  */
-export function CharacterFolderSidebar<T extends LibraryFolder>({ folders, selectedId, loading, error, onSelect, onCreate, getMenu, inDialog = false }: {
+export function CharacterFolderSidebar<T extends LibraryFolder>({ folders, selectedId, loading, error, onSelect, onCreate, getMenu, inDialog = false, dropTarget, rootDropId = 'root', canDragFolder = false, onFolderPointerDown, onFolderDragStart, onFolderDragEnd }: {
   folders: T[]
   /** null: the top level. */
   selectedId: number | null
@@ -52,6 +53,13 @@ export function CharacterFolderSidebar<T extends LibraryFolder>({ folders, selec
   onCreate?: () => void
   getMenu?: (folder: T) => ActionMenuEntry[]
   inDialog?: boolean
+  /** Folders (and the top level, as `rootDropId`) take drops; without it nothing in the tree drags or drops. */
+  dropTarget?: DropTarget
+  rootDropId?: string
+  canDragFolder?: boolean | ((folder: T) => boolean)
+  onFolderPointerDown?: (folder: T, event: PointerEvent<HTMLElement>) => void
+  onFolderDragStart?: (folder: T, event: DragEvent<HTMLElement>) => void
+  onFolderDragEnd?: (folder: T, event: DragEvent<HTMLElement>) => void
 }) {
   const { t } = useI18n()
   const surroundingSidebar = usePageSidebar()
@@ -77,9 +85,9 @@ export function CharacterFolderSidebar<T extends LibraryFolder>({ folders, selec
       {loading ? <div className="space-y-2">{Array.from({ length: 5 }).map((_, index) => <Skeleton key={index} radius="sm" className="h-9 w-full" />)}</div> : null}
       {error ? <ErrorState size="compact" title={t({ ko: '폴더를 불러오지 못했어', en: 'Could not load folders' })} error={error instanceof Error ? error.message : undefined} /> : null}
       {!loading && !error ? (
-        <div className="space-y-1">
+        <div className="space-y-1" {...dropTarget?.containerProps}>
           {!filterText.trim() ? (
-            <Button type="button" variant="nav" size="sm" onClick={() => pick(null)} data-active={selectedId === null ? 'true' : undefined} aria-current={selectedId === null ? 'true' : undefined}>
+            <Button type="button" variant="nav" size="sm" {...dropTarget?.getTargetAttributes(rootDropId)} onClick={() => pick(null)} data-active={selectedId === null ? 'true' : undefined} aria-current={selectedId === null ? 'true' : undefined}>
               <FolderOpen />
               {t({ ko: '최상위', en: 'Top level' })}
             </Button>
@@ -96,6 +104,12 @@ export function CharacterFolderSidebar<T extends LibraryFolder>({ folders, selec
               getLabel={getLabel}
               sortItems={sortFoldersByName}
               getItemMenu={getMenu}
+              expandOnDragHover={Boolean(dropTarget)}
+              getItemDataAttributes={dropTarget ? (folder) => dropTarget.getTargetAttributes(String(folder.id)) : undefined}
+              isItemDraggable={dropTarget && canDragFolder ? (folder) => (typeof canDragFolder === 'function' ? canDragFolder(folder) : true) : undefined}
+              onItemPointerDown={onFolderPointerDown && ((folder, _state, event) => onFolderPointerDown(folder, event))}
+              onItemDragStart={onFolderDragStart && ((folder, _state, event) => onFolderDragStart(folder, event))}
+              onItemDragEnd={onFolderDragEnd && ((folder, _state, event) => onFolderDragEnd(folder, event))}
             />
           ) : filterText.trim() ? <EmptyState size="compact" title={t({ ko: '맞는 폴더가 없어', en: 'No matching folders' })} /> : null}
         </div>

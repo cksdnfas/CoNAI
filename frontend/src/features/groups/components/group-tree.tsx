@@ -5,19 +5,17 @@ import type { ActionMenuEntry } from '@/components/ui/action-menu'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import type { DropTarget } from '@/lib/use-drop-target'
+import type { GroupDndProps } from '../use-group-dnd'
 import { getGroupHierarchyCountDescription, getGroupHierarchyCountLabel, type GroupCountMaps } from '@/features/groups/group-count-utils'
 import type { GroupWithHierarchy } from '@/types/group'
 import { GroupColorDot } from './group-color-dot'
 
-interface GroupTreeProps {
+interface GroupTreeProps extends GroupDndProps {
   groups: GroupWithHierarchy[]
   countMaps: GroupCountMaps
   selectedGroupId?: number
   /** Case-insensitive name filter; matches keep their ancestors so the path stays visible. */
   filterText?: string
-  /** Delegated drop hook of the surrounding container: rows get its target id (the group id) and drop-target look. */
-  dropTarget?: DropTarget
   onSelectGroup: (groupId: number) => void
   /** A row's actions (e.g. "insert this group"), opened by right-click / long-press on the row. */
   getGroupMenu?: (group: GroupWithHierarchy) => ActionMenuEntry[]
@@ -71,7 +69,10 @@ export function filterGroupsByName(groups: GroupWithHierarchy[], filterText: str
   }
 }
 
-export function GroupTree({ groups, countMaps, selectedGroupId, filterText = '', dropTarget, onSelectGroup, getGroupMenu, pickedGroupIds }: GroupTreeProps) {
+export function GroupTree({
+  groups, countMaps, selectedGroupId, filterText = '', onSelectGroup, getGroupMenu, pickedGroupIds,
+  dropTarget, canDragGroup = false, onGroupPointerDown, onGroupDragStart, onGroupDragEnd,
+}: GroupTreeProps) {
   const { formatNumber, t } = useI18n()
   const { visibleGroups, expandedIds } = useMemo(() => filterGroupsByName(groups, filterText), [filterText, groups])
 
@@ -110,6 +111,10 @@ export function GroupTree({ groups, countMaps, selectedGroupId, filterText = '',
       sortItems={sortGroupsByName}
       renderIcon={renderGroupIcon}
       expandOnDragHover={Boolean(dropTarget)}
+      isItemDraggable={() => canDragGroup}
+      onItemPointerDown={(_, __, event) => onGroupPointerDown?.(event)}
+      onItemDragStart={(group, _, event) => onGroupDragStart?.(group.id, event)}
+      onItemDragEnd={onGroupDragEnd}
       getItemDataAttributes={(group) => dropTarget?.getTargetAttributes(String(group.id)) ?? {}}
       getItemMenu={getGroupMenu}
     />

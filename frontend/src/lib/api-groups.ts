@@ -13,6 +13,7 @@ import type {
   GroupAutoCollectResult,
   GroupBreadcrumbItem,
   GroupBulkAddResult,
+  GroupBulkMoveResult,
   GroupBulkRemoveResult,
   GroupDownloadType,
   GroupFileCounts,
@@ -227,6 +228,14 @@ export async function removeImagesFromGroup(groupId: number, compositeHashes: st
   }
 
   return response.data
+}
+
+export function moveImagesBetweenGroups(sourceGroupId: number, targetGroupId: number, compositeHashes: string[]) {
+  return requestApiData<GroupBulkMoveResult>(`/api/groups/${sourceGroupId}/images/bulk-move`, 'groups.update', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target_group_id: targetGroupId, composite_hashes: compositeHashes }),
+  })
 }
 
 /** Start one group's auto-collect job (runtime job `group-auto-collect`). */

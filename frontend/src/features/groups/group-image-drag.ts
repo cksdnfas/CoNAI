@@ -17,7 +17,9 @@ export function readGroupImageDrag(dataTransfer: DataTransfer | null): string[] 
 
   try {
     const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string' && value.length > 0) : []
+    return Array.isArray(parsed) && parsed.every((value): value is string => typeof value === 'string' && value.trim().length > 0)
+      ? [...new Set(parsed)]
+      : []
   } catch {
     return []
   }
@@ -30,7 +32,7 @@ export function writeGroupImageDrag(event: DragEvent, compositeHashes: string[],
     return
   }
 
-  dataTransfer.effectAllowed = 'copy'
+  dataTransfer.effectAllowed = 'copyMove'
   dataTransfer.setData(GROUP_IMAGE_DRAG_TYPE, JSON.stringify(compositeHashes))
 
   if (compositeHashes.length > 1) {

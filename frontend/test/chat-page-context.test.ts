@@ -2271,7 +2271,7 @@ test('page commands preserve draft undo, screen identity and reviewed saves', { 
         sourceKey: 'custom', isCustomSource: true, groups: [], selectedGroupId: 1, selectedImageIds, selectedImageHashes: selectedImageIds,
         images: [{ composite_hash: first }], availableImages, assignableGroups: [], fields: [], apply: () => {},
         openGroup: () => {}, selectSource: () => {}, selectImages: setSelectedImageIds,
-        addImages: async () => {}, removeImages: async () => {}, deleteImages: async () => {},
+        addImages: async () => {}, removeImages: async () => {}, moveImages: async () => {}, deleteImages: async () => {},
         autoCollectAll: async () => {}, rebuildFolders: async () => {},
         createGroup: async () => {}, updateGroup: async () => {}, runAutoCollect: async () => {}, moveGroups: async () => {}, deleteGroups: async () => {},
       })
