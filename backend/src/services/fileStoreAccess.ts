@@ -1,8 +1,8 @@
 import { AuthAccount } from '../models/AuthAccount';
 import { hasConfiguredAuth } from './auth/sessionAccess';
 import { FileStoreError, fileOwnerKey } from './fileStoreService';
-import type { McpRequester } from '../mcp/context';
-import { isRequesterAdmin, requesterPermissionKeys } from '../middleware/featureAccess';
+import type { McpRequestContext, McpRequester } from '../mcp/context';
+import { isRequesterAdmin, requesterPermissionKeys, requireContextRight } from '../middleware/featureAccess';
 
 export type FileStoreAction = 'upload' | 'organize' | 'delete';
 
@@ -31,6 +31,19 @@ export function requireFileStoreOwner(requester: McpRequester | undefined): stri
     throw new FileStoreError('파일 보관함 접근 권한이 없어.', 403);
   }
   return fileOwnerKey(id);
+}
+
+/**
+ * Read access to the shared file store for an MCP request: an account as in requireFileStoreOwner, or an HTTP MCP key
+ * through its permission group's read right. A key's actor never matches a chat-attachment owner, so it sees only shared
+ * files; it never stands for the local bootstrap actor.
+ */
+export function requireFileStoreReader(context: Pick<McpRequestContext, 'requester' | 'keyGroup' | 'keyId'>): string {
+  if (context.requester) return requireFileStoreOwner(context.requester);
+  if (context.keyGroup === undefined) throw new FileStoreError('파일 접근에는 사용자 계정이나 권한 그룹이 연결된 HTTP MCP 키가 필요해.', 403);
+  try { requireContextRight(context, 'read'); }
+  catch { throw new FileStoreError('파일 보관함 접근 권한이 없어.', 403); }
+  return `mcp-key:${context.keyId ?? 'unknown'}`;
 }
 
 /** Authorize a shared-file change; edit permission does not imply delete permission. */

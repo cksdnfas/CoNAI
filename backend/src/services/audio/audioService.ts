@@ -8,8 +8,8 @@ import {
   AUDIO_MIME_BY_EXTENSION,
   getAudioFile,
   ingestAudioBuffer,
-  ingestAudioCopy,
   ingestAudioFile,
+  ingestAudioLink,
   normalizeAudioExtension,
   type AudioFileRecord,
 } from './audioStore';
@@ -732,14 +732,22 @@ export async function importAudioUpload(target: AudioImportTarget, stagedPath: s
   }));
 }
 
-/** Copy one file from the requester's private file store (never moves it). `owner` is a resolved file-store owner key. */
+/**
+ * Link one shared file-store file into a group (hard link, never moved or copied on the same volume). `owner` is a resolved
+ * file-store owner key. The same sound already active in the group is returned instead of a duplicate candidate.
+ */
 export async function importAudioFromFileStore(target: AudioImportTarget, owner: string, fileId: string, accountId: number | null): Promise<AudioCandidate> {
   const group = resolveImportGroup(target);
   const { entry, filePath } = FileStoreService.resolveFile(owner, fileId);
-  return ingestAudioCopy(filePath, entry.name, ({ file }) => insertCandidate({
-    groupId: group.id, file, origin: 'imported', name: candidateNameFrom(entry.name), accountId,
-    provenance: { source: 'file-store', file_id: fileId, original_name: entry.name },
-  }));
+  return ingestAudioLink(filePath, entry.name, ({ file }) => {
+    const existing = db().prepare(`SELECT id FROM audio_candidates WHERE group_id = ? AND file_hash = ? AND deleted_at IS NULL
+      ORDER BY created_at ASC, id ASC LIMIT 1`).get(group.id, file.hash) as { id: string } | undefined;
+    if (existing) return getAudioCandidate(existing.id);
+    return insertCandidate({
+      groupId: group.id, file, origin: 'imported', name: candidateNameFrom(entry.name), accountId,
+      provenance: { source: 'file-store', mode: 'link', file_id: fileId, original_name: entry.name },
+    });
+  });
 }
 
 /** Decode a `data:audio/...;base64,` URL (already checked by the MCP request validator) and import it. */

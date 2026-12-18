@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { publishRuntimeEvent } from '../../services/runtime-events/runtimeEventBus';
 import { isChatMcpSource, type McpRequestContext } from '../context';
 import { runToolResult as run } from '../toolResults';
-import { requireFileStoreOwner } from '../../services/fileStoreAccess';
+import { requireFileStoreReader } from '../../services/fileStoreAccess';
 import {
   audioCandidateRevision,
   setAudioCandidateReview,
@@ -250,18 +250,18 @@ export function registerAudioTools(server: McpServer, context: McpRequestContext
     group_id: id,
   }) }, ({ candidate_ids, group_id }) => run(() => moveAudioCandidates(candidate_ids, group_id)));
 
-  server.registerTool('import_audio', { description: 'Import and return a new sound candidate in the audio workspace; shared file sources are copied, not moved. Correct source format or target if import fails.', inputSchema: z.object({
+  server.registerTool('import_audio', { description: 'Import and return a sound candidate in the audio workspace. A shared file (file_id) is linked without a disk copy on the same volume and stays in the file store; if the group already has the same sound active, that candidate is returned. Correct source format or target if import fails.', inputSchema: z.object({
     group_id: id.optional().describe('Destination group; specify exactly one of group_id or project_id.'),
     project_id: id.optional().describe('Use this project\'s 받은 파일 inbox instead of group_id.'),
     data_url: z.string().optional().describe('data:audio/...;base64,...; specify exactly one of data_url or file_id.'),
-    file_id: z.string().regex(/^[a-f0-9]{32}$/).optional().describe('Copy from the shared file store instead of data_url.'),
+    file_id: z.string().regex(/^[a-f0-9]{32}$/).optional().describe('Link from the shared file store instead of data_url.'),
     file_name: z.string().trim().min(1).max(200).optional().describe('Name with extension for data_url imports, e.g. step.wav'),
   }) }, ({ group_id, project_id, data_url, file_id, file_name }) => run(async () => {
     if ((group_id === undefined) === (project_id === undefined)) throw new Error('Specify exactly one of group_id or project_id');
     if ((data_url === undefined) === (file_id === undefined)) throw new Error('Specify exactly one of data_url or file_id');
     const target: AudioImportTarget = group_id ? { groupId: group_id } : { projectId: project_id! };
     const candidate = file_id
-      ? await importAudioFromFileStore(target, requireFileStoreOwner(context.requester), file_id, accountId)
+      ? await importAudioFromFileStore(target, requireFileStoreReader(context), file_id, accountId)
       : await importAudioDataUrl(target, data_url!, file_name, accountId);
     return candidateSummary(candidate);
   }));

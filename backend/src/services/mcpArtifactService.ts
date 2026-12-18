@@ -17,6 +17,9 @@ import { ImageSafetyService } from './imageSafetyService';
 import { MediaPostprocessVisibilityService } from './mediaPostprocessVisibilityService';
 import { findLibraryMedia } from './sprite/spriteLibrary';
 import { parseImageApiSvgMetadata, resolveImageApiSvgAbsolutePath } from './imageApi/imageApiSvgStore';
+import { FileStoreService } from './fileStoreService';
+import { isAudioFileName } from './fileStoreAudio';
+import { normalizeAudioExtension } from './audio/audioStore';
 
 const MCP_ARTIFACT_PREFIX = 'mcp_artifact_';
 const DEFAULT_ARTIFACT_URL_TTL_SECONDS = 15 * 60;
@@ -32,11 +35,14 @@ type McpArtifactPayload =
   /** The result of an audio export (single file or ZIP); expires with its export workspace. */
   | { kind: 'audio-export'; id: string }
   /** A library media item's original file, by composite hash (saved sprite sheets, animations, any image or video). */
-  | { kind: 'media'; id: string };
+  | { kind: 'media'; id: string }
+  /** A live shared (non-attachment) audio file of the file store, by file ID; rechecked on every download. */
+  | { kind: 'file-audio'; id: string };
 
 const SPRITE_WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SPRITE_FILE_NAME = /^[^\\/:*?"<>|]{1,120}\.zip$/;
 const MEDIA_HASH = /^(?:[0-9a-f]{48}|[0-9a-f]{32})$/;
+const FILE_ID = /^[a-f0-9]{32}$/;
 
 type ResolvedMcpArtifact = {
   payload: McpArtifactPayload;
@@ -92,6 +98,9 @@ function decodeArtifactId(artifactId: string): McpArtifactPayload | null {
       return typeof parsed.id === 'string' && SPRITE_WORKSPACE_ID.test(parsed.id) && typeof parsed.file === 'string' && SPRITE_FILE_NAME.test(parsed.file)
         ? { kind: 'sprite-frames', id: parsed.id, file: parsed.file }
         : null;
+    }
+    if (parsed.kind === 'file-audio') {
+      return typeof parsed.id === 'string' && FILE_ID.test(parsed.id) ? { kind: 'file-audio', id: parsed.id } : null;
     }
     if (parsed.kind === 'media') {
       return typeof parsed.id === 'string' && MEDIA_HASH.test(parsed.id) ? { kind: 'media', id: parsed.id } : null;
@@ -190,6 +199,18 @@ function resolveMediaArtifact(compositeHash: string): ResolvedMcpArtifact | null
   return { payload: { kind: 'media', id: compositeHash }, absolutePath: media.filePath, fileName: media.name, mimeType: media.mimeType || FileDiscoveryService.getMimeType(media.filePath) };
 }
 
+/** A shared file-store audio file: the 'mcp-artifact' actor never matches a chat-attachment owner, so attachments, trashed and deleted files resolve to null. */
+function resolveSharedAudioFileArtifact(fileId: string): ResolvedMcpArtifact | null {
+  try {
+    const { entry, filePath } = FileStoreService.resolveFile('mcp-artifact', fileId);
+    if (entry.kind !== 'file' || entry.chatAttachment || !isAudioFileName(entry.name) || !fs.statSync(filePath).isFile()) return null;
+    const mimeType = AUDIO_MIME_BY_EXTENSION[normalizeAudioExtension(entry.name)] ?? 'application/octet-stream';
+    return { payload: { kind: 'file-audio', id: fileId }, absolutePath: filePath, fileName: entry.name, mimeType };
+  } catch {
+    return null;
+  }
+}
+
 async function sha256File(absolutePath: string): Promise<string> {
   return await new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
@@ -239,6 +260,7 @@ export class McpArtifactService {
     if (payload.kind === 'audio') return resolveAudioArtifact(payload.id);
     if (payload.kind === 'audio-export') return resolveAudioExportArtifact(payload.id);
     if (payload.kind === 'media') return resolveMediaArtifact(payload.id);
+    if (payload.kind === 'file-audio') return resolveSharedAudioFileArtifact(payload.id);
     if (payload.kind === 'history-svg') return resolveHistorySvgArtifact(payload.id);
     return resolveHistoryArtifact(payload.id);
   }
@@ -326,6 +348,15 @@ export class McpArtifactService {
     if (!artifact) return null;
     const descriptor = await this.createDescriptor(artifact, baseUrl);
     return requester ? { ...descriptor, download_url: `${baseUrl.replace(/\/$/, '')}/api/images/${compositeHash}/download/original` } : descriptor;
+  }
+
+  /**
+   * A shared file-store audio file for an HTTP MCP key (the caller checked the key's read right): the signed
+   * `/mcp/artifacts` URL, valid 15 minutes. Account-bound callers use the session file download route instead.
+   */
+  static async createSharedAudioFileDescriptor(fileId: string, baseUrl: string): Promise<McpArtifactDescriptor | null> {
+    const artifact = resolveSharedAudioFileArtifact(fileId);
+    return artifact ? this.createDescriptor(artifact, baseUrl) : null;
   }
 
   /** Resolve a stable artifact ID and issue a fresh short-lived download URL. */

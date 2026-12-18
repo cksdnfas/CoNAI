@@ -217,6 +217,18 @@ test('file store audio: uploads, indexing, covers, mounts, tag search and the re
     assert.deepEqual(names({ q: 'zed' }), ['rain.flac'], 'tag')
     assert.deepEqual(names({ q: 'secret' }), [])
     assert.deepEqual(names({ ext: '.flac' }), ['rain.flac'])
+    // Probed-metadata filters match ready rows only (the x/new/노래 .mp3 uploads are text and failed probing).
+    assert.deepEqual(names({ codec: ' FLAC ' }), ['rain.flac'])
+    assert.deepEqual(names({ minDuration: 0.45 }), ['rain.flac'])
+    assert.deepEqual(names({ maxDuration: 0.25 }), ['plain.wav', 'top.wav'])
+    assert.deepEqual(names({ minDuration: 0.25, maxDuration: 0.45, channels: 1 }), ['snow.mp3'])
+    assert.deepEqual(names({ channels: 2 }), [])
+    assert.deepEqual(names({ minSampleRate: 44100, codec: 'pcm_s16le' }), ['plain.wav', 'top.wav'])
+    assert.deepEqual(names({ minSampleRate: 48001 }), [])
+    assert.equal(audio.listAllAudioTracks({ codec: 'flac' }).total, 1, 'counts use the same filters')
+    for (const bad of [{ minDuration: 1, maxDuration: 0.5 }, { minDuration: -1 }, { maxDuration: 0 }, { channels: 0 }, { channels: 1.5 }, { minSampleRate: 0 }, { codec: ' ' }, { codec: 'x'.repeat(33) }]) {
+      assert.throws(() => audio.listAllAudioTracks(bad), status(400), JSON.stringify(bad))
+    }
     const paged = audio.listAllAudioTracks({ q: 'ost', limit: 1, offset: 1 })
     assert.deepEqual([paged.tracks.map((track) => track.name), paged.total, paged.subfolders], [['snow.mp3'], null, []])
 
@@ -256,10 +268,18 @@ test('file store audio: uploads, indexing, covers, mounts, tag search and the re
       assert.deepEqual([listed.limit, listed.hasMore, listed.nextOffset], [50, false, null])
       const track = listed.tracks[0]
       assert.equal(track.id, snow.id)
+      const meta = audio.getStoredFileAudioMeta(snow.id)!
       assert.deepEqual(track.audio, {
-        duration: audio.getStoredFileAudioMeta(snow.id)?.duration, title: 'Snow Song', artist: 'Aurora', album: 'ÉTÉ Winter', trackNumber: 3,
+        duration: meta.duration, title: 'Snow Song', artist: 'Aurora', album: 'ÉTÉ Winter', trackNumber: 3, channels: 1, sampleRate: meta.sampleRate, codec: 'mp3',
       })
     }
+    assert.deepEqual((await call({ codec: 'flac', min_duration: 0.45, channels: 1, min_sample_rate: 8000 })).tracks.map((track) => track.name), ['rain.flac'])
+    const rejected = async (args: Record<string, unknown>) => {
+      const reply = await client.callTool({ name: 'list_files', arguments: args }) as { isError?: boolean; content: Array<{ text: string }> }
+      return reply.isError === true ? reply.content[0]?.text : null
+    }
+    assert.match(await rejected({ media: 'audio', min_duration: 2, max_duration: 1 }) ?? '', /최소 길이/)
+    assert.match(await rejected({ codec: 'flac' }) ?? '', /media: "audio"/)
     const info = await client.callTool({ name: 'get_file_info', arguments: { file_id: snow.id } }) as { content: Array<{ text: string }> }
     assert.equal(JSON.parse(info.content[0].text).audio_meta.codec, 'mp3')
     for (const offset of [0, 1, 2, 3]) {

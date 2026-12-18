@@ -12,19 +12,19 @@ const ffprobeStatic = require('ffprobe-static') as { path?: string };
 /**
  * Content-addressed store for the audio workspace: `<uploads>/audio/<h0h1>/<h2h3>/<sha256>.<ext>`.
  *
- * Files only enter through `ingestAudioFile` (uploads, file-store imports, generation results, rendered edits). The
+ * Files only enter through `ingestAudioFile` (uploads, generation results, rendered edits) or `ingestAudioLink` (file-store imports). The
  * store is private to the audio routes: `/uploads/audio` is not served statically and the image scanner skips it.
  */
 
 export const AUDIO_STORE_DIR = path.join(runtimePaths.uploadsDir, 'audio');
 export const AUDIO_MAX_FILE_BYTES = 200 * 1024 * 1024;
-export const AUDIO_EXTENSIONS = ['flac', 'wav', 'mp3', 'ogg', 'opus', 'm4a', 'aac', 'weba'] as const;
+export const AUDIO_EXTENSIONS = ['flac', 'wav', 'mp3', 'ogg', 'oga', 'opus', 'm4a', 'aac', 'weba'] as const;
 const AUDIO_EXTENSION_SET = new Set<string>(AUDIO_EXTENSIONS);
 const HASH_PATTERN = /^[a-f0-9]{64}$/;
 const FFPROBE_TIMEOUT_MS = 30_000;
 
 export const AUDIO_MIME_BY_EXTENSION: Record<string, string> = {
-  flac: 'audio/flac', wav: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg', opus: 'audio/ogg',
+  flac: 'audio/flac', wav: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg',
   m4a: 'audio/mp4', aac: 'audio/aac', weba: 'audio/webm',
 };
 
@@ -164,40 +164,55 @@ export function ingestAudioFile(stagedPath: string, originalName: string): Promi
 export function ingestAudioFile<T>(stagedPath: string, originalName: string, attach: AttachAudio<T>): Promise<T>;
 export async function ingestAudioFile<T>(stagedPath: string, originalName: string, attach?: AttachAudio<T>): Promise<T | IngestedAudio> {
   try {
-    const ext = normalizeAudioExtension(originalName);
-    if (!isAllowedAudioExtension(ext)) throw new AudioStoreError(`지원하지 않는 오디오 형식이야: .${ext || '?'}`);
-    const stat = await fs.promises.stat(stagedPath);
-    if (!stat.isFile() || stat.size === 0) throw new AudioStoreError('빈 파일이야.');
-    if (stat.size > AUDIO_MAX_FILE_BYTES) throw new AudioStoreError('오디오 파일은 200MB까지 올릴 수 있어.', 413);
-    const probe = await probeAudioFile(stagedPath);
-    const hash = await sha256File(stagedPath);
-
-    return await withAudioBlobMutation(hash, async () => {
-      const existing = getAudioFile(hash);
-      const storedExt = existing?.ext ?? ext;
-      const target = audioBlobPath(hash, storedExt);
-      if (!existing || !fs.existsSync(target)) {
-        await fs.promises.mkdir(path.dirname(target), { recursive: true });
-        try {
-          await linkOrCopyFileWithoutReplacing(stagedPath, target);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-          if (!(await fs.promises.lstat(target)).isFile() || await sha256File(target) !== hash) {
-            throw new AudioStoreError('오디오 저장 위치에 내용이 다른 파일이 있어.', 409);
-          }
-        }
-      }
-      return getAudioDb().transaction(() => {
-        const created = !existing && getAudioDb().prepare(`INSERT INTO audio_files (hash, ext, size, duration, sample_rate, channels, codec, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(hash) DO NOTHING`)
-          .run(hash, storedExt, stat.size, probe.duration, probe.sampleRate, probe.channels, probe.codec, new Date().toISOString()).changes === 1;
-        const stored = { file: existing ?? getAudioFile(hash)!, created };
-        return attach ? attach(stored) : stored;
-      }).immediate();
-    });
+    return await publishAudio(stagedPath, originalName, attach);
   } finally {
     await fs.promises.rm(stagedPath, { force: true }).catch(() => undefined);
   }
+}
+
+/**
+ * Register a file-store blob without copying it: same-volume hard link, copy only across volumes. The source is never
+ * removed. Only for sources replaced by rename (file-store blobs); a file rewritten in place needs ingestAudioCopy.
+ */
+export function ingestAudioLink(sourcePath: string, originalName: string): Promise<IngestedAudio>;
+export function ingestAudioLink<T>(sourcePath: string, originalName: string, attach: AttachAudio<T>): Promise<T>;
+export async function ingestAudioLink<T>(sourcePath: string, originalName: string, attach?: AttachAudio<T>): Promise<T | IngestedAudio> {
+  return publishAudio(sourcePath, originalName, attach);
+}
+
+/** Validate, probe and hash `sourcePath`, publish it under its hash (link or copy, the source stays) and register it. */
+async function publishAudio<T>(sourcePath: string, originalName: string, attach?: AttachAudio<T>): Promise<T | IngestedAudio> {
+  const ext = normalizeAudioExtension(originalName);
+  if (!isAllowedAudioExtension(ext)) throw new AudioStoreError(`지원하지 않는 오디오 형식이야: .${ext || '?'}`);
+  const stat = await fs.promises.stat(sourcePath);
+  if (!stat.isFile() || stat.size === 0) throw new AudioStoreError('빈 파일이야.');
+  if (stat.size > AUDIO_MAX_FILE_BYTES) throw new AudioStoreError('오디오 파일은 200MB까지 올릴 수 있어.', 413);
+  const probe = await probeAudioFile(sourcePath);
+  const hash = await sha256File(sourcePath);
+
+  return await withAudioBlobMutation(hash, async () => {
+    const existing = getAudioFile(hash);
+    const storedExt = existing?.ext ?? ext;
+    const target = audioBlobPath(hash, storedExt);
+    if (!existing || !fs.existsSync(target)) {
+      await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      try {
+        await linkOrCopyFileWithoutReplacing(sourcePath, target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        if (!(await fs.promises.lstat(target)).isFile() || await sha256File(target) !== hash) {
+          throw new AudioStoreError('오디오 저장 위치에 내용이 다른 파일이 있어.', 409);
+        }
+      }
+    }
+    return getAudioDb().transaction(() => {
+      const created = !existing && getAudioDb().prepare(`INSERT INTO audio_files (hash, ext, size, duration, sample_rate, channels, codec, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(hash) DO NOTHING`)
+        .run(hash, storedExt, stat.size, probe.duration, probe.sampleRate, probe.channels, probe.codec, new Date().toISOString()).changes === 1;
+      const stored = { file: existing ?? getAudioFile(hash)!, created };
+      return attach ? attach(stored) : stored;
+    }).immediate();
+  });
 }
 
 /** Copy a file (that must stay where it is) into the staging area, then ingest the copy. */

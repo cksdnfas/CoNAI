@@ -91,7 +91,8 @@
 - 저장 이름 패턴·폴더 중복 회피(동시 저장 포함)·ZIP 안 이름: `npx tsx --test backend/test/file-naming.test.ts`.
 - 앱 시간대 검증·런타임 적용·기본값 유지: `npx tsx --test backend/test/app-time-zone.test.ts`.
 - 관리자 휴지통 동반 복원·생성 이력 카드 복원: `npx tsx --test backend/test/system-folders.test.ts`. 파일함 덮어쓰기 보관: `backend/test/file-store-trash.test.ts`.
-- 파일함 폴더 이어 올리기·오디오 색인·커버·태그 검색·보관함 전체 오디오 검색(MCP `list_files` `parent_id` 생략)·채팅 첨부 격리·참조 음성 가져오기 권한: `npx tsx --test backend/test/file-store-audio.test.ts`.
+- 파일함 폴더 이어 올리기·오디오 색인·커버·태그 검색·보관함 전체 오디오 검색(MCP `list_files` `parent_id` 생략, 길이·채널·샘플레이트·코덱 필터)·채팅 첨부 격리·참조 음성 가져오기 권한: `npx tsx --test backend/test/file-store-audio.test.ts`.
+- 파일함→오디오 하드링크 연결·그룹 내 중복 후보 방지·`.oga`·`analyze_audio`(정량 지표·플래그·시각화·잘림·첨부 거부): `backend/test/audio-store.test.ts`. HTTP MCP 키의 공용 파일함 읽기·오디오 서명 다운로드·`import_audio(file_id)`: `backend/test/mcp-key-groups.test.ts`.
 - 채팅: `npm run test:chat --prefix backend` 또는 해당 기존 테스트 파일.
 - 지식·게시글: `npm run test:posts-knowledge --prefix backend`.
 - 댓글 페이지·직접 링크·조회 중 숨김 반영: `npm run test:post-comments --prefix frontend`.

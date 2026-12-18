@@ -127,7 +127,7 @@ export const CHAT_PAGE_KIND_TOOLS: Partial<Record<string, ReadonlySet<string>>> 
     'list_audio_folders', 'create_audio_folder', 'update_audio_folder',
     'set_audio_candidate_review', 'delete_audio_candidate', 'create_audio_group_comment', 'update_audio_group_comment', 'delete_audio_group_comment',
     'set_audio_group_comment_status', 'list_audio_workflows', 'order_audio', 'get_audio_order', 'cancel_audio_order', 'retry_audio_order_job',
-    'edit_audio_candidate', 'delete_unselected_audio_candidates', 'export_audio_selected', 'get_audio_download',
+    'edit_audio_candidate', 'delete_unselected_audio_candidates', 'export_audio_selected', 'get_audio_download', 'analyze_audio',
   ]),
 };
 
@@ -407,6 +407,7 @@ const TOOL_SCOPES: Record<string, McpHttpScope> = {
   delete_audio_project: 'delete',
   export_audio_selected: 'organize',
   get_audio_download: 'read',
+  analyze_audio: 'read',
   list_audio_workflows: 'read',
   get_audio_order: 'read',
   order_audio: 'generate',

@@ -279,7 +279,11 @@ function trackOrder(sort: StoredAudioTrackSortKey, dir: 'ASC' | 'DESC', e: strin
   }
 }
 
-export type AudioTrackQuery = { folderId: unknown; recursive?: boolean; q?: unknown; ext?: unknown; sort?: unknown; direction?: unknown; offset?: number; limit?: number };
+export type AudioTrackQuery = {
+  folderId: unknown; recursive?: boolean; q?: unknown; ext?: unknown; sort?: unknown; direction?: unknown; offset?: number; limit?: number;
+  /** Probed-metadata filters (ready rows only): duration in seconds, exact channel count, minimum sample rate, codec name. */
+  minDuration?: number; maxDuration?: number; channels?: number; minSampleRate?: number; codec?: string;
+};
 
 type TrackRow = MetaRow & { id: string; parent_id: string | null; name: string; size: number; created_at: string; updated_at: string; rel_path: string; file_id: string | null };
 type AudioTrackPage = Omit<StoredAudioListing, 'folder' | 'breadcrumbs'>;
@@ -293,6 +297,27 @@ export function listAudioTracks(query: AudioTrackQuery): StoredAudioListing {
 /** Every shared audio file: root-level files and (unless `recursive === false`) every live shared folder; folderPath is from the root. */
 export function listAllAudioTracks(query: Omit<AudioTrackQuery, 'folderId'>): AudioTrackPage {
   return audioTrackPage(null, query);
+}
+
+/** SQL (on `m`) and parameters for the probed-metadata filters; only ready rows match. */
+function audioMetaFilters(query: Pick<AudioTrackQuery, 'minDuration' | 'maxDuration' | 'channels' | 'minSampleRate' | 'codec'>) {
+  const { minDuration, maxDuration, channels, minSampleRate } = query;
+  const finite = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
+  if (minDuration !== undefined && (!finite(minDuration) || minDuration < 0)) throw new FileStoreError('최소 길이는 0 이상 숫자여야 해.');
+  if (maxDuration !== undefined && (!finite(maxDuration) || maxDuration <= 0)) throw new FileStoreError('최대 길이는 0보다 큰 숫자여야 해.');
+  if (minDuration !== undefined && maxDuration !== undefined && minDuration > maxDuration) throw new FileStoreError('최소 길이가 최대 길이보다 길어.');
+  if (channels !== undefined && (!Number.isSafeInteger(channels) || channels < 1 || channels > 16)) throw new FileStoreError('채널 수는 1~16 정수여야 해.');
+  if (minSampleRate !== undefined && (!Number.isSafeInteger(minSampleRate) || minSampleRate < 1)) throw new FileStoreError('최소 샘플레이트는 1 이상 정수여야 해.');
+  const codec = query.codec === undefined ? undefined : typeof query.codec === 'string' ? query.codec.trim().toLowerCase() : null;
+  if (codec !== undefined && (!codec || codec.length > 32)) throw new FileStoreError('코덱은 1~32자 문자열이어야 해.');
+  const clauses: string[] = [];
+  const params: Record<string, number | string> = {};
+  if (minDuration !== undefined) { clauses.push('m.duration IS NOT NULL AND m.duration >= @minDuration'); params.minDuration = minDuration; }
+  if (maxDuration !== undefined) { clauses.push('m.duration IS NOT NULL AND m.duration <= @maxDuration'); params.maxDuration = maxDuration; }
+  if (channels !== undefined) { clauses.push('m.channels = @channels'); params.channels = channels; }
+  if (minSampleRate !== undefined) { clauses.push('m.sample_rate >= @minSampleRate'); params.minSampleRate = minSampleRate; }
+  if (codec) { clauses.push('lower(m.codec) = @codec'); params.codec = codec; }
+  return { sql: clauses.length ? ` AND m.status = 'ready' AND ${clauses.join(' AND ')}` : '', params };
 }
 
 function audioTrackPage(folderId: string | null, query: Omit<AudioTrackQuery, 'folderId'>): AudioTrackPage {
@@ -309,15 +334,16 @@ function audioTrackPage(folderId: string | null, query: Omit<AudioTrackQuery, 'f
   if (!SORT_KEYS.has(sort)) throw new FileStoreError(`정렬은 ${[...SORT_KEYS].join(', ')} 중 하나여야 해.`);
   if (query.direction !== undefined && query.direction !== 'asc' && query.direction !== 'desc') throw new FileStoreError('방향은 asc 또는 desc여야 해.');
   const dir = query.direction === 'desc' ? 'DESC' : 'ASC';
+  const meta = audioMetaFilters(query);
 
   const db = getUserSettingsDb();
   const tree = folderTree(query.recursive !== false);
   const where = `e.parent_id IS tree.id AND ${AUDIO_FILE}${ext ? ' AND substr(e.name_key, -length(@ext)) = @ext' : ''}${words.map((_, index) =>
-    ` AND (instr(e.name_key, @q${index}) > 0 OR instr(tree.rel_key, @q${index}) > 0 OR instr(COALESCE(m.search_text, ''), @q${index}) > 0)`).join('')}`;
-  const params = { folderId, ...(ext ? { ext } : {}), ...Object.fromEntries(words.map((word, index) => [`q${index}`, word])) };
+    ` AND (instr(e.name_key, @q${index}) > 0 OR instr(tree.rel_key, @q${index}) > 0 OR instr(COALESCE(m.search_text, ''), @q${index}) > 0)`).join('')}${meta.sql}`;
+  const params = { folderId, ...(ext ? { ext } : {}), ...Object.fromEntries(words.map((word, index) => [`q${index}`, word])), ...meta.params };
   const columns = 'e.id, e.parent_id, e.name, e.name_key, e.size, e.created_at, e.updated_at, tree.rel_path, tree.rel_key';
   // Entry-only orders without a search page first and join metadata onto at most `limit` rows; metadata orders and tag search must join everything.
-  const rows = (META_SORTS.has(sort) || words.length > 0
+  const rows = (META_SORTS.has(sort) || words.length > 0 || meta.sql
     ? db.prepare(`${tree} SELECT ${columns}, m.* FROM tree CROSS JOIN stored_file_entries e LEFT JOIN stored_file_audio_meta m ON m.file_id = e.id
         WHERE ${where} ORDER BY ${trackOrder(sort, dir, 'e.', 'tree.')} LIMIT @limit OFFSET @offset`)
     : db.prepare(`${tree} SELECT p.*, m.* FROM (SELECT ${columns} FROM tree CROSS JOIN stored_file_entries e

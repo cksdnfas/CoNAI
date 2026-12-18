@@ -94,10 +94,8 @@ router.get('/mcp/artifacts/:artifactId', async (req: Request, res: Response) => 
 
   res.setHeader('Content-Type', artifact.mimeType);
   res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(artifact.fileName)}`);
-  if (artifact.mimeType.toLowerCase().includes('svg')) {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
-  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (artifact.mimeType.toLowerCase().includes('svg')) res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
   // The signed, resolved artifact may live under a hidden runtime directory.
   res.sendFile(artifact.absolutePath, { dotfiles: 'allow' });
 });

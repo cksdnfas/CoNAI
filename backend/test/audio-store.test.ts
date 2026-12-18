@@ -555,7 +555,7 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
     }
   })
 
-  await t.test('importing from the private file store copies the file and checks ownership', async () => {
+  await t.test('importing from the shared file store keeps the file and checks rights', async () => {
     const { FileStoreService, fileOwnerKey } = await import('../src/services/fileStoreService')
     const { ensureFileStoreDirectories, fileStoreIncoming } = await import('../src/services/fileStorePaths')
     ensureFileStoreDirectories()
@@ -569,6 +569,58 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
     assert.ok(FileStoreService.resolveFile(fileOwnerKey(adminId), entry.id), 'the stored file stays')
     // The listener cannot edit audio; even with edit rights another account's file id resolves to nothing.
     assert.equal((await call('/api/audio/import-file', listenerId, { method: 'POST', body: JSON.stringify({ fileId: entry.id, projectId: project.id }) })).status, 403)
+  })
+
+  await t.test('file-store imports hard-link the stored bytes, reuse the group\'s active take and accept .oga', async () => {
+    const { FileStoreService, fileOwnerKey } = await import('../src/services/fileStoreService')
+    const { ensureFileStoreDirectories, fileStoreIncoming, storedFilePath } = await import('../src/services/fileStorePaths')
+    const { exportAudioCandidateFile, DEFAULT_AUDIO_EXPORT_OPTIONS } = await import('../src/services/audio/audioExport')
+    ensureFileStoreDirectories()
+    const owner = fileOwnerKey(adminId)
+    const put = (source: string, name: string) => {
+      const incoming = path.join(fileStoreIncoming, `link-${Math.random().toString(36).slice(2)}.part`)
+      fs.copyFileSync(source, incoming)
+      return (FileStoreService.upload(owner, null, [{ path: incoming, originalname: name, size: fs.statSync(incoming).size } as never], true) as Array<{ id: string }>)[0]
+    }
+    const inode = (file: string) => fs.statSync(file, { bigint: true }).ino
+    const linked = service.createAudioGroup(other.id, { name: 'linked', label: 'linked_[00]' })
+    const linkWav = tone('link.wav', 1700)
+    const source = put(linkWav, 'link.wav')
+    const original = storedFilePath(owner, source.id)
+    const first = await service.importAudioFromFileStore({ groupId: linked.id }, owner, source.id, adminId)
+    const blob = store.audioBlobPath(first.file_hash, 'wav')
+    assert.equal(inode(blob), inode(original), 'same volume: a hard link, no second copy')
+    assert.ok(fs.statSync(original).nlink >= 2)
+    assert.deepEqual(first.provenance, { source: 'file-store', mode: 'link', file_id: source.id, original_name: 'link.wav' })
+
+    // The same file again, and the same bytes under another file id: the group's active take comes back.
+    const again = await service.importAudioFromFileStore({ groupId: linked.id }, owner, source.id, adminId)
+    const twin = await service.importAudioFromFileStore({ groupId: linked.id }, owner, put(linkWav, 'twin.wav').id, adminId)
+    assert.deepEqual([again.id, twin.id], [first.id, first.id])
+    assert.equal(service.listAudioCandidates(linked.id).items.length, 1)
+    const elsewhere = service.createAudioGroup(other.id, { name: 'elsewhere', label: 'elsewhere_[00]' })
+    assert.notEqual((await service.importAudioFromFileStore({ groupId: elsewhere.id }, owner, source.id, adminId)).id, first.id, 'reuse is per group')
+    service.deleteAudioCandidates([first.id])
+    const fresh = await service.importAudioFromFileStore({ groupId: linked.id }, owner, source.id, adminId)
+    assert.notEqual(fresh.id, first.id, 'a deleted take is not reused')
+
+    // Releasing the audio blob removes only its link: the file-store original keeps its bytes.
+    await service.deleteAudioGroup(elsewhere.id)
+    assert.equal((await service.deleteAudioGroup(linked.id)).released, 1)
+    assert.equal(fs.existsSync(blob), false)
+    assert.ok(FileStoreService.resolveFile(owner, source.id))
+    assert.equal(await store.sha256File(original), first.file_hash)
+
+    const oga = path.join(fixtures, 'voice.oga')
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=520:duration=0.4', '-ac', '1', '-c:a', 'flac', '-f', 'ogg', oga])
+    const voices = service.createAudioGroup(other.id, { name: 'voices', label: 'voices_[00]' })
+    const voice = await service.importAudioFromFileStore({ groupId: voices.id }, owner, put(oga, 'voice.oga').id, adminId)
+    assert.equal(store.getAudioFile(voice.file_hash)?.ext, 'oga')
+    const exportDir = path.join(root, 'temp', 'oga-export')
+    fs.mkdirSync(exportDir, { recursive: true })
+    const exported = await exportAudioCandidateFile(voice.id, { ...DEFAULT_AUDIO_EXPORT_OPTIONS, format: 'wav', normalize: false, trim_silence: false }, exportDir, 'voice.wav')
+    assert.notEqual(exported.branch, 'stored', 'an .oga take is converted, not passed through')
+    assert.ok((await store.probeAudioFile(exported.path)).format.includes('wav'))
   })
 
   // ---------------------------------------------------------------- MCP tools
@@ -589,7 +641,7 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
     const audioTools = async (client: Awaited<ReturnType<typeof connect>>) => (await client.listTools()).tools.map((tool) => tool.name).filter((name) => name.includes('audio')).sort()
 
     const listener = await connect({ accountId: listenerId, accountType: 'guest' })
-    assert.deepEqual(await audioTools(listener), ['cancel_audio_order', 'export_audio_selected', 'get_audio_candidate', 'get_audio_download', 'get_audio_order', 'list_audio_candidates', 'list_audio_folders', 'list_audio_group_comments', 'list_audio_groups', 'list_audio_projects', 'list_audio_workflows', 'order_audio', 'retry_audio_order_job', 'wait_audio_order'], 'reading covers ordering and exports')
+    assert.deepEqual(await audioTools(listener), ['analyze_audio', 'cancel_audio_order', 'export_audio_selected', 'get_audio_candidate', 'get_audio_download', 'get_audio_order', 'list_audio_candidates', 'list_audio_folders', 'list_audio_group_comments', 'list_audio_groups', 'list_audio_projects', 'list_audio_workflows', 'order_audio', 'retry_audio_order_job', 'wait_audio_order'], 'reading covers ordering and exports')
     assert.deepEqual(await audioTools(await connect({ accountId: imageOnlyId, accountType: 'guest' })), [])
     const admin = await connect({ accountId: adminId, accountType: 'admin' })
     const adminTools = await audioTools(admin)
@@ -701,5 +753,110 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
     assert.ok(size_bytes > 0 && download_path)
     assert.equal(Object.keys(exported.data)[0], 'export_job_id')
     assert.equal(Object.keys(exported.data).at(-1), 'manifest')
+  })
+
+  await t.test('MCP: analyze_audio measures shared files and takes, with optional pictures', async () => {
+    const { createMcpServer } = await import('../src/mcp/server')
+    const { ALL_MCP_HTTP_SCOPES } = await import('../src/mcp/context')
+    const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client')
+    const { McpServer } = await import('@modelcontextprotocol/server')
+    const { registerAudioEditExportTools } = await import('../src/mcp/tools/audioEditExportTools')
+    const { FileStoreService, fileOwnerKey, chatAttachmentOwner } = await import('../src/services/fileStoreService')
+    const { ensureFileStoreDirectories, fileStoreIncoming } = await import('../src/services/fileStorePaths')
+    const { runtimePaths } = await import('../src/config/runtimePaths')
+    const { ChatProfileStore } = await import('../src/services/codex-chat/chatProfiles')
+    ensureFileStoreDirectories()
+    const owner = fileOwnerKey(adminId)
+    const put = (fileOwner: string, source: string, name: string) => {
+      const incoming = path.join(fileStoreIncoming, `analysis-${Math.random().toString(36).slice(2)}.part`)
+      fs.copyFileSync(source, incoming)
+      return (FileStoreService.upload(fileOwner, null, [{ path: incoming, originalname: name, size: fs.statSync(incoming).size } as never], true) as Array<{ id: string }>)[0]
+    }
+    // audio_check.py's self-test sound: 200 ms of silence, then a tone 20 dB too loud (0.7 s in all).
+    const lateLoud = path.join(fixtures, 'late-loud.wav')
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.5', '-af', 'adelay=200:all=1,volume=20dB', lateLoud])
+    // 0.5 s of tone, then silence to 3 s: cut at 1 s the silent end must not read as a dead tail.
+    const longTail = path.join(fixtures, 'long-tail.wav')
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.5', '-af', 'apad=whole_dur=3', longTail])
+    const shared = put(owner, lateLoud, 'late-loud.wav')
+    const long = put(owner, longTail, 'long-tail.wav')
+    const attachment = put(chatAttachmentOwner(adminId), lateLoud, 'private.wav')
+    const notes = FileStoreService.writeText(owner, null, 'analysis-notes.txt', 'not audio', { create: true })
+    const analysisProject = service.createAudioProject({ name: 'analysis' }, adminId)
+    const take = await service.importAudioFromFileStore({ projectId: analysisProject.id }, owner, shared.id, adminId)
+
+    const connect = async (mcp: InstanceType<typeof McpServer>) => {
+      const client = new Client({ name: 'audio-analysis-test', version: '1' })
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+      await Promise.all([mcp.connect(serverTransport), client.connect(clientTransport)])
+      t.after(async () => { await client.close(); await mcp.close() })
+      return client
+    }
+    const admin = await connect(createMcpServer({ scopes: [...ALL_MCP_HTTP_SCOPES], source: 'http', requester: { accountId: adminId, accountType: 'admin' } }))
+    const keyGroup = AuthPermissionGroup.createCustomGroup({ name: 'analysis-key', permissionKeys: ['content.read'] })
+    const key = await connect(createMcpServer({ scopes: [...ALL_MCP_HTTP_SCOPES], source: 'http', keyId: 'analysis-key', keyGroup: keyGroup.group_key }))
+    type Part = { type: string; text?: string; data?: string; mimeType?: string }
+    const analyze = async (client: Awaited<ReturnType<typeof connect>>, args: Record<string, unknown>) => {
+      const reply = await client.callTool({ name: 'analyze_audio', arguments: args }) as { isError?: boolean; content: Part[] }
+      const text = reply.content[0]?.text ?? ''
+      return { error: reply.isError === true, text, report: reply.isError ? null : JSON.parse(text), images: reply.content.filter((part) => part.type === 'image') }
+    }
+
+    const started = Date.now()
+    const byFile = await analyze(admin, { file_id: shared.id, window_seconds: 0.3 })
+    t.diagnostic(`analyze_audio 0.7 s file: ${Date.now() - started} ms`)
+    assert.equal(byFile.error, false, byFile.text)
+    const report = byFile.report
+    assert.deepEqual([report.source_kind, report.source_id, report.name, report.kind, report.truncated], ['file_store', shared.id, 'late-loud.wav', 'oneshot', false])
+    assert.ok(Math.abs(report.analyzed_seconds - 0.7) < 0.02 && Math.abs(report.duration_s - 0.7) < 0.02, report.analyzed_seconds)
+    assert.ok(report.leading_silence_ms > 190 && report.leading_silence_ms < 210, String(report.leading_silence_ms))
+    for (const flag of ['LATE_ATTACK', 'CLIP_RISK', 'TOO_LONG']) assert.ok(report.flags.includes(flag), `${flag} in ${report.flags}`)
+    assert.ok(report.true_peak_dbtp > -1 && report.sample_peak_dbfs > -1)
+    assert.ok(Object.values(report.band_mean_db).every((value) => typeof value === 'number'), JSON.stringify(report.band_mean_db))
+    assert.match(report.advisory, /listening/)
+    assert.equal(byFile.images.length, 0, 'no pictures unless asked')
+
+    const byKey = await analyze(key, { file_id: shared.id })
+    assert.equal(byKey.error, false, byKey.text)
+    assert.equal(byKey.report.leading_silence_ms, report.leading_silence_ms, 'an HTTP key with read rights analyses shared files')
+
+    const tempEntries = () => fs.existsSync(runtimePaths.tempDir) ? fs.readdirSync(runtimePaths.tempDir).filter((name) => name.startsWith('audio-analysis-')) : []
+    const visual = await analyze(admin, { candidate_id: take.id, include_visuals: true })
+    assert.equal(visual.error, false, visual.text)
+    assert.deepEqual([visual.report.source_kind, visual.report.source_id, visual.report.images], ['candidate', take.id, ['spectrogram', 'waveform']])
+    assert.equal(visual.images.length, 2)
+    assert.ok(visual.images.every((image) => image.mimeType === 'image/jpeg' && Buffer.from(image.data!, 'base64').subarray(0, 2).equals(Buffer.from([0xff, 0xd8]))))
+    assert.deepEqual(tempEntries(), [], 'picture files are removed')
+
+    const cut = await analyze(admin, { file_id: long.id, max_seconds: 1 })
+    assert.equal(cut.error, false, cut.text)
+    assert.deepEqual([cut.report.truncated, cut.report.analyzed_seconds], [true, 1])
+    assert.ok(cut.report.duration_s > 2.9 && cut.report.trailing_silence_ms > 400, JSON.stringify(cut.report))
+    assert.ok(!cut.report.flags.includes('DEAD_TAIL'), 'a cut analysis raises no end-edge flag')
+    const whole = await analyze(admin, { file_id: long.id })
+    assert.ok(whole.report.flags.includes('DEAD_TAIL') && !whole.report.truncated)
+    const loopCut = await analyze(admin, { file_id: long.id, kind: 'loop', max_seconds: 1 })
+    assert.ok(!loopCut.report.flags.some((flag: string) => ['LOOP_GAP', 'LOOP_LEVEL_STEP'].includes(flag)), loopCut.report.flags.join())
+
+    for (const [args, message] of [
+      [{ file_id: attachment.id }, /찾을 수 없어/],
+      [{ file_id: notes.id }, /오디오 파일만/],
+      [{ file_id: shared.id, candidate_id: take.id }, /하나만/],
+    ] as const) {
+      const refused = await analyze(admin, args)
+      assert.equal(refused.error, true, JSON.stringify(args))
+      assert.match(refused.text, message)
+    }
+    assert.equal((await analyze(key, { file_id: attachment.id })).error, true, 'a key never reaches a private attachment')
+
+    // A chat whose profile does not see images still gets the numbers, without the pictures.
+    const blind = ChatProfileStore.create({ name: 'Blind', engine: 'claude', mcpEnabled: true, mcpScopes: ['read'], visionEnabled: false })
+    const chatServer = new McpServer({ name: 'audio-analysis-chat', version: '1' })
+    registerAudioEditExportTools(chatServer, { scopes: ['read'], source: 'llm-chat', requester: { accountId: adminId, accountType: 'admin' }, chatContext: { threadId: 0, profileId: blind.id, kind: 'direct' } })
+    const chat = await analyze(await connect(chatServer), { candidate_id: take.id, include_visuals: true })
+    assert.equal(chat.error, false, chat.text)
+    assert.equal(chat.images.length, 0)
+    assert.match(chat.report.visuals_omitted_reason, /Image viewing is off/)
+    assert.equal('images' in chat.report, false)
   })
 })

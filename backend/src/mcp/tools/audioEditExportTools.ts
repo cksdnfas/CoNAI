@@ -1,10 +1,16 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { resolveMcpInlineWaitMs, type McpRequestContext } from '../context';
-import { runToolResult as run } from '../toolResults';
+import { errorResult, runToolResult as run } from '../toolResults';
 import { McpArtifactService } from '../../services/mcpArtifactService';
 import { saveAudioEdit } from '../../services/audio/audioEdit';
-import { AudioServiceError, deleteAudioGroupCandidates, getAudioCandidate, restoreAudioCandidates } from '../../services/audio/audioService';
+import { AudioServiceError, audioCandidateFile, deleteAudioGroupCandidates, getAudioCandidate, restoreAudioCandidates } from '../../services/audio/audioService';
+import { audioBlobPath } from '../../services/audio/audioStore';
+import { AUDIO_ANALYSIS_MAX_SECONDS, analyzeAudioFile, type AudioAnalysisSource } from '../../services/audio/audioAnalysis';
+import { requireFileStoreReader } from '../../services/fileStoreAccess';
+import { FileStoreService } from '../../services/fileStoreService';
+import { isAudioFileName } from '../../services/fileStoreAudio';
+import { ChatProfileStore, profileSeesImages } from '../../services/codex-chat/chatProfiles';
 import {
   AUDIO_EXPORT_INLINE_MAX_FILES,
   audioExportPlan,
@@ -55,6 +61,27 @@ async function describeExportJob(context: McpRequestContext, jobId: string) {
   return { ...base, file_name: result.file_name, size_bytes: result.size_bytes, count: result.count, ...(await exportDownload(context, result.export_id, result.download_path ?? '')) };
 }
 
+/** A shared file-store sound (never a private chat attachment) or a live take, resolved for the caller. */
+function analysisSource(context: McpRequestContext, fileId: string | undefined, candidateId: string | undefined): AudioAnalysisSource {
+  if (!fileId === !candidateId) throw new AudioServiceError('file_id 또는 candidate_id 중 하나만 줘.');
+  if (fileId) {
+    const { entry, filePath } = FileStoreService.resolveFile(requireFileStoreReader(context), fileId);
+    if (entry.kind !== 'file' || entry.chatAttachment) throw new AudioServiceError('파일을 찾을 수 없어.', 404);
+    if (!isAudioFileName(entry.name)) throw new AudioServiceError('파일함의 오디오 파일만 분석할 수 있어.', 422);
+    return { kind: 'file_store', id: fileId, name: entry.name, path: filePath };
+  }
+  const { candidate, file } = audioCandidateFile(candidateId!);
+  if (candidate.deleted_at) throw new AudioServiceError('삭제된 후보야.', 404);
+  return { kind: 'candidate', id: candidate.id, name: candidate.name, path: audioBlobPath(file.hash, file.ext) };
+}
+
+/** Why a chat gets no pictures: its profile's model does not see images (HTTP and plugin callers always may). */
+function visualsOmittedReason(context: McpRequestContext): string | null {
+  if (!context.chatContext) return null;
+  const profile = ChatProfileStore.find(context.chatContext.profileId, context.chatContext.threadId);
+  return profile && profileSeesImages(profile) ? null : 'Image viewing is off for this chat profile.';
+}
+
 export function registerAudioEditExportTools(server: McpServer, context: McpRequestContext): void {
   const accountId = context.requester?.accountId ?? null;
 
@@ -100,7 +127,28 @@ export function registerAudioEditExportTools(server: McpServer, context: McpRequ
     return { ...(await describeExportJob(context, job.jobId)), manifest };
   }));
 
-  server.registerTool('get_audio_download', { description: 'Get a download for one audio candidate\'s stored file (candidate_id), or the status and download of a background export (export_job_id).', inputSchema: z.object({
+  server.registerTool('analyze_audio', { description: 'Measure one sound: loudness (LUFS, LRA, true peak), peak/RMS, DC offset, edge silence, head/tail level and 3-band balance, with defect flags for its use (kind). Give exactly one of file_id or candidate_id. Metrics screen out defects; adoption still needs a person listening.', inputSchema: z.object({
+    file_id: z.string().regex(/^[a-f0-9]{32}$/).optional().describe('Shared file-store audio file (list_files media audio)'),
+    candidate_id: id.optional().describe('Audio workspace take'),
+    kind: z.enum(['oneshot', 'loop', 'bgm']).optional().describe('Use that decides the flags (default oneshot)'),
+    window_seconds: z.number().positive().max(3600).optional().describe('Longest length the game timing allows; longer gets TOO_LONG'),
+    max_seconds: z.number().min(1).max(AUDIO_ANALYSIS_MAX_SECONDS).optional().describe('Analyze only the first seconds (default 60 oneshot, 120 loop/bgm); a longer file reports truncated'),
+    include_visuals: z.boolean().optional().describe('Add spectrogram and waveform pictures (default false; vision models only)'),
+  }) }, async ({ file_id, candidate_id, kind, window_seconds, max_seconds, include_visuals }) => {
+    try {
+      const source = analysisSource(context, file_id, candidate_id);
+      const omitted = include_visuals ? visualsOmittedReason(context) : null;
+      const { report, images } = await analyzeAudioFile(source, { kind, windowSeconds: window_seconds, maxSeconds: max_seconds, visuals: include_visuals === true && !omitted });
+      return { content: [
+        { type: 'text' as const, text: JSON.stringify(omitted ? { ...report, visuals_omitted_reason: omitted } : report) },
+        ...images.map((image) => ({ type: 'image' as const, data: image.data, mimeType: 'image/jpeg' })),
+      ] };
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+
+  server.registerTool('get_audio_download', { description: 'Get a download for one audio candidate\'s original stored file (candidate_id), or the status and download of a background export (export_job_id). For format conversion, loudness (LUFS) normalization or silence trimming use export_audio_selected.', inputSchema: z.object({
     candidate_id: id.optional().describe('Stored candidate file; specify exactly one of candidate_id or export_job_id.'),
     export_job_id: id.optional().describe('Background export status/download instead of candidate_id.'),
   }) }, ({ candidate_id, export_job_id }) => run(async () => {

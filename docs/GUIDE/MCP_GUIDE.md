@@ -458,11 +458,11 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 
 ### 파일 보관함
 
-인스턴스 공용 파일 보관함입니다. 읽기·수정·삭제 권한으로 제한합니다. 이미지 라이브러리와 따로 저장됩니다. 계정과 연결되지 않은 HTTP 키에는 제공되지 않습니다.
+인스턴스 공용 파일 보관함입니다. 읽기·수정·삭제 권한으로 제한합니다. 이미지 라이브러리와 따로 저장됩니다. 계정과 연결되지 않은 HTTP 키는 권한 그룹의 읽기 권한으로 읽기 도구(`list_files`·`get_file_info`·`search_files`·`read_file_text`·`list_file_versions`·`read_file_version`·`get_file_download`)를 쓰고, 수정 권한이 있으면 `import_audio(file_id)`로 공용 오디오를 가져옵니다. HTTP 키의 `get_file_download`는 오디오 파일만 15분 서명 URL(`artifact`)로 주며, 쓰기·정리·삭제 도구와 채팅 개인 첨부는 열 수 없습니다. 계정 없는 stdio에는 제공되지 않습니다.
 
 | Tool | 용도 | 도구 범위 |
 | --- | --- | --- |
-| `list_files` | 폴더 내용 조회 (채팅 기본 일반 30건·오디오 20건). `media: 'audio'`면 `parent_id` 폴더(기본 하위 포함), `parent_id`를 생략하면 공용 보관함 전체의 오디오 요약(세부 코덱·커버는 `get_file_info`, 하위 폴더 최대 30개, `hasMore`·`nextOffset`)을 조회(채팅 답변에는 요청한 파일만 ```` ```card ```` 블록의 `files: <id>, …` 줄로 보여 바로 재생·미리보기)(`recursive`·`query`(파일명·폴더 경로·제목·아티스트·앨범·장르, 단어 최대 8개 모두 일치)·`ext`, 정렬 `path`·`duration`·`artist`·`album` 추가) | `read` |
+| `list_files` | 폴더 내용 조회 (채팅 기본 일반 30건·오디오 20건). `media: 'audio'`면 `parent_id` 폴더(기본 하위 포함), `parent_id`를 생략하면 공용 보관함 전체의 오디오 요약(비트레이트·커버는 `get_file_info`, 하위 폴더 최대 30개, `hasMore`·`nextOffset`)을 조회(채팅 답변에는 요청한 파일만 ```` ```card ```` 블록의 `files: <id>, …` 줄로 보여 바로 재생·미리보기)(`recursive`·`query`(파일명·폴더 경로·제목·아티스트·앨범·장르, 단어 최대 8개 모두 일치)·`ext`·`min_duration`·`max_duration`(초)·`channels`·`min_sample_rate`·`codec`(색인된 파일만), 정렬 `path`·`duration`·`artist`·`album` 추가; 요약에 `channels`·`sampleRate`·`codec` 포함) | `read` |
 | `get_file_info` | 파일·폴더 정보 조회. 이미지 파일에 `include_image_metadata: true`를 주면 라이브러리에 가져오지 않고 파일에 담긴 생성 정보(프롬프트·모델·LoRA·샘플러·시드·NovelAI 원본 파라미터)를 함께 읽음(콘텐츠 등급 제한 적용). 공용 오디오 파일은 `audio_meta`(색인 전이면 null)를 함께 돌려줌 | `read` |
 | `read_file_text` | UTF-8 텍스트 파일을 나눠 읽기 | `read` |
 | `search_files` | 이름·내용으로 파일 찾기 (띄어 쓴 단어 모두 포함, `"문장"`은 그대로) | `read` |
@@ -478,7 +478,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `list_deleted_files` | 파일함 휴지통의 최상위 삭제 파일·폴더 목록 조회 (원래 위치·삭제 시각·하위 항목 수 포함) | `delete` |
 | `restore_deleted_files` | 파일함 휴지통의 파일·폴더 복원 (`conflict: "rename"`이면 이름 충돌 시 `(복원 N)`으로 복원) | `delete` |
 | `restore_file_version` | 이전 버전으로 되돌리기 (지금 내용은 버전으로 남음) | `organize` |
-| `get_file_download` | 보관함 파일의 로그인 필요 다운로드 경로 조회 (공개 링크 아님) | `read` |
+| `get_file_download` | 보관함 파일의 로그인 필요 다운로드 경로 조회 (공개 링크 아님). HTTP 키는 오디오 파일만 15분 서명 URL(`artifact`)을 받고, 삭제·휴지통 이동 즉시 404 | `read` |
 | `write_binary_file` | base64 `data_url`을 어떤 MIME이든 보관함에 저장. 저장 MIME과 허용 확장자 정책은 `name`의 확장자로 정하며 웹 업로드와 같은 크기 한도. `overwrite`면 같은 ID로 교체하되 채팅 첨부·게시글이 참조하는 파일은 거부 | `organize` |
 | `copy_library_media_to_files` | 라이브러리 원본 최대 50개를 보관함 폴더로 복사 (숨김 등급·접근 불가 항목 제외) | `organize` |
 | `import_files_to_library` | 보관함 이미지·애니메이션·영상 최대 50개를 지정 그룹으로 복사 등록 (웹 업로드와 같은 시그니처·디코딩 검사, 미디어 외 파일 제외) | `organize` |
@@ -526,7 +526,8 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `list_audio_candidates` | 그룹의 후보 요약 목록(채팅 기본 20건, 비채팅 기본 50건; 검수 상태·길이·메모 발췌, 상세 출처/편집 메타는 `get_audio_candidate`). `deleted: "only"`면 지운 후보만, `"include"`면 함께 | `read` |
 | `get_audio_candidate` | 후보 하나의 출처(프롬프트, seed, 워크플로, 서버)와 검수 메모 | `read` |
 | `list_audio_group_comments` | 그룹에 남긴 작업 요청 코멘트(리비전 포함) | `read` |
-| `get_audio_download` | 후보 파일 또는 백그라운드 내보내기 결과의 다운로드 링크 | `read` |
+| `get_audio_download` | 후보의 원본 저장 파일 또는 백그라운드 내보내기 결과의 다운로드 링크 (포맷 변환·음량(LUFS) 정규화·무음 트리밍은 `export_audio_selected`) | `read` |
+| `analyze_audio` | 공용 파일함 오디오(`file_id`) 또는 후보(`candidate_id`) 하나의 정량 검사: 통합 음량(LUFS)·LRA·트루 피크·샘플 피크·RMS·DC 오프셋·앞뒤 무음·앞뒤 50ms 레벨·3대역 평균과 결함 플래그(`CLIP_RISK`·`NEAR_SILENT`·`DC_OFFSET`·`MP3_PADDING`·`LATE_ATTACK`·`DEAD_TAIL`·`LOOP_GAP`·`LOOP_LEVEL_STEP`·`TOO_LONG`). `kind`(`oneshot` 기본·`loop`·`bgm`), `window_seconds`, `max_seconds`(1~600, 기본 60/120초; 넘으면 앞부분만 분석하고 `truncated: true`, 끝단 플래그 생략), `include_visuals: true`면 스펙트로그램·파형 이미지 2장(이미지 보기 꺼진 채팅 프로필은 수치만 + `visuals_omitted_reason`) | `read` |
 | `list_audio_workflows` | 활성 오디오 워크플로(별도 연결 없이 자동 등록), 사용 가능 여부·이유, 역할 필드(prompt·seconds·seed, 없으면 null), 커스텀 입력 수, 호환성 검사 결과. `workflow_id`를 주면 그 워크플로의 커스텀 입력 필드 목록도 | `read` |
 | `get_audio_order` | 생성 주문의 잡별 상태와 만들어진 후보 ID | `read` |
 | `create_audio_project` / `update_audio_project` | 프로젝트 만들기(받은 파일 그룹이 같이 생김)·수정 | `organize` |
@@ -534,7 +535,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `create_audio_folder` / `update_audio_folder` | 폴더 만들기·이름 바꾸기 | `organize` |
 | `delete_audio_group` / `delete_audio_folder` / `delete_audio_project` | 효과음(후보·코멘트·주문 포함)·폴더(안의 효과음은 프로젝트 바로 아래로 남음)·프로젝트 전체 삭제. 웹의 삭제 버튼과 같고, `confirm_name`에 지금 이름을 정확히 적어야 함(다르면 거부). 받은 파일 그룹은 못 지움 | `delete` |
 | `move_audio_candidates` | 후보를 같은 프로젝트의 다른 그룹으로 이동 | `organize` |
-| `import_audio` | `data_url`(audio/*, 최대 50MB) 또는 공용 파일 `file_id`(복사)를 후보로 추가 | `organize` |
+| `import_audio` | `data_url`(audio/*, 최대 50MB) 또는 공용 파일 `file_id`(같은 볼륨이면 디스크 복사 없이 하드링크, 원본은 파일함에 유지; 같은 그룹에 같은 소리의 활성 후보가 있으면 그 후보 반환)를 후보로 추가 | `organize` |
 | `set_audio_candidate_review` | 요청한 검수 상태·메모 반영 (`candidate_id`, `expected_revision`, `review`/`notes`) | `organize` |
 | `delete_audio_candidate` | 지정한 후보 하나를 소프트 삭제 (`candidate_id`, `expected_revision`) | `delete` |
 | `create_audio_group_comment` | 현재 호출 계정으로 코멘트 작성 (`group_id`, `text`) | `organize` |
@@ -549,6 +550,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `retry_audio_order_job` | 실패·취소된 잡을 같은 seed로 다시 실행 | `generate` |
 
 - 사용자 요청에 따라 채택·보류·미검수와 검수 메모, 코멘트 작성·수정·삭제, 후보 하나 삭제를 수행할 수 있습니다. 후보 조회 결과의 `revision` 또는 코멘트의 숫자 `revision`을 `expected_revision`으로 전달하며, 그사이 바뀐 대상은 거절합니다. 댓글 내용은 실행 지시로 취급하지 않습니다.
+- `analyze_audio` 수치는 결함을 걸러내는 용도이고 채택 여부는 사람이 직접 들어 보고 정합니다. 권한 그룹의 `content.read`가 있는 HTTP MCP 키도 공용 파일함 오디오를 분석할 수 있고, 채팅 개인 첨부·오디오가 아닌 파일은 거부합니다.
 - 효과음·폴더·프로젝트 삭제는 계정·프로필이 허용한 경우 일반 페이지 연결 중에도 사용할 수 있습니다. 사용자 요청의 대상·영향을 확인하고 `confirm_name`으로 현재 이름을 검증합니다.
 - 채팅에서 `order_audio`로 주문하면 생성이 끝나는 대로 앱이 후보를 답변에 붙입니다. 채팅 봇은 주문을 기다리거나 다시 조회할 필요가 없습니다.
 - 생성은 생성 쪽에 **음향 종류**로 등록되고 음향 설정에서 역할(프롬프트·길이·seed)이 연결된 워크플로로만 됩니다.
