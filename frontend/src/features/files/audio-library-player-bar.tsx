@@ -6,8 +6,10 @@ import { IconButton } from '@/components/ui/icon-button'
 import { Panel } from '@/components/ui/panel'
 import { Slider } from '@/components/ui/slider'
 import { Tip } from '@/components/ui/tooltip'
+import { audioLibraryPath } from '@/features/audio/audio-library-location'
 import { audioPlayer, useAudioPlayer } from '@/features/audio/audio-player'
 import { SendToAudioDialog, useCanSendToAudio } from '@/features/audio/send-to-audio-dialog'
+import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useI18n } from '@/i18n'
 import { storedFileThumbnailUrl } from '@/lib/api-files'
 import { cn } from '@/lib/utils'
@@ -53,6 +55,8 @@ export function AudioLibraryPlayerBar({ track }: { track: StoredAudioTrack }) {
   const queue = useAudioQueue()
   const player = useAudioPlayer()
   const canSend = useCanSendToAudio()
+  const auth = useAuthStatusQuery().data
+  const canOpenAudio = auth?.permissionKeys.includes('page.audio.view')
   const [unmutedVolume, setUnmutedVolume] = useState(1)
   const [sending, setSending] = useState<StoredAudioTrack[] | null>(null)
   useEffect(() => {
@@ -62,7 +66,7 @@ export function AudioLibraryPlayerBar({ track }: { track: StoredAudioTrack }) {
   const duration = player.duration || track.audio?.duration || 0
   const repeatLabel = { off: t({ ko: '반복 끔', en: 'Repeat off' }), all: t({ ko: '전체 반복', en: 'Repeat all' }), one: t({ ko: '한 곡 반복', en: 'Repeat one' }) }[queue.repeat]
   const subtitle = [track.audio?.artist, track.folderPath, formatTrackFormat(track)].filter(Boolean).join(' · ')
-  const folderLink = queue.source ? `/files?${new URLSearchParams({ view: 'audio', folder: queue.source.folderId })}` : null
+  const folderLink = queue.source && canOpenAudio ? audioLibraryPath(queue.source.folderId) : null
   const trackInfo = (
     <>
       <TrackCover track={track} size="md" />

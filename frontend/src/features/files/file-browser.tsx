@@ -3,7 +3,7 @@ import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useNavigate } from 'react-router-dom'
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AudioLines, ClipboardPaste, Download, FilePlus, Folder, FolderOpen, FolderUp, FolderInput, FolderPlus, LayoutGrid, List, Music, Pencil, Puzzle, RefreshCw, Reply, Scissors, Search, Trash2, Unlink, Upload } from 'lucide-react'
+import { AudioLines, ClipboardPaste, Download, FilePlus, Folder, FolderOpen, FolderUp, FolderInput, FolderPlus, LayoutGrid, List, Pencil, Puzzle, RefreshCw, Reply, Scissors, Search, Trash2, Upload } from 'lucide-react'
 import type { FileSearchStatus, StoredFileEntry, StoredFileSearchHit } from '@conai/shared'
 import { PageWithSidebar } from '@/components/common/page-with-sidebar'
 import { PageToolbar } from '@/components/common/page-toolbar'
@@ -43,7 +43,6 @@ import { FileEntryIcon as EntryIcon, fileMediaKind as mediaKind } from './file-p
 import { FileTextEditor } from './file-text-editor'
 import { FileEntryView, type EntryItem } from './file-entry-views'
 import { WorkspaceSidebarGroup } from './workspace-projects'
-import { AudioMountSidebarGroup, useAudioMountChange, useAudioMounts } from './audio-mounts-sidebar'
 import { isInsideFolders, StoreFolderSidebarGroup, useStoreFolders } from './store-folders'
 import { nextFileSort, useFileSort, useFileViewMode, type FileSort, type FileViewMode } from './file-view-mode'
 import { FileSortMenu } from './file-sort-menu'
@@ -125,11 +124,9 @@ export interface FileBrowserPicker {
 }
 
 /** Shared file store, also used as a file/folder picker. */
-export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolders = false, accept, refuse, refuseReason, picked, system = null, onSystemNavigate, workspaces, onOpenAudio, onOpenTrash }: Partial<FileBrowserPicker> & {
+export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolders = false, accept, refuse, refuseReason, picked, system = null, onSystemNavigate, workspaces, onOpenTrash }: Partial<FileBrowserPicker> & {
   /** The files page: project workspaces as the first sidebar group. */
   workspaces?: { onOpen: (id: string) => void; onCreate?: () => void }
-  /** The files page: the 오디오 sidebar group, and folders open in the audio view. */
-  onOpenAudio?: (folderId: string) => void
   /** The files page: unified Recycle Bin sidebar entry. */
   onOpenTrash?: () => void
   parentId: string | null
@@ -178,8 +175,6 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const [editor, setEditor] = useState<{ entry: StoredFileEntry | null } | null>(null)
   const [audioSend, setAudioSend] = useState<StoredFileEntry[] | null>(null)
   const canSendAudio = useCanSendToAudio()
-  const { mounts: audioMounts } = useAudioMounts(onOpenAudio !== undefined)
-  const audioMountChange = useAudioMountChange()
   const [viewMode, changeViewMode] = useFileViewMode()
   const uploadInput = useRef<HTMLInputElement>(null)
   const folderInput = useRef<HTMLInputElement>(null)
@@ -459,7 +454,6 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
     canOrganize && !searching && { key: 'cut', label: t({ ko: '잘라내기', en: 'Cut' }), icon: Scissors, disabled: busy, onSelect: () => cutSelection(selected.includes(entry.id) ? selected : [entry.id]) },
     canOrganize && { key: 'rename', label: t({ ko: '이름 변경', en: 'Rename' }), icon: Pencil, disabled: busy, onSelect: () => setNameDialog({ id: entry.id, name: entry.name, inline: !searching }) },
     canOrganize && { key: 'move', label: t({ ko: '이동', en: 'Move' }), icon: FolderInput, disabled: busy, onSelect: () => { setSelected([entry.id]); setMoveTarget(entry.parentId ?? ''); setMoveOpen(true) } },
-    ...(entry.kind === 'folder' && onOpenAudio ? audioFolderEntries(entry.id, onOpenAudio) : []),
     '-',
     canDelete && { key: 'delete', label: t({ ko: '삭제', en: 'Delete' }), icon: Trash2, destructive: true, disabled: busy, onSelect: () => void remove([entry.id]) },
   ]
@@ -484,18 +478,9 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
     canOrganize && { key: 'new-folder', label: t({ ko: '새 폴더', en: 'New folder' }), icon: FolderPlus, disabled: busy, onSelect: () => setNameDialog({ name: '', parent: folder?.id ?? null }) },
     folder && canOrganize && { key: 'rename', label: t({ ko: '이름 변경', en: 'Rename' }), icon: Pencil, disabled: busy, onSelect: () => setNameDialog({ id: folder.id, name: folder.name }) },
     canPasteInto(folder?.id ?? '') && { key: 'paste', label: t({ ko: '붙여넣기', en: 'Paste' }), icon: ClipboardPaste, onSelect: () => paste(folder?.id ?? '') },
-    ...(folder && onOpenAudio ? audioFolderEntries(folder.id, onOpenAudio) : []),
     '-',
     folder && canDelete && { key: 'delete', label: t({ ko: '삭제', en: 'Delete' }), icon: Trash2, destructive: true, disabled: busy, onSelect: () => void removeFolder(folder) },
   ]
-  /** A folder's audio entries: open a mounted one in the audio view or unmount it; mount (and open) any other. */
-  const audioFolderEntries = (folderId: string, openAudio: (id: string) => void): ActionMenuEntry[] => audioMounts.some((mount) => mount.folderId === folderId)
-    ? [
-      '-',
-      { key: 'audio-open', label: t({ ko: '오디오 보기로 열기', en: 'Open in audio view' }), icon: Music, onSelect: () => openAudio(folderId) },
-      canOrganize && { key: 'audio-unmount', label: t({ ko: '오디오 마운트 해제', en: 'Unmount audio folder' }), icon: Unlink, disabled: audioMountChange.isPending, onSelect: () => audioMountChange.mutate({ folderId, mount: false }) },
-    ]
-    : ['-', canOrganize && { key: 'audio-mount', label: t({ ko: '오디오로 마운트', en: 'Mount as audio' }), icon: Music, disabled: audioMountChange.isPending, onSelect: () => audioMountChange.mutate({ folderId, mount: true }, { onSuccess: () => openAudio(folderId) }) }]
   /** Right-click on empty list space: the ways to add something to the open folder. */
   const emptySpaceMenu: ActionMenuEntry[] = [
     canOrganize && { key: 'new-folder', label: t({ ko: '새 폴더', en: 'New folder' }), icon: FolderPlus, disabled: busy, onSelect: () => setNameDialog({ name: '' }) },
@@ -535,7 +520,6 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
           !isPicker && !browsingSystem && { key: 'plugin', label: t({ ko: '플러그인으로 열기', en: 'Open with plugin' }), icon: Puzzle, disabled: busy || selected.length > 20 || selection.some((entry) => entry.kind !== 'file'), onSelect: () => navigateToExtension(`/extensions${selected.length ? `?files=${encodeURIComponent(selected.join(','))}` : ''}`) },
           canUpload && !isPicker && { key: 'new-document', label: t({ ko: '새 문서', en: 'New document' }), icon: FilePlus, disabled: busy, onSelect: () => setEditor({ entry: null }) },
           canUpload && !isPicker && { key: 'upload-folder', label: t({ ko: '폴더 업로드', en: 'Upload folder' }), icon: FolderUp, disabled: busy, onSelect: () => folderInput.current?.click() },
-          !isPicker && onOpenAudio !== undefined && parentId !== null && { key: 'audio-view', label: t({ ko: '오디오 보기로 열기', en: 'Open in audio view' }), icon: Music, onSelect: () => onOpenAudio(parentId) },
           { key: 'refresh', label: t({ ko: '새로고침', en: 'Refresh' }), icon: RefreshCw, disabled: busy, onSelect: () => void refresh() },
         ]}
       />
@@ -567,7 +551,6 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const sidebar = (
     <SidebarNav aria-label={t({ ko: '폴더', en: 'Folders' })} {...(browsingSystem ? undefined : drop.containerProps)}>
       {workspaces && canViewFiles ? <WorkspaceSidebarGroup activeId={null} onOpen={workspaces.onOpen} onCreate={workspaces.onCreate} /> : null}
-      {onOpenAudio && canViewFiles ? <AudioMountSidebarGroup activeId={undefined} onOpen={onOpenAudio} onOpenStore={navigate} /> : null}
       <StoreFolderSidebarGroup labelled={workspaces !== undefined} activeId={browsingSystem ? undefined : parentId} onOpen={navigate} dropTarget={browsingSystem ? undefined : drop} getFolderMenu={browsingSystem ? undefined : folderMenu} />
       {onOpenTrash ? <TrashSidebarItem active={false} onOpen={onOpenTrash} /> : null}
       {canBrowseSystem ? <SystemFolderSidebarGroup active={browsingSystem ? system.root : null} onOpen={(root) => onSystemNavigate({ root, path: '' })} /> : null}

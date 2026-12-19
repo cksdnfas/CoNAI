@@ -16,6 +16,7 @@ import { AUDIO_QUERY_KEY, getAudioCandidate, getAudioGroup, listAudioCandidates,
 import { FILES_QUERY_KEY, getStoredFile, storedFileDownloadUrl, storedFileViewUrl } from '@/lib/api-files'
 import { formatFileSize } from '@/lib/format-size'
 import { cn } from '@/lib/utils'
+import { audioTakePath } from './audio-library-location'
 import { formatSeconds, ReviewPill } from './audio-candidate-list'
 import { audioPlayer, useAudioPlayerFor } from './audio-player'
 import { WaveformThumb } from './audio-waveform'
@@ -144,7 +145,7 @@ export function ChatAudioFileRow({ file }: { file: StoredFileEntry }) {
   )
 }
 
-/** One sound candidate: play in place, waveform, seed (or name), length, review state; `openInAudio` adds a link to its group. */
+/** One sound candidate: play in place, waveform, seed (or name), length, review state; `openInAudio` links to this take. */
 export function ChatAudioCandidateRow({ candidate, openInAudio = false }: { candidate: AudioCandidate; openInAudio?: boolean }) {
   const { t } = useI18n()
   const navigate = useNavigate()
@@ -171,7 +172,7 @@ export function ChatAudioCandidateRow({ candidate, openInAudio = false }: { cand
       </div>
       <span className="font-mono text-2xs text-muted-foreground">{formatSeconds(candidate.file.duration)}</span>
       <ReviewPill review={candidate.review} />
-      {openInAudio ? <IconButton variant="ghost" size="icon-xs" label={t({ ko: '오디오 탭에서 열기', en: 'Open in Audio' })} onClick={() => navigate(`/audio?group=${encodeURIComponent(candidate.group_id)}`)}><ExternalLink /></IconButton> : null}
+      {openInAudio ? <IconButton variant="ghost" size="icon-xs" label={t({ ko: '오디오 탭에서 열기', en: 'Open in Audio' })} onClick={() => navigate(audioTakePath(candidate.group_id, candidate.id))}><ExternalLink /></IconButton> : null}
     </div>
   )
 }

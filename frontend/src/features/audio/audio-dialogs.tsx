@@ -155,7 +155,7 @@ export function AudioGroupDialog({ open, group, folders, takenLabels, onClose, o
   }
 
   return (
-    <Modal open={open} title={inbox ? t({ ko: '받은 파일', en: 'Inbox' }) : t({ ko: '효과음 수정', en: 'Edit effect' })} onClose={() => { if (!busy) onClose() }} size="md" dirty={dirty} onSave={canSave ? () => void submit() : undefined}>
+    <Modal open={open} title={inbox ? t({ ko: '받은 파일', en: 'Inbox' }) : t({ ko: '작업 수정', en: 'Edit task' })} onClose={() => { if (!busy) onClose() }} size="md" dirty={dirty} onSave={canSave ? () => void submit() : undefined}>
       <form onSubmit={(event) => void submit(event)}>
         <ModalBody>
           <Field label={t({ ko: '이름', en: 'Name' })}><Input variant="settings" autoFocus value={name} maxLength={120} onChange={(event) => setName(event.target.value)} /></Field>
@@ -200,7 +200,7 @@ export function AudioGroupDialog({ open, group, folders, takenLabels, onClose, o
         </ModalBody>
         <EditorFooter
           onDelete={group && !inbox ? onDelete : undefined}
-          deleteLabel={t({ ko: '효과음 삭제', en: 'Delete effect' })}
+          deleteLabel={t({ ko: '작업 삭제', en: 'Delete task' })}
           saveSubmit
           canSave={canSave}
           saving={busy}
@@ -214,8 +214,9 @@ export function AudioGroupDialog({ open, group, folders, takenLabels, onClose, o
 
 const COMMENT_PAGE = 20
 
-export function AudioCommentsDialog({ open, group, canEdit, canDelete, onClose, onChanged }: {
+export function AudioCommentsDialog({ open, inline = false, group, canEdit, canDelete, onClose, onChanged }: {
   open: boolean
+  inline?: boolean
   group: AudioGroup
   canEdit: boolean
   canDelete: boolean
@@ -237,7 +238,10 @@ export function AudioCommentsDialog({ open, group, canEdit, canDelete, onClose, 
   const hasMore = (query.data?.length ?? 0) > COMMENT_PAGE
   useEffect(() => { setOffset(0) }, [status, group.id])
 
+  const [saving, setSaving] = useState(false)
   const run = async (work: () => Promise<unknown>) => {
+    if (saving) return
+    setSaving(true)
     try {
       await work()
       await query.refetch()
@@ -245,13 +249,15 @@ export function AudioCommentsDialog({ open, group, canEdit, canDelete, onClose, 
     } catch (error) {
       showSnackbar({ message: getErrorMessage(error, t({ ko: '실패했어.', en: 'Failed.' })), tone: 'error' })
       await query.refetch()
-    }
+    } finally { setSaving(false) }
   }
   const send = () => {
     const text = draft.trim()
     if (!text) return
-    setDraft('')
-    void run(() => createAudioComment(group.id, text))
+    void run(async () => {
+      await createAudioComment(group.id, text)
+      setDraft((value) => value.trim() === text ? '' : value)
+    })
   }
   const saveEditing = (comment: AudioComment) => {
     if (!editing) return
@@ -261,10 +267,11 @@ export function AudioCommentsDialog({ open, group, canEdit, canDelete, onClose, 
   }
   const tabs: Array<TextTabItem<AudioCommentStatus | 'all'>> = [{ value: 'pending', label: t({ ko: '대기', en: 'Pending' }), icon: Clock }, { value: 'completed', label: t({ ko: '완료', en: 'Completed' }), icon: CheckCheck }, { value: 'all', label: t({ ko: '전체', en: 'All' }), icon: List }]
 
-  return (
-    <Modal open={open} title={t({ ko: '{name} 코멘트', en: '{name} comments' }, { name: group.name })} onClose={onClose} size="md" height="medium">
+  const content = (
+    <>
       <ModalBody spacing="sm">
         <TextTabs value={status} items={tabs} onChange={setStatus} />
+        {query.isPending ? <LoadingState /> : query.error ? <p role="alert" className="text-sm text-destructive">{query.error.message}</p> : !items.length ? <EmptyState size="compact" title={t({ ko: '코멘트가 없어', en: 'No comments' })} /> : null}
         <ul className="divide-y divide-line">
           {items.map((comment) => (
             <li key={comment.id} className="flex items-start gap-3 py-3">
@@ -338,9 +345,15 @@ export function AudioCommentsDialog({ open, group, canEdit, canDelete, onClose, 
             }}
           />
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t({ ko: '닫기', en: 'Close' })}</Button>
-          <Button type="button" size="sm" variant="default" disabled={!draft.trim()} onClick={send}>{t({ ko: '남기기', en: 'Post' })}</Button>
+          <Button type="button" size="sm" variant="default" disabled={saving || !draft.trim()} onClick={send}>{t({ ko: '남기기', en: 'Post' })}</Button>
         </ModalFooter>
       ) : null}
+    </>
+  )
+  if (inline) return content
+  return (
+    <Modal open={open} title={t({ ko: '{name} 코멘트', en: '{name} comments' }, { name: group.name })} onClose={onClose} size="md" height="medium">
+      {content}
     </Modal>
   )
 }
@@ -442,7 +455,7 @@ export function AudioProjectCleanupDialog({ open, project, onClose, onDone, onRe
   })
   const data = plan.data
   const skipped = data ? [
-    data.skipped_unadopted_group_count > 0 ? t({ ko: '채택 없는 효과음 {count}개', en: '{count} effects with no adopted take' }, { count: data.skipped_unadopted_group_count }) : null,
+    data.skipped_unadopted_group_count > 0 ? t({ ko: '채택 없는 작업 {count}개', en: '{count} tasks with no adopted take' }, { count: data.skipped_unadopted_group_count }) : null,
     data.skipped_inbox_count > 0 ? t({ ko: '받은 파일 후보 {count}개', en: '{count} inbox takes' }, { count: data.skipped_inbox_count }) : null,
   ].filter((part): part is string => Boolean(part)) : []
 
@@ -464,7 +477,7 @@ export function AudioProjectCleanupDialog({ open, project, onClose, onDone, onRe
         }
       }
       showSnackbar({
-        message: t({ ko: '효과음 {groups}개에서 후보 {count}개를 지웠어.', en: 'Deleted {count} takes across {groups} effects.' }, { groups: result.group_count, count: result.deleted }),
+        message: t({ ko: '작업 {groups}개에서 후보 {count}개를 지웠어.', en: 'Deleted {count} takes across {groups} tasks.' }, { groups: result.group_count, count: result.deleted }),
         ...(canUndo ? { action: { label: t({ ko: '되돌리기', en: 'Undo' }), onClick: () => { void undo() } } } : {}),
       })
       onDone()
@@ -481,7 +494,7 @@ export function AudioProjectCleanupDialog({ open, project, onClose, onDone, onRe
       <ModalBody>
         <div className="border-y border-line">
           <SettingsSwitchRow
-            label={t({ ko: '채택본 없는 효과음 건너뛰기', en: 'Skip effects with no adopted take' })}
+            label={t({ ko: '채택본 없는 작업 건너뛰기', en: 'Skip tasks with no adopted take' })}
             checked={excludeUnadoptedGroups}
             disabled={busy}
             onCheckedChange={setExcludeUnadoptedGroups}
@@ -501,7 +514,7 @@ export function AudioProjectCleanupDialog({ open, project, onClose, onDone, onRe
                 ? '…'
                 : data.count === 0
                   ? t({ ko: '정리할 미채택 후보가 없어.', en: 'No unselected takes to clean up.' })
-                  : t({ ko: '효과음 {groups}개에서 미채택 후보 {count}개를 지워. 나중에 되돌릴 수 있어.', en: 'Deletes {count} unselected takes across {groups} effects. You can bring them back later.' }, { groups: data.group_count, count: data.count })}
+                  : t({ ko: '작업 {groups}개에서 미채택 후보 {count}개를 지워. 나중에 되돌릴 수 있어.', en: 'Deletes {count} unselected takes across {groups} tasks. You can bring them back later.' }, { groups: data.group_count, count: data.count })}
           </p>
           {skipped.length > 0 ? (
             <p className="text-xs text-muted-foreground">{t({ ko: '건너뜀: {items}', en: 'Skipped: {items}' }, { items: skipped.join(' · ') })}</p>

@@ -1,4 +1,4 @@
-import { useState, type DragEvent, type KeyboardEvent } from 'react'
+import { useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import {
   AudioWaveform,
   Check,
@@ -15,7 +15,6 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
-  SlidersHorizontal,
   Trash2,
   Wand,
 } from 'lucide-react'
@@ -26,21 +25,19 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioG
 import { IconButton } from '@/components/ui/icon-button'
 import { Input } from '@/components/ui/input'
 import { ErrorState } from '@/components/ui/error-state'
-import { SidebarGroupLabel, SidebarItem, SidebarNav } from '@/components/ui/sidebar'
+import { SidebarGroupLabel, SidebarItem, SidebarNav, usePageSidebar } from '@/components/ui/sidebar'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import type { AudioFolder, AudioGroup, AudioGroupFilter, AudioProject } from '@/lib/api-audio'
 import { useDropTarget } from '@/lib/use-drop-target'
 import { cn } from '@/lib/utils'
+import { EFFECT_DRAG_TYPE } from './audio-work-list'
 import { audioDragType, readAudioDrag } from './audio-candidate-list'
 
 export type AudioSidebarFilter = Extract<AudioGroupFilter, 'unselected' | 'pending_comments'> | null
 
 /** Sounds the generation tab saves land in this project (backend AUDIO_GENERATION_TAB_PROJECT_NAME). */
 const GENERATION_TAB_PROJECT = '생성 탭'
-
-/** An effect dragged within the tree (to sort it into a folder); its payload is the effect id. */
-const EFFECT_DRAG_TYPE = 'application/x-conai-audio-effect'
 
 type Draft = { kind: 'effect'; folderId: string | null } | { kind: 'folder' } | { kind: 'rename'; folderId: string }
 
@@ -49,6 +46,7 @@ type Draft = { kind: 'effect'; folderId: string | null } | { kind: 'folder' } | 
  * their effects, then the effects outside any folder. A search or filter lists matching effects of every project.
  */
 export function AudioSidebar({
+  work,
   projects,
   hasMoreProjects,
   loadingProjects,
@@ -87,6 +85,13 @@ export function AudioSidebar({
   onDropCandidates,
   onDropFiles,
 }: {
+  work?: {
+    navigation: ReactNode
+    saved: ReactNode
+    folderId?: string | null
+    onFolder: (folderId: string | null) => void
+    onCreate: (folderId: string | null) => void
+  }
   projects: AudioProject[]
   hasMoreProjects: boolean
   loadingProjects: boolean
@@ -129,11 +134,13 @@ export function AudioSidebar({
   onDropFiles: (target: { groupId: string } | { projectId: string }, files: File[]) => void
 }) {
   const { t } = useI18n()
+  const sidebar = usePageSidebar()
   const [draft, setDraft] = useState<Draft | null>(null)
   const [text, setText] = useState('')
-  const filters: Array<[AudioSidebarFilter, string]> = [[null, t({ ko: '전체', en: 'All' })], ['unselected', t({ ko: '채택 없는 효과음', en: 'No adopted take' })], ['pending_comments', t({ ko: '코멘트 대기', en: 'Open comments' })]]
+  const filters: Array<[AudioSidebarFilter, string]> = [[null, t({ ko: '전체', en: 'All' })], ['unselected', t({ ko: '채택 없는 작업', en: 'No adopted take' })], ['pending_comments', t({ ko: '코멘트 대기', en: 'Open comments' })]]
 
   const startDraft = (next: Draft, initial = '') => {
+    if (work && next.kind === 'effect') { work.onCreate(next.folderId); return }
     setText(initial)
     setDraft(next)
     if (next.kind === 'effect' && next.folderId) onToggleFolder(next.folderId, true)
@@ -248,7 +255,7 @@ export function AudioSidebar({
 
   const inbox = groups.find((group) => group.is_inbox)
   const effects = groups.filter((group) => !group.is_inbox)
-  const showInbox = inbox && (inbox.candidate_count > 0 || inbox.id === activeGroupId)
+  const showInbox = inbox && (work || inbox.candidate_count > 0 || inbox.id === activeGroupId)
   const folderIds = new Set(folders.map((folder) => folder.id))
   const loose = effects.filter((group) => !group.folder_id || !folderIds.has(group.folder_id))
 
@@ -267,17 +274,16 @@ export function AudioSidebar({
               >
                 {project.name === GENERATION_TAB_PROJECT ? <Wand className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /> : null}
                 <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                <span className="shrink-0 text-xs font-normal text-muted-foreground/75 tabular-nums">{project.candidate_count}</span>
                 <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="w-(--radix-dropdown-menu-trigger-width) min-w-56">
-              <DropdownMenuRadioGroup value={project.id} onValueChange={onSelectProject}>
+              <DropdownMenuRadioGroup value={project.id} onValueChange={(id) => { onSelectProject(id); sidebar?.setMobileOpen(false) }}>
                 {projects.map((entry) => (
                   <DropdownMenuRadioItem key={entry.id} value={entry.id}>
                     {entry.name === GENERATION_TAB_PROJECT ? <Wand className="size-3.5 text-muted-foreground" aria-hidden /> : null}
                     <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-                    <span className="ml-3 text-xs text-muted-foreground/75 tabular-nums">{entry.candidate_count}</span>
+                    <span className="ml-3 text-xs text-muted-foreground/75 tabular-nums">{t({ ko: '후보 {n}', en: '{n} takes' }, { n: entry.candidate_count })}</span>
                   </DropdownMenuRadioItem>
                 ))}
               </DropdownMenuRadioGroup>
@@ -299,7 +305,7 @@ export function AudioSidebar({
               <IconButton variant="ghost" size="icon-sm" label={t({ ko: '프로젝트 메뉴', en: 'Project menu' })}><MoreHorizontal /></IconButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {canEdit ? <DropdownMenuItem onSelect={() => startDraft({ kind: 'effect', folderId: null })}><Plus />{t({ ko: '효과음 추가', en: 'Add effect' })}</DropdownMenuItem> : null}
+              {canEdit ? <DropdownMenuItem onSelect={() => startDraft({ kind: 'effect', folderId: null })}><Plus />{t({ ko: '작업 추가', en: 'Add task' })}</DropdownMenuItem> : null}
               {canEdit ? <DropdownMenuItem onSelect={() => startDraft({ kind: 'folder' })}><FolderPlus />{t({ ko: '그룹 추가', en: 'Add group' })}</DropdownMenuItem> : null}
               {canEdit ? <DropdownMenuItem onSelect={() => onEditProject(project)}><Pencil />{t({ ko: '프로젝트 수정', en: 'Edit project' })}</DropdownMenuItem> : null}
               <DropdownMenuItem disabled={exporting} onSelect={() => onExportProject(project)}><Download />{t({ ko: '채택본 전체 내보내기', en: 'Export all adopted takes' })}</DropdownMenuItem>
@@ -315,7 +321,7 @@ export function AudioSidebar({
         </div>
       ) : null}
       <div className="flex items-center gap-1">
-        <SearchField className="flex-1" placeholder={t({ ko: '효과음 검색', en: 'Search effects' })} value={search} onChange={onSearchChange} />
+        <SearchField className="flex-1" placeholder={t({ ko: '전체 통합 검색', en: 'All projects' })} maxLength={200} value={search} onChange={onSearchChange} />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <IconButton variant="ghost" size="icon-sm" active={filter !== null} label={t({ ko: '필터', en: 'Filter' })}><Filter /></IconButton>
@@ -327,7 +333,7 @@ export function AudioSidebar({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <SidebarNav aria-label={t({ ko: '그룹과 효과음', en: 'Groups and effects' })}>
+      <SidebarNav aria-label={t({ ko: '그룹과 작업', en: 'Groups and tasks' })}>
         {searchResults ? (
           Object.entries(searchResults).map(([id, entries]) => {
             const found = (entries ?? []).filter((group) => !group.is_inbox)
@@ -341,6 +347,7 @@ export function AudioSidebar({
           })
         ) : (
           <>
+            {work?.navigation}
             {showInbox ? (
               <SidebarItem
                 icon={Inbox}
@@ -351,53 +358,64 @@ export function AudioSidebar({
                 onClick={() => onSelectGroup(inbox)}
               />
             ) : null}
+            {work ? (
+              <SidebarGroupLabel actions={canEdit ? (
+                <IconButton size="icon-xs" variant="ghost" label={t({ ko: '그룹 추가', en: 'Add group' })} onClick={() => startDraft({ kind: 'folder' })}><FolderPlus /></IconButton>
+              ) : null}>{t({ ko: '그룹', en: 'Groups' })}</SidebarGroupLabel>
+            ) : null}
             {canEdit && draft?.kind === 'folder' ? draftInput(0, t({ ko: '그룹 이름', en: 'Group name' })) : null}
             {folders.map((folder) => {
-              const open = expandedFolders.has(folder.id)
-              const inside = effects.filter((group) => group.folder_id === folder.id)
+              const open = !work && expandedFolders.has(folder.id)
+              const inside = open ? effects.filter((group) => group.folder_id === folder.id) : []
               if (draft?.kind === 'rename' && draft.folderId === folder.id) return <div key={folder.id}>{draftInput(0, t({ ko: '그룹 이름', en: 'Group name' }))}</div>
               return (
                 <div key={folder.id} className="flex flex-col gap-0.5">
                   <ActionContextMenu
                     disabled={!canEdit}
                     entries={[
-                      { key: 'add', icon: Plus, label: t({ ko: '효과음 추가', en: 'Add effect' }), onSelect: () => startDraft({ kind: 'effect', folderId: folder.id }) },
+                      { key: 'add', icon: Plus, label: t({ ko: '작업 추가', en: 'Add task' }), onSelect: () => startDraft({ kind: 'effect', folderId: folder.id }) },
                       { key: 'rename', icon: Pencil, label: t({ ko: '이름 바꾸기', en: 'Rename' }), onSelect: () => startDraft({ kind: 'rename', folderId: folder.id }, folder.name) },
                       ...(canDelete ? ['-' as const, { key: 'delete', icon: Trash2, label: t({ ko: '그룹 삭제', en: 'Delete group' }), destructive: true, onSelect: () => onDeleteFolder(folder) }] : []),
                     ]}
                   >
                     <SidebarItem
                       {...drop.getTargetAttributes(`folder:${folder.id}`)}
-                      icon={<ChevronRight className={cn('size-4 text-muted-foreground transition-transform', open && 'rotate-90')} />}
-                      aria-expanded={open}
-                      label={(
+                      active={work?.folderId === folder.id}
+                      icon={work ? Folder : <ChevronRight className={cn('size-4 text-muted-foreground transition-transform', open && 'rotate-90')} />}
+                      aria-expanded={work ? undefined : open}
+                      label={work ? folder.name : (
                         <span className="flex min-w-0 items-center gap-1.5">
                           {open ? <FolderOpen className="size-3.5 shrink-0 text-warning" aria-hidden /> : <Folder className="size-3.5 shrink-0 text-warning" aria-hidden />}
                           <span className="truncate">{folder.name}</span>
                         </span>
                       )}
                       count={folder.group_count}
-                      onClick={(event) => { event.preventDefault(); onToggleFolder(folder.id) }}
+                      onClick={(event) => { if (work) work.onFolder(folder.id); else { event.preventDefault(); onToggleFolder(folder.id) } }}
                     />
                   </ActionContextMenu>
                   {open ? (
                     <>
                       {inside.map((group) => effectRow(group, 1, true))}
-                      {canEdit && draft?.kind === 'effect' && draft.folderId === folder.id ? draftInput(1, t({ ko: '효과음 이름', en: 'Effect name' })) : null}
+                      {canEdit && draft?.kind === 'effect' && draft.folderId === folder.id ? draftInput(1, t({ ko: '작업 이름', en: 'Task name' })) : null}
                     </>
                   ) : null}
                 </div>
               )
             })}
-            {loose.map((group) => effectRow(group, 0, true))}
-            {canEdit && draft?.kind === 'effect' && draft.folderId === null ? draftInput(0, t({ ko: '효과음 이름', en: 'Effect name' })) : null}
-            {canEdit && project && !(draft?.kind === 'effect' && draft.folderId === null) ? (
+            {work ? (
+              <>
+                <SidebarItem label={t({ ko: '그룹 없음', en: 'Unfiled' })} icon={FolderOpen} active={work.folderId === null} {...drop.getTargetAttributes('loose')} onClick={() => work.onFolder(null)} />
+                {work.saved}
+              </>
+            ) : loose.map((group) => effectRow(group, 0, true))}
+            {canEdit && draft?.kind === 'effect' && draft.folderId === null ? draftInput(0, t({ ko: '작업 이름', en: 'Task name' })) : null}
+            {!work && canEdit && project && !(draft?.kind === 'effect' && draft.folderId === null) ? (
               <div className="flex items-center gap-0.5">
                 <SidebarItem
                   icon={Plus}
                   className="min-w-0 flex-1"
                   {...drop.getTargetAttributes('loose')}
-                  label={t({ ko: '효과음 추가', en: 'Add effect' })}
+                  label={t({ ko: '작업 추가', en: 'Add task' })}
                   onClick={() => startDraft({ kind: 'effect', folderId: null })}
                 />
                 <IconButton variant="ghost" size="icon-sm" label={t({ ko: '그룹 추가', en: 'Add group' })} onClick={() => startDraft({ kind: 'folder' })}><FolderPlus /></IconButton>
@@ -407,9 +425,9 @@ export function AudioSidebar({
         )}
       </SidebarNav>
       {listError ? <ErrorState error={listError} onRetry={onRetryGroups} isRetrying={loadingGroups} /> : null}
-      {hasMoreGroups ? (
+      {hasMoreGroups && (!work || searchResults) ? (
         <Button variant="ghost" size="sm" disabled={loadingGroups} onClick={onMoreGroups}>
-          {t({ ko: '효과음 더 불러오기', en: 'Load more effects' })}
+          {t({ ko: '작업 더 불러오기', en: 'Load more tasks' })}
         </Button>
       ) : null}
     </div>
@@ -423,16 +441,5 @@ function EffectCounts({ group }: { group: AudioGroup }) {
       {group.selected_count > 0 ? <span className="flex items-center gap-0.5 text-success"><Check className="size-3" aria-hidden />{group.selected_count}</span> : null}
       <span>{group.candidate_count}</span>
     </span>
-  )
-}
-
-/** Sidebar footer: new project and the audio settings. */
-export function AudioSidebarFooter({ canEdit, onNewProject, onOpenSettings }: { canEdit: boolean; onNewProject: () => void; onOpenSettings: () => void }) {
-  const { t } = useI18n()
-  return (
-    <>
-      <IconButton variant="ghost" size="icon-sm" label={t({ ko: '오디오 설정', en: 'Audio settings' })} onClick={onOpenSettings}><SlidersHorizontal /></IconButton>
-      {canEdit ? <Button variant="ghost" size="compact" onClick={onNewProject}><Plus />{t({ ko: '새 프로젝트', en: 'New project' })}</Button> : null}
-    </>
   )
 }

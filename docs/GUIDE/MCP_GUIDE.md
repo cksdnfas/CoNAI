@@ -514,7 +514,9 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 
 ### 음향
 
-효과음 작업실(음향 탭)입니다. 프로젝트 → 그룹 → 후보(생성 테이크·업로드·편집본) 구조이고, 이미지 라이브러리와 따로 `audio.db`에 저장됩니다. 후보 식별자는 `candidate_id`이며 이미지의 `composite_hash`가 아닙니다. 도구의 "그룹"(audio group)은 화면의 효과음 하나이고, 화면에서 "그룹"이라 부르는 분류(UI, BGM 등)는 도구에서 폴더(`folder_id`)입니다. 효과음의 `description`은 사람이 읽는 설명이고, 생성 프롬프트는 `prompt`(대표 프롬프트)입니다.
+[오디오 작업실](./AUDIO.md)입니다. 프로젝트 → 그룹 → 후보(생성 테이크·업로드·편집본) 구조이고, 이미지 라이브러리와 따로 `audio.db`에 저장됩니다. 후보 식별자는 `candidate_id`이며 이미지의 `composite_hash`가 아닙니다. 도구의 "그룹"(audio group)은 작업 목록의 작업 하나이고, 화면에서 "그룹"이라 부르는 분류(UI, BGM 등)는 도구에서 폴더(`folder_id`)입니다. 효과음의 `description`은 사람이 읽는 설명이고, 생성 프롬프트는 `prompt`(대표 프롬프트)입니다.
+
+화면의 **연결 폴더**는 공용 파일함의 폴더입니다. 화면 없이 실행하는 루틴은 `list_files`에서 `media: "audio"`와 원본 폴더 `parent_id`로 찾고 `import_audio`에 `file_id`와 대상 작업 `group_id`를 전달합니다. 폴더 고정 여부는 검색 범위나 권한을 바꾸지 않습니다.
 
 `list_audio_projects`와 `list_audio_groups`는 `{ items, limit, offset, has_more, next_cursor }`를 반환합니다. `has_more`가 참이면 같은 프로젝트·검색·필터·`limit`을 유지하고 `next_cursor`를 다음 요청의 `cursor`로 넘깁니다. 커서는 0부터 시작하는 오프셋 문자열이며 `cursor`와 `offset`을 함께 주면 `cursor`가 우선합니다. 프로젝트는 생성 시각·ID 순, 효과음은 받은 파일 우선 후 생성 시각·ID 순입니다. 검색은 기존 Unicode 대소문자 처리를 유지합니다. 목록을 순회하는 중 추가·삭제가 일어나면 첫 페이지부터 다시 읽어 최신 상태를 확인하세요.
 

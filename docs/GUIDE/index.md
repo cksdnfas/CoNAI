@@ -22,6 +22,7 @@ CoNAI는 이미지·영상·생성물 관리를 기반으로 지식을 축적하
 ## 정리와 탐색
 
 - [감시 폴더와 백업 소스](./WATCHED_FOLDERS.md)
+- [오디오 작업 목록과 연결 폴더](./AUDIO.md)
 - [그룹 관리](./GROUPS_GUIDE.md)
 - [프롬프트 관리](./PROMPTS_GUIDE.md)
 - [캐릭터 라이브러리](./CHARACTER_LIBRARY.md)

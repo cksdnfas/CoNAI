@@ -108,8 +108,9 @@ export function ReviewPill({ review }: { review: AudioReview }) {
 const ROW_GRID = 'grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-x-3 @xl:grid-cols-[2rem_minmax(0,1fr)_3.5rem_4.5rem_auto] @3xl:grid-cols-[2rem_10rem_minmax(0,1fr)_3.5rem_4.5rem_auto]'
 const CHECK_ROW_GRID = 'grid grid-cols-[1.25rem_2rem_minmax(0,1fr)_auto] items-center gap-x-3 @xl:grid-cols-[1.25rem_2rem_minmax(0,1fr)_3.5rem_4.5rem_auto] @3xl:grid-cols-[1.25rem_2rem_10rem_minmax(0,1fr)_3.5rem_4.5rem_auto]'
 
-export function AudioCandidateRow({ row, selected, canEdit, onSelect, onPlay, onReview, onDownload, checked, onCheck, moveTargets, onMove, dragIds }: {
+export function AudioCandidateRow({ row, compact = false, selected, canEdit, onSelect, onPlay, onReview, onDownload, checked, onCheck, moveTargets, onMove, dragIds }: {
   row: AudioListRow
+  compact?: boolean
   selected: boolean
   canEdit: boolean
   onSelect: () => void
@@ -132,6 +133,7 @@ export function AudioCandidateRow({ row, selected, canEdit, onSelect, onPlay, on
   const player = useAudioPlayerFor(candidate.id)
   const ref = useRef<HTMLDivElement>(null)
   const playing = player.key === candidate.id && player.playing
+  const waveform = !compact || (candidate.file.size <= 8 * 1024 * 1024 && (candidate.file.duration ?? Infinity) <= 60)
   const progress = player.key === candidate.id && player.duration > 0 ? player.currentTime / player.duration : undefined
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView({ block: 'nearest' })
@@ -151,6 +153,8 @@ export function AudioCandidateRow({ row, selected, canEdit, onSelect, onPlay, on
       <div
         ref={ref}
         role="option"
+        tabIndex={0}
+        onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === 'Enter') { event.preventDefault(); onSelect() } }}
         aria-selected={selected}
         data-candidate-id={candidate.id}
         onClick={onSelect}
@@ -161,11 +165,11 @@ export function AudioCandidateRow({ row, selected, canEdit, onSelect, onPlay, on
           event.dataTransfer.effectAllowed = 'move'
         }}
         className={cn(
-          onCheck ? CHECK_ROW_GRID : ROW_GRID,
+          compact ? 'grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-2' : onCheck ? CHECK_ROW_GRID : ROW_GRID,
           'group min-h-14 cursor-pointer border-b border-line py-2 pr-1 transition-colors [-webkit-touch-callout:none] hover:bg-fill/60',
-          selected && 'bg-fill shadow-nav-active hover:bg-fill',
+          selected && 'bg-primary/10 shadow-nav-active hover:bg-primary/10',
         )}
-        style={depth > 0 ? { paddingLeft: `${depth * 1.5}rem` } : undefined}
+        style={depth > 0 ? { paddingLeft: `${Math.min(depth, compact ? 2 : 5) * (compact ? 0.65 : 1.5)}rem` } : undefined}
       >
         {onCheck ? (
           <Checkbox
@@ -176,34 +180,38 @@ export function AudioCandidateRow({ row, selected, canEdit, onSelect, onPlay, on
           />
         ) : null}
         <IconButton
-          variant={playing ? 'secondary' : 'ghost'}
+          variant={compact && selected ? 'default' : playing ? 'secondary' : 'ghost'}
           size="icon-sm"
           label={`${playing ? t({ ko: '정지', en: 'Pause' }) : t({ ko: '재생', en: 'Play' })} (${shortcutLabel(shortcuts.play)})`}
           onClick={(event) => { event.stopPropagation(); onPlay() }}
         >
           {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
         </IconButton>
-        <WaveformThumb candidateId={candidate.id} fileHash={candidate.file_hash} progress={progress} duration={player.key === candidate.id && player.duration > 0 ? player.duration : candidate.file.duration ?? 0} onToggle={onPlay} onSeek={(seconds) => audioPlayer.seekOrPlay(candidate.id, seconds)} className="hidden @3xl:block" />
+        {!compact ? <WaveformThumb candidateId={candidate.id} fileHash={candidate.file_hash} progress={progress} duration={player.key === candidate.id && player.duration > 0 ? player.duration : candidate.file.duration ?? 0} onToggle={onPlay} onSeek={(seconds) => { onSelect(); audioPlayer.seekOrPlay(candidate.id, seconds) }} className="hidden @3xl:block" /> : null}
         <div className="min-w-0">
           <p className={cn('truncate text-sm', depth > 0 && 'text-muted-foreground', selected && 'font-semibold text-foreground')}>{candidate.name}</p>
-          <p className="truncate font-mono text-2xs text-muted-foreground">{detail(candidate)}<span className="@xl:hidden"> · {formatSeconds(candidate.file.duration)}</span></p>
+          <p className="flex min-w-0 items-center gap-1 font-mono text-2xs text-muted-foreground" title={detail(candidate)}>
+            <span className="truncate">{compact ? detail(candidate).split(' · ')[0] : detail(candidate)}</span>
+            <span className={cn('shrink-0', !compact && '@xl:hidden')}>· {formatSeconds(candidate.file.duration)}</span>
+          </p>
         </div>
-        <span className="hidden text-right font-mono text-xs text-muted-foreground tabular-nums @xl:block">{formatSeconds(candidate.file.duration)}</span>
-        <span className="hidden @xl:block"><ReviewPill review={candidate.review} /></span>
+        {!compact ? <span className="hidden text-right font-mono text-xs text-muted-foreground tabular-nums @xl:block">{formatSeconds(candidate.file.duration)}</span> : null}
+        {!compact ? <span className="hidden @xl:block"><ReviewPill review={candidate.review} /></span> : null}
         <div className="flex items-center gap-0.5">
-          <span className="@xl:hidden"><ReviewPill review={candidate.review} /></span>
+          {compact && waveform ? <WaveformThumb candidateId={candidate.id} fileHash={candidate.file_hash} progress={progress} className={cn('mr-1 hidden h-6 w-16 @xs:block', selected && 'text-primary')} /> : null}
+          <span className={compact ? 'text-xs text-muted-foreground' : '@xl:hidden'}>{compact && candidate.review === 'pending' ? t({ ko: '미검수', en: 'Pending' }) : <ReviewPill review={candidate.review} />}</span>
           {canEdit && onMove ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <IconButton variant="ghost" size="icon-sm" label={t({ ko: '효과음으로 옮기기', en: 'Move to an effect' })} onClick={(event) => event.stopPropagation()}><FolderInput /></IconButton>
+                <IconButton variant="ghost" size="icon-sm" label={t({ ko: '작업으로 옮기기', en: 'Move to a task' })} onClick={(event) => event.stopPropagation()}><FolderInput /></IconButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
-                <DropdownMenuLabel>{t({ ko: '옮길 효과음', en: 'Move to' })}</DropdownMenuLabel>
-                {(moveTargets ?? []).length === 0 ? <DropdownMenuItem disabled>{t({ ko: '효과음이 없어', en: 'No effects' })}</DropdownMenuItem> : null}
+                <DropdownMenuLabel>{t({ ko: '옮길 작업', en: 'Move to' })}</DropdownMenuLabel>
+                {(moveTargets ?? []).length === 0 ? <DropdownMenuItem disabled>{t({ ko: '작업이 없어', en: 'No tasks' })}</DropdownMenuItem> : null}
                 {(moveTargets ?? []).map((group) => <DropdownMenuItem key={group.id} onSelect={() => onMove(group)}>{group.name}</DropdownMenuItem>)}
               </DropdownMenuContent>
             </DropdownMenu>
-          ) : canEdit ? (
+          ) : canEdit && !compact ? (
             <IconButton
               variant="ghost"
               size="icon-sm"

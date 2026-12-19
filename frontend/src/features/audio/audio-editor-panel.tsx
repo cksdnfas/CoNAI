@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { Headphones, LoaderCircle, Pause, Play, X } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
@@ -10,7 +11,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Tip } from '@/components/ui/tooltip'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useI18n } from '@/i18n'
-import { audioCandidateFileUrl, previewAudioEdit, saveAudioEdit, setAudioReview, type AudioCandidate, type AudioEditParams } from '@/lib/api-audio'
+import { AUDIO_QUERY_KEY, audioCandidateFileUrl, previewAudioEdit, saveAudioEdit, setAudioReview, type AudioCandidate, type AudioEditParams } from '@/lib/api-audio'
 import { getErrorMessage } from '@/lib/error-message'
 import { createRandomUuid } from '@/lib/random-uuid'
 import { cn } from '@/lib/utils'
@@ -70,7 +71,6 @@ export function AudioEditorPanel({ candidate, canEdit, onClose, onSaved, classNa
   const [peaks, setPeaks] = useState<Float32Array | null>(null)
   const [duration, setDuration] = useState<number>(candidate.file.duration ?? 0)
   const [params, setParams] = useState<AudioEditParams>(() => defaultParams(candidate.file.duration ?? 0))
-  const [notes, setNotes] = useState(candidate.notes)
   const drag = useRef<DragMode>(null)
   const [selectRegion, setSelectRegion] = useState(false)
   const [hoverTime, setHoverTime] = useState<number | null>(null)
@@ -96,7 +96,6 @@ export function AudioEditorPanel({ candidate, canEdit, onClose, onSaved, classNa
     return () => { cancelled = true; controller.abort() }
   }, [candidate.id, candidate.file_hash, candidate.file.duration, scope])
 
-  useEffect(() => { setNotes(candidate.notes) }, [candidate.id, candidate.notes])
 
   useEffect(() => () => {
     previewRequest.current?.abort()
@@ -220,15 +219,6 @@ export function AudioEditorPanel({ candidate, canEdit, onClose, onSaved, classNa
       setBusy(null)
     }
   }
-  const saveNotes = async () => {
-    if (notes === candidate.notes || !canEdit) return
-    try {
-      await setAudioReview(candidate.id, { notes })
-    } catch (error) {
-      showSnackbar({ message: getErrorMessage(error, t({ ko: '실패했어.', en: 'Failed.' })), tone: 'error' })
-    }
-  }
-
   const left = duration > 0 ? (params.start / duration) * 100 : 0
   const right = duration > 0 ? 100 - (params.end / duration) * 100 : 0
   const number = (value: number, digits = 3) => (Number.isFinite(value) ? value.toFixed(digits) : '')
@@ -346,9 +336,35 @@ export function AudioEditorPanel({ candidate, canEdit, onClose, onSaved, classNa
         ))}
       </dl>
 
-      <Field label={t({ ko: '메모', en: 'Memo' })}>
-        <Textarea className="min-w-0 max-w-full resize-y" rows={3} value={notes} disabled={!canEdit} onChange={(event) => setNotes(event.target.value)} onBlur={() => void saveNotes()} />
-      </Field>
+      <AudioCandidateNotes key={candidate.id} candidate={candidate} canEdit={canEdit} />
     </div>
+  )
+}
+
+export function AudioCandidateNotes({ candidate, canEdit }: { candidate: AudioCandidate; canEdit: boolean }) {
+  const { t } = useI18n()
+  const { showSnackbar } = useSnackbar()
+  const client = useQueryClient()
+  const [notes, setNotes] = useState(candidate.notes)
+  const [previous, setPrevious] = useState(candidate.notes)
+  if (previous !== candidate.notes) {
+    if (notes === previous) setNotes(candidate.notes)
+    setPrevious(candidate.notes)
+  }
+  const saveNotes = async () => {
+    if (notes === candidate.notes || !canEdit) return
+    try {
+      await setAudioReview(candidate.id, { notes })
+      void client.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'candidates', candidate.group_id] })
+      void client.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'groups', candidate.project_id, 'work'] })
+    } catch (error) {
+      showSnackbar({ message: getErrorMessage(error, t({ ko: '실패했어.', en: 'Failed.' })), tone: 'error' })
+    }
+  }
+
+  return (
+    <Field label={t({ ko: '메모', en: 'Memo' })}>
+      <Textarea className="min-w-0 max-w-full resize-y" rows={2} maxLength={4000} value={notes} disabled={!canEdit} onChange={(event) => setNotes(event.target.value)} onBlur={() => void saveNotes()} />
+    </Field>
   )
 }

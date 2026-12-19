@@ -22,6 +22,7 @@ let stopAt: number | null = null
 let onEnded: (() => void) | null = null
 let playAttempt = 0
 let volume = 1
+let loopKey: string | null = null
 
 function emit(next: Partial<AudioPlayerState>) {
   if ((Object.keys(next) as Array<keyof AudioPlayerState>).every((key) => state[key] === next[key])) return
@@ -92,6 +93,7 @@ export const audioPlayer = {
       player.src = src
       emit({ key, playing: false, currentTime: 0, duration: 0 })
     }
+    player.loop = key === loopKey && options.end === undefined
     player.playbackRate = options.rate ?? 1
     player.preservesPitch = true
     stopAt = options.end ?? null
@@ -133,6 +135,11 @@ export const audioPlayer = {
   seekOrPlay(key: string, seconds: number, options: PlayOptions = {}) {
     if (state.key === key && state.playing) audioPlayer.seek(seconds)
     else audioPlayer.play(key, { ...options, start: seconds })
+  },
+  /** Repeat only the workspace take, never a file queue, chat preview or trimmed region. */
+  setLoop(key: string | null) {
+    loopKey = key
+    if (element) element.loop = key !== null && state.key === key && stopAt === null
   },
   /** 0–1, kept for the element made later. */
   setVolume(value: number) {

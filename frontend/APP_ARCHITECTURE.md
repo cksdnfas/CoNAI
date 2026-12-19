@@ -36,9 +36,9 @@ current screen state. See `components/layout/app-shell.tsx`; these providers are
 | `/chat/routines` | `features/codex-chat` (루틴) | `page.chat.view` + `page.settings.view` |
 | `/chat/llm` (keeps `group`), `/chat/judge` | redirects to `/settings?section=llm` and `/settings?section=chat&group=judge` (`resolveChatWorkspaceLegacyLocation`, route in `app/router.tsx`) | `page.settings.view` |
 | `/chat/mine` | `features/codex-chat` reuses `ChatSettingsMine` (내 설정) | `page.chat.view` |
-| `/files` (`?view=audio&folder=<id>`: audio library view, `audio-library-browser.tsx`; playback order lives in `audio-queue.ts` over the shared `audioPlayer`, keys `file:<id>`) | `features/files` | `page.files.view` |
+| `/files` | `features/files`. The legacy `?view=audio&folder=<id>` redirects to the audio route before rendering Files. | `page.files.view` |
 | `/posts` | `features/posts` (board and knowledge) | `page.posts.view` |
-| `/audio` | `features/audio` | `page.audio.view` |
+| `/audio` (tasks by default, `?group=<id>` opens a task, optional `take=<id>` selects a take once, `view=review`, `history`, `editor`, `library&folder=<id>`) | `features/audio/audio-page.tsx`, `audio-folder-library.tsx`. The folder view uses shared Files IDs and the global `file:<id>` queue. | `page.audio.view` |
 | `/sprite` | `features/sprite` | `page.sprite.view` |
 | `/settings` | `features/settings` | `page.settings.view`; `section=mine` uses `page.chat.view` |
 | `/wallpaper` | `features/wallpaper` | `page.wallpaper.view` |

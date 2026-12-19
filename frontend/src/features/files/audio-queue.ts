@@ -4,7 +4,7 @@ import { audioPlayer } from '@/features/audio/audio-player'
 import { listAudioTracks, storedFileViewUrl, type AudioTrackQuery } from '@/lib/api-files'
 
 /**
- * The files page's audio queue over the app's one player (`audioPlayer`): a track of an audio listing plays, then the
+ * The folder library's queue over the app's one player (`audioPlayer`): a track of an audio listing plays, then the
  * next one of the same listing (folder, filters and order) is fetched by its position. Another screen starting its
  * own sound replaces the player's `onEnded`, which ends the auto-advance. Kept outside the browser: the shell's mini
  * player reads it on every page.

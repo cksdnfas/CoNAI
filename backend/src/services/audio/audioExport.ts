@@ -292,26 +292,24 @@ const casefold = (value: string) => value.toLowerCase().replace(/ß/g, 'ss');
  * then candidate creation (insertion order breaks same-millisecond ties). Two files with the same name (ignoring case) are a conflict, never an overwrite. Takes in
  * the inbox group (no label) keep their candidate name.
  */
-export function audioExportPlan(projectId: string, groupId: string | null, options: AudioExportOptions): AudioExportPlan {
+export function audioExportPlan(projectId: string, groupId: string | null, options: AudioExportOptions, page?: { offset: number; limit: number }): AudioExportPlan {
   const project = getAudioProjectInfo(projectId);
   if (groupId && getAudioGroupInfo(groupId).project_id !== project.id) throw new AudioServiceError('이 프로젝트의 그룹이 아니야.', 404);
   const selected = getAudioDb().prepare(`
-    SELECT c.id, c.group_id, c.name, g.name AS group_name, g.label
+    SELECT c.id, c.group_id, c.name, g.name AS group_name, g.label, count(*) OVER (PARTITION BY c.group_id) AS copies
     FROM audio_candidates c JOIN audio_groups g ON g.id = c.group_id
     WHERE g.project_id = ? AND c.deleted_at IS NULL AND c.review = 'selected' AND (? IS NULL OR g.id = ?)
     ORDER BY g.created_at, g.rowid, c.created_at, c.rowid
-  `).all(project.id, groupId, groupId) as Array<{ id: string; group_id: string; name: string; group_name: string; label: string | null }>;
-  if (selected.length === 0) throw new AudioServiceError('채택된 파일이 없어.', 409);
-  const counts = new Map<string, number>();
-  for (const item of selected) counts.set(item.group_id, (counts.get(item.group_id) ?? 0) + 1);
-  const indices = new Map<string, number>();
+  `).iterate(project.id, groupId, groupId) as Iterable<{ id: string; group_id: string; name: string; group_name: string; label: string | null; copies: number }>;
+  let group: string | undefined;
+  let index = 0;
   const names = new Map<string, string>();
   const files: AudioExportPlanFile[] = [];
   for (const item of selected) {
-    const index = (indices.get(item.group_id) ?? 0) + 1;
-    indices.set(item.group_id, index);
+    index = group === item.group_id ? index + 1 : 1;
+    group = item.group_id;
     const filename = item.label
-      ? audioExportFileName(item.label, index, counts.get(item.group_id)!, options.format)
+      ? audioExportFileName(item.label, index, item.copies, options.format)
       : `${safeFileName(item.name)}.${options.format}`;
     const key = casefold(filename);
     const taken = names.get(key);
@@ -319,10 +317,13 @@ export function audioExportPlan(projectId: string, groupId: string | null, optio
       throw new AudioServiceError(`파일명 충돌: ${filename} — ${taken} / ${item.group_name}. 그룹 라벨을 수정해 주세요.`, 409);
     }
     names.set(key, item.group_name);
+    // A collision outside the preview page still prevents the actual export.
+    if (page && (names.size <= page.offset || files.length >= page.limit)) continue;
     files.push({ id: item.id, group_id: item.group_id, group_name: item.group_name, label: item.label, filename });
   }
+  if (names.size === 0 && !page) throw new AudioServiceError('채택된 파일이 없어.', 409);
   const base = groupId ? `/api/audio/groups/${groupId}/export` : `/api/audio/projects/${project.id}/export`;
-  return { project_name: project.name, count: files.length, files, download_url: `${base}?${audioExportOptionsQuery(options)}`, options };
+  return { project_name: project.name, count: names.size, files, download_url: `${base}?${audioExportOptionsQuery(options)}`, options };
 }
 
 /** A single candidate's download name: a selected take follows its group's label rule, anything else its own name. */

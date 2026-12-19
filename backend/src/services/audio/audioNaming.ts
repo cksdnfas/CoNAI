@@ -21,6 +21,13 @@ function strip(value: string): string {
   return value.replace(/^\s+|\s+$/gu, '');
 }
 
+/** Same filename stem as the editor's autoAudioLabel, including reserved Windows device names. */
+export function audioLabelStem(name: string): string {
+  const safe = strip(name).replace(new RegExp(FORBIDDEN, 'g'), '_').replace(/[[\]]/g, '_').replace(/[.\s]+$/u, '');
+  const stem = [...safe].slice(0, 100).join('') || 'sfx';
+  return RESERVED.test(stem) ? stem.replace(/^([^.]+)/, '$1_sfx') : stem;
+}
+
 /** Returns the trimmed label, or throws AudioLabelError with the original app's message. */
 export function validateAudioLabel(input: string): string {
   const value = strip(String(input ?? ''));

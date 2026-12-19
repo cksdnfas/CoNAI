@@ -3,7 +3,8 @@ import path from 'path';
 import { getAudioDb } from '../../database/audioDb';
 import { FileStoreService } from '../fileStoreService';
 import { nativeEditRevision } from '../nativeEditRevision';
-import { validateAudioLabel } from './audioNaming';
+import { audioLabelStem, validateAudioLabel } from './audioNaming';
+import { PROJECT_ORDER_STATES, readWithAudioQueue } from './audioOrderStatus';
 import {
   AUDIO_MIME_BY_EXTENSION,
   getAudioFile,
@@ -168,7 +169,7 @@ export interface AudioListPage<T> {
   has_more: boolean;
 }
 
-function listBounds(options: AudioListOptions): { limit: number; offset: number } {
+export function audioListBounds(options: AudioListOptions): { limit: number; offset: number } {
   const limit = options.limit === undefined ? 200 : Number(options.limit);
   const rawOffset = options.cursor ?? options.offset ?? 0;
   const offset = Number(rawOffset);
@@ -247,7 +248,7 @@ const PROJECT_SELECT = `
   FROM audio_projects p`;
 
 export function listAudioProjects(options: AudioListOptions = {}): AudioListPage<AudioProject> {
-  const { limit, offset } = listBounds(options);
+  const { limit, offset } = audioListBounds(options);
   const rows = db().prepare(`
     WITH page AS MATERIALIZED (
       SELECT * FROM audio_projects ORDER BY created_at, id LIMIT ? OFFSET ?
@@ -322,27 +323,30 @@ export async function deleteAudioProject(id: string): Promise<{ deleted: true; r
 /* ---------------------------------------------------------------- groups */
 
 /** Aggregate each relation once for the bounded page; joining raw candidates and comments would multiply counts. */
-const GROUP_COUNTS = `
+const GROUP_AGGREGATES = `
   , candidate_counts AS (
     SELECT c.group_id, count(*) AS candidate_count, sum(c.review = 'selected') AS selected_count,
-      sum(c.review = 'pending') AS pending_review_count
+      sum(c.review = 'pending') AS pending_review_count, max(c.updated_at) AS activity_at
     FROM page g CROSS JOIN audio_candidates c ON c.group_id = g.id AND c.deleted_at IS NULL GROUP BY c.group_id
   ), comment_counts AS (
     SELECT m.group_id, count(*) AS comment_count, sum(m.status = 'pending') AS pending_comment_count,
-      sum(m.status = 'completed') AS completed_comment_count
+      sum(m.status = 'completed') AS completed_comment_count, max(m.updated_at) AS activity_at
     FROM page g CROSS JOIN audio_group_comments m ON m.group_id = g.id GROUP BY m.group_id
-  )
-  SELECT g.*, p.name AS project_name,
+  )`;
+const GROUP_COUNT_FIELDS = `
     coalesce(c.candidate_count, 0) AS candidate_count, coalesce(c.selected_count, 0) AS selected_count,
     coalesce(c.pending_review_count, 0) AS pending_review_count, coalesce(m.comment_count, 0) AS comment_count,
-    coalesce(m.pending_comment_count, 0) AS pending_comment_count, coalesce(m.completed_comment_count, 0) AS completed_comment_count
-  FROM page g JOIN audio_projects p ON p.id = g.project_id
+    coalesce(m.pending_comment_count, 0) AS pending_comment_count, coalesce(m.completed_comment_count, 0) AS completed_comment_count`;
+const GROUP_COUNT_JOINS = `
   LEFT JOIN candidate_counts c ON c.group_id = g.id LEFT JOIN comment_counts m ON m.group_id = g.id`;
+const GROUP_COUNTS = `${GROUP_AGGREGATES}
+  SELECT g.*, p.name AS project_name, ${GROUP_COUNT_FIELDS}
+  FROM page g JOIN audio_projects p ON p.id = g.project_id ${GROUP_COUNT_JOINS}`;
 
 type GroupRow = Omit<AudioGroup, 'is_inbox' | 'inputs'> & { is_inbox: number; inputs_json: string };
-const toGroup = (row: GroupRow): AudioGroup => {
-  const { inputs_json: inputs, ...rest } = row;
-  return { ...rest, inputs: parseGroupInputs(inputs), is_inbox: row.is_inbox === 1 };
+const toGroup = <Row extends GroupRow>(row: Row) => {
+  const { inputs_json: inputs, is_inbox, ...rest } = row;
+  return { ...rest, inputs: parseGroupInputs(inputs), is_inbox: is_inbox === 1 };
 };
 type AudioGroupListOptions = AudioListOptions & { search?: unknown; filter?: unknown };
 
@@ -357,7 +361,7 @@ export function searchAudioGroups(options: AudioGroupListOptions = {}): AudioLis
 }
 
 function queryAudioGroups(projectId: string | null, options: AudioGroupListOptions): AudioListPage<AudioGroup> {
-  const { limit, offset } = listBounds(options);
+  const { limit, offset } = audioListBounds(options);
   const filter = options.filter === undefined || options.filter === null || options.filter === '' ? null : String(options.filter);
   if (filter !== null && !['unselected', 'has_comments', 'pending_comments', 'completed_comments'].includes(filter)) {
     throw new AudioServiceError('그룹 필터는 unselected, has_comments, pending_comments, completed_comments 중 하나야.');
@@ -389,6 +393,121 @@ export function getAudioGroup(id: string): AudioGroup {
   return toGroup(row);
 }
 
+const WORK_FILTERS = {
+  all: '1',
+  pending: 's.pending_review_count > 0',
+  empty: 's.candidate_count = 0',
+  selected: 's.selected_count > 0',
+  unselected: 's.selected_count = 0',
+  pending_comments: 's.pending_comment_count > 0',
+};
+const WORK_SORTS = {
+  recent: 's.activity_at DESC, s.task_position',
+  name: 's.name COLLATE NOCASE, s.id',
+  pending: 's.pending_review_count DESC, s.id',
+  count: 's.candidate_count DESC, s.id',
+};
+type WorkOptions = AudioGroupListOptions & { folder_id?: unknown; sort?: unknown; group_ids?: unknown };
+type WorkSummary = Record<keyof typeof WORK_FILTERS, number> & {
+  inbox: number; pending_candidates: number; selected_candidates: number; active_orders: number; failed_orders: number;
+};
+
+function workIds(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.length || value.length > 200) throw new AudioServiceError('작업을 1~200개 골라줘.');
+  const ids = value.map(id => text(id, '작업 ID', 128));
+  if (new Set(ids).size !== ids.length) throw new AudioServiceError('작업 ID가 중복됐어.');
+  return ids;
+}
+
+/** Count tasks separately from candidates. The inbox contributes files, never a task or a review queue entry. */
+function workScope(projectId: string, options: WorkOptions, queue: boolean) {
+  const { limit, offset } = audioListBounds(options);
+  const filter = options.filter ?? 'all';
+  const sort = options.sort ?? 'recent';
+  if (typeof filter !== 'string' || !Object.prototype.hasOwnProperty.call(WORK_FILTERS, filter)) throw new AudioServiceError('잘못된 작업 필터야.');
+  if (typeof sort !== 'string' || !Object.prototype.hasOwnProperty.call(WORK_SORTS, sort)) throw new AudioServiceError('잘못된 작업 정렬이야.');
+  const params: Record<string, string | number | null> = { projectId: getAudioProjectInfo(projectId).id, limit, offset };
+  const scope = ['s.project_id = @projectId'];
+  const conditions = ['s.is_inbox = 0', WORK_FILTERS[filter as keyof typeof WORK_FILTERS]];
+  if (options.folder_id !== undefined) {
+    params.folder = text(options.folder_id, '그룹 ID', 128, false) || null;
+    (queue ? scope : conditions).push('s.folder_id IS @folder');
+  }
+  if (options.group_ids !== undefined) {
+    if (!queue || typeof options.group_ids !== 'string') throw new AudioServiceError('검수할 작업 ID 목록을 확인해 줘.');
+    params.ids = JSON.stringify(workIds(options.group_ids.split(',')));
+    scope.push('s.id IN (SELECT value FROM json_each(@ids))');
+  }
+  const search = text(options.search, '검색어', 200, false).toLowerCase();
+  if (search) {
+    params.search = search;
+    conditions.push(`(
+      audio_search_match(g.name, g.label, g.description, @search)
+      OR audio_search_match(g.prompt, f.name, NULL, @search)
+      OR EXISTS (SELECT 1 FROM audio_candidates t WHERE t.group_id = g.id AND t.deleted_at IS NULL
+        AND (audio_search_match(t.name, t.notes, NULL, @search) OR CASE WHEN json_valid(t.provenance_json) THEN
+          audio_search_match(json_extract(t.provenance_json, '$.original_name'), json_extract(t.provenance_json, '$.output_filename'),
+            json_extract(t.provenance_json, '$.prompt'), @search) END))
+      OR EXISTS (SELECT 1 FROM audio_group_comments m WHERE m.group_id = g.id AND audio_search_match(m.text, m.completion_note, NULL, @search))
+      OR EXISTS (SELECT 1 FROM audio_orders o WHERE o.group_id = g.id AND audio_search_match(o.text, NULL, NULL, @search))
+    )`);
+  }
+  // Stable order while decisions change counts and timestamps, unless an explicit sort was requested.
+  const order = queue && options.sort === undefined ? 's.created_at, s.task_position' : WORK_SORTS[sort as keyof typeof WORK_SORTS];
+  const sql = `WITH page AS MATERIALIZED (
+      SELECT id, is_inbox, name, folder_id, created_at, updated_at, rowid AS task_position FROM audio_groups s WHERE ${scope.join(' AND ')}
+    ) ${GROUP_AGGREGATES},
+    stats AS MATERIALIZED (
+      SELECT g.*, ${GROUP_COUNT_FIELDS}, max(g.updated_at, coalesce(c.activity_at, ''), coalesce(m.activity_at, ''),
+        coalesce((SELECT max(o.created_at) FROM audio_orders o WHERE o.group_id = g.id), '')) AS activity_at
+      FROM page g ${GROUP_COUNT_JOINS}
+    ), matching AS MATERIALIZED (
+      SELECT s.* FROM stats s ${search ? 'JOIN audio_groups g ON g.id = s.id LEFT JOIN audio_folders f ON f.id = s.folder_id' : ''}
+      WHERE ${conditions.join(' AND ')}
+    )`;
+  return { sql, order, params };
+}
+
+type WorkPreview = {
+  activity_at: string; preview_candidate_id: string | null; preview_file_hash: string | null;
+  preview_size: number | null; preview_duration: number | null; order_alert: 'active' | 'failed' | null;
+};
+
+export function listAudioWork(projectId: string, options: WorkOptions = {}): { items: Array<AudioGroup & WorkPreview>; total: number; summary: WorkSummary } {
+  const { sql, order, params } = workScope(projectId, options, false);
+  const result = readWithAudioQueue(() => db().prepare(`${sql}, ${PROJECT_ORDER_STATES}, totals AS (
+    SELECT (SELECT count(*) FROM matching) AS total, json_object(
+      'all', count(*) FILTER (WHERE is_inbox = 0),
+      'pending', count(*) FILTER (WHERE is_inbox = 0 AND pending_review_count > 0),
+      'empty', count(*) FILTER (WHERE is_inbox = 0 AND candidate_count = 0),
+      'selected', count(*) FILTER (WHERE is_inbox = 0 AND selected_count > 0),
+      'unselected', count(*) FILTER (WHERE is_inbox = 0 AND selected_count = 0),
+      'pending_comments', count(*) FILTER (WHERE is_inbox = 0 AND pending_comment_count > 0),
+      'inbox', coalesce(sum(candidate_count) FILTER (WHERE is_inbox = 1), 0),
+      'pending_candidates', coalesce(sum(pending_review_count) FILTER (WHERE is_inbox = 0), 0),
+      'selected_candidates', coalesce(sum(selected_count), 0),
+      'active_orders', (SELECT count(*) FROM order_states WHERE state = 'active'),
+      'failed_orders', (SELECT count(*) FROM order_states WHERE state = 'failed')
+    ) AS summary FROM stats
+  ), visible AS (
+    SELECT * FROM matching s ORDER BY ${order} LIMIT @limit OFFSET @offset
+  )
+  SELECT totals.*, s.*, g.project_id, g.description, g.label, g.prompt, g.inputs_json,
+    CASE WHEN o.state IN ('active', 'failed') THEN o.state END AS order_alert,
+    t.id AS preview_candidate_id, t.file_hash AS preview_file_hash, f.size AS preview_size, f.duration AS preview_duration
+  FROM totals LEFT JOIN visible s ON 1 LEFT JOIN audio_groups g ON g.id = s.id
+  LEFT JOIN order_states o ON o.id = (SELECT id FROM audio_orders WHERE group_id = s.id ORDER BY created_at DESC, id LIMIT 1)
+  LEFT JOIN audio_candidates t ON t.id = (
+    SELECT id FROM audio_candidates WHERE group_id = s.id AND deleted_at IS NULL
+      AND review = CASE WHEN s.pending_review_count > 0 THEN 'pending' WHEN s.selected_count > 0 THEN 'selected' ELSE 'rejected' END
+    ORDER BY created_at DESC, id DESC LIMIT 1
+  )
+  LEFT JOIN audio_files f ON f.hash = t.file_hash ORDER BY ${order}`).all(params)) as Array<GroupRow & WorkPreview & { summary: string; total: number; task_position: number }>;
+  const { total, summary } = result[0];
+  const items = result.filter(row => row.id !== null).map(({ summary: _summary, total: _total, task_position: _position, ...row }) => toGroup(row));
+  return { items, total, summary: JSON.parse(summary) as WorkSummary };
+}
+
 export function getAudioInboxGroup(projectId: string): AudioGroup {
   return getAudioGroup(audioInboxGroupId(projectId));
 }
@@ -415,27 +534,82 @@ function folderOf(projectId: string, value: unknown): string | null {
   return folder.id;
 }
 
-export function createAudioGroup(projectId: string, input: { name?: unknown; label?: unknown; description?: unknown; prompt?: unknown; folder_id?: unknown; inputs?: unknown }): AudioGroup {
+type AudioGroupInput = { name?: unknown; label?: unknown; description?: unknown; prompt?: unknown; folder_id?: unknown; inputs?: unknown };
+
+function insertGroups(projectId: string, items: AudioGroupInput[], autoLabel: boolean): string[] {
   const project = getAudioProjectInfo(projectId);
-  const name = text(input.name, '효과음 이름', 120);
-  const label = validateAudioLabel(text(input.label, '파일명 규칙', 120));
-  const description = text(input.description, '설명', 4000, false);
-  const prompt = text(input.prompt, '대표 프롬프트', 8000, false);
-  const folderId = folderOf(project.id, input.folder_id);
-  const inputs = mergeGroupInputs({}, input.inputs);
-  const id = newId();
+  const folderIds = items.map(item => autoLabel ? text(item.folder_id, '그룹 ID', 128, false) || null : folderOf(project.id, item.folder_id));
+  const folders = [...new Set(folderIds.filter(Boolean))];
+  if (autoLabel && folders.length) {
+    const count = db().prepare('SELECT count(*) FROM audio_folders WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))')
+      .pluck().get(project.id, JSON.stringify(folders));
+    if (count !== folders.length) throw new AudioServiceError('이 프로젝트에 없는 그룹이야.', 404);
+  }
+  // Walk only occupied names through the project's unique label index, including earlier inserts in this batch.
+  const available = autoLabel ? db().prepare(`WITH RECURSIVE labels(n, value) AS (
+    SELECT 1, @stem || '_[00]'
+    UNION ALL
+    SELECT n + 1, @stem || '_' || (n + 1) || '_[00]' FROM labels l
+    JOIN audio_groups g ON g.project_id = @project AND g.label = l.value COLLATE NOCASE
+  ) SELECT value FROM labels ORDER BY n DESC LIMIT 1`).pluck() : null;
+  const insert = db().prepare(`INSERT INTO audio_groups (id, project_id, name, label, description, prompt, folder_id, inputs_json, is_inbox, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`);
   const at = now();
   try {
-    db().prepare(`INSERT INTO audio_groups (id, project_id, name, label, description, prompt, folder_id, inputs_json, is_inbox, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`)
-      .run(id, project.id, name, label, description, prompt, folderId, JSON.stringify(inputs), at, at);
+    return items.map((input, i) => {
+      const name = text(input.name, '효과음 이름', 120);
+      const label = validateAudioLabel(input.label === undefined && available
+        ? available.get({ stem: audioLabelStem(name), project: project.id }) as string
+        : text(input.label, '파일명 규칙', 120));
+      const description = text(input.description, '설명', 4000, false);
+      const prompt = text(input.prompt, '대표 프롬프트', 8000, false);
+      const inputs = mergeGroupInputs({}, input.inputs);
+      const id = newId();
+      insert.run(id, project.id, name, label, description, prompt, folderIds[i], JSON.stringify(inputs), at, at);
+      return id;
+    });
   } catch (error) {
     if (isUniqueViolation(error)) throw new AudioServiceError('이 프로젝트에 같은 파일명의 효과음이 이미 있어.', 409);
     throw error;
   }
-  return getAudioGroup(id);
 }
 
-export function updateAudioGroup(id: string, input: { name?: unknown; label?: unknown; description?: unknown; prompt?: unknown; folder_id?: unknown; inputs?: unknown }): AudioGroup {
+export function createAudioGroup(projectId: string, input: AudioGroupInput): AudioGroup {
+  return getAudioGroup(insertGroups(projectId, [input], false)[0]);
+}
+
+export function createAudioWork(projectId: string, items: unknown): AudioGroup[] {
+  if (!Array.isArray(items) || items.length < 1 || items.length > 40 || items.some(item => !item || typeof item !== 'object' || Array.isArray(item))) {
+    throw new AudioServiceError('새 작업을 1~40개 입력해 줘.');
+  }
+  return db().transaction(() => {
+    const ids = insertGroups(projectId, items, true);
+    const rows = db().prepare(`WITH page AS MATERIALIZED (
+      SELECT * FROM audio_groups WHERE id IN (SELECT value FROM json_each(?))
+    ) ${GROUP_COUNTS}`).all(JSON.stringify(ids)) as GroupRow[];
+    const created = new Map(rows.map(row => [row.id, toGroup(row)]));
+    return ids.map(id => created.get(id)!);
+  }).immediate();
+}
+
+export function moveAudioWork(projectId: string, groupIds: unknown, target: unknown): { moved: number } {
+  const ids = workIds(groupIds);
+  const folder = target === null ? null : text(target, '그룹 ID', 128);
+  return db().transaction(() => {
+    const project = getAudioProjectInfo(projectId);
+    const folderId = folderOf(project.id, folder);
+    const where = 'project_id = ? AND is_inbox = 0 AND id IN (SELECT value FROM json_each(?))';
+    const args = [project.id, JSON.stringify(ids)];
+    if (db().prepare(`SELECT count(*) FROM audio_groups WHERE ${where}`).pluck().get(...args) !== ids.length) {
+      throw new AudioServiceError('이 프로젝트에서 이동할 수 없는 작업이 있어.', 404);
+    }
+    const info = db().prepare(`UPDATE audio_groups SET folder_id = ?, updated_at = ? WHERE ${where} AND folder_id IS NOT ?`)
+      .run(folderId, now(), ...args, folderId);
+    return { moved: info.changes };
+  }).immediate();
+}
+
+export function updateAudioGroup(id: string, input: AudioGroupInput): AudioGroup {
   const current = getAudioGroupInfo(id);
   if (current.is_inbox && input.label !== undefined && input.label !== null) {
     throw new AudioServiceError('받은 파일에는 파일명을 붙일 수 없어.');
@@ -542,9 +716,10 @@ type CandidateRow = {
   f_ext: string; f_size: number; f_duration: number | null; f_sample_rate: number | null; f_channels: number | null; f_codec: string | null;
 };
 
+const CANDIDATE_FIELDS = `c.*, g.project_id AS project_id,
+    f.ext AS f_ext, f.size AS f_size, f.duration AS f_duration, f.sample_rate AS f_sample_rate, f.channels AS f_channels, f.codec AS f_codec`;
 const CANDIDATE_SELECT = `
-  SELECT c.*, g.project_id AS project_id,
-    f.ext AS f_ext, f.size AS f_size, f.duration AS f_duration, f.sample_rate AS f_sample_rate, f.channels AS f_channels, f.codec AS f_codec
+  SELECT ${CANDIDATE_FIELDS}
   FROM audio_candidates c
   JOIN audio_groups g ON g.id = c.group_id
   JOIN audio_files f ON f.hash = c.file_hash`;
@@ -589,6 +764,25 @@ export function getAudioCandidate(id: string): AudioCandidate {
   const row = db().prepare(`${CANDIDATE_SELECT} WHERE c.id = ?`).get(String(id)) as CandidateRow | undefined;
   if (!row) throw new AudioServiceError('후보를 찾을 수 없어.', 404);
   return toCandidate(row);
+}
+
+export function listAudioReviewQueue(projectId: string, options: WorkOptions = {}) {
+  const { sql, order, params } = workScope(projectId, options, true);
+  const byCandidate = `${order}, c.created_at DESC, c.id DESC`;
+  const rows = db().prepare(`${sql}, visible AS (
+    SELECT s.*, c.id AS candidate_id FROM matching s
+    JOIN audio_candidates c ON c.group_id = s.id AND c.deleted_at IS NULL AND c.review = 'pending'
+    ORDER BY ${byCandidate} LIMIT @limit OFFSET @offset
+  )
+  SELECT totals.total, ${CANDIDATE_FIELDS}, g.name AS group_name, g.folder_id, g.label
+  FROM (SELECT coalesce(sum(pending_review_count), 0) AS total FROM matching) totals
+  LEFT JOIN visible s ON 1 LEFT JOIN audio_candidates c ON c.id = s.candidate_id
+  LEFT JOIN audio_groups g ON g.id = c.group_id LEFT JOIN audio_files f ON f.hash = c.file_hash
+  ORDER BY ${byCandidate}`).all(params) as Array<CandidateRow & { total: number; group_name: string; folder_id: string | null; label: string | null }>;
+  const items = rows.filter(row => row.id !== null).map(row => ({
+    ...toCandidate(row), group_name: row.group_name, folder_id: row.folder_id, label: row.label,
+  }));
+  return { items, total: rows[0].total };
 }
 
 function candidateIds(value: unknown): string[] {
@@ -662,13 +856,17 @@ export function deleteAudioCandidate(id: string, expectedRevision: string): { de
   }).immediate();
 }
 
-export function setAudioCandidateReview(id: string, input: { review?: unknown; notes?: unknown; expected_revision?: unknown }): AudioCandidate {
+export function setAudioCandidateReview(id: string, input: { review?: unknown; notes?: unknown; expected_revision?: unknown; expected_review?: unknown }): AudioCandidate {
   return db().transaction(() => {
     const candidate = getAudioCandidate(id);
     requireCandidateRevision(candidate, input.expected_revision);
     if (candidate.deleted_at) throw new AudioServiceError('지운 후보는 검수할 수 없어.', 409);
-    const review = input.review === undefined ? candidate.review : String(input.review);
-    if (!(AUDIO_REVIEW_STATES as readonly string[]).includes(review)) throw new AudioServiceError('검수 상태는 pending, selected, rejected 중 하나야.');
+    const review = input.review === undefined ? candidate.review : input.review;
+    const expected = input.expected_review;
+    if ([review, expected].some(value => value !== undefined && !(AUDIO_REVIEW_STATES as readonly unknown[]).includes(value))) {
+      throw new AudioServiceError('검수 상태는 pending, selected, rejected 중 하나야.');
+    }
+    if (expected !== undefined && expected !== candidate.review) throw new AudioServiceError('검수 상태가 변경됐어. 다시 확인해 줘.', 409);
     const notes = input.notes === undefined ? candidate.notes : text(input.notes, '메모', 4000, false);
     db().prepare('UPDATE audio_candidates SET review = ?, notes = ?, updated_at = ? WHERE id = ?').run(review, notes, now(), candidate.id);
     return getAudioCandidate(candidate.id);

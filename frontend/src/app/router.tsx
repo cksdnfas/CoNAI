@@ -2,6 +2,7 @@ import { Navigate, createHashRouter, useLocation, useSearchParams, type RouteObj
 import { RouteErrorBoundary } from '@/app/route-error-boundary'
 import { ProtectedAppShell } from '@/features/auth/protected-app-shell'
 import { RequireAuthPermission } from '@/features/auth/require-auth-permission'
+import { audioLibraryPath } from '@/features/audio/audio-library-location'
 import { resolveChatWorkspaceLegacyLocation } from '@/features/settings/settings-tabs'
 import {
   AccessOverviewRoute,
@@ -51,6 +52,13 @@ function SettingsAccess() {
   const [params] = useSearchParams()
   const personal = params.get('section') === 'mine' || (params.get('section') === 'chat' && params.get('view') === 'mine')
   return <RequireAuthPermission permissionKey={personal ? 'page.chat.view' : 'page.settings.view'}><SettingsRoute /></RequireAuthPermission>
+}
+
+/** Old bookmarks now open through the audio page's own route guard. */
+function FilesAccess() {
+  const [params] = useSearchParams()
+  if (params.get('view') === 'audio') return <Navigate to={audioLibraryPath(params.get('folder'))} replace />
+  return <RequireAuthPermission permissionKey="page.files.view"><FilesRoute /></RequireAuthPermission>
 }
 
 /**
@@ -200,7 +208,7 @@ export const appRouter = createHashRouter([
       },
       {
         path: 'files',
-        element: <RequireAuthPermission permissionKey="page.files.view"><FilesRoute /></RequireAuthPermission>,
+        element: <FilesAccess />,
       },
       {
         path: 'settings',

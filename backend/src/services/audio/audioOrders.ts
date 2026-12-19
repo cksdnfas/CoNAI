@@ -12,7 +12,8 @@ import { GenerationQueueService } from '../generationQueueService';
 import { enqueueGenerationJobs } from '../generation-queue/queueEnqueue';
 import { linkChatGeneration } from '../codex-chat/chatReplyRegistry';
 import { ingestGeneratedAudioOutputs } from './audioGenerationOutputs';
-import { AudioServiceError, audioCandidateFile, getAudioGroupInfo } from './audioService';
+import { AudioServiceError, audioCandidateFile, audioListBounds, getAudioGroupInfo, getAudioProjectInfo, type AudioListOptions } from './audioService';
+import { PROJECT_ORDER_STATES, readWithAudioQueue } from './audioOrderStatus';
 import { audioBlobPath } from './audioStore';
 import { isLibraryAudioRef, type LibraryAudioRef } from '../workflowInputImages';
 import { discardUnclaimedWorkflowInputAssetCopies, storeWorkflowInputAssetCopy, type WorkflowInputAssetRef } from '../workflowInputAssetStore';
@@ -462,7 +463,14 @@ function readOrderBatch(orderIds: string[]) {
     byJob.set(row.job_id, items);
     candidates.set(row.order_id, byJob);
   }
-  return { jobs, candidates, queue: readQueueJobs(jobRows.flatMap(row => row.job_id === null ? [] : [row.job_id])) };
+  const queue = readQueueJobs(jobRows.flatMap(row => row.job_id === null ? [] : [row.job_id]));
+  const changed = jobRows.flatMap(row => {
+    const status = row.job_id === null ? undefined : queue.get(row.job_id)?.status;
+    return status && status !== row.status_cache ? [[row.job_id, status]] : [];
+  });
+  if (changed.length) db().prepare(`UPDATE audio_order_jobs SET status_cache = json_extract(c.value, '$[1]'), updated_at = ?
+    FROM json_each(?) c WHERE job_id = json_extract(c.value, '$[0]')`).run(now(), JSON.stringify(changed));
+  return { jobs, candidates, queue };
 }
 
 function buildOrder(row: OrderRow, batch = readOrderBatch([row.id])): AudioOrder {
@@ -480,10 +488,6 @@ function buildOrder(row: OrderRow, batch = readOrderBatch([row.id])): AudioOrder
       candidate_ids: entry.job_id !== null ? candidates?.get(String(entry.job_id)) ?? [] : [],
     };
   });
-  const updateCache = db().prepare('UPDATE audio_order_jobs SET status_cache = ?, updated_at = ? WHERE order_id = ? AND idx = ? AND status_cache <> ?');
-  for (const [index, job] of jobs.entries()) if (job.job_id !== null && rows[index].status_cache !== job.status) {
-    updateCache.run(job.status, now(), row.id, job.idx, job.status);
-  }
   const counts = { pending: 0, queued: 0, dispatching: 0, running: 0, completed: 0, failed: 0, cancelled: 0 } as Record<AudioOrderJobStatus, number>;
   jobs.forEach((job) => { counts[job.status] = (counts[job.status] ?? 0) + 1; });
   const active = counts.pending + counts.queued + counts.dispatching + counts.running;
@@ -523,6 +527,46 @@ export function listAudioOrders(options: { groupId?: unknown; limit?: unknown; o
   const total = (db().prepare(`SELECT count(*) AS n FROM audio_orders ${where}`).get(...params) as { n: number }).n;
   const batch = readOrderBatch(rows.map(row => row.id));
   return { items: rows.map(row => buildOrder(row, batch)), total };
+}
+
+const HISTORY_STATUSES = ['all', 'active', 'completed', 'failed', 'cancelled'] as const;
+type HistoryStatus = (typeof HISTORY_STATUSES)[number];
+type HistoryOptions = AudioListOptions & { search?: unknown; group_id?: unknown; status?: unknown };
+
+export function listAudioHistory(projectId: string, options: HistoryOptions = {}) {
+  const { limit, offset } = audioListBounds(options);
+  const status = options.status ?? 'all';
+  const search = options.search ?? '';
+  const groupId = options.group_id ?? null;
+  if (typeof status !== 'string' || !(HISTORY_STATUSES as readonly string[]).includes(status)) throw new AudioServiceError('잘못된 생성 상태야.');
+  if (typeof search !== 'string' || [...search].length > 200) throw new AudioServiceError('검색어는 200자까지야.');
+  if (groupId !== null && (typeof groupId !== 'string' || !groupId.trim() || groupId.length > 128)) throw new AudioServiceError('작업 ID를 확인해 줘.');
+  const project = getAudioProjectInfo(projectId);
+  const result = readWithAudioQueue(() => db().prepare(`WITH ${PROJECT_ORDER_STATES},
+    matching AS MATERIALIZED (
+      SELECT s.id, s.created_at, s.state, g.name AS group_name, coalesce(s.recorded_name, w.name) AS workflow_name
+      FROM order_states s JOIN audio_groups g ON g.id = s.group_id
+      LEFT JOIN audio_queue.workflows w ON w.id = s.workflow_id AND w.kind = 'audio' AND w.deleted_at IS NULL
+      JOIN audio_orders o ON o.id = s.id
+      WHERE (@groupId IS NULL OR s.group_id = @groupId)
+        AND (@search = '' OR audio_search_match(g.name, o.text, coalesce(s.recorded_name, w.name), @search))
+    ), totals AS (
+      SELECT json_object('all', count(*), 'active', count(*) FILTER (WHERE state = 'active'),
+        'completed', count(*) FILTER (WHERE state = 'completed'), 'failed', count(*) FILTER (WHERE state = 'failed'),
+        'cancelled', count(*) FILTER (WHERE state = 'cancelled')) AS summary FROM matching
+    ), visible AS (
+      SELECT * FROM matching WHERE @status = 'all' OR state = @status ORDER BY created_at DESC, id LIMIT @limit OFFSET @offset
+    )
+    SELECT totals.summary, o.*, v.group_name, v.workflow_name FROM totals
+    LEFT JOIN visible v ON 1 LEFT JOIN audio_orders o ON o.id = v.id ORDER BY v.created_at DESC, v.id`)
+    .all({ projectId: project.id, groupId, search: search.trim().toLowerCase(), status, limit, offset })) as Array<OrderRow & {
+      summary: string; group_name: string; workflow_name: string | null;
+    }>;
+  const counts = JSON.parse(result[0].summary) as Record<HistoryStatus, number>;
+  const rows = result.filter(row => row.id !== null);
+  const batch = readOrderBatch(rows.map(row => row.id));
+  const items = rows.map(({ summary: _summary, group_name, workflow_name, ...row }) => ({ ...buildOrder(row, batch), group_name, workflow_name }));
+  return { items, total: counts[status as HistoryStatus], counts };
 }
 
 /** Owner of an order, for MCP ownership checks (shaped like a queue job). */

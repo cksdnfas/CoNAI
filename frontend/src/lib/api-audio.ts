@@ -280,7 +280,7 @@ export const listAudioCandidates = (groupId: string, options: { review?: AudioRe
 }
 export const getAudioCandidate = (id: string) => requestApiData<AudioCandidate>(`/api/audio/candidates/${enc(id)}`)
 export const audioCandidateFileUrl = (id: string, download = false) => buildApiUrl(`/api/audio/candidates/${enc(id)}/file${download ? '?download=1' : ''}`)
-export const setAudioReview = (id: string, input: { review?: AudioReview; notes?: string }) => requestApiData<AudioCandidate>(`/api/audio/candidates/${enc(id)}/review`, body(input, 'PATCH'))
+export const setAudioReview = (id: string, input: { review?: AudioReview; notes?: string; expected_review?: AudioReview }) => requestApiData<AudioCandidate>(`/api/audio/candidates/${enc(id)}/review`, body(input, 'PATCH'))
 export const moveAudioCandidates = (ids: string[], groupId: string) => requestApiData<unknown>('/api/audio/candidates/move', body({ ids, groupId }))
 export const audioDeletionPlan = (groupId: string, scope: 'all' | 'unselected', candidateId?: string) =>
   requestApiData<{ candidate_ids: string[]; count: number; selected_count: number }>(`/api/audio/groups/${enc(groupId)}/candidates/deletion?scope=${scope}${candidateId ? `&candidate_id=${enc(candidateId)}` : ''}`)
@@ -359,6 +359,7 @@ export type AudioOrderInputValue = string | number | boolean | null | { audio_ca
 export interface AudioOrderInput { group_id: string; text: string; seconds?: number | null; count: number; seed?: number | null; inputs?: Record<string, AudioOrderInputValue>; workflow_id?: number; request_key: string; server_id?: number | null; server_tag?: string | null }
 export const createAudioOrder = (input: AudioOrderInput) => requestApiData<AudioOrder>('/api/audio/orders', body(input), { timeoutMs: 60_000 })
 export const listAudioOrders = (groupId: string) => requestApiData<{ items: AudioOrder[]; total: number }>(`/api/audio/orders?group_id=${enc(groupId)}&limit=20`)
+export const getAudioOrder = (orderId: string) => requestApiData<AudioOrder>(`/api/audio/orders/${enc(orderId)}`)
 export const cancelAudioOrder = (orderId: string) => requestApiData<AudioOrder>(`/api/audio/orders/${enc(orderId)}/cancel`, { method: 'POST' })
 export const retryAudioOrderJob = (orderId: string, idx: number) => requestApiData<AudioOrder>(`/api/audio/orders/${enc(orderId)}/jobs/${idx}/retry`, { method: 'POST' })
 
@@ -383,9 +384,9 @@ export const audioExportDownloadUrl = (exportId: string) => buildApiUrl(`/api/au
 export type AudioExportStart = { kind: 'file'; blob: Blob; fileName: string } | { kind: 'job'; job: RuntimeJobRecord; count: number }
 
 /** Group or project export: small sets come back as the file (or a ZIP), large ones as an 'audio-export' job. */
-export async function startAudioExport(scope: { groupId: string } | { projectId: string }): Promise<AudioExportStart> {
+export async function startAudioExport(scope: { groupId: string } | { projectId: string }, format?: AudioExportOptions['format']): Promise<AudioExportStart> {
   const path = 'groupId' in scope ? `/api/audio/groups/${enc(scope.groupId)}/export` : `/api/audio/projects/${enc(scope.projectId)}/export`
-  const response = await fetch(buildApiUrl(path), { credentials: 'include' })
+  const response = await fetch(buildApiUrl(format ? `${path}?format=${format}` : path), { credentials: 'include' })
   const type = response.headers.get('content-type') ?? ''
   if (!response.ok) {
     const payload = type.includes('json') ? await response.json().catch(() => null) as { error?: string } | null : null

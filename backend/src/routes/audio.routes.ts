@@ -16,10 +16,12 @@ import {
 import {
   AudioServiceError,
   audioCandidateFile,
+  audioListBounds,
   createAudioFolder,
   createAudioGroup,
   createAudioGroupComment,
   createAudioProject,
+  createAudioWork,
   deleteAudioCandidates,
   deleteAudioFolder,
   deleteAudioGroup,
@@ -34,9 +36,12 @@ import {
   listAudioFolders,
   listAudioGroupComments,
   listAudioGroups,
+  listAudioReviewQueue,
+  listAudioWork,
   searchAudioGroups,
   listAudioProjects,
   moveAudioCandidates,
+  moveAudioWork,
   restoreAudioCandidates,
   setAudioCandidateReview,
   setAudioGroupCommentStatus,
@@ -84,6 +89,7 @@ import {
   cancelAudioOrder,
   createAudioOrder,
   getAudioOrder,
+  listAudioHistory,
   listAudioOrders,
   retryAudioOrderJob,
 } from '../services/audio/audioOrders';
@@ -157,6 +163,21 @@ router.get('/projects/:projectId/groups', (req, res) => {
 });
 router.post('/projects/:projectId/groups', edit, (req, res) => {
   res.status(201).json({ success: true, data: createAudioGroup(param(req, 'projectId'), req.body ?? {}) });
+});
+router.get('/projects/:projectId/work', (req, res) => {
+  res.json({ success: true, data: listAudioWork(param(req, 'projectId'), req.query) });
+});
+router.get('/projects/:projectId/review', (req, res) => {
+  res.json({ success: true, data: listAudioReviewQueue(param(req, 'projectId'), req.query) });
+});
+router.get('/projects/:projectId/orders', (req, res) => {
+  res.json({ success: true, data: listAudioHistory(param(req, 'projectId'), req.query) });
+});
+router.post('/projects/:projectId/groups/batch', edit, (req, res) => {
+  res.status(201).json({ success: true, data: createAudioWork(param(req, 'projectId'), req.body?.items) });
+});
+router.post('/projects/:projectId/groups/move', edit, (req, res) => {
+  res.json({ success: true, data: moveAudioWork(param(req, 'projectId'), req.body?.group_ids, req.body?.folder_id) });
 });
 router.get('/groups/:groupId', (req, res) => res.json({ success: true, data: getAudioGroup(param(req, 'groupId')) }));
 router.patch('/groups/:groupId', edit, (req, res) => res.json({ success: true, data: updateAudioGroup(param(req, 'groupId'), req.body ?? {}) }));
@@ -247,7 +268,9 @@ router.get('/candidates/:candidateId', (req, res) => res.json({ success: true, d
 
 /** Review: selected / rejected / pending plus the review memo. */
 router.patch('/candidates/:candidateId/review', edit, (req, res) => {
-  res.json({ success: true, data: setAudioCandidateReview(param(req, 'candidateId'), { review: req.body?.review, notes: req.body?.notes }) });
+  res.json({ success: true, data: setAudioCandidateReview(param(req, 'candidateId'), {
+    review: req.body?.review, notes: req.body?.notes, expected_review: req.body?.expected_review,
+  }) });
 });
 
 /** The candidate's audio; sendFile answers single byte ranges (206/416) and HEAD for seeking players. */
@@ -428,10 +451,11 @@ router.get('/projects/:projectId/export', asyncHandler(async (req, res, next) =>
   const groupId = typeof req.query.group_id === 'string' && req.query.group_id ? req.query.group_id : null;
   await exportSelected(req, res, next, param(req, 'projectId'), groupId);
 }));
-/** GET /api/audio/projects/:id/export/manifest?group_id&… — the files, their names and a download_url with the options. */
+/** A preview limits the files returned; legacy callers without limit/offset still get the complete manifest. */
 router.get('/projects/:projectId/export/manifest', (req, res) => {
   const groupId = typeof req.query.group_id === 'string' && req.query.group_id ? req.query.group_id : null;
-  res.json({ success: true, data: audioExportPlan(param(req, 'projectId'), groupId, resolveAudioExportOptions(req.query)) });
+  const page = req.query.limit !== undefined || req.query.offset !== undefined ? audioListBounds(req.query) : undefined;
+  res.json({ success: true, data: audioExportPlan(param(req, 'projectId'), groupId, resolveAudioExportOptions(req.query), page) });
 });
 /** GET /api/audio/exports/:exportId/download — the result of a background export (starter or admin). */
 router.get('/exports/:exportId/download', (req, res, next) => {

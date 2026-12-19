@@ -1,7 +1,8 @@
-import { useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
-import { ArrowDown, ArrowUp, AudioLines, Download, Folder, FolderInput, FolderOpen, FolderUp, MoreHorizontal, Music, Pause, Pencil, Play, RefreshCw, Reply, Search, Trash2, Unlink, Upload } from 'lucide-react'
+import { ArrowDown, ArrowUp, AudioLines, Download, Folder, FolderInput, FolderOpen, FolderUp, MoreHorizontal, Music, Pause, Pencil, Play, Plus, RefreshCw, Reply, Search, Trash2, Unlink, Upload } from 'lucide-react'
 import { CONTENT_PERMISSIONS, type StoredAudioSubfolder, type StoredAudioTrack, type StoredAudioTrackSortKey, type StoredFileEntry } from '@conai/shared'
 import { MoveDialog, NameDialog } from '@/components/common/entry-dialogs'
 import { PageToolbar } from '@/components/common/page-toolbar'
@@ -33,24 +34,22 @@ import { pageAction, pageArray, pageChoice, pageObject, pageText } from '@/featu
 import { useChatPageDataPermissions } from '@/features/codex-chat/use-chat-page-permissions'
 import { useI18n } from '@/i18n'
 import { triggerBrowserDownload } from '@/lib/api-client'
-import { FILES_QUERY_KEY, deleteStoredFiles, listAudioTracks, moveStoredFiles, reindexAudioFiles, renameStoredFile, storedFileDownloadUrl } from '@/lib/api-files'
+import { getAudioGroup } from '@/lib/api-audio'
+import { FILES_QUERY_KEY, addAudioMount, deleteStoredFiles, listAudioMounts, listAudioTracks, moveStoredFiles, reindexAudioFiles, removeAudioMount, renameStoredFile, storedFileDownloadUrl } from '@/lib/api-files'
 import { getErrorMessage } from '@/lib/error-message'
 import { getAppSettings } from '@/lib/api-settings-general'
 import { setDragCountBadge } from '@/lib/drag-count-badge'
 import { formatFileSize } from '@/lib/format-size'
 import { hasOpenDialog } from '@/lib/keyboard-shortcut'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
-import { TrackCover, formatTrackFormat, formatTrackTime } from './audio-library-player-bar'
-import { AudioMountSidebarGroup, useAudioMountChange, useAudioMounts } from './audio-mounts-sidebar'
-import { audioQueue, audioTrackKey, isFileTrackKey, useAudioQueue, type AudioQueueSource } from './audio-queue'
-import { FileListSurface } from './file-list-surface'
-import { entriesFromPickedFolder, runTreeUpload, startTreeUpload, treeUploadRunning, useTreeUploadProgress, type UploadEntry } from './folder-upload'
-import { StoreFolderSidebarGroup, useStoreFolders } from './store-folders'
-import { SystemFolderSidebarGroup, type SystemFolderLocation } from './system-folder-browser'
-import { TrashSidebarItem } from './trash-browser'
-import { TreeUploadStatus } from './tree-upload-status'
-import { useEntryDrop } from './use-entry-drop'
-import { WorkspaceSidebarGroup } from './workspace-projects'
+import { TrackCover, formatTrackFormat, formatTrackTime } from '@/features/files/audio-library-player-bar'
+import { audioQueue, audioTrackKey, isFileTrackKey, useAudioQueue, type AudioQueueSource } from '@/features/files/audio-queue'
+import { FileListSurface } from '@/features/files/file-list-surface'
+import { entriesFromPickedFolder, runTreeUpload, startTreeUpload, treeUploadRunning, useTreeUploadProgress, type UploadEntry } from '@/features/files/folder-upload'
+import { useStoreFolders } from '@/features/files/store-folders'
+import { TreeUploadStatus } from '@/features/files/tree-upload-status'
+import { useEntryDrop } from '@/features/files/use-entry-drop'
+import { AudioMountDialog, AudioMountSidebarGroup } from './audio-mounts-sidebar'
 
 /** Tracks per request; the list fetches the first page and the pages around what is on screen, never all of them. */
 const PAGE_SIZE = 100
@@ -151,19 +150,10 @@ function FolderRow({ folder, index, focusable, menu, dropAttributes, onOpen }: {
   )
 }
 
-/**
- * The files page's audio view of a shared folder (`/files?view=audio&folder=`): its subfolders and audio files in one
- * virtual list with tags (with "하위 폴더 포함" or a search: every audio file below it), a queue over the same listing (the
- * shell's mini player), and the file store's rename / move / delete / upload. A folder need not be mounted; the sidebar lists the mounted ones.
- */
-export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash, onSystem, workspaces }: {
-  folderId: string
-  onNavigate: (folderId: string) => void
-  onStore: (folderId: string | null) => void
-  onOpenTrash: () => void
-  onSystem: (location: SystemFolderLocation) => void
-  workspaces: { onOpen: (id: string) => void; onCreate?: () => void }
-}) {
+/** Connected folders and direct links both browse the shared file store. Only the pinned roots are persisted. */
+export function AudioFolderLibrary() {
+  const navigate = useNavigate()
+  const [params, setParams] = useSearchParams()
   const { t, formatNumber } = useI18n()
   const { showSnackbar } = useSnackbar()
   const confirm = useConfirm()
@@ -171,8 +161,8 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
   const auth = useAuthStatusQuery()
   const permissions = auth.data?.permissionKeys ?? []
   const canViewFiles = permissions.includes(CONTENT_PERMISSIONS.read)
-  const canOrganize = permissions.includes(CONTENT_PERMISSIONS.edit)
-  const canDelete = permissions.includes(CONTENT_PERMISSIONS.delete)
+  const canOrganize = canViewFiles && permissions.includes(CONTENT_PERMISSIONS.edit)
+  const canDelete = canViewFiles && permissions.includes(CONTENT_PERMISSIONS.delete)
   const protectedDelete = useQuery({
     queryKey: ['app-settings'],
     queryFn: getAppSettings,
@@ -186,9 +176,26 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
   const chatReference = useCodexChatReference()
   const chatRef = chatDocked ? chatReference : null
   const chatPage = useChatPageDataPermissions().canReadFiles
-  const { mounts } = useAudioMounts()
-  const mountChange = useAudioMountChange()
-  const { entries: folderEntries } = useStoreFolders(canViewFiles)
+  const mountsKey = [...FILES_QUERY_KEY, accountKey, 'audio', 'mounts'] as const
+  const mountQuery = useQuery({ queryKey: mountsKey, queryFn: ({ signal }) => listAudioMounts(signal), enabled: canViewFiles })
+  const mounts = mountQuery.data ?? []
+  const [connecting, setConnecting] = useState(false)
+  const folderId = params.get('folder') || ''
+  const firstFolder = mounts[0]?.folderId
+  const onNavigate = useCallback((id: string, replace = false) => setParams((current) => {
+    const next = new URLSearchParams(current)
+    next.set('view', 'library')
+    if (id) next.set('folder', id)
+    else next.delete('folder')
+    return next
+  }, { replace }), [setParams])
+  useEffect(() => {
+    if (canViewFiles && !folderId && firstFolder) onNavigate(firstFolder, true)
+  }, [canViewFiles, folderId, firstFolder, onNavigate])
+  const onStore = permissions.includes('page.files.view')
+    ? (id?: string) => void navigate(id ? `/files?${new URLSearchParams({ folder: id })}` : '/files')
+    : undefined
+  const { entries: folderEntries, folders } = useStoreFolders(canViewFiles && (!!folderId || canOrganize))
   const queue = useAudioQueue()
   const playerKey = useAudioPlayerKey()
   const playerShown = queue.track !== null && isFileTrackKey(playerKey)
@@ -234,7 +241,7 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
   }
   const pageKey = (page: number) => [...FILES_QUERY_KEY, accountKey, 'audio', 'tracks', listKey, page] as const
   // No infinite query: a files.changed refetch then reloads only the first page and the pages on screen.
-  const first = useQuery({ queryKey: pageKey(0), queryFn: ({ signal }) => listAudioTracks({ ...listing, offset: 0, limit: PAGE_SIZE }, signal), enabled: canViewFiles, placeholderData: keepPreviousData })
+  const first = useQuery({ queryKey: pageKey(0), queryFn: ({ signal }) => listAudioTracks({ ...listing, offset: 0, limit: PAGE_SIZE }, signal), enabled: canViewFiles && !!folderId, placeholderData: keepPreviousData })
   const total = first.data?.total ?? 0
   const subfolders = first.isPlaceholderData ? [] : first.data?.subfolders ?? []
   // The folder rows come first in the list; a track's position in the listing is its row minus them.
@@ -245,7 +252,7 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
   const pageNumbers: number[] = []
   if (trackEnd >= 0) for (let page = Math.max(1, Math.floor(trackStart / PAGE_SIZE) - 1); page <= Math.floor(trackEnd / PAGE_SIZE) + 1 && page * PAGE_SIZE < total; page += 1) pageNumbers.push(page)
   const pages = useQueries({
-    queries: pageNumbers.map((page) => ({ queryKey: pageKey(page), queryFn: ({ signal }: { signal: AbortSignal }) => listAudioTracks({ ...listing, offset: page * PAGE_SIZE, limit: PAGE_SIZE }, signal), enabled: canViewFiles && !first.isPlaceholderData })),
+    queries: pageNumbers.map((page) => ({ queryKey: pageKey(page), queryFn: ({ signal }: { signal: AbortSignal }) => listAudioTracks({ ...listing, offset: page * PAGE_SIZE, limit: PAGE_SIZE }, signal), enabled: canViewFiles && !!folderId && !first.isPlaceholderData })),
   })
   const byIndex = new Map<number, StoredAudioTrack>()
   if (!first.isPlaceholderData) first.data?.tracks.forEach((track, index) => byIndex.set(index, track))
@@ -254,9 +261,7 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
   const loadedTracks = loaded.map(([, track]) => track)
   const source: AudioQueueSource = { ...listing, total }
   const selectedIds = new Set(selected.map((track) => track.id))
-  const busy = mountChange.isPending || treeUpload !== null
-
-  const breadcrumbs = first.data?.breadcrumbs ?? []
+  const breadcrumbs = first.isPlaceholderData ? [] : first.data?.breadcrumbs ?? []
   const mountIds = new Set(mounts.map((mount) => mount.folderId))
   const mountDepth = breadcrumbs.map((folder) => mountIds.has(folder.id)).lastIndexOf(true)
   const activeMountId = mountDepth >= 0 ? breadcrumbs[mountDepth].id : undefined
@@ -264,6 +269,22 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
   const mounted = mountIds.has(folderId)
   const pending = first.data?.pendingCount ?? 0
 
+  const mountChange = useMutation({
+    mutationFn: ({ id, connect }: { id: string; connect: boolean }) => connect ? addAudioMount(id) : removeAudioMount(id),
+    onSuccess: (next) => { queryClient.setQueryData(mountsKey, next) },
+    onError: (error) => showSnackbar({ tone: 'error', message: getErrorMessage(error, t({ ko: '오디오 폴더 연결을 바꾸지 못했어.', en: 'Could not update connected folders.' })) }),
+  })
+  // Per-call navigation is dropped if the person leaves the library before the server replies.
+  const setConnection = (id: string, connect: boolean) => mountChange.mutateAsync({ id, connect }, {
+    onSuccess: (next) => {
+      if (connect) {
+        setConnecting(false)
+        if (id !== folderId) onNavigate(id)
+      } else if (id === folderId || id === activeMountId) {
+        onNavigate(next[0]?.folderId ?? '', true)
+      }
+    },
+  })
   const refresh = () => queryClient.invalidateQueries({ queryKey: FILES_QUERY_KEY })
   const mutation = useMutation({
     mutationFn: (action: () => Promise<unknown>) => action(),
@@ -275,7 +296,7 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
     },
     onError: (error) => showSnackbar({ tone: 'error', message: getErrorMessage(error, t({ ko: '파일 작업에 실패했어.', en: 'File operation failed.' })) }),
   })
-  const working = busy || mutation.isPending
+  const working = mountChange.isPending || treeUpload !== null || mutation.isPending
   const reindex = useMutation({
     mutationFn: () => reindexAudioFiles(folderId),
     onSuccess: async ({ cleared }) => { showSnackbar({ message: t({ ko: '실패한 {count}개를 다시 색인해.', en: 'Re-indexing {count} failed files.' }, { count: cleared }) }); await refresh() },
@@ -303,10 +324,10 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
     if (confirmed) await deleteItems(ids).catch(() => undefined)
   }
   const openMove = (tracks: StoredAudioTrack[]) => { setSelected(tracks); setMoveTarget(tracks[0]?.parentId ?? ''); setMoveOpen(true) }
-  const uploadTree = (entries: Promise<UploadEntry[]> | UploadEntry[]) => {
-    if (!canOrganize || working || treeUploadRunning()) return
+  const uploadTree = (entries: Promise<UploadEntry[]> | UploadEntry[], destination = folderId) => {
+    if (!destination || !canOrganize || working || treeUploadRunning()) return
     startTreeUpload()
-    void mutation.mutateAsync(() => runTreeUpload(entries, folderId, { allowAnyType: canUploadAny, t, notify: (message) => showSnackbar({ tone: 'info', message }), refresh })).catch(() => undefined)
+    void mutation.mutateAsync(() => runTreeUpload(entries, destination, { allowAnyType: canUploadAny, t, notify: (message) => showSnackbar({ tone: 'info', message }), refresh })).catch(() => undefined)
   }
   const trackParentById = new Map([...loadedTracks, ...selected].map((track) => [track.id, track.parentId]))
   const { drop, startMove, endMove } = useEntryDrop({
@@ -317,8 +338,8 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
     // With subfolders listed, the list's own drop id is the open folder: a track let go over the list stays where it is.
     allowsMove: (targetFolderId, ids) => Boolean(targetFolderId) && !(effectiveRecursive && targetFolderId === folderId) && ids.some((id) => trackParentById.get(id) !== targetFolderId),
     onMove: (ids, targetFolderId) => { void moveItems(ids, targetFolderId).catch(() => undefined) },
-    onUpload: (files) => uploadTree(files.map((file) => ({ file, path: file.name }))),
-    onUploadTree: (entries) => uploadTree(entries),
+    onUpload: (files, destination) => uploadTree(files.map((file) => ({ file, path: file.name })), destination),
+    onUploadTree: uploadTree,
   })
 
   const play = (track: StoredAudioTrack, index: number) => audioQueue.toggle(track, index, source)
@@ -336,7 +357,7 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
   }
   const folderMenu = (folder: StoredAudioSubfolder): ActionMenuEntry[] => [
     { key: 'open', label: t({ ko: '열기', en: 'Open' }), icon: FolderOpen, onSelect: () => onNavigate(folder.id) },
-    { key: 'open-store', label: t({ ko: '파일 보기로 열기', en: 'Open as files' }), icon: FolderOpen, onSelect: () => onStore(folder.id) },
+    onStore ? { key: 'open-store', label: t({ ko: '파일함에서 열기', en: 'Open in Files' }), icon: FolderOpen, onSelect: () => onStore(folder.id) } : null,
   ]
   const trackMenu = (track: StoredAudioTrack): ActionMenuEntry[] => [
     canSendAudio && { key: 'audio', label: t({ ko: '오디오 작업실로 보내기', en: 'Send to Audio' }), icon: AudioLines, onSelect: () => setAudioSend([track]) },
@@ -384,11 +405,12 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
 
   const visible = loaded.filter(([index]) => index >= trackStart && index <= trackEnd).slice(0, CHAT_TRACK_LIMIT)
   const openableIds = [...new Set([...crumbs.map((folder) => folder.id), ...subfolders.map((folder) => folder.id), ...mounts.map((mount) => mount.folderId)])]
-  useChatPageRegistration(chatPage ? {
-    kind: 'files', title: t({ ko: '오디오 라이브러리', en: 'Audio library' }), resourceId: `audio:${folderId}`,
+  const availableFolders = canOrganize ? folders.filter(({ folder }) => !mountIds.has(folder.id)).slice(0, 50) : []
+  useChatPageRegistration(chatPage && canViewFiles ? {
+    kind: 'audio', title: t({ ko: '오디오 폴더', en: 'Audio folders' }), resourceId: folderId ? `library:${folderId}` : 'library',
     localRevision: JSON.stringify([selected.map((track) => track.id), queue.track?.id, nameDraft, moveOpen, searchInput, effectiveRecursive, ext, order]),
-    reviewRevision: JSON.stringify([selected.map((track) => track.id), nameDraft]),
-    fields: [
+    reviewRevision: JSON.stringify([selected.map((track) => track.id), nameDraft, mounts.map((mount) => mount.folderId)]),
+    fields: !folderId ? [] : [
       { id: 'search', label: t({ ko: '파일명·폴더 경로·태그 검색', en: 'Search names, folder paths and tags' }), type: 'text', value: searchInput },
       { id: 'recursive', label: t({ ko: '하위 폴더 포함', en: 'Include subfolders' }), type: 'boolean', value: effectiveRecursive, viewOnly: true },
       { id: 'ext', label: t({ ko: '형식 (빈 값은 전체)', en: 'Format (empty means all)' }), type: 'select', value: ext, options: ['', ...AUDIO_FORMATS], viewOnly: true },
@@ -397,7 +419,8 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
       ...(moveOpen ? [{ id: 'moveTarget', label: t({ ko: '이동할 폴더 (빈 값은 최상위)', en: 'Destination folder (empty means root)' }), type: 'select' as const, value: moveTarget, options: ['', ...folderEntries.map((folder) => folder.id)].slice(0, 100) }] : []),
     ],
     data: {
-      folder: { id: folderId, path: breadcrumbs.map((folder) => folder.name).join('/'), mounted },
+      folder: folderId ? { id: folderId, path: breadcrumbs.map((folder) => folder.name).join('/'), mounted } : null,
+      availableFolders: availableFolders.map(({ folder, path }) => ({ id: folder.id, path: path.slice(-240) })),
       files: visible.map(([index, track]) => ({ id: track.id, index, name: track.name, kind: 'file', folder: track.folderPath, seconds: track.audio?.duration ?? null, title: track.audio?.title ?? null, artist: track.audio?.artist ?? null, bytes: track.size })),
       selected: selected.slice(0, 200).map((track) => ({ id: track.id, name: track.name })),
       total, pending,
@@ -418,27 +441,43 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
       if (patch.moveTarget !== undefined) setMoveTarget(String(patch.moveTarget))
     },
     actions: [
-      ...(openableIds.length ? [pageAction('files.open', t({ ko: '오디오 폴더 열기', en: 'Open audio folder' }), t({ ko: 'data.subfolders·mounts의 폴더를 오디오 보기로 열어.', en: 'Open a folder of data.subfolders or data.mounts in the audio view.' }), pageObject({ id: pageChoice(openableIds.slice(0, 200)) }, ['id']))] : []),
-      ...(visible.length ? [pageAction('files.preview', t({ ko: '트랙 재생', en: 'Play track' }), t({ ko: 'data.files의 트랙을 재생하거나 멈춰.', en: 'Play or pause a track of data.files.' }), pageObject({ id: pageChoice(visible.map(([, track]) => track.id)) }, ['id']))] : []),
-      ...(loaded.length ? [pageAction('files.select', t({ ko: '트랙 선택', en: 'Select tracks' }), t({ ko: '빈 배열은 선택 해제', en: 'empty clears' }), pageObject({ ids: pageArray(pageText(32), 200) }, ['ids']))] : []),
-      ...(canOrganize && visible.length ? [pageAction('files.rename', t({ ko: '이름 변경 창 열기', en: 'Open rename dialog' }), t({ ko: 'name을 채우고 files.name_save', en: 'fill name, then files.name_save' }), pageObject({ id: pageText(32) }, ['id']))] : []),
-      ...(canOrganize && nameDraft?.name.trim() ? [pageAction('files.name_save', t({ ko: '이름 바꾸기', en: 'Rename' }), '', undefined, 'save')] : []),
-      ...(canOrganize && selected.length ? [pageAction('files.move', t({ ko: '이동 창 열기', en: 'Open move dialog' }), t({ ko: 'moveTarget을 고르고 files.move_save', en: 'pick moveTarget, then files.move_save' }))] : []),
-      ...(canOrganize && moveOpen && selected.length ? [pageAction('files.move_save', t({ ko: '선택 트랙 이동', en: 'Move selection' }), '', undefined, 'save')] : []),
-      ...(canDelete && selected.length ? [pageAction('files.delete', t({ ko: '선택 트랙 삭제', en: 'Delete selection' }), '', undefined, 'save')] : []),
+      pageAction('audio.library_workspace', t({ ko: '작업 목록 열기', en: 'Open audio tasks' }), t({ ko: 'groupId를 주면 해당 작업을 열어.', en: 'Optionally open the task with this groupId.' }), pageObject({ groupId: pageText(80) })),
+      ...(canOrganize && !working && availableFolders.length ? [pageAction('audio.library_mount', t({ ko: '파일함 폴더 연결', en: 'Connect a Files folder' }), t({ ko: 'availableFolders나 list_files에 있는 공용 폴더를 모두의 오디오 탭에 연결해.', en: 'Connect a shared folder from availableFolders or list_files for everyone.' }), pageObject({ id: pageText(32) }, ['id']), 'save')] : []),
+      ...(canOrganize && !working && mounts.length ? [pageAction('audio.library_unmount', t({ ko: '폴더 연결 해제', en: 'Disconnect folder' }), t({ ko: '모두의 오디오 탭에서 연결만 해제하고 파일은 그대로 둬.', en: 'Remove the shared connection without deleting files.' }), pageObject({ id: pageChoice(mounts.slice(0, 200).map((m) => m.folderId)) }, ['id']), 'save')] : []),
+      ...(openableIds.length ? [pageAction('audio.library_open', t({ ko: '오디오 폴더 열기', en: 'Open audio folder' }), t({ ko: 'data.subfolders·mounts의 폴더를 오디오 보기로 열어.', en: 'Open a folder of data.subfolders or data.mounts in the audio view.' }), pageObject({ id: pageChoice(openableIds.slice(0, 200)) }, ['id']))] : []),
+      ...(visible.length ? [pageAction('audio.library_preview', t({ ko: '트랙 재생', en: 'Play track' }), t({ ko: 'data.files의 트랙을 재생하거나 멈춰.', en: 'Play or pause a track of data.files.' }), pageObject({ id: pageChoice(visible.map(([, track]) => track.id)) }, ['id']))] : []),
+      ...(loaded.length ? [pageAction('audio.library_select', t({ ko: '트랙 선택', en: 'Select tracks' }), t({ ko: '빈 배열은 선택 해제', en: 'empty clears' }), pageObject({ ids: pageArray(pageText(32), 200) }, ['ids']))] : []),
+      ...(canOrganize && visible.length ? [pageAction('audio.library_rename', t({ ko: '이름 변경 창 열기', en: 'Open rename dialog' }), t({ ko: 'name을 채우고 audio.library_name_save', en: 'fill name, then audio.library_name_save' }), pageObject({ id: pageText(32) }, ['id']))] : []),
+      ...(canOrganize && nameDraft?.name.trim() ? [pageAction('audio.library_name_save', t({ ko: '이름 바꾸기', en: 'Rename' }), '', undefined, 'save')] : []),
+      ...(canOrganize && selected.length ? [pageAction('audio.library_move', t({ ko: '이동 창 열기', en: 'Open move dialog' }), t({ ko: 'moveTarget을 고르고 audio.library_move_save', en: 'pick moveTarget, then audio.library_move_save' }))] : []),
+      ...(canOrganize && moveOpen && selected.length ? [pageAction('audio.library_move_save', t({ ko: '선택 트랙 이동', en: 'Move selection' }), '', undefined, 'save')] : []),
+      ...(canDelete && selected.length ? [pageAction('audio.library_delete', t({ ko: '선택 트랙 삭제', en: 'Delete selection' }), '', undefined, 'save')] : []),
     ],
     applyAction: async (id, args, assertCurrent) => {
       assertCurrent()
-      if (id === 'files.open') { if (!openableIds.includes(String(args.id))) throw new Error('열 수 없는 폴더야.'); onNavigate(String(args.id)); return }
-      if (id === 'files.select') { const ids = new Set((Array.isArray(args.ids) ? args.ids : []).map(String)); setSelected(loaded.flatMap(([, track]) => (ids.has(track.id) ? [track] : []))); return }
-      if (id === 'files.name_save' && nameDraft) { await saveName(nameDraft); return }
-      if (id === 'files.move') { openMove(selected); return }
-      if (id === 'files.move_save') { await moveItems(selected.map((track) => track.id), moveTarget); return }
-      if (id === 'files.delete') { await deleteItems(selected.map((track) => track.id)); return }
+      if (id === 'audio.library_workspace') {
+        const group = args.groupId ? await getAudioGroup(String(args.groupId)) : null
+        assertCurrent()
+        void navigate(group ? `/audio?${new URLSearchParams({ group: group.id })}` : '/audio')
+        return
+      }
+      if (id === 'audio.library_mount' || id === 'audio.library_unmount') {
+        const target = String(args.id)
+        const connect = id === 'audio.library_mount'
+        if (!canOrganize || working || connect === mountIds.has(target) || (connect && !folderEntries.some((folder) => folder.id === target))) throw new Error('연결할 수 없는 폴더야.')
+        await setConnection(target, connect)
+        return
+      }
+      if (id === 'audio.library_open') { if (!openableIds.includes(String(args.id))) throw new Error('열 수 없는 폴더야.'); onNavigate(String(args.id)); return }
+      if (id === 'audio.library_select') { const ids = new Set((Array.isArray(args.ids) ? args.ids : []).map(String)); setSelected(loaded.flatMap(([, track]) => (ids.has(track.id) ? [track] : []))); return }
+      if (id === 'audio.library_name_save' && nameDraft) { await saveName(nameDraft); return }
+      if (id === 'audio.library_move') { openMove(selected); return }
+      if (id === 'audio.library_move_save') { await moveItems(selected.map((track) => track.id), moveTarget); return }
+      if (id === 'audio.library_delete') { await deleteItems(selected.map((track) => track.id)); return }
       const row = loaded.find(([, track]) => track.id === String(args.id))
       if (!row) throw new Error('목록에 없는 트랙이야.')
-      if (id === 'files.preview') play(row[1], row[0])
-      else if (id === 'files.rename') setNameDraft({ id: row[1].id, name: row[1].name })
+      if (id === 'audio.library_preview') play(row[1], row[0])
+      else if (id === 'audio.library_rename') setNameDraft({ id: row[1].id, name: row[1].name })
       else throw new Error('오디오 보기에 없는 작업이야.')
     },
   } : null)
@@ -485,15 +524,16 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
   )
   const actions = (
     <>
-      <IconButton size="icon-sm" variant="ghost" label={t({ ko: '폴더로 보기', en: 'Open as folder' })} onClick={() => onStore(folderId)}><FolderOpen /></IconButton>
+      {onStore ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '파일함에서 열기', en: 'Open in Files' })} onClick={() => onStore(folderId)}><FolderOpen /></IconButton> : null}
       <ActionMenuButton
         size="icon-sm"
         icon={MoreHorizontal}
         label={t({ ko: '더 보기', en: 'More' })}
         entries={[
+          canOrganize && { key: 'connect-folder', label: t({ ko: '파일함 폴더 연결', en: 'Connect a Files folder' }), icon: Plus, disabled: working, onSelect: () => setConnecting(true) },
           canOrganize && (mounted
-            ? { key: 'unmount', label: t({ ko: '오디오 마운트 해제', en: 'Unmount audio folder' }), icon: Unlink, disabled: working, onSelect: () => mountChange.mutate({ folderId, mount: false }) }
-            : { key: 'mount', label: t({ ko: '오디오로 마운트', en: 'Mount as audio' }), icon: Music, disabled: working, onSelect: () => mountChange.mutate({ folderId, mount: true }) }),
+            ? { key: 'unmount', label: t({ ko: '폴더 연결 해제', en: 'Disconnect folder' }), icon: Unlink, disabled: working, onSelect: () => void setConnection(folderId, false).catch(() => undefined) }
+            : { key: 'mount', label: t({ ko: '현재 폴더 연결', en: 'Connect current folder' }), icon: Music, disabled: working || !first.isSuccess, onSelect: () => void setConnection(folderId, true).catch(() => undefined) }),
           canOrganize && { key: 'upload-folder', label: t({ ko: '폴더 업로드', en: 'Upload folder' }), icon: FolderUp, disabled: working, onSelect: () => folderInput.current?.click() },
           canOrganize && { key: 'reindex', label: t({ ko: '실패한 파일 다시 색인', en: 'Re-index failed files' }), icon: RefreshCw, disabled: reindex.isPending, onSelect: () => reindex.mutate() },
           { key: 'refresh', label: t({ ko: '새로고침', en: 'Refresh' }), icon: RefreshCw, onSelect: () => void refresh() },
@@ -505,13 +545,46 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
 
   const sidebar = (
     <SidebarNav aria-label={t({ ko: '폴더', en: 'Folders' })} {...drop.containerProps}>
-      {canViewFiles ? <WorkspaceSidebarGroup activeId={null} onOpen={workspaces.onOpen} onCreate={workspaces.onCreate} /> : null}
-      <AudioMountSidebarGroup activeId={activeMountId} activeFolderId={folderId} dropTarget={drop} onOpen={onNavigate} onOpenStore={onStore} />
-      <StoreFolderSidebarGroup activeId={undefined} onOpen={onStore} />
-      <TrashSidebarItem active={false} onOpen={onOpenTrash} />
-      {auth.data?.isAdmin ? <SystemFolderSidebarGroup active={null} onOpen={(root) => onSystem({ root, path: '' })} /> : null}
+      <AudioMountSidebarGroup
+        mounts={mounts}
+        entries={folderEntries}
+        activeId={activeMountId}
+        activeFolderId={folderId}
+        dropTarget={drop}
+        onOpen={onNavigate}
+        onOpenStore={onStore}
+        onAdd={canOrganize ? () => setConnecting(true) : undefined}
+        onDisconnect={canOrganize ? (id) => void setConnection(id, false).catch(() => undefined) : undefined}
+        busy={working}
+      />
     </SidebarNav>
   )
+
+  const connectDialog = connecting && canOrganize ? (
+    <AudioMountDialog
+      onClose={() => setConnecting(false)}
+      onConnect={(id) => void setConnection(id, true).catch(() => undefined)}
+      saving={mountChange.isPending}
+      connected={mountIds}
+      onOpenStore={onStore}
+    />
+  ) : null
+
+  if (!canViewFiles) return <EmptyState icon={Music} title={t({ ko: '오디오 폴더를 보려면 읽기 권한이 필요해', en: 'Read access is required for audio folders' })} />
+  if (!folderId) {
+    if (mountQuery.isError) return <ErrorState error={mountQuery.error} onRetry={() => void mountQuery.refetch()} isRetrying={mountQuery.isFetching} />
+    if (mountQuery.isPending || firstFolder) return <LoadingState />
+    return (
+      <>
+        <EmptyState
+          icon={Music}
+          title={t({ ko: '연결한 오디오 폴더가 없어', en: 'No connected audio folders' })}
+          action={canOrganize ? <Button size="sm" onClick={() => setConnecting(true)}><Plus />{t({ ko: '파일함 폴더 연결', en: 'Connect a Files folder' })}</Button> : undefined}
+        />
+        {connectDialog}
+      </>
+    )
+  }
 
   const selectableTracks = loadedTracks.slice(0, SELECTION_LIMIT)
   const allChecked = selectableTracks.length > 0 && selectableTracks.every((track) => selectedIds.has(track.id))
@@ -579,10 +652,10 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
   return (
     <>
       <PageWithSidebar
-        storageKey="files"
-        sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })}
+        storageKey="audio-library"
+        sidebarLabel={t({ ko: '오디오 폴더', en: 'Audio folders' })}
         sidebar={sidebar}
-        toolbar={<PageToolbar sticky start={toolbarStart} actions={actions} pageTitle={t('pageAccessCatalog.files')}>{toolbarMiddle}</PageToolbar>}
+        toolbar={<PageToolbar sticky start={toolbarStart} actions={actions} pageTitle={t('pageAccessCatalog.audio')}>{toolbarMiddle}</PageToolbar>}
       >
         <FileListSurface
           drop={drop}
@@ -642,6 +715,7 @@ export function AudioLibraryBrowser({ folderId, onNavigate, onStore, onOpenTrash
         onClose={() => setMoveOpen(false)}
         busy={mutation.isPending}
       />
+      {connectDialog}
       <SendToAudioDialog files={audioSend} onClose={() => setAudioSend(null)} />
     </>
   )

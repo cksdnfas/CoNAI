@@ -1,8 +1,8 @@
 import { CONTENT_PERMISSIONS } from '@conai/shared'
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { SystemFolderRootId } from '@conai/shared'
 import { useSearchParams } from 'react-router-dom'
-import { FolderKanban, Music, Plus } from 'lucide-react'
+import { FolderKanban, Plus } from 'lucide-react'
 import { PageWithSidebar } from '@/components/common/page-with-sidebar'
 import { PageToolbar } from '@/components/common/page-toolbar'
 import { Button } from '@/components/ui/button'
@@ -11,8 +11,6 @@ import { LoadingState } from '@/components/ui/loading-state'
 import { SidebarNav } from '@/components/ui/sidebar'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useI18n } from '@/i18n'
-import { AudioLibraryBrowser } from './audio-library-browser'
-import { AudioMountDialog, AudioMountSidebarGroup, useAudioMounts } from './audio-mounts-sidebar'
 import { FileBrowser } from './file-browser'
 import { StoreFolderSidebarGroup } from './store-folders'
 import { SystemFolderSidebarGroup, type SystemFolderLocation } from './system-folder-browser'
@@ -23,43 +21,8 @@ import { useWorkspaceProjects, WorkspaceSidebarGroup } from './workspace-project
 
 const SYSTEM_ROOTS: readonly SystemFolderRootId[] = ['recycle-bin', 'uploads', 'save', 'temp', 'logs']
 
-/** `?view=audio` without a folder: open the first mounted one, or offer to mount one. */
-function AudioLanding({ onAudio, onProject, onCreate, onStore, onTrash, onSystem }: { onAudio: (id: string, replace?: boolean) => void; onProject: (id: string) => void; onCreate: (() => void) | undefined; onStore: (id: string | null) => void; onTrash: () => void; onSystem: (location: SystemFolderLocation) => void }) {
-  const { t } = useI18n()
-  const auth = useAuthStatusQuery()
-  const { mounts, query, canEdit } = useAudioMounts()
-  const [mounting, setMounting] = useState(false)
-  const first = mounts[0]?.folderId
-  useEffect(() => { if (first) onAudio(first, true) }, [first, onAudio])
-  return (
-    <PageWithSidebar
-      storageKey="files"
-      sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })}
-      sidebar={(
-        <SidebarNav aria-label={t({ ko: '폴더', en: 'Folders' })}>
-          <WorkspaceSidebarGroup activeId={null} onOpen={onProject} onCreate={onCreate} />
-          <AudioMountSidebarGroup activeId={undefined} onOpen={onAudio} onOpenStore={onStore} />
-          <StoreFolderSidebarGroup activeId={undefined} onOpen={onStore} />
-          <TrashSidebarItem active={false} onOpen={onTrash} />
-          {auth.data?.isAdmin ? <SystemFolderSidebarGroup active={null} onOpen={(root) => onSystem({ root, path: '' })} /> : null}
-        </SidebarNav>
-      )}
-      toolbar={<PageToolbar sticky title={t({ ko: '오디오', en: 'Audio' })} />}
-    >
-      {query.isPending || first ? <LoadingState /> : (
-        <EmptyState
-          icon={Music}
-          title={t({ ko: '마운트된 오디오 폴더가 없어', en: 'No mounted audio folders' })}
-          action={canEdit ? <Button size="sm" onClick={() => setMounting(true)}><Plus />{t({ ko: '폴더 마운트', en: 'Mount folder' })}</Button> : undefined}
-        />
-      )}
-      <AudioMountDialog open={mounting} onClose={() => setMounting(false)} onMounted={(id) => { setMounting(false); onAudio(id) }} />
-    </PageWithSidebar>
-  )
-}
-
 /** `?view=workspaces` without a project: open the newest one, or offer to make the first. */
-function WorkspaceLanding({ onProject, onCreate, onStore, onAudio, onTrash, onSystem }: { onProject: (id: string) => void; onCreate: (() => void) | undefined; onStore: (id: string | null) => void; onAudio: (id: string) => void; onTrash: () => void; onSystem: (location: SystemFolderLocation) => void }) {
+function WorkspaceLanding({ onProject, onCreate, onStore, onTrash, onSystem }: { onProject: (id: string) => void; onCreate: (() => void) | undefined; onStore: (id: string | null) => void; onTrash: () => void; onSystem: (location: SystemFolderLocation) => void }) {
   const { t } = useI18n()
   const auth = useAuthStatusQuery()
   const { projects, query } = useWorkspaceProjects()
@@ -72,7 +35,6 @@ function WorkspaceLanding({ onProject, onCreate, onStore, onAudio, onTrash, onSy
       sidebar={(
         <SidebarNav aria-label={t({ ko: '폴더', en: 'Folders' })}>
           <WorkspaceSidebarGroup activeId={null} onOpen={onProject} onCreate={onCreate} />
-          <AudioMountSidebarGroup activeId={undefined} onOpen={onAudio} onOpenStore={onStore} />
           <StoreFolderSidebarGroup activeId={undefined} onOpen={onStore} />
           <TrashSidebarItem active={false} onOpen={onTrash} />
           {auth.data?.isAdmin ? <SystemFolderSidebarGroup active={null} onOpen={(root) => onSystem({ root, path: '' })} /> : null}
@@ -99,7 +61,6 @@ export function FilesPage() {
   const [creating, setCreating] = useState(false)
   const openProject = (id: string) => setParams({ view: 'workspaces', workspace: id })
   const openStore = (folder: string | null) => setParams(folder ? { folder } : {})
-  const openAudio = useCallback((folder: string, replace = false) => setParams({ view: 'audio', folder }, { replace }), [setParams])
   const openTrash = (tab?: TrashTab) => setParams(tab === 'system' ? { view: 'trash', tab: 'system' } : { view: 'trash' })
   const openSystem = (location: SystemFolderLocation) => {
     if (location.root === 'recycle-bin') { openTrash('system'); return }
@@ -120,7 +81,6 @@ export function FilesPage() {
           sidebar={(
             <SidebarNav aria-label={t({ ko: '폴더', en: 'Folders' })}>
               <WorkspaceSidebarGroup activeId={null} onOpen={openProject} onCreate={createProject} />
-              <AudioMountSidebarGroup activeId={undefined} onOpen={openAudio} onOpenStore={openStore} />
               <StoreFolderSidebarGroup activeId={undefined} onOpen={openStore} />
               <TrashSidebarItem active onOpen={() => openTrash()} />
               {auth.data?.isAdmin ? <SystemFolderSidebarGroup active={null} onOpen={(root) => openSystem({ root, path: '' })} /> : null}
@@ -145,22 +105,10 @@ export function FilesPage() {
             onProject={openProject}
             onCreateProject={createProject}
             onStore={openStore}
-            onAudio={openAudio}
             onOpenTrash={() => openTrash()}
             onSystem={openSystem}
           />
-        ) : <WorkspaceLanding onProject={(id) => setParams({ view: 'workspaces', workspace: id }, { replace: true })} onCreate={createProject} onStore={openStore} onAudio={openAudio} onTrash={() => openTrash()} onSystem={openSystem} />}
-        {projectDialog}
-      </>
-    )
-  }
-  if (params.get('view') === 'audio') {
-    const folder = params.get('folder')
-    return (
-      <>
-        {folder ? (
-          <AudioLibraryBrowser folderId={folder} onNavigate={openAudio} onStore={openStore} onOpenTrash={() => openTrash()} onSystem={openSystem} workspaces={{ onOpen: openProject, onCreate: createProject }} />
-        ) : <AudioLanding onAudio={openAudio} onProject={openProject} onCreate={createProject} onStore={openStore} onTrash={() => openTrash()} onSystem={openSystem} />}
+        ) : <WorkspaceLanding onProject={(id) => setParams({ view: 'workspaces', workspace: id }, { replace: true })} onCreate={createProject} onStore={openStore} onTrash={() => openTrash()} onSystem={openSystem} />}
         {projectDialog}
       </>
     )
@@ -177,7 +125,6 @@ export function FilesPage() {
         key={system ? 'system' : `shared:${parentId ?? 'root'}`}
         parentId={parentId}
         workspaces={{ onOpen: openProject, onCreate: createProject }}
-        onOpenAudio={openAudio}
         onOpenTrash={() => openTrash()}
         onNavigate={openStore}
         system={system}

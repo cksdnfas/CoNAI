@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { isAudioOrderFieldType } from '@conai/shared'
+import { CONTENT_PERMISSIONS } from '@conai/shared'
 import { useNavigate } from 'react-router-dom'
 import { AudioLines, ChevronDown, Dices, ExternalLink, ListPlus, LoaderCircle, Lock, Pause, Play, Plus, RefreshCw, RotateCcw, Server, SlidersHorizontal, Wand, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -29,9 +29,6 @@ import {
   type AudioCandidate,
   type AudioGroup,
   type AudioOrder,
-  type AudioOrderInputValue,
-  type AudioWorkflowField,
-  type AudioWorkflowRole,
 } from '@/lib/api-audio'
 import type { WorkflowMarkedField } from '@/lib/api-image-generation-types'
 import { importWorkflowInputAudioFromFile, uploadWorkflowInputMedia, WORKFLOW_INPUT_AUDIO_EXTENSIONS } from '@/lib/api-module-graph'
@@ -42,7 +39,8 @@ import { AttachAudioTab } from '@/features/posts/post-attach-audio-tab'
 import { comfyUIServersQueryKey, getGenerationComfyUIServers, getGenerationCustomDropdownLists } from '@/lib/api-image-generation-workflows'
 import { WorkflowFieldGroupList } from '@/features/image-generation/components/workflow-field-group-list'
 import { formatWorkflowFieldLabel } from '@/features/image-generation/components/workflow-field-disclosure-card'
-import { buildWorkflowPromptData } from '@/features/image-generation/image-generation-drafts'
+import { hasAuthPermission, resolveAccountDraftOwner } from '@/features/auth/auth-permissions'
+import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { resolveVisibleWorkflowFields } from '@/features/image-generation/workflow-field-choices'
 import { getErrorMessage } from '@/lib/error-message'
 import { createRandomUuid } from '@/lib/random-uuid'
@@ -51,204 +49,253 @@ import { CompatLine } from './audio-settings-dialog'
 import { formatSeconds } from './audio-candidate-list'
 import { audioPlayer, useAudioPlayerFor } from './audio-player'
 import { WaveformThumb } from './audio-waveform'
+import {
+  audioCustomFields, audioSettingsKey, defaultText, isTextField, loadAudioSettings, prepareAudioOrder,
+  saveAudioSettings, selectedWorkflow, workflowValues,
+  type AudioGenerationSettings, type GenerationPrefs, type GenerationRoute,
+} from './audio-generation'
 
-const GLOBAL_PREFS_KEY = 'conai:audio:generate'
-const GENERATION_PREFS_KEY = 'conai:audio:generate:parameters'
-const legacyGroupPrefsKey = (groupId: string) => `conai:audio:generate:${groupId}`
-/** Number, select and reference audio (candidate id) custom inputs, per workflow, so one model's steps / BPM never leak into another. */
-const workflowPrefsKey = (workflowId: number) => `conai:audio:generate:wf:${workflowId}`
-
-interface GenerationPrefs { seconds: string; count: string; seed: string }
-interface GlobalPrefs { workflowId: number | null; route: string }
-
-function readPrefs<T>(key: string, fallback: T): T {
-  try {
-    const raw = window.localStorage.getItem(key)
-    return raw ? { ...fallback, ...(JSON.parse(raw) as Partial<T>) } : fallback
-  } catch {
-    return fallback
-  }
-}
-
-function writePrefs(key: string, value: unknown) {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value))
-  } catch {
-    // Storage blocked: the values still hold for this visit.
-  }
-}
-
-// seconds '' = the workflow's seconds field default.
-const DEFAULT_PREFS: GenerationPrefs = { seconds: '', count: '4', seed: '' }
-
-const isTextField = (field: Pick<WorkflowMarkedField, 'type'>) => field.type === 'text' || field.type === 'textarea'
-const defaultText = (field: Pick<WorkflowMarkedField, 'default_value'>) =>
-  field.default_value === undefined || field.default_value === null || typeof field.default_value === 'object' ? '' : String(field.default_value)
-
-/** A workflow's visible fields an order can fill that hold no role (lyrics, bpm, reference audio, ...), as generation-form fields. */
-export function audioCustomFields(fields: AudioWorkflowField[], roles: Record<AudioWorkflowRole, string | null>): WorkflowMarkedField[] {
-  const roleIds = new Set(Object.values(roles))
-  return fields
-    .filter((field) => isAudioOrderFieldType(field.type) && !roleIds.has(field.id))
-    .map(({ json_path: jsonPath, node_class_type: classType, ...field }) => ({ ...field, jsonPath, node_class_type: classType ?? undefined }))
-}
+export { audioCustomFields } from './audio-generation'
 
 /** Inline under the prompt: an open textarea (lyrics); every other custom field sits in the 추가 입력 popover. */
 export const isInlineAudioField = (field: Pick<WorkflowMarkedField, 'type' | 'default_collapsed'>) => field.type === 'textarea' && field.default_collapsed !== true
 
-/** Messages for custom inputs a run would refuse: a required one left empty, a number out of its bounds. */
-function customFieldIssues(fields: WorkflowMarkedField[], values: Record<string, string>, t: ReturnType<typeof useI18n>['t']) {
-  const issues: Record<string, string> = {}
-  for (const field of fields) {
-    const value = (values[field.id] ?? '').trim()
-    if (!value) {
-      if (field.required) issues[field.id] = t({ ko: '필수 입력이야.', en: 'Required.' })
-      continue
-    }
-    if (field.type !== 'number') continue
-    const number = Number(value)
-    if (!Number.isFinite(number)) issues[field.id] = t({ ko: '숫자를 넣어줘.', en: 'Enter a number.' })
-    else if (typeof field.min === 'number' && number < field.min) issues[field.id] = t({ ko: '{min} 이상이어야 해.', en: 'Must be at least {min}.' }, { min: field.min })
-    else if (typeof field.max === 'number' && number > field.max) issues[field.id] = t({ ko: '{max} 이하여야 해.', en: 'Must be at most {max}.' }, { max: field.max })
-  }
-  return issues
+type TextEntry = { text: string; synced: string; seen: string }
+type DraftValues = { settings: AudioGenerationSettings; prompt: TextEntry; texts: Record<string, TextEntry> }
+type Draft = DraftValues & { key: string; restorePoint: DraftValues | null }
+
+function textEntry(saved: string, text = saved): TextEntry {
+  return { text, synced: saved, seen: saved }
 }
 
-type TextEntry = { text: string; synced: string; seen: string }
+function followSavedText(entry: TextEntry | undefined, saved: string) {
+  if (entry?.seen === saved) return entry
+  return textEntry(saved, entry && entry.text !== entry.synced ? entry.text : saved)
+}
 
 export type AudioGenerateDraft = ReturnType<typeof useAudioGenerateDraft>
 
-/**
- * The composer's draft (prompt, length, count, seed, workflow and server route), held by the page so the connected chat
- * can fill it as well. The prompt follows the effect's representative prompt while it is untouched (a dialog edit shows
- * up at once) and starts over when another effect opens; the other values carry across effects. `active`: the bar is
- * shown and may generate, so the workflow and server lists are worth loading.
- */
-export function useAudioGenerateDraft(group: AudioGroup | null, active: boolean) {
-  const groupId = group?.id ?? null
-  const groupPrompt = group?.prompt ?? ''
-  // seen: the last representative prompt observed; synced: the prompt the text counts as untouched against.
-  const [draft, setDraft] = useState({ groupId, text: groupPrompt, synced: groupPrompt, seen: groupPrompt })
-  if (draft.groupId !== groupId) setDraft({ groupId, text: groupPrompt, synced: groupPrompt, seen: groupPrompt })
-  else if (draft.seen !== groupPrompt) setDraft({ groupId, text: draft.text === draft.synced ? groupPrompt : draft.text, synced: groupPrompt, seen: groupPrompt })
-  // Keep the last generation settings across effects; migrate the first effect's saved values on first use.
-  const [prefs, setPrefs] = useState<GenerationPrefs>(() => readPrefs(GENERATION_PREFS_KEY, group ? readPrefs(legacyGroupPrefsKey(group.id), DEFAULT_PREFS) : DEFAULT_PREFS))
-  useEffect(() => { writePrefs(GENERATION_PREFS_KEY, prefs) }, [prefs])
+/** Owned by the page, so switching panels never disconnects the assistant's generation action. */
+export function useAudioGenerateDraft(group: AudioGroup | null, active: boolean, onOrdered?: (order: AudioOrder) => void) {
+  const { t } = useI18n()
+  const { showSnackbar } = useSnackbar()
+  const queryClient = useQueryClient()
+  const auth = useAuthStatusQuery().data
+  const owner = resolveAccountDraftOwner(auth)
+  const session = useRef<string | null>(owner)
+  useEffect(() => {
+    session.current = owner
+    return () => { session.current = null }
+  }, [owner])
+  const canEdit = auth?.authenticated && (!auth.hasCredentials || hasAuthPermission(auth.permissionKeys, CONTENT_PERMISSIONS.edit))
+  const groupId = group?.id ?? ''
+  const key = audioSettingsKey(owner, groupId)
+  const initial = (): Draft => ({
+    key, prompt: textEntry(group?.prompt ?? ''), texts: {}, settings: loadAudioSettings(owner, groupId), restorePoint: null,
+  })
+  const [stored, setStored] = useState(initial)
+  const draft = stored.key === key ? stored : initial()
+  const { settings, restorePoint } = draft
   const workflows = useQuery({ queryKey: [AUDIO_QUERY_KEY, 'workflows'], queryFn: listAudioWorkflows, enabled: active })
   const servers = useQuery({ queryKey: comfyUIServersQueryKey(true), queryFn: () => getGenerationComfyUIServers(true), enabled: active, retry: false })
-  const [global, setGlobal] = useState<GlobalPrefs>(() => readPrefs(GLOBAL_PREFS_KEY, { workflowId: null, route: '' }))
-  useEffect(() => { writePrefs(GLOBAL_PREFS_KEY, global) }, [global])
   const list = useMemo(() => workflows.data ?? [], [workflows.data])
-  // Every active audio workflow the tab can fill runs without a separate link step.
   const usable = useMemo(() => list.filter((entry) => entry.usable && entry.is_active), [list])
-  const workflow = usable.find((entry) => entry.id === global.workflowId) ?? usable.find((entry) => entry.is_default) ?? usable[0] ?? null
-  const workflowId = workflow?.id ?? null
-
-  // Custom inputs: dropdown-list selects resolve like the generation tab.
+  const workflow = selectedWorkflow(usable, settings.workflowId)
+  const workflowId = workflow?.id
   const rawFields = workflow ? audioCustomFields(workflow.fields, workflow.roles) : []
+  const needsDropdowns = rawFields.some((field) => field.dropdown_list_name)
   const dropdownLists = useQuery({
     queryKey: ['image-generation-custom-dropdown-lists'],
     queryFn: () => getGenerationCustomDropdownLists(),
-    enabled: active && rawFields.some((field) => field.dropdown_list_name),
+    enabled: active && needsDropdowns,
     staleTime: 60_000,
   })
-  const customFields = resolveVisibleWorkflowFields(rawFields, new Map((dropdownLists.data ?? []).map((entry) => [entry.name, entry])))
-
-  // Text inputs live on the effect (group.inputs), like the prompt: untouched ones follow outside edits at once.
+  const dropdowns = new Map((dropdownLists.data ?? []).map((entry) => [entry.name, entry]))
+  const customFields = resolveVisibleWorkflowFields(rawFields, dropdowns)
   const storedText = (field: WorkflowMarkedField) => group?.inputs?.[field.id] ?? defaultText(field)
-  const [texts, setTexts] = useState<{ groupId: string | null; entries: Record<string, TextEntry> }>({ groupId, entries: {} })
-  const nextEntries = texts.groupId === groupId ? { ...texts.entries } : {}
-  let textsChanged = texts.groupId !== groupId
+
+  // Keep a local edit on a refetch, but follow external edits while the field is untouched.
+  const prompt = followSavedText(draft.prompt, group?.prompt ?? '')
+  let texts = draft.texts
   for (const field of customFields.filter(isTextField)) {
-    const value = storedText(field)
-    const entry = nextEntries[field.id]
-    if (entry && entry.seen === value) continue
-    nextEntries[field.id] = { text: entry && entry.text !== entry.synced ? entry.text : value, synced: value, seen: value }
-    textsChanged = true
+    const entry = followSavedText(texts[field.id], storedText(field))
+    if (entry !== texts[field.id]) {
+      if (texts === draft.texts) texts = { ...texts }
+      texts[field.id] = entry
+    }
   }
-  if (textsChanged) setTexts({ groupId, entries: nextEntries })
-  const textEntries = textsChanged ? nextEntries : texts.entries
+  if (stored !== draft || prompt !== draft.prompt || texts !== draft.texts) setStored({ ...draft, prompt, texts })
 
-  // Number, select and reference audio inputs: remembered per workflow in this browser.
-  const [workflowPrefs, setWorkflowPrefs] = useState<{ workflowId: number | null; values: Record<string, string> }>({ workflowId: null, values: {} })
-  if (workflowPrefs.workflowId !== workflowId) setWorkflowPrefs({ workflowId, values: workflowId === null ? {} : readPrefs<Record<string, string>>(workflowPrefsKey(workflowId), {}) })
-  const prefValues = workflowPrefs.workflowId === workflowId ? workflowPrefs.values : workflowId === null ? {} : readPrefs<Record<string, string>>(workflowPrefsKey(workflowId), {})
-  const updateWorkflowPrefs = (change: (values: Record<string, string>) => Record<string, string>) => setWorkflowPrefs((current) => {
-    if (current.workflowId === null) return current
-    const values = change(current.values)
-    writePrefs(workflowPrefsKey(current.workflowId), values)
-    return { ...current, values }
-  })
+  // Browsing an effect must not allocate a new preference entry or replace its saved choices with a preview.
+  const lastSettings = useRef({ key, settings })
+  useEffect(() => {
+    if (restorePoint) return
+    if (groupId && owner !== 'anonymous' && lastSettings.current.key === key && lastSettings.current.settings !== settings) {
+      saveAudioSettings(key, settings)
+    }
+    lastSettings.current = { key, settings }
+  }, [groupId, owner, restorePoint, key, settings])
 
+  const patchDraft = (change: (current: Draft) => Partial<Draft>) => {
+    setStored((current) => current.key === key ? { ...current, ...change(current) } : current)
+  }
+  const patchSettings = (patch: Partial<GenerationPrefs & GenerationRoute>) => patchDraft((current) => ({ settings: { ...current.settings, ...patch } }))
+  const prefValues = useMemo<Record<string, string>>(() => workflowId ? workflowValues(settings, workflowId) : {}, [settings, workflowId])
   const customValues: Record<string, string> = {}
-  for (const field of customFields) customValues[field.id] = isTextField(field) ? textEntries[field.id]?.text ?? storedText(field) : prefValues[field.id] ?? defaultText(field)
+  for (const field of customFields) customValues[field.id] = isTextField(field) ? texts[field.id]?.text ?? storedText(field) : prefValues[field.id] ?? defaultText(field)
+  const setInputs = (ids: string[], value?: string) => {
+    if (!workflowId) return
+    patchDraft((current) => {
+      const entries = { ...current.texts }
+      const values = { ...(current.settings.values[workflowId] ?? prefValues) }
+      let changed = false
+      for (const field of customFields.filter((entry) => ids.includes(entry.id))) {
+        if (isTextField(field)) {
+          entries[field.id] = { ...entries[field.id], text: value ?? defaultText(field) }
+        } else {
+          changed = true
+          if (value === undefined) delete values[field.id]
+          else values[field.id] = value
+        }
+      }
+      return { texts: entries, settings: changed ? { ...current.settings, values: { ...current.settings.values, [workflowId]: values } } : current.settings }
+    })
+  }
+
+  const restoreOrder = (order: AudioOrder) => {
+    const target = usable.find((entry) => entry.id === order.workflow_id)
+    if (!target || order.group_id !== groupId || group?.is_inbox) {
+      throw new Error(t({ ko: '작업과 워크플로를 확인해 줘.', en: 'Check the task and workflow.' }))
+    }
+    const fields = resolveVisibleWorkflowFields(audioCustomFields(target.fields, target.roles), dropdowns)
+    if (Object.keys(order.inputs).some((id) => !fields.some((field) => field.id === id))) {
+      throw new Error(t({ ko: '주문 이후 워크플로의 입력이 달라졌어.', en: 'The workflow inputs have changed since this order.' }))
+    }
+    const entries: Record<string, TextEntry> = {}
+    const values: Record<string, string> = {}
+    for (const field of fields) {
+      const raw = order.inputs[field.id]
+      if (raw != null && (field.type === 'audio') !== isLibraryAudioRef(raw)) {
+        throw new Error(t({ ko: '주문 이후 입력 형식이 달라졌어.', en: 'An input type has changed since this order.' }))
+      }
+      const value = raw == null ? defaultText(field) : isLibraryAudioRef(raw) ? raw.audio_candidate_id : String(raw)
+      if (isTextField(field)) entries[field.id] = textEntry(storedText(field), value)
+      if (!isTextField(field) || field.dropdown_list_name) values[field.id] = value
+    }
+    patchDraft((current) => ({
+      restorePoint: current.restorePoint ?? { prompt: current.prompt, texts: current.texts, settings: current.settings },
+      prompt: textEntry(group?.prompt ?? '', order.text),
+      texts: entries,
+      settings: {
+        workflowId: target.id,
+        route: order.server_id !== null ? `server:${order.server_id}` : order.server_tag ? `tag:${order.server_tag}` : '',
+        seconds: target.roles.seconds && order.seconds !== null ? String(order.seconds) : '',
+        count: String(order.count),
+        seed: target.roles.seed && order.has_seed && order.base_seed >= 0 ? String(order.base_seed) : '',
+        values: { ...current.settings.values, [target.id]: values },
+      },
+    }))
+  }
+
+  const copyInputs = () => Object.fromEntries(customFields.filter((field) => isTextField(field) && customValues[field.id] !== defaultText(field)).map((field) => [field.id, customValues[field.id]]))
+  const copySettingsTo = (groupIds: string[]) => {
+    if (!groupId || owner === 'anonymous') return
+    const values = Object.fromEntries(customFields.filter((field) => !isTextField(field)).map((field) => [field.id, customValues[field.id]]))
+    const copy = { ...settings, workflowId: workflowId ?? settings.workflowId, seed: '', values: workflowId ? { [workflowId]: values } : {} }
+    for (const id of groupIds) {
+      if (!saveAudioSettings(audioSettingsKey(owner, id), copy)) {
+        showSnackbar({ tone: 'error', message: t({ ko: '브라우저에 생성 설정을 저장하지 못했어.', en: 'Could not save generation settings in this browser.' }) })
+        break
+      }
+    }
+  }
+
   const tags = [...new Set((servers.data ?? []).flatMap((server) => server.routing_tags ?? []))]
   const routeServers = (servers.data ?? []).filter((server) => server.backend_type !== 'modal')
-  // The shown bar's generate (it alone knows the workflow, servers and readiness); the chat's audio.generate runs it.
-  const runner = useRef<(() => Promise<void>) | null>(null)
+  const plan = prepareAudioOrder(groupId, prompt.text, settings, workflow, customFields, customValues, t)
+  const audioFields = customFields.filter((field) => field.type === 'audio')
+  const referenceIds = audioFields.map((field) => customValues[field.id] ?? '')
+  const references = useQueries({ queries: referenceIds.map((id) => ({ queryKey: [AUDIO_QUERY_KEY, 'candidate', id], queryFn: () => getAudioCandidate(id), enabled: active && id !== '', retry: false, staleTime: 60_000 })) })
+  const referenceMissing = referenceIds.map((id, index) => id !== '' && (references[index].isError || Boolean(references[index].data?.deleted_at)))
+  audioFields.forEach((field, index) => {
+    if (referenceMissing[index]) plan.issues[field.id] = t({ ko: '참조 음성을 찾을 수 없어.', en: 'Reference sound not found.' })
+  })
+  const ready = active && group !== null && !group.is_inbox && workflows.isSuccess && (!needsDropdowns || dropdownLists.isSuccess)
+    && !(servers.isSuccess && servers.data.length === 0) && !referenceMissing.includes(true)
+
+  const saving = useRef<{ key: string; promise: Promise<void> } | null>(null)
+  const saveEffect = async (onSaved?: () => void) => {
+    if (!group || !canEdit || group.is_inbox) return
+    const next = prompt.text.trim()
+    const inputs: Record<string, string | null> = {}
+    for (const field of customFields.filter(isTextField)) {
+      const text = customValues[field.id]
+      if (text !== storedText(field)) inputs[field.id] = text === defaultText(field) ? null : text
+    }
+    const promptChanged = next !== group.prompt.trim()
+    if (!promptChanged && !Object.keys(inputs).length) return
+    const changes = { ...(promptChanged ? { prompt: next } : {}), ...(Object.keys(inputs).length ? { inputs } : {}) }
+    const saveKey = JSON.stringify([key, changes])
+    if (saving.current?.key === saveKey) return saving.current.promise
+    const promise = updateAudioGroup(groupId, changes).then((updated) => {
+      if (session.current !== owner) return
+      patchDraft((current) => {
+        const entries = { ...current.texts }
+        for (const id of Object.keys(inputs)) {
+          if (entries[id]) entries[id] = { ...entries[id], synced: customValues[id] }
+        }
+        return { prompt: promptChanged ? { ...current.prompt, synced: next } : current.prompt, texts: entries }
+      })
+      queryClient.setQueryData([AUDIO_QUERY_KEY, 'group', groupId], updated)
+      if (onSaved) onSaved()
+      else void queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'groups'] })
+    })
+    saving.current = { key: saveKey, promise }
+    try {
+      await promise
+    } finally {
+      if (saving.current?.promise === promise) saving.current = null
+    }
+  }
+  const [ordering, setOrdering] = useState(false)
+  const submitting = useRef(false)
+  const retry = useRef<{ signature: string; key: string } | null>(null)
+  const generate = async (notify = onOrdered, onSaved?: () => void) => {
+    if (!ready || !plan.input) throw new Error(plan.problem ?? t({ ko: '입력값과 워크플로 상태를 확인해 줘.', en: 'Check the inputs and workflow status.' }))
+    if (submitting.current) throw new Error(t({ ko: '이미 주문을 보내고 있어.', en: 'An order is already being sent.' }))
+    submitting.current = true
+    setOrdering(true)
+    try {
+      await saveEffect(onSaved)
+      if (session.current !== owner) throw new Error(t({ ko: '세션이 바뀌어 주문을 보내지 않았어.', en: 'Session changed. The order was not submitted.' }))
+      const signature = JSON.stringify([key, plan.input])
+      if (retry.current?.signature !== signature) retry.current = { signature, key: createRandomUuid() }
+      const order = await createAudioOrder({ ...plan.input, request_key: retry.current.key })
+      retry.current = null
+      patchDraft((current) => current.restorePoint === restorePoint ? { restorePoint: null } : {})
+      if (session.current === owner) notify?.(order)
+    } finally {
+      submitting.current = false
+      setOrdering(false)
+    }
+  }
   return {
-    text: draft.text,
-    setText: (text: string) => setDraft((current) => ({ ...current, text })),
-    /** The text was saved as the representative prompt. */
-    markSaved: (prompt: string) => setDraft((current) => ({ ...current, synced: prompt })),
-    prefs,
-    setPrefs: (patch: Partial<GenerationPrefs>) => setPrefs((current) => ({ ...current, ...patch })),
-    workflows,
-    servers,
-    list,
-    /** Active audio workflows the tab can run. */
-    usable,
-    /** The workflow a run uses: the picked one (when usable), else the default, else the first usable one. */
-    workflow,
-    /** The workflow's custom inputs (no role), resolved like the generation form, and their current values. */
-    customFields,
-    customValues,
-    setCustomValue: (fieldId: string, value: string) => {
-      const field = customFields.find((entry) => entry.id === fieldId)
-      if (!field) return
-      if (isTextField(field)) setTexts((current) => ({ ...current, entries: { ...current.entries, [fieldId]: { ...(current.entries[fieldId] ?? { synced: storedText(field), seen: storedText(field) }), text: value } } }))
-      else updateWorkflowPrefs((values) => ({ ...values, [fieldId]: value }))
+    groupId, owner, text: prompt.text, prefs: settings, route: settings.route, workflows, servers, list, usable, workflow, customFields, customValues,
+    tags, routeServers, plan, ready, audioFields, referenceIds, references, referenceMissing, ordering,
+    retryDropdowns: needsDropdowns && dropdownLists.isError ? dropdownLists.refetch : null,
+    setText: (text: string) => patchDraft((current) => ({ prompt: { ...current.prompt, text } })),
+    setPrefs: patchSettings,
+    setGlobal: patchSettings,
+    setCustomValue: (fieldId: string, value: string) => setInputs([fieldId], value),
+    resetCustomValues: (fieldIds: string[]) => setInputs(fieldIds),
+    restoreOrder, copySettingsTo, copyInputs, generate,
+    restoring: restorePoint !== null,
+    cancelRestore: () => { if (restorePoint) patchDraft(() => ({ ...restorePoint, restorePoint: null })) },
+    save: async (onSaved: () => void, explicit = false) => {
+      if (ordering || (restorePoint && !explicit)) return
+      await saveEffect(onSaved)
+      if (explicit) patchDraft(() => ({ restorePoint: null }))
     },
-    /** Back to the workflow defaults (text ones are saved to the effect with the next save). */
-    resetCustomValues: (fieldIds: string[]) => {
-      const targets = customFields.filter((field) => fieldIds.includes(field.id))
-      setTexts((current) => {
-        const entries = { ...current.entries }
-        for (const field of targets.filter(isTextField)) if (entries[field.id]) entries[field.id] = { ...entries[field.id], text: defaultText(field) }
-        return { ...current, entries }
-      })
-      updateWorkflowPrefs((current) => {
-        const values = { ...current }
-        for (const field of targets) if (!isTextField(field)) delete values[field.id]
-        return values
-      })
-    },
-    /** Text inputs that differ from the effect's saved ones; null = back to the workflow default. */
-    textInputsPatch: () => {
-      const patch: Record<string, string | null> = {}
-      for (const field of customFields.filter(isTextField)) {
-        const text = customValues[field.id]
-        if (text !== storedText(field)) patch[field.id] = text === defaultText(field) ? null : text
-      }
-      return patch
-    },
-    /** The patch was saved: those values now count as untouched (later typing stays a local edit). */
-    markInputsSaved: (patch: Record<string, string | null>) => setTexts((current) => {
-      const entries = { ...current.entries }
-      for (const [fieldId, value] of Object.entries(patch)) {
-        const field = customFields.find((entry) => entry.id === fieldId)
-        if (entries[fieldId] && field) entries[fieldId] = { ...entries[fieldId], synced: value ?? defaultText(field) }
-      }
-      return { ...current, entries }
-    }),
-    tags,
-    routeServers,
-    /** '' = automatic, `tag:<tag>` = automatic among servers with that tag, `server:<id>` = that server. */
-    route: global.route,
-    setGlobal: (patch: Partial<GlobalPrefs>) => setGlobal((current) => ({ ...current, ...patch })),
-    bindRunner: (run: (() => Promise<void>) | null) => { runner.current = run },
-    /** Generate with the current draft, as the bar's button does; rejects when the bar is not shown or cannot run. */
-    generate: () => runner.current ? runner.current() : Promise.reject(new Error('생성 바가 열려 있지 않아.')),
   }
 }
 
@@ -287,24 +334,13 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { showSnackbar } = useSnackbar()
-  const { text, setText, markSaved, prefs, setPrefs: set, workflows, servers, usable, workflow, customFields, customValues, setCustomValue, resetCustomValues, textInputsPatch, markInputsSaved, tags, routeServers, route, setGlobal } = draft
-  const [busy, setBusy] = useState<'order' | 'fix' | 'check' | null>(null)
+  const { text, setText, prefs, setPrefs: set, workflows, servers, usable, workflow, customFields, customValues, setCustomValue, resetCustomValues, tags, routeServers, route, setGlobal, audioFields, referenceIds, references, referenceMissing } = draft
+  const { secondsField, secondsText, secondsMin, secondsMax, hasSeed, secondsInvalid, seedInvalid, count, issues, scoped, okServers, blocked } = draft.plan
+  const [task, setBusy] = useState<'fix' | 'check' | null>(null)
+  const busy = draft.ordering ? 'order' : task
   const [chipOpen, setChipOpen] = useState(false)
   const fail = (error: unknown) => showSnackbar({ message: getErrorMessage(error, t({ ko: '실패했어.', en: 'Failed.' })), tone: 'error' })
-
   const compat = workflow?.compat ?? null
-  const routeServerId = route.startsWith('server:') ? Number(route.slice(7)) : null
-  const scoped = compat ? (routeServerId !== null ? compat.servers.filter((entry) => entry.server_id === routeServerId) : compat.servers) : []
-  const okServers = scoped.filter((entry) => entry.status === 'ok').length
-
-  // Length and seed exist only when the workflow has those roles.
-  const secondsField = workflow?.roles.seconds ? workflow.fields.find((field) => field.id === workflow.roles.seconds) ?? null : null
-  const hasSeed = Boolean(workflow?.roles.seed)
-  const secondsText = prefs.seconds.trim() || (typeof secondsField?.default_value === 'number' ? String(secondsField.default_value) : '3')
-  const secondsMin = Math.max(0.1, secondsField?.min ?? 0.1)
-  const secondsMaxes = [secondsField?.max, compat?.seconds_max].filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
-  const secondsMax = secondsField && secondsMaxes.length > 0 ? Math.min(...secondsMaxes) : null
-
   const active = workflows.data?.filter((entry) => entry.is_active) ?? []
   const readiness: Readiness = !canGenerate ? { kind: 'no-permission' }
     : workflows.isPending ? { kind: 'loading' }
@@ -312,28 +348,13 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
     : active.length === 0 ? { kind: 'no-workflow' }
     : !workflow ? { kind: 'unusable', workflowId: active[0].id, reason: active[0].unusable_reason ?? '' }
     : servers.isSuccess && servers.data.length === 0 ? { kind: 'no-server' }
-    // The server refuses an order only when every server it may use is incompatible; unreachable ones only warn.
-    : scoped.length > 0 && okServers === 0 ? { kind: 'servers', blocked: scoped.every((entry) => entry.status === 'incompatible') }
+    : scoped.length > 0 && okServers === 0 ? { kind: 'servers', blocked }
     : { kind: 'ready' }
 
-  const seconds = Number(secondsText)
-  const count = Number(prefs.count)
-  const secondsInvalid = secondsField !== null && !(seconds >= secondsMin && (secondsMax === null || seconds <= secondsMax))
-  const seedInvalid = hasSeed && prefs.seed.trim() !== '' && !/^\d+$/.test(prefs.seed.trim())
-  const issues = customFieldIssues(customFields, customValues, t)
-  // Reference sounds: each audio field is a chip holding an audio candidate id; a removed sound blocks the run.
-  const audioFields = customFields.filter((field) => field.type === 'audio')
-  const referenceIds = audioFields.map((field) => customValues[field.id] ?? '')
-  const references = useQueries({ queries: referenceIds.map((id) => ({ queryKey: [AUDIO_QUERY_KEY, 'candidate', id], queryFn: () => getAudioCandidate(id), enabled: id !== '', retry: false, staleTime: 60_000 })) })
-  const referenceMissing = referenceIds.map((id, index) => id !== '' && (references[index].isError || Boolean(references[index].data?.deleted_at)))
-  audioFields.forEach((field, index) => {
-    if (referenceMissing[index]) issues[field.id] = t({ ko: '참조 음성을 찾을 수 없어.', en: 'Reference sound not found.' })
-  })
   const inlineFields = customFields.filter(isInlineAudioField)
   const popoverFields = customFields.filter((field) => !isInlineAudioField(field) && field.type !== 'audio')
   const popoverInvalid = popoverFields.some((field) => issues[field.id])
-  const valid = text.trim().length > 0 && !secondsInvalid && !seedInvalid && Number.isInteger(count) && count >= 1 && count <= 50 && Object.keys(issues).length === 0
-  const runnable = workflow !== null && (readiness.kind === 'ready' || (readiness.kind === 'servers' && !readiness.blocked))
+  const runnable = canGenerate && draft.ready && group.id === draft.groupId && !!draft.plan.input && !busy
 
   const refreshWorkflows = () => queryClient.fetchQuery({ queryKey: [AUDIO_QUERY_KEY, 'workflows'], queryFn: listAudioWorkflows, staleTime: 0 })
   const runFix = async (work: () => Promise<void>) => {
@@ -364,46 +385,9 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
     }
   }
 
-  const order = async () => {
-    if (!runnable || !valid || !workflow) throw new Error(t({ ko: '생성할 수 없어. 입력값과 워크플로 상태를 확인해.', en: 'Cannot generate now. Check the inputs and workflow status.' }))
-    if (busy) throw new Error(t({ ko: '생성 바가 다른 작업 중이야.', en: 'The generate bar is busy.' }))
-    setBusy('order')
-    try {
-      const prompt = text.trim()
-      const inputsPatch = textInputsPatch()
-      const promptChanged = prompt !== group.prompt.trim()
-      if (promptChanged || Object.keys(inputsPatch).length > 0) {
-        await updateAudioGroup(group.id, { ...(promptChanged ? { prompt } : {}), ...(Object.keys(inputsPatch).length > 0 ? { inputs: inputsPatch } : {}) })
-        if (promptChanged) markSaved(prompt)
-        markInputsSaved(inputsPatch)
-        onPromptSaved()
-      }
-      const inputs = buildWorkflowPromptData(customFields.filter((field) => field.type !== 'audio'), customValues) as Record<string, AudioOrderInputValue>
-      for (const field of audioFields) if (customValues[field.id]) inputs[field.id] = { audio_candidate_id: customValues[field.id] }
-      onOrdered(await createAudioOrder({
-        group_id: group.id,
-        workflow_id: workflow.id,
-        text: prompt,
-        ...(secondsField ? { seconds } : {}),
-        count,
-        ...(hasSeed ? { seed: prefs.seed.trim() === '' ? null : Number(prefs.seed.trim()) } : {}),
-        ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
-        request_key: createRandomUuid(),
-        server_id: routeServerId,
-        server_tag: route.startsWith('tag:') ? route.slice(4) : null,
-      }))
-    } finally {
-      setBusy(null)
-    }
-  }
-  useEffect(() => {
-    draft.bindRunner(order)
-    return () => draft.bindRunner(null)
-  })
   const submit = (event?: FormEvent) => {
     event?.preventDefault()
-    if (!runnable || !valid || !workflow || busy) return
-    order().catch(fail)
+    if (runnable) void draft.generate(onOrdered, onPromptSaved).catch(fail)
   }
   const submitOnShortcut = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
@@ -412,28 +396,7 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
     }
   }
 
-  const savePrompt = async () => {
-    const prompt = text.trim()
-    if (!prompt || prompt === group.prompt.trim() || busy === 'order') return
-    try {
-      await updateAudioGroup(group.id, { prompt })
-      markSaved(prompt)
-      onPromptSaved()
-    } catch (error) {
-      fail(error)
-    }
-  }
-  const saveInputs = async () => {
-    const patch = textInputsPatch()
-    if (Object.keys(patch).length === 0 || busy === 'order') return
-    try {
-      await updateAudioGroup(group.id, { inputs: patch })
-      markInputsSaved(patch)
-      onPromptSaved()
-    } catch (error) {
-      fail(error)
-    }
-  }
+  const save = () => void draft.save(onPromptSaved).catch(fail)
 
   const workflowDetail = workflow ? [
     workflow.name,
@@ -457,12 +420,17 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
     fix = <IconButton variant="secondary" size="icon-sm" onClick={() => navigate('/generation?tab=comfyui')} label={t({ ko: '서버 추가', en: 'Add a server' })}><Server /></IconButton>
   } else if (readiness.kind === 'unusable') {
     const { workflowId, reason } = readiness
-    chip = (
+    chip = usable.length ? (
+      <Select value="" aria-label={t({ ko: '워크플로', en: 'Workflow' })} onChange={(event) => setGlobal({ workflowId: Number(event.target.value) })}>
+        <option value="" disabled>{t({ ko: '워크플로를 다시 골라 줘.', en: 'Choose an available workflow.' })}</option>
+        {usable.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+      </Select>
+    ) : (
       <Tip content={reason}>
         <span className="min-w-0"><StatusChip tone="warn">{t({ ko: '쓸 수 있는 오디오 워크플로 없음', en: 'No usable audio workflow' })}</StatusChip></span>
       </Tip>
     )
-    fix = (
+    fix = usable.length ? null : (
       <>
         {canAddWorkflow ? <IconButton variant="secondary" size="icon-sm" onClick={() => onOpenSettings(workflowId)} label={t({ ko: '오디오 설정', en: 'Audio settings' })}><SlidersHorizontal /></IconButton> : null}
         <IconButton variant="secondary" size="icon-sm" onClick={() => navigate(`/generation?tab=comfyui&workflow=${workflowId}`)} label={t({ ko: '생성 화면에서 편집', en: 'Edit in Generation' })}><ExternalLink /></IconButton>
@@ -491,6 +459,7 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
           <Field label={t({ ko: '서버', en: 'Server' })}>
             <Select value={route} onChange={(event) => setGlobal({ route: event.target.value })}>
               <option value="">{t({ ko: '자동', en: 'Auto' })}</option>
+              {route && !tags.some((tag) => route === `tag:${tag}`) && !routeServers.some((server) => route === `server:${server.id}`) ? <option value={route}>{route}</option> : null}
               {tags.map((tag) => <option key={`tag:${tag}`} value={`tag:${tag}`}>{t({ ko: '자동 · {tag}', en: 'Auto · {tag}' }, { tag })}</option>)}
               {routeServers.map((server) => <option key={server.id} value={`server:${server.id}`}>{server.name}</option>)}
             </Select>
@@ -512,20 +481,27 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
   const promptInput = (
     <Textarea variant="inline"
       autoFocus={autoFocus}
-      rows={2}
+      rows={4}
       maxLength={8000}
       aria-label={t({ ko: '대표 프롬프트', en: 'Representative prompt' })}
       placeholder={t({ ko: '대표 프롬프트', en: 'Representative prompt' })}
       value={text}
       onChange={(event) => setText(event.target.value)}
-      onBlur={() => void savePrompt()}
+      onBlur={save}
       onKeyDown={submitOnShortcut}
     />
   )
 
   // A composer: the prompt (and the workflow's open textareas) with one row of parameter chips under it; each chip opens its own small field.
   return (
-    <form className="border-b border-line pb-4" onSubmit={(event) => void submit(event)}>
+    <form className="@container min-w-0 space-y-2" onSubmit={submit}>
+      {draft.restoring ? (
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="mr-auto text-xs text-muted-foreground">{t({ ko: '기록에서 불러온 초안', en: 'Draft from history' })}</span>
+          <Button type="button" size="xs" variant="ghost" disabled={!!busy} onClick={draft.cancelRestore}>{t({ ko: '되돌리기', en: 'Revert' })}</Button>
+          {canAddWorkflow ? <Button type="button" size="xs" variant="secondary" disabled={!!busy} onClick={() => void runFix(() => draft.save(onPromptSaved, true))}>{t({ ko: '작업에 적용', en: 'Apply to task' })}</Button> : null}
+        </div>
+      ) : null}
       <Panel treatment="composer" padding="sm" radius="md">
         {inlineFields.length === 0 ? promptInput : (
           <div className="space-y-2">
@@ -542,7 +518,7 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
                     aria-invalid={Boolean(issues[field.id]) || undefined}
                     value={customValues[field.id] ?? ''}
                     onChange={(event) => setCustomValue(field.id, event.target.value)}
-                    onBlur={() => void saveInputs()}
+                    onBlur={save}
                     onKeyDown={submitOnShortcut}
                   />
                 </Field>
@@ -591,12 +567,12 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
               />
             ))}
             {popoverFields.length > 0 && workflow ? (
-              <Popover onOpenChange={(open) => { if (!open) void saveInputs() }}>
+              <Popover onOpenChange={(open) => { if (!open) save() }}>
                 <Tip content={t({ ko: '추가 입력', en: 'More inputs' })}>
                   <PopoverTrigger asChild>
                     <Button type="button" variant={popoverInvalid ? 'destructive-ghost' : 'ghost'} size="xs" aria-invalid={popoverInvalid || undefined} className="shrink-0">
                       <ListPlus className="text-muted-foreground" aria-hidden />
-                      <span className="hidden sm:inline">{t({ ko: '추가 입력', en: 'More inputs' })}</span>
+                      <span className="hidden @sm:inline">{t({ ko: '추가 입력', en: 'More inputs' })}</span>
                       <CountBadge count={popoverFields.length} size="xs" tone={popoverInvalid ? 'destructive' : 'primary'} />
                     </Button>
                   </PopoverTrigger>
@@ -619,16 +595,22 @@ export function AudioGenerateBar({ group, draft, autoFocus = false, canGenerate,
                 </PopoverContent>
               </Popover>
             ) : null}
-            <div className="flex max-w-full min-w-0 items-center gap-1">
+            <div className="flex w-full min-w-0 items-center gap-1 @md:w-auto">
               {chip}
               {fix}
             </div>
           </div>
-          <IconButton type="submit" size="icon-sm" className="shrink-0" label={t({ ko: '{count}개 생성', en: 'Generate {count}' }, { count: Number.isInteger(count) && count > 0 ? count : 0 })} disabled={!runnable || !valid || busy !== null}>
-            <Wand />
+          <IconButton type="submit" size="icon-sm" className="shrink-0" label={t({ ko: '{count}개 생성', en: 'Generate {count}' }, { count: Number.isInteger(count) && count > 0 ? count : 0 })} disabled={!runnable}>
+            {draft.ordering ? <LoaderCircle className="motion-safe:animate-spin" /> : <Wand />}
           </IconButton>
         </div>
       </Panel>
+      {draft.retryDropdowns ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs text-destructive">{t({ ko: '선택지를 불러오지 못했어.', en: 'Could not load workflow choices.' })}</span>
+          <Button type="button" size="xs" variant="secondary" onClick={() => void draft.retryDropdowns?.()}>{t({ ko: '다시 시도', en: 'Retry' })}</Button>
+        </div>
+      ) : null}
     </form>
   )
 }
