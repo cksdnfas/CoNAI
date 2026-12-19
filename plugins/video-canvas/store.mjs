@@ -1,15 +1,31 @@
 import { randomUUID, createHash } from 'node:crypto'
-import { adapterOf, canonical, expected, fail, newProject, projectName, sequenceOf } from './domain.mjs'
+import { adapterOf, canonical, expected, fail, newProject, projectName, sameValue, sequenceOf } from './domain.mjs'
 
 export const workflowSourceKey = (ref, fingerprint) => createHash('sha256').update(canonical({ ref, fingerprint })).digest('hex')
 
 // The profile library and its defaults belong to the account (vc_profile, vc_settings); get adds them to every read.
 const encodeCanvas = project => {
-  const { takes, extractions, exports, chains, profiles, settings, ...canvas } = structuredClone(project)
+  const { takes, extractions, exports, chains, profiles, settings, ...data } = project
+  const canvas = structuredClone(data)
   for (const node of canvas.nodes) delete node.data.check
   return JSON.stringify(canvas)
 }
 export const PROFILE_CHANGED = '409: 생성 설정이 그 사이에 바뀌었어. 목록을 다시 읽고 저장해줘.'
+
+// Store changed clips only. Swapping the patch on traversal also gives us redo.
+function timelineDelta(from, to) {
+  if (!to) return null
+  const { clips, ...format } = to, current = new Map(from?.clips.map(c => [c.id, c]))
+  const order = clips.map(c => c.id)
+  return { ...format, ...(sameValue([...current.keys()], order) ? {} : { order }), clips: clips.filter(c => !sameValue(c, current.get(c.id))) }
+}
+function restoreTimeline(from, delta) {
+  if (!delta) return null
+  const { order, clips, ...format } = delta
+  const map = new Map(from?.clips.map(c => [c.id, c]))
+  for (const clip of clips) map.set(clip.id, clip)
+  return { ...format, clips: (order ?? [...map.keys()]).map(id => map.get(id)) }
+}
 /**
  * A project naming a profile ID that moved (renamed: old ID -> new ID) is rewritten to name the new one: its canvas nodes and its
  * takes' profile copies, snapshots and guards. Its undo batch would bring the old ID back, so it is dropped. A migration
@@ -114,6 +130,8 @@ export function createStore(db) {
   CREATE INDEX IF NOT EXISTS vc_extraction_project ON vc_extraction(account, project);
   CREATE TABLE IF NOT EXISTS vc_node_check (project TEXT NOT NULL, node TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(project,node));
   CREATE TABLE IF NOT EXISTS vc_undo (project TEXT PRIMARY KEY, account TEXT NOT NULL, revision INTEGER NOT NULL, before_data TEXT NOT NULL, operations TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS vc_timeline_step (id INTEGER PRIMARY KEY, project TEXT NOT NULL, delta TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
+  CREATE INDEX IF NOT EXISTS vc_timeline_project ON vc_timeline_step(project, undone, id);
   CREATE TABLE IF NOT EXISTS vc_run_request (account TEXT NOT NULL, project TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, take_id TEXT NOT NULL, PRIMARY KEY(account,project,request_id));
   CREATE TABLE IF NOT EXISTS vc_upload (account TEXT NOT NULL, source_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(account,source_key));
   CREATE TABLE IF NOT EXISTS vc_take_upload (take_id TEXT NOT NULL, account TEXT NOT NULL, source_key TEXT NOT NULL, PRIMARY KEY(take_id,account,source_key));
@@ -284,6 +302,7 @@ export function createStore(db) {
         db.prepare('DELETE FROM vc_take_upload WHERE account=? AND take_id IN (SELECT id FROM vc_take WHERE account=? AND project=?)').run(account, account, id)
         for (const table of ['vc_take', 'vc_extraction', 'vc_export', 'vc_chain', 'vc_run_request', 'vc_undo']) db.prepare(`DELETE FROM ${table} WHERE account=? AND project=?`).run(account, id)
         db.prepare('DELETE FROM vc_node_check WHERE project=?').run(id)
+        db.prepare('DELETE FROM vc_timeline_step WHERE project=?').run(id)
         db.prepare('DELETE FROM vc_project WHERE id=? AND account=?').run(id, account)
       })()
     },
@@ -302,23 +321,57 @@ export function createStore(db) {
       for (const node of project.nodes) if (checks.has(node.id)) node.data.check = checks.get(node.id)
       return project
     },
-    save(account, before, next, log = null) {
+    save(account, before, next, log = null, timelineEdit = false) {
       return db.transaction(() => {
         expected(canvasOf(account, before.id), before.revision)
         const changed = db.prepare('UPDATE vc_project SET data=?,revision=?,updated=CURRENT_TIMESTAMP WHERE id=? AND account=? AND revision=?')
           .run(encodeCanvas(next), next.revision, next.id, account, before.revision)
         if (!changed.changes) fail('409: 캔버스가 바뀌었어. 다시 읽어줘.', 409)
-        if (log?.actor === 'assistant') db.prepare('INSERT INTO vc_undo VALUES(?,?,?,?,?,0) ON CONFLICT(project) DO UPDATE SET revision=excluded.revision,before_data=excluded.before_data,operations=excluded.operations,undone=0')
-          .run(next.id, account, next.revision, JSON.stringify({ nodes: before.nodes, edges: before.edges, sequence: before.sequence }), JSON.stringify(log.ops))
+        const retained = !timelineEdit && new Set(next.nodes.map(node => node.id))
+        if (retained && (!sameValue(before.timeline, next.timeline) || !sameValue(before.sequence, next.sequence) || before.nodes.some(node => !retained.has(node.id)))) {
+          db.prepare('DELETE FROM vc_timeline_step WHERE project=?').run(next.id)
+        }
+        if (log?.actor === 'assistant') {
+          const saved = timelineEdit ? { timelineStep: true } : { nodes: before.nodes, edges: before.edges, sequence: before.sequence, timeline: before.timeline ?? null }
+          db.prepare('INSERT INTO vc_undo VALUES(?,?,?,?,?,0) ON CONFLICT(project) DO UPDATE SET revision=excluded.revision,before_data=excluded.before_data,operations=excluded.operations,undone=0')
+            .run(next.id, account, next.revision, JSON.stringify(saved), JSON.stringify(log.ops))
+        }
         return this.get(account, next.id)
       })()
     },
     lastLog(project) { return db.prepare('SELECT * FROM vc_undo WHERE project=? AND undone=0').get(project) },
+    editorState(project) {
+      const history = db.prepare('SELECT DISTINCT undone FROM vc_timeline_step WHERE project=?').all(project.id)
+      const log = db.prepare('SELECT revision,operations FROM vc_undo WHERE project=? AND undone=0').get(project.id)
+      const summary = log && JSON.parse(log.operations).map(op => ({ op: op?.op ?? op?.type, id: op?.id }))
+      return { canUndo: history.some(row => !row.undone), canRedo: history.some(row => row.undone),
+        assistant: log ? { revision: log.revision, canUndo: log.revision === project.revision, count: summary.length, changes: summary.slice(0, 20) } : null }
+    },
+    saveTimeline(account, before, timeline, log) {
+      return db.transaction(() => {
+        const next = this.save(account, before, { ...before, timeline, revision: before.revision + 1 }, log, true)
+        db.prepare('DELETE FROM vc_timeline_step WHERE project=? AND undone=1').run(before.id)
+        db.prepare('INSERT INTO vc_timeline_step(project,delta) VALUES(?,?)').run(before.id, JSON.stringify(timelineDelta(timeline, before.timeline)))
+        db.prepare('DELETE FROM vc_timeline_step WHERE project=? AND id < (SELECT id FROM vc_timeline_step WHERE project=? ORDER BY id DESC LIMIT 1 OFFSET 49)').run(before.id, before.id)
+        return next
+      })()
+    },
+    stepTimeline(account, project, redo) {
+      return db.transaction(() => {
+        const row = db.prepare(`SELECT id,delta FROM vc_timeline_step WHERE project=? AND undone=? ORDER BY id ${redo ? 'ASC' : 'DESC'} LIMIT 1`).get(project.id, Number(redo))
+        if (!row) fail(redo ? '다시 실행할 편집이 없어.' : '되돌릴 편집이 없어.')
+        const timeline = restoreTimeline(project.timeline, JSON.parse(row.delta))
+        const next = this.save(account, project, { ...project, timeline, revision: project.revision + 1 }, null, true)
+        db.prepare('UPDATE vc_timeline_step SET delta=?,undone=? WHERE id=?').run(JSON.stringify(timelineDelta(timeline, project.timeline)), Number(!redo), row.id)
+        return next
+      })()
+    },
     undo(account, project, log) {
       if (log.account !== account || project.revision !== log.revision) fail('409: 그 뒤에 편집이 있어. 새 편집으로 되돌려줘.', 409)
       return db.transaction(() => {
-        const next = { ...project, ...JSON.parse(log.before_data), revision: project.revision + 1 }
-        this.save(account, project, next)
+        const before = JSON.parse(log.before_data)
+        if (before.timelineStep) this.stepTimeline(account, project, false)
+        else this.save(account, project, { ...project, ...before, revision: project.revision + 1 })
         db.prepare('UPDATE vc_undo SET undone=1 WHERE project=?').run(project.id)
         return this.get(account, project.id)
       })()
@@ -344,6 +397,7 @@ export function createStore(db) {
     },
     exportJob(account, project, id) { canvasOf(account, project); return readState('vc_export', account, project, id) },
     addExport(account, project, item) { canvasOf(account, project); insertExport.run(item.id, project, account, JSON.stringify(item)); return item },
+    removeExport(account, project, id) { db.prepare('DELETE FROM vc_export WHERE id=? AND account=? AND project=?').run(id, account, project) },
     setExport(account, project, id, patch) {
       const item = { ...this.exportJob(account, project, id), ...patch }
       db.prepare('UPDATE vc_export SET data=? WHERE id=? AND account=? AND project=?').run(JSON.stringify(item), id, account, project)

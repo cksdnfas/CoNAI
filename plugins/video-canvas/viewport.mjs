@@ -38,7 +38,7 @@ export function toStage(clientX, clientY) {
   return { x: (clientX - rect.x - s.x) / s.zoom, y: (clientY - rect.y - s.y) / s.zoom }
 }
 export function fit(ids) {
-  const nodes = (ids ? ids.map(nodeById) : s.project?.nodes ?? []).filter(Boolean)
+  const nodes = (ids ? ids.map(nodeById) : s.project?.nodes ?? []).filter(node => node && frameRole(node) === 'card')
   if (!nodes.length) return
   const boxes = nodes.map(node => ({ x: node.x, y: node.y, ...nodeSize(node) }))
   const minX = Math.min(...boxes.map(box => box.x)), minY = Math.min(...boxes.map(box => box.y))

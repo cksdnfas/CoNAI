@@ -47,7 +47,10 @@ export function duplicateCanvas(project, uuid) {
     return { ...copy(node), id: fresh(node.id), data }
   })
   const edges = project.edges.map(edge => ({ ...copy(edge), id: uuid(), from: fresh(edge.from), to: fresh(edge.to) }))
-  return { nodes, edges, sequence: sequenceOf(project).map(fresh) }
+  const canvas = { nodes, edges, sequence: sequenceOf(project).map(fresh) }
+  if (project.timeline) canvas.timeline = { ...project.timeline, clips: project.timeline.clips.map(({ takeId, nodeId, id, ...clip }) =>
+    ({ ...clip, id: fresh(id), ...(nodeId ? { nodeId: fresh(nodeId) } : {}) })) }
+  return canvas
 }
 export function nodeOf(project, id) {
   const node = project.nodes.find(node => node.id === id)
@@ -106,12 +109,23 @@ export function withResults(project) {
  */
 export function staleUpstream(project, node) {
   const shown = representativeTake(project, node)
-  if (!shown?.resultHash) return []
-  return (shown.snapshot?.nodes ?? []).filter(old => old.kind === 'gen' && old.data.ref).flatMap(old => {
+  const frames = node.kind === 'cut' ? cutEdges(project, node).flatMap(edge => {
+    const frame = project.nodes.find(item => item.id === edge.from && item.kind === 'frame')
+    const take = frame && project.takes.find(item => item.id === frame.data.origin?.takeId)
+    const source = take && project.nodes.find(item => item.id === take.cutId)
+    if (!source || !outdatedFrame(project, source, take)) return []
+    return [{ code: 'stale-frame', nodeId: node.id, edgeId: edge.id, sourceId: source.id, message: `‘${source.data.name}’의 이전 결과에서 뽑은 프레임을 사용 중이야.` }]
+  }) : []
+  if (!shown?.resultHash) return frames
+  return frames.concat((shown.snapshot?.nodes ?? []).filter(old => old.kind === 'gen' && old.data.ref).flatMap(old => {
     const current = project.nodes.find(item => item.id === old.id)
     if (current?.kind !== 'gen' || !current.data.ref || sameValue(current.data.ref, old.data.ref) || !project.edges.some(edge => edge.from === current.id && edge.to === node.id)) return []
     return [{ code: 'stale-input', message: `연결한 생성 노드 '${current.data.name}'를 다시 생성했어. 이 결과는 예전 생성물로 만든 거야. 새 생성물을 쓰려면 다시 생성해줘.`, nodeId: node.id }]
-  })
+  }))
+}
+export function outdatedFrame(project, source, take) {
+  const current = representativeTake(project, source)
+  return (current?.upscaleOf ?? current?.id) !== (take.upscaleOf ?? take.id)
 }
 // The kind a node feeds into a slot: a frame is an image, a generation node its profile's output.
 function sourceKind(project, node) {
@@ -332,7 +346,10 @@ function applyOne(project, op, aliases, uuid, actor) {
     }
     const node = { id: uuid(), kind, x: at.x, y: at.y, data, review: 'pending', memo: '' }
     project.nodes.push(node)
-    if (kind === 'cut') project.sequence.push(node.id)
+    if (kind === 'cut') {
+      project.sequence.push(node.id)
+      project.timeline?.clips.push({ id: node.id, track: 'video', nodeId: node.id })
+    }
     if (op.tempId) aliases.set(op.tempId, node.id)
     // Values a set would change can come with the new cut or generation node, checked by that same set.
     if (op.fields !== undefined) {
@@ -410,6 +427,7 @@ function applyOne(project, op, aliases, uuid, actor) {
   }
   if (type === 'remove') {
     nodeOf(project, id(op.id))
+    if (project.timeline?.clips.some(clip => clip.nodeId === id(op.id))) fail('타임라인에 사용 중인 소재야. 이 소재의 클립을 먼저 빼줘.')
     project.nodes = project.nodes.filter(node => node.id !== id(op.id))
     project.edges = project.edges.filter(edge => edge.from !== id(op.id) && edge.to !== id(op.id))
     project.sequence = project.sequence.filter(cutId => cutId !== id(op.id))

@@ -1,7 +1,7 @@
 import { profilePublication, roleOf } from './domain.mjs'
 import { excerpt, rejectedMessage, createRefreshQueue, projectRows, exportStates, chainStates } from './assistant-state.mjs'
 import { names, statusNames, isTerminal, uuid } from './util.mjs'
-import { s, ctx, assistant, nodeById, DOCK_H } from './state.mjs'
+import { s, ctx, assistant, nodeById, DOCK_H, shownTake } from './state.mjs'
 import { toast, notice, withBusy } from './toast.mjs'
 
 let queue = Promise.resolve()
@@ -16,7 +16,8 @@ export async function request(op, args = {}, options) {
     publish()
     throw Object.assign(new Error(result.error), { status: result.status })
   }
-  const section = op === 'read_canvas' && !args.full ? 'lastRead' : { read_node: 'lastNode', apply_ops: 'lastEdit', run_cut: 'lastRun', propose_run_cut: 'lastRun', get_take: 'lastRun', check: 'lastCheck', extract_frame: 'lastExtraction', export_sequence: 'lastExport', run_chain: 'lastChain', workflow_options: 'workflowOptions' }[op]
+  assistant.clearError(op)
+  const section = op === 'read_canvas' && !args.full ? 'lastRead' : { read_node: 'lastNode', read_timeline: 'lastTimeline', apply_ops: 'lastEdit', edit_timeline: 'lastEdit', run_cut: 'lastRun', propose_run_cut: 'lastRun', get_take: 'lastRun', check: 'lastCheck', extract_frame: 'lastExtraction', export_sequence: 'lastExport', run_chain: 'lastChain', workflow_options: 'workflowOptions' }[op]
   if (section) {
     const shown = withAutoProfile(section, result)
     const summary = section === 'lastEdit' ? { revision: shown.revision, applied: shown.applied.length, rejected: shown.rejected.length }
@@ -108,7 +109,11 @@ export function publish() {
   assistant.keep('pendingExports', exportStates(s.project))
   assistant.keep('pendingChains', chainStates(s.project))
   assistant.keep('pendingExtractions',(s.project?.extractions ?? []).map(({ id, jobId, status, progress, resultHashes, nodeIds, error, rejected }) => ({ id, jobId, status, progress, resultHashes, nodeIds, error, rejected })))
-  api().publish(assistant.snapshot({ projectId: s.project?.id ?? null, selection: [...s.sel], launch: s.launch }, s.project?.revision ?? 0))
+  const node = nodeById(s.selection)
+  const viewing = node && ['cut', 'gen'].includes(node.kind) ? shownTake(node)?.id ?? null : null
+  const base = { projectId: s.project?.id ?? null, selection: [...s.sel], launch: s.launch, viewedTakeId: viewing }
+  if (s.project) Object.assign(base, ctx.hooks.editorContext?.())
+  api().publish(assistant.snapshot(base, s.project?.revision ?? 0, s.editorDirty))
 }
 /** A chain that ended since the last read: success offers to play the sequence, failure names the cut and the reason. */
 function announceChain(chain) {
@@ -121,6 +126,8 @@ function announceChain(chain) {
 export function setProject(next) {
   const prev = s.project
   s.project = next
+  s.sel = s.sel.filter(id => nodeById(id))
+  if (!nodeById(s.selection)) s.selection = s.sel.at(-1) ?? null
   if (s.open.length) s.open = s.open.filter(id => next.nodes.some(node => node.id === id))
   if (prev?.id === next.id && prev.takes && next.takes) {
     const before = new Map(prev.takes.map(take => [take.id, take.status]))
@@ -129,6 +136,10 @@ export function setProject(next) {
       toast(`${cut?.data.name ?? '컷'} 생성이 끝났어.`, { action: { label: '보기', run: () => ctx.hooks.focusNode?.(take.cutId, take.id) } })
     }
     const done = new Map((prev.exports ?? []).map(item => [item.id, item.status]))
+    for (const item of next.exports ?? []) if (done.has(item.id) && !isTerminal(done.get(item.id)) && isTerminal(item.status)) {
+      if (item.resultHash) toast('내보내기 완료', { action: { label: '열기', run: () => openDetail(item.resultHash) } })
+      else if (item.status === 'failed') notice(item.error ?? '영상 내보내기에 실패했어.', true)
+    }
     const running = new Set((prev.chains ?? []).filter(chain => !isTerminal(chain.status)).map(chain => chain.id))
     for (const chain of next.chains ?? []) if (isTerminal(chain.status) && running.has(chain.id)) announceChain(chain)
   }
@@ -160,7 +171,7 @@ export async function edit(ops, revision = s.project.revision, origin = 'human')
   // The server places nodes for everyone (a chain, the assistant); the view follows only what this person's edit created.
   if (origin === 'human') {
     const created = result.applied.filter(item => { const type = item.op.op ?? item.op.type; return type === 'add_node' || type.startsWith('import_') }).at(-1)
-    if (created) ctx.hooks.reveal?.(created.id)
+    if (created && !s.timelineView) ctx.hooks.reveal?.(created.id)
   }
   if (origin === 'assistant') toast(`어시스턴트가 ${result.applied.length}건 적용했어.`)
   if (result.applied.some(item => item.op.op === 'import_launch')) {
@@ -184,7 +195,9 @@ export async function runCut(args = {}, op = 'run_cut') {
 export const RUN_ACTIONS = ['run', 'propose', 'approve', 'discard', 'retry', 'cancel', 'rerun-take', 'rerun-canvas', 'rerun-new', 'upscale', 'upscale-again']
 export function lockRunButtons() {
   // A button locked because its cut is running stays disabled when the page's own run ends.
-  for (const button of document.querySelectorAll('[data-action]')) if (RUN_ACTIONS.includes(button.dataset.action)) button.disabled = s.runBusy || 'locked' in button.dataset
+  for (const button of document.querySelectorAll('[data-action],[data-studio=generate]')) {
+    if (button.dataset.studio === 'generate' || RUN_ACTIONS.includes(button.dataset.action)) button.disabled = s.runBusy || 'locked' in button.dataset
+  }
 }
 export function launchRun(args = {}, op = 'run_cut') {
   if (s.runBusy) {
@@ -194,7 +207,7 @@ export function launchRun(args = {}, op = 'run_cut') {
   const captured = { cut_id: s.selection, requestId: uuid(), ...args }
   s.runBusy = true; lockRunButtons()
   const promise = task(async () => {
-    const queued = { ...captured, expected_revision: captured.expected_revision ?? s.project.revision }
+    const queued = captured.origin === 'assistant' ? captured : { ...captured, expected_revision: captured.expected_revision ?? s.project.revision }
     if (op === 'run_cut' && queued.mode === 'propose') queued.input_digest = (await request('read_node', { id: queued.cut_id })).preview.inputDigest
     return runCut(queued, op)
   }, { assistant: args.origin === 'assistant' })
@@ -204,7 +217,8 @@ export function launchRun(args = {}, op = 'run_cut') {
 }
 export async function doCheck(args = {}) {
   s.checks = await request('check', { expected_revision: s.project.revision, ...args })
-  s.tab = 'checks'; showInspector(true, false); await reload(); return s.checks
+  if (!s.timelineView) { s.tab = 'checks'; showInspector(true, false) }
+  await reload(); return s.checks
 }
 export const refreshQueued = createRefreshQueue(() => task(() => readOpen('refresh')))
 
@@ -221,6 +235,7 @@ export async function loadView() {
   viewRevision = stored?.revision ?? null
   if (stored?.value) ctx.view = { last: stored.value.last ?? null, views: stored.value.views ?? {}, inspector: stored.value.inspector ?? false, seq: stored.value.seq ?? true, seqH: stored.value.seqH ?? DOCK_H }
   s.inspectorOpen = ctx.view.inspector; s.seqOpen = ctx.view.seq; s.seqH = ctx.view.seqH
+  s.timelineView = stored?.value?.mode !== 'nodes'
 }
 /** Opens or closes the detail panel; `remember` keeps the choice for the next visit. */
 export function showInspector(open, remember = true) {
@@ -232,6 +247,7 @@ export function showInspector(open, remember = true) {
 export function saveView(now = false, leaving = false) {
   clearTimeout(viewTimer)
   ctx.view.last = leaving ? null : s.project?.id ?? null
+  ctx.view.mode = s.timelineView ? 'timeline' : 'nodes'
   if (s.project) {
     delete ctx.view.views[s.project.id]
     // `open` lists the extracted frames the person pulled out of their links as cards.

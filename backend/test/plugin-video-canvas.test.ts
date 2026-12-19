@@ -706,6 +706,77 @@ test('video canvas project list, rename, archive, duplicate and delete stay acco
     assert.equal((await f.dispatch('list_projects')).total, 2)
   } finally { f.db.close() }
 })
+test('video canvas timeline edits keep source ranges, layer sync and take choices across page, tools and undo', async () => {
+  const f = serviceFixture()
+  try {
+    const project = await fixtureProject(f), project_id = project.id, cut = project.nodes[0].id
+    const read = () => f.tool('read_timeline', { project_id })
+    const edit = (expected_revision: number, ...actions: object[]) => f.tool('edit_timeline', { project_id, expected_revision, actions })
+    for (const [id, resultHash] of [['first', hash], ['second', otherHash]]) {
+      f.service.store.addTake('account:1', project_id, { id, cutId: cut, status: 'completed', resultHash, resultDuration: 6 })
+    }
+    const initial = await read()
+    assert.equal(initial.clips[0].id, cut)
+    assert.equal(initial.clips[0].takeId, 'second')
+    const setup = await f.page({ op: 'edit_timeline', project_id, expected_revision: initial.revision, actions: [
+      { op: 'add', track: 'text', text: '바람', at: 4, end: 5, color: '#ffffff' },
+      { op: 'add', track: 'overlay', nodeId: project.nodes[1].id, at: 4, out: 1, scale: 0.25 },
+      { op: 'add', track: 'audio', nodeId: cut, at: 4, out: 1, volume: 0.4 },
+      { op: 'cut', id: cut, from: 1, to: 3 },
+    ] })
+    const { clips } = await read()
+    assert.deepEqual(clips.map((c: any) => c.at), [0, 1, 2, 2, 2])
+    assert.equal(clips[2].end, 3)
+    assert.deepEqual(clips.slice(0, 2).map((c: any) => [c.in, c.out]), [[0, 1], [3, 6]])
+    assert.equal(setup.selection, clips[1].id)
+    const result = await edit(setup.revision, { op: 'set', id: clips[1].id, fields: { speed: 1.5, transition: 0.25, takeId: 'first' } })
+    const changed = await read()
+    assert.deepEqual(changed.clips.slice(0, 2).map((c: any) => [c.takeId, c.at, c.duration]), [['second', 0, 1], ['first', 0.75, 2]])
+    assert.equal(changed.duration, 3)
+    assert.equal(changed.assistant.canUndo, true)
+    const undone = await f.page({ op: 'undo', project_id, expected_revision: result.revision })
+    assert.deepEqual((await read()).clips, clips)
+    await edit(undone.revision, { op: 'redo' })
+    assert.deepEqual((await read()).clips, changed.clips)
+    assert.equal((await f.tool('read_canvas', { project_id })).nodes[0].representingTakeId, 'second')
+    const caption = clips[2].id, current = await read()
+    await assert.rejects(edit(current.revision, { op: 'set', id: caption, fields: { end: 1.75, out: 1.5 } }), /함께/)
+    await assert.rejects(edit(current.revision, { op: 'set', id: cut, fields: { color: '#ffffff' } }), /자막/)
+    const fixed = await edit(current.revision, { op: 'set', id: caption, fields: { at: 0.25, end: 1.75 } })
+    assert.deepEqual(fixed.clipRange, { track: 'text', at: 0.25, end: 1.75 })
+    assert.equal((await read()).clips[2].duration, 1.5)
+  } finally { f.db.close() }
+})
+
+test('video canvas timeline batches reject invalid, foreign or concurrent writes without partial changes', async () => {
+  const f = serviceFixture()
+  try {
+    const project = await fixtureProject(f), project_id = project.id, id = project.nodes[0].id
+    const change = { op: 'split', id, time: 2 }, args = { project_id, expected_revision: project.revision, actions: [change] }
+    const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../plugins/video-canvas/plugin.json'), 'utf8'))
+    const schema = normalizeChatPageSchema(manifest.pages[0].actions.find((a: { id: string }) => a.id === 'video-canvas.edit_timeline').schema)
+    assert.doesNotThrow(() => validateChatPageArguments(schema, { expected_revision: project.revision, actions: [change, { op: 'set', id, fields: { speed: 1.5 } }, { op: 'add', track: 'text', text: '첫빛', at: 0.25, end: 1.75, color: '#ffffff' }] }))
+    await assert.rejects(f.tool('edit_timeline', args, { id: 2 }), /접근/)
+    await assert.rejects(f.tool('edit_timeline', { ...args, actions: [change, { op: 'set', id, fields: { takeId: 'foreign' } }] }), /테이크/)
+    const before = await f.tool('read_timeline', { project_id })
+    assert.equal(before.clips.length, 1)
+    assert.equal(before.canUndo, false)
+    const results = await Promise.allSettled([f.tool('edit_timeline', args), f.tool('edit_timeline', args)])
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
+    assert.match(results.find(r => r.status === 'rejected')?.reason.message, /409/)
+    const after = await f.tool('read_timeline', { project_id })
+    assert.equal(after.clips.length, 2)
+    assert.equal(after.revision, project.revision + 1)
+    for (const [takeId, resultHash] of [['one', hash], ['two', otherHash]]) {
+      f.service.store.addTake('account:1', project_id, { id: takeId, cutId: id, status: 'completed', resultHash, resultDuration: 5 })
+    }
+    const rendered = await f.tool('read_timeline', { project_id })
+    assert.deepEqual(rendered.clips.map((clip: any) => clip.takeId), ['one', 'one'])
+    await f.tool('edit_timeline', { project_id, expected_revision: after.revision, actions: [{ op: 'undo' }] })
+    assert.equal((await f.tool('read_canvas', { project_id })).timelineEdited, false)
+  } finally { f.db.close() }
+})
+
 test('video canvas sequence follows cut adds and removals, rejects non-cuts and is undoable', async () => {
   const f = serviceFixture()
   try {

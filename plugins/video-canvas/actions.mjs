@@ -23,12 +23,15 @@ export function applySelection(ids) {
 /** Selects one node (or clears) and reads it for the assistant; call inside the task queue. */
 export function select(id) {
   applySelection(id ? [id] : [])
+  ctx.hooks.followNode?.(id)
   return id ? request('read_node', { id }) : undefined
 }
 export function focusNode(id, takeId) {
   if (!nodeById(id)) return
   if (takeId) s.viewTake[id] = takeId
-  applySelection([id]); ctx.hooks.render(); reveal(id)
+  applySelection([id])
+  if (s.timelineView) ctx.hooks.followNode(id, takeId)
+  else { ctx.hooks.render(); reveal(id) }
   void ui(() => request('read_node', { id }))
 }
 // ---- creating and removing ----
@@ -148,7 +151,7 @@ export async function removeNodes(ids) {
 export function disconnectOps(edgeId) {
   const edge = s.project.edges.find(item => item.id === edgeId), frame = edge && nodeById(edge.from)
   const orphan = frame?.kind === 'frame' && frame.data.origin && (frame.review ?? 'pending') === 'pending' && !s.open.includes(frame.id) && !s.project.edges.some(other => other.id !== edgeId && (other.from === frame.id || other.to === frame.id))
-  return [{ op: 'disconnect', id: edgeId }, ...(orphan ? [{ op: 'remove', id: frame.id }] : [])]
+  return [{ op: 'disconnect', id: edgeId }, ...(orphan && !s.project.timeline?.clips.some(clip => clip.nodeId === frame.id) ? [{ op: 'remove', id: frame.id }] : [])]
 }
 /** Cuts a connection; a continuation frame's line in the cut's text goes with it (the server says so). */
 export function removeEdge(id) {
@@ -383,11 +386,10 @@ function restoreControl(target) {
   if (target.tagName === 'SELECT') for (const option of target.options) option.selected = option.defaultSelected
   else target.value = target.defaultValue
 }
-export async function onFieldChange(target) {
-  try { await applyFieldChange(target) } catch (error) { restoreControl(target); throw error }
+export async function onFieldChange(target, id) {
+  try { await applyFieldChange(target, id) } catch (error) { restoreControl(target); throw error }
 }
-async function applyFieldChange(target) {
-  const id = target.closest('[data-id]')?.dataset.id
+async function applyFieldChange(target, id) {
   if (!id) return
   if (target.dataset.pf) return onProfileChange(target)
   if (target.dataset.field) return announceChanges(await edit([{ op: 'set', id, fields: { [target.dataset.field]: ['seed', 'duration'].includes(target.dataset.field) ? Number(target.value) : target.value } }]))

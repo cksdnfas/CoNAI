@@ -1,0 +1,207 @@
+/* The timeline and node graph share the project header and the same selection. */
+body.conai-app { min-height:0 }
+.conai-app > .conai-header { min-height:48px; padding-block:7px }
+#project-bar { flex-wrap:nowrap }
+#project-bar .conai-title, #project-title-input { max-width:min(26vw,30ch); min-width:0 }
+#project-bar .conai-segmented { flex-wrap:nowrap }
+#project-bar .conai-segmented button { font-size:13px; padding-inline:16px }
+#studio-assets, #studio-properties, body:not(.timeline-view) :is(#studio-format,#studio-check,#studio-export),
+.timeline-view #project-bar :is(.node-tool,#toggle-inspector) { display:none }
+#studio-format { color:var(--conai-muted-foreground); font-size:12px; font-weight:500 }
+#studio-format:hover { color:var(--conai-foreground) }
+#studio { --pad:clamp(12px,1.1vw,18px); --stack:12px; --toolbar:46px; --rail:clamp(244px,20vw,324px); --properties:clamp(290px,22vw,374px); display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; font-size:13px }
+.studio-row,.studio-setting { display:flex; align-items:center; gap:var(--conai-text-inset); min-width:0 }
+.studio-end { justify-content:flex-end }
+.studio-top { position:relative; display:grid; grid-template-columns:var(--rail) minmax(0,1fr) var(--properties); flex:1; min-height:0 }
+.studio-bin, #studio-props { display:flex; flex-direction:column; min-width:0; min-height:0; gap:var(--stack); padding-inline:var(--pad); background:var(--conai-background) }
+.studio-bin { border-right:1px solid var(--conai-line) }
+#studio-props { border-left:1px solid var(--conai-line) }
+#studio .conai-tabs { flex:none; flex-wrap:nowrap; gap:clamp(12px,1.2vw,22px); overflow:auto; scrollbar-width:none }
+#studio .conai-tabs button { min-height:40px }
+#studio .conai-tabs button::after { bottom:0 }
+#bin-tools .conai-search { min-width:0; flex:1; margin:0 }
+#bin-status { font-size:12px }
+#bin-tools,#bin-status { flex-shrink:0 }
+#bin-items { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-content:start; grid-auto-rows:max-content; gap:11px 10px; overflow:auto; padding:2px 2px 12px; margin-inline:-2px; scrollbar-width:thin }
+#bin-items.studio-list { grid-template-columns:1fr; gap:0 }
+#bin-items .conai-empty, #bin-items [data-studio=bin-more] { grid-column:1/-1 }
+.studio-source .conai-media { flex:none; display:grid; place-items:center; width:100%; aspect-ratio:16/9; color:var(--conai-muted-foreground) }
+.studio-source[draggable] { cursor:grab }
+.studio-source:hover .conai-media { outline:1px solid var(--conai-muted-foreground) }
+.studio-source .conai-media-body { padding-top:5px; width:100% }
+.studio-source .studio-add { background:transparent; border:1px dashed var(--conai-line) }
+.studio-source img { position:absolute; inset:0; -webkit-user-drag:none }
+.studio-list .studio-source { display:flex; flex-direction:row; align-items:center; gap:10px; padding:8px; border-bottom:1px solid var(--conai-line) }
+.studio-list .studio-source .conai-media { flex:none; width:40px; aspect-ratio:1 }
+.studio-list .studio-source .conai-media-body { min-width:0; padding:0 }
+
+/* Monitor coordinates use the exact letterboxed rectangle shared by the canvas and its handles. */
+.studio-monitor { display:grid; grid-template-rows:minmax(0,1fr) var(--toolbar); padding:var(--stack) var(--pad) 0; min-height:0; min-width:0 }
+#studio-screen { position:relative; container-type:size; background:#080808; display:grid; place-items:center; border-radius:var(--conai-radius); overflow:hidden }
+#studio-frame { position:relative; width:min(100cqw,calc(100cqh * var(--ratio))); height:min(100cqh,calc(100cqw / var(--ratio))) }
+#studio-player { width:100%; height:100%; display:block; cursor:pointer }
+#studio-empty { position:absolute; inset:0; display:flex; flex-wrap:wrap; align-items:center; justify-content:center; align-content:center; gap:8px }
+#studio-box { position:absolute; touch-action:none; cursor:move; user-select:none; outline:1px solid white; box-shadow:0 0 4px #0007; min-width:8px; min-height:8px }
+#studio-box::before, #studio-box::after, #studio-box button { content:""; position:absolute; width:8px; height:8px; min-height:0; padding:0; border-radius:2px; background:#fff; box-shadow:0 1px 4px #0007 }
+#studio-box::before { top:-4px; left:-4px }
+#studio-box::after { top:-4px; right:-4px }
+#studio-box button { bottom:-5px; right:-5px; cursor:nwse-resize; width:11px; height:11px }
+#studio-box button::after { position:absolute; inset:-7px; content:"" }
+#studio-previewing { position:absolute; top:8px; left:8px; max-width:96%; white-space:normal }
+#studio-notices { position:absolute; bottom:8px; left:8px; right:8px; pointer-events:none; max-height:95%; overflow:auto }
+#studio.cinema .studio-monitor { position:fixed; z-index:12; inset:0; background:var(--conai-background) }
+.studio-transport { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; min-width:0 }
+.studio-transport .studio-row { gap:4px }
+#studio-play svg { width:20px; height:20px }
+.studio-clock, .studio-fig, #studio-time, #studio input[type=number] { font:12px var(--conai-font-mono); font-variant-numeric:tabular-nums }
+#studio-time { padding:3px 0; width:9ch; min-height:26px; background:transparent }
+#studio-total { white-space:nowrap }
+#studio-aspect { padding-inline:6px }
+
+/* Clip properties */
+#prop-body { display:flex; flex:1; flex-direction:column; gap:var(--stack); min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; padding:2px var(--conai-edge) var(--pad); margin:0 calc(-1 * var(--conai-edge)) }
+#prop-body > * { flex-shrink:0 }
+#prop-body :is(select,input,textarea,label) { min-width:0 }
+#prop-body input[type=number] { appearance:textfield; width:100%; padding-inline:8px }
+#prop-body input[type=number]::-webkit-inner-spin-button { appearance:none }
+#prop-body .studio-setting input[type=color] { padding:1px; width:42px; flex:none }
+#prop-body label { margin:0 }
+#prop-body .studio-row > select { flex:1 }
+#prop-body .studio-row > select[data-field=mode] { flex:0 0 82px }
+#prop-body .studio-row .studio-pct { width:64px }
+#prop-body .studio-gen { flex:1 0 96px; resize:vertical; width:100% }
+#prop-body .studio-caption { min-height:60px; resize:vertical; font-size:14px }
+#prop-body .vc-review input { flex-basis:100% }
+#prop-body .studio-rule { border-top:1px solid var(--conai-line); margin-block:2px }
+.studio-setting { gap:10px; font-size:12px }
+.studio-setting > span:first-child { flex:0 0 54px; color:var(--conai-muted-foreground) }
+.studio-setting > :is(input,label,.studio-range,.conai-segmented) { flex:1 }
+.studio-range { display:grid; flex:1; grid-template-columns:minmax(0,1fr) 10px minmax(0,1fr); align-items:center; gap:4px }
+.studio-pct { position:relative; display:flex; align-items:center; min-width:0 }
+#prop-body .studio-pct input[type=number] { margin-top:0; padding-right:22px }
+.studio-pct span { position:absolute; right:7px; font-size:12px; color:var(--conai-muted-foreground); pointer-events:none }
+.studio-takes { display:flex; gap:9px; overflow:auto; padding:3px; margin:-3px; scrollbar-width:thin }
+.studio-takes > button { flex:0 0 calc(50% - 4.5px) }
+.studio-takes .conai-media { aspect-ratio:16/9; width:100%; display:grid; place-items:center }
+.studio-takes img { position:absolute; inset:0 }
+#studio .studio-bin .conai-media-body { padding-top:3px }
+.studio-run { margin-top:auto; position:sticky; bottom:calc(-1 * var(--pad)); padding:6px 0; background:var(--conai-background) }
+.studio-run button { flex:1 }
+.studio-compare { display:flex; gap:12px; flex-wrap:wrap; width:min(850px,80vw) }
+.studio-compare > div { display:grid; gap:8px; flex:1 1 240px; min-width:0 }
+.studio-compare video { width:100%; max-height:56vh; background:#000 }
+#modal:has(.studio-compare) { max-width:95vw; width:max-content }
+
+.studio-dock[style*="height"] { max-height:max(132px,calc(100% - 190px)) }
+.studio-dock .vc-seq-resize { touch-action:none }
+.studio-dock #studio-tracks { flex:auto }
+.studio-dock { position:relative; border-top:1px solid var(--conai-line); display:flex; flex-direction:column; flex:0 1 auto; min-height:0; max-height:48% }
+.studio-bar { height:var(--toolbar); padding-inline:10px; gap:4px; flex:none; overflow-x:auto; scrollbar-width:thin }
+.studio-bar :is(button.ghost,button.sm) { padding-inline:9px; font-size:12px }
+.studio-divider { height:17px; border-left:1px solid var(--conai-line); margin:0 6px }
+#studio-jobs { flex:none; white-space:nowrap; font-size:12px }
+#studio-zoom { min-width:48px; width:clamp(60px,7vw,110px); height:3px; padding:0; accent-color:var(--conai-foreground) }
+.workspace { min-height:0 }
+.workspace .vc-seq-export { width:min(calc(var(--vc-th) * 16 / 9),32cqw) }
+.workspace .vc-seq-list { padding-bottom:var(--conai-edge) }
+.workspace .vc-seq-player { max-width:min(95%,calc((100vh - 294px) * 16 / 9)) }
+.workspace .vc-controls { bottom:var(--conai-text-inset) }
+.workspace .vc-dock:has(.vc-seq-player:not([hidden])) { z-index:8 }
+@media(max-width:1199px) {
+  #studio { --rail:230px; --properties:286px; --stack:10px }
+  #studio-format { display:none }
+  #project-bar { gap:4px }
+  #project-bar .conai-title { max-width:21vw }
+  #project-bar .conai-segmented button { padding-inline:11px; font-size:12px }
+  .studio-bar { padding-inline:6px; gap:2px }
+  .studio-divider { margin-inline:3px }
+}
+@media(max-width:1035px) {
+  #studio { --properties:clamp(265px,32vw,320px); --rail:0px; --pad:12px }
+  .studio-bin { display:none }
+  #studio.bin-open .studio-bin { display:flex; position:absolute; z-index:10; inset:0 auto 0 0; width:min(310px,96%); box-shadow:var(--conai-float-shadow) }
+  .timeline-view #studio-assets { display:flex }
+  .studio-monitor { grid-column:2 }
+  .studio-setting > span:first-child { flex-basis:50px }
+  .studio-setting { gap:6px }
+  #prop-body .studio-row > select[data-field=mode] { flex-basis:72px }
+  #prop-body .studio-row .studio-pct { width:50px }
+  #prop-body .studio-row > select { padding-inline:4px }
+  .studio-clock,#studio-time,#studio-total { font-size:11px }
+  #studio .conai-tabs { gap:14px }
+}
+@media(max-height:750px) {
+  #studio { --stack:8px; --toolbar:39px }
+  #studio .conai-tabs button { min-height:34px }
+  #studio .studio-takes .conai-media { height:60px; aspect-ratio:auto }
+  #prop-body .studio-gen { flex:1 0 72px }
+  #prop-body .studio-run { padding-block:0 }
+  #prop-body .studio-setting input, #prop-body .studio-row select, #prop-body .studio-row input { min-height:30px }
+  .conai-app > .conai-header { padding-block:5px; min-height:45px }
+  .studio-dock { max-height:48% }
+  #studio-tracks .vc-track-space { --ruler:29px; --video:59px; --sound:42px; --caption:32px; --name:18px }
+  #studio-tracks:has([data-lane=overlay], [data-lane=audio] + [data-lane=audio]) .vc-track-space { --video:51px; --sound:35px; --caption:29px; --name:16px; --ruler:26px }
+  .studio-bin .conai-media-body { padding-top:3px }
+  #bin-items { gap:10px 8px }
+}
+@media(max-width:899px) {
+  #project-bar .conai-title { max-width:18vw }
+  #project-bar .ghost, #project-bar .node-tool { padding-inline:7px; font-size:12px }
+  .studio-bar { gap:0 }
+  .studio-bar button.ghost { padding-inline:7px }
+  .workspace.conai-split { flex-direction:row; position:relative; overflow:hidden }
+  .workspace .vc-main { flex:1 }
+  .workspace .canvas { min-height:0; flex:1 }
+  .workspace.conai-split > .inspector { position:absolute; z-index:10; width:min(345px,94%); inset:0 0 0 auto; padding:0 12px 12px; overflow:auto; background:var(--conai-background); box-shadow:var(--conai-float-shadow); border-left:1px solid var(--conai-line) }
+  .workspace .vc-insp-head { margin-top:0; top:0 }
+  .workspace .vc-seq-player.big { max-width:100% }
+  .workspace .vc-dock { max-height:calc(100% - 16px) }
+  .workspace .vc-seq-player { max-height:calc(100vh - 340px) }
+  .workspace .vc-seq-screen { max-height:inherit }
+}
+@media(max-width:745px) {
+  #studio { --properties:0px }
+  .timeline-view #studio-properties { display:flex }
+  #studio-props { display:none }
+  #studio.props-open #studio-props { display:flex; position:absolute; inset:0 0 0 auto; width:min(315px,95%); z-index:10; box-shadow:var(--conai-float-shadow) }
+  #project-bar .conai-title, #studio-check { display:none }
+  #project-bar { gap:2px }
+  #project-bar .conai-segmented button { padding-inline:7px }
+  #studio .studio-monitor { padding-inline:var(--conai-text-inset) }
+  .studio-bar { padding-inline:3px; scrollbar-width:thin }
+  .studio-bar button.conai-icon-button { width:28px; padding-inline:0 }
+  .studio-bar button.ghost { padding-inline:5px }
+  .studio-bar .studio-divider { margin-inline:2px }
+  #studio-zoom { width:50px }
+  #studio .studio-transport { grid-template-columns:1fr auto 1fr }
+}
+@media(min-width:560px) and (max-width:745px) {
+  #project-bar .conai-title { display:block; max-width:20vw; font-size:13px }
+  #studio.props-open { --properties:260px }
+  #studio.props-open #studio-props { grid-column:3; position:static; width:auto; box-shadow:none }
+  #studio.props-open .studio-transport { grid-template-columns:1fr auto auto }
+  #studio.props-open .studio-transport .studio-row { gap:0 }
+  #studio.props-open .studio-transport .conai-icon-button { width:26px; padding-inline:0 }
+  #studio.props-open #studio-aspect { padding-inline:4px }
+  #studio.props-open #studio-time,#studio.props-open #studio-total { font-size:10px }
+}
+@media(min-width:630px) and (max-width:745px) {
+  #studio-check { display:flex }
+}
+@media(max-width:590px) {
+  #studio-zoom { display:none }
+}
+@media(max-width:520px) {
+  #project-bar { flex-wrap:wrap }
+  #project-bar .conai-icon-button { width:27px }
+  #project-bar .conai-segmented button { font-size:11px; padding-inline:6px }
+  #studio .studio-transport { grid-template-columns:1fr auto auto }
+  #studio-time,.studio-clock,#studio-total { font-size:10px }
+  .studio-transport .studio-row { gap:0 }
+  .studio-transport .conai-icon-button { width:27px; padding-inline:0 }
+  #studio-aspect { padding-inline:3px; font-size:11px }
+  #studio-export { font-size:12px; padding-inline:7px }
+  .studio-dock { max-height:42% }
+  #studio-empty { padding:8px }
+  .studio-bin,#studio-props { min-height:0 }
+}

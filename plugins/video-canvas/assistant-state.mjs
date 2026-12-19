@@ -66,12 +66,31 @@ function cutState(project, cut) {
   return { ...(cut.kind === 'cut' ? { mode: cut.data.mode } : { output: profile ? outputOf(profile) : null }), newestTakeId: newest?.id ?? null, newestTakeStatus: newest?.status ?? null, newestTakeError: newest?.error ?? null,
     hasReadyResult: Boolean(shown?.resultHash), representingTakeId: shown?.id ?? null, resultHash: shown?.resultHash ?? null }
 }
+export function timelinePage(plan, { cursor, limit = 40 } = {}) {
+  const { clips, ...format } = plan
+  const rows = clips.map(clip => {
+    const { ref, fingerprint, kind, track, sourceDuration, ...fields } = clip
+    const data = { ...fields, kind, track }
+    if (track !== 'text') Object.assign(data, { ready: Boolean(ref), sourceDuration })
+    if (track !== 'overlay' && track !== 'text') {
+      delete data.opacity
+      if (clip.fit !== 'cover') { delete data.x; delete data.y }
+    }
+    if (track !== 'overlay') delete data.scale
+    if (track !== 'video') delete data.transition
+    // A caption has a display interval, not a media source to trim.
+    if (track === 'text') for (const key of ['kind', 'in', 'out', 'speed', 'volume', 'fadeIn', 'fadeOut', 'name']) delete data[key]
+    return data
+  })
+  const { items, ...page } = recordPage(rows, { cursor, limit, budget: 24000 })
+  return { ...format, clips: items, ...page }
+}
 export function excerpt(project, { offset, cursor = offset, edge_cursor, limit, selection = [], launch = null } = {}) {
   const withTakes = { ...project, takes: project.takes ?? [], profiles: project.profiles ?? [] }
   const nodes = recordPage(project.nodes.map(node => ({ id: node.id, kind: node.kind, name: node.data.name, checkStatus: node.data.check?.status ?? null, humanReview: node.review,
     ...(node.kind === 'cut' || node.kind === 'gen' ? cutState(withTakes, node) : {}) })), { cursor, limit })
   const edges = recordPage(project.edges.map(({ id, from, to, port, position }) => ({ id, from, to, port, position })), { cursor: edge_cursor, limit })
-  return { id: project.id, revision: project.revision, nodes: nodes.items, edges: edges.items, sequence: sequenceOf(project), selection, launch,
+  return { id: project.id, revision: project.revision, nodes: nodes.items, edges: edges.items, sequence: sequenceOf(project), selection, launch, timelineEdited: Boolean(project.timeline),
     total: nodes.total, totalEdges: edges.total, nextCursor: nodes.nextCursor, nextEdgeCursor: edges.nextCursor, nextOffset: nodes.nextCursor === null ? null : Number(nodes.nextCursor) }
 }
 // Published `projects` rows; long lists page through the snapshot like any other section. The open project's row says `open: true` in
@@ -79,7 +98,7 @@ export function excerpt(project, { offset, cursor = offset, edge_cursor, limit, 
 export const projectRows = (projects, openId) => projects.map(({ id, name, revision, updated, created, nodeCount, cutCount, archived, cover }) =>
   id === openId ? { id, name, open: true, created, archived, cover } : { id, name, revision, updated, created, nodeCount, cutCount, archived, cover })
 // Published `pendingExports`, like pendingExtractions.
-export const exportStates = project => (project?.exports ?? []).map(({ id, status, jobId, progress, resultHash, error, cutIds, takeIds, warnings }) => ({ id, status, jobId, progress, resultHash, error, cutIds, takeIds, warnings }))
+export const exportStates = project => (project?.exports ?? []).map(({ id, status, jobId, progress, resultHash, error, cutIds, takeIds, warnings, revision, timeline, duration, format }) => ({ id, status, jobId, progress, resultHash, error, cutIds, takeIds, warnings, revision, timeline, duration, format }))
 // Published `pendingChains` (and the shape of `lastChain`). `jobId` is the chain's runtime job (task_wait runtime_job_ids); null means it has none.
 export const chainStates = project => (project?.chains ?? []).map(({ id, status, jobId, cutIds, current, steps, error }) => ({ id, status, jobId, cutIds, current, steps: steps.map(({ cutId, status, takeId, error }) => ({ cutId, status, takeId, error })), error }))
 export function createAssistantState() {
@@ -100,6 +119,11 @@ export function createAssistantState() {
       if (held && sameValue(held.value, value) && sameValue(held.summary, summary)) return
       this.set(name, value, summary)
     },
+    clearError(op) {
+      if (sections.get('lastError')?.value.op !== op) return
+      sections.delete('lastError')
+      cursors.delete('lastError')
+    },
     clear() { sections.clear(); cursors.clear() },
     page(name, cursor) {
       if (!sections.has(name)) fail('아직 그 작업 결과가 없어.')
@@ -108,9 +132,9 @@ export function createAssistantState() {
       if (offset > JSON.stringify(sections.get(name).value).length) { cursors.delete(name); return }
       cursors.set(name, String(offset))
     },
-    snapshot(base, revision) {
+    snapshot(base, revision, dirty = false) {
       const data = { ...base }
-      const envelope = () => ({ revision: String(revision), dirty: false, data })
+      const envelope = () => ({ revision: String(revision), dirty, data })
       const entries = [...sections]
       for (let index = 0; index < entries.length; index++) {
         const [name, section] = entries[index]

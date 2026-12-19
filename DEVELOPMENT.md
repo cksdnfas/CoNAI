@@ -72,7 +72,7 @@
 
 ## 선택 설치 확장
 
-[docs/DEV/plugins-and-extensions.md](docs/DEV/plugins-and-extensions.md)로 옮겼다.
+[플러그인 구조와 연결 지점](docs/DEV/plugins-and-extensions.md)을 참고한다. [Video Canvas](plugins/video-canvas/README.md#타임라인)는 생성 노드와 편집본이 같은 프로젝트를 쓰며 화면과 채팅이 같은 편집 규칙을 따른다.
 
 ## 검증 선택
 

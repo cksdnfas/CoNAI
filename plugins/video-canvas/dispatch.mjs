@@ -178,7 +178,10 @@ export function bindDispatch() {
   document.addEventListener('keydown', onTabKey)
   document.addEventListener('change', event => {
     const field = event.target
-    if (field.dataset && (field.dataset.field || field.dataset.prop || field.dataset.memo || field.dataset.pf)) void ui(() => onFieldChange(field))
+    if (field.dataset && (field.dataset.field || field.dataset.prop || field.dataset.memo || field.dataset.pf)) {
+      const id = field.closest('[data-id]')?.dataset.id
+      void ui(() => onFieldChange(field, id))
+    }
   })
   // The prompt field keeps its caret for a chip pressed from the keyboard, and the height the person dragged it to across redraws.
   document.addEventListener('focusout', event => {

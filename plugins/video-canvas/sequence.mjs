@@ -24,10 +24,11 @@ function lengthOf(cut) {
   const take = repTake(cut), real = take ? durations.get(take.resultHash) : undefined
   return real === undefined ? { value: nominal(cut), real: false } : { value: real, real: true }
 }
-// ---- dock size: 212px by default, never below 154px nor above the workspace minus 240px; collapsed it is the head only ----
-const MIN_H = 154
+// Reserve the header and gaps, then fit five 16:9 cuts and an export at the default height.
+const MIN_H = 118
+const dockOffset = () => clamp(Math.floor(($('canvas').clientWidth - 120) * 9 / (16 * 6)) + 66 - DOCK_H, -88, 0)
 const maxHeight = () => { const height = $('workspace').clientHeight; return height ? Math.max(MIN_H, height - 240) : Infinity }
-const dockHeight = height => clamp(Math.round(height), MIN_H, maxHeight())
+const dockHeight = height => clamp(Math.round(height + dockOffset()), MIN_H, maxHeight())
 /** Shows the chosen height, clamped to what the workspace allows now; the chosen height itself stays as it is. */
 function showDockHeight() {
   $('sequence').style.setProperty('--vc-dock-h', `${dockHeight(s.seqH)}px`)
@@ -35,7 +36,7 @@ function showDockHeight() {
 }
 /** Sets (and with `persist` remembers) the dock height; every change goes through the layout-changed path. */
 export function setDockHeight(height, persist = true) {
-  s.seqH = dockHeight(height)
+  s.seqH = height == null ? DOCK_H : clamp(Math.round(height), MIN_H, maxHeight()) - dockOffset()
   showDockHeight()
   if (persist) { ctx.view.seqH = s.seqH; saveView() }
 }
@@ -68,7 +69,7 @@ function itemHtml(cut, index, order, links, length) {
 // Warnings the server gave the export (upscaled and not upscaled cuts mixed): a mark on the card, the text as its tooltip.
 const warnHtml = item => item.warnings?.length ? `<span class="conai-overlay-badge xs bl warn" role="img" title="${esc(item.warnings.join('\n'))}" aria-label="${esc(item.warnings.join(' '))}">경고</span>` : ''
 function exportHtml(order, chain) {
-  const item = (s.project?.exports ?? []).at(-1)
+  const item = s.project?.exports?.findLast(item => !item.timeline)
   if (!item) return ''
   const ready = order.map(repTake).filter(Boolean).map(take => take.id), stale = Boolean(chain) || !sameList(item.takeIds ?? [], ready)
   if (item.resultHash) probe(item.resultHash)
@@ -126,7 +127,7 @@ const exportRunning = () => (s.project?.exports ?? []).some(item => !isTerminal(
 function lockExport() {
   const button = $('seq-export-btn'), order = cutOrder(), chain = activeChain()
   button.disabled = exportStarting || exportRunning() || Boolean(chain) || order.length < 2
-  button.title = order.length < 2 ? '합본은 컷이 2개 이상 있어야 만들 수 있어.' : chain ? '이어 생성이 끝나면 만들 수 있어.' : exportRunning() ? '내보내기가 진행 중이야.' : ''
+  button.title = order.length < 2 ? '합본은 컷이 2개 이상 있어야 만들 수 있어.' : chain ? '이어 생성이 끝나면 만들 수 있어.' : exportRunning() ? '내보내기가 진행 중이야.' : '편집 전 대표 테이크를 순서대로 붙이기'
 }
 // ---- reorder (drag in the strip) ----
 let dragged = null
@@ -259,8 +260,10 @@ function watchExport(id) {
   void (async () => {
     try {
       while (!controller.signal.aborted) {
-        const result = await request('export_sequence', { project_id: projectId, export_id: id, wait_seconds: 30 }, { signal: controller.signal })
-        await reloadQueued()
+        const result = await request('export_sequence', { project_id: projectId, export_id: id, wait_seconds: s.project?.exports.find(item => item.id === id)?.timeline ? 2 : 30 }, { signal: controller.signal })
+        if (controller.signal.aborted || s.project?.id !== projectId) return
+        if (isTerminal(result.status)) await reloadQueued()
+        else { s.project.exports = s.project.exports.map(item => item.id === id ? result : item); ctx.hooks.render?.() }
         if (isTerminal(result.status)) break
       }
     } catch (error) { if (!controller.signal.aborted) toast(error.message, { error: true }) }
@@ -280,7 +283,7 @@ export async function startExport() {
   exportStarting = true; lockExport()
   try {
     await ui(async () => {
-      const result = await request('export_sequence', { expected_revision: s.project.revision, ...(missing.length ? { cut_ids: ready.map(cut => cut.id) } : {}) })
+      const result = await request('export_sequence', { expected_revision: s.project.revision, timeline: false, ...(missing.length ? { cut_ids: ready.map(cut => cut.id) } : {}) })
       await reload()
       watchExport(result.id)
       toast('합본 내보내기를 시작했어.')
@@ -340,10 +343,10 @@ async function startChain(regenerate) {
     }, $('seq-chain'))
   } finally { chainStarting = false; lockChain() }
 }
-function chooseChain(event) {
+export function chooseChain(event) {
   const order = cutOrder().map(nodeById), rect = event.currentTarget.getBoundingClientRect()
   if (!order.some(repTake)) return void startChain(false)
-  showMenu(rect.left, rect.top - 84, [
+  showMenu(rect.left, rect.top > 100 ? rect.top - 84 : rect.bottom + 4, [
     { label: '결과 없는 컷만 이어 생성', run: () => startChain(false) },
     { label: '전부 다시 생성', run: () => startChain(true) },
   ])
@@ -389,14 +392,24 @@ export function bindSequence() {
   }
   $('seq-big').onclick = () => $('seq-big').setAttribute('aria-pressed', String($('seq-player').classList.toggle('big')))
   $('seq-player').addEventListener('dblclick', () => { if (player) void ctx.hooks.openDetail(player.clips[player.index].hash) })
-  // Drag the hairline on the dock's top edge to resize; double-click resets, the arrow keys nudge.
-  const handle = $('seq-resize')
-  let resize = null
-  handle.addEventListener('pointerdown', event => { event.preventDefault(); handle.setPointerCapture?.(event.pointerId); resize = { y: event.clientY, height: dockHeight(s.seqH) } })
-  handle.addEventListener('pointermove', event => { if (resize) setDockHeight(resize.height + resize.y - event.clientY, false) })
-  const done = () => { if (resize) { resize = null; setDockHeight(s.seqH) } }
-  handle.addEventListener('pointerup', done); handle.addEventListener('pointercancel', done)
-  handle.addEventListener('dblclick', () => setDockHeight(DOCK_H))
-  handle.addEventListener('keydown', event => { if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); setDockHeight(dockHeight(s.seqH) + (event.key === 'ArrowUp' ? 16 : -16)) } })
-  window.addEventListener('resize', () => { if (!$('workspace').hidden) showDockHeight() })
+  bindDockResize($('seq-resize'), () => dockHeight(s.seqH), setDockHeight)
+  new ResizeObserver(() => { if (!$('workspace').hidden) showDockHeight() }).observe($('workspace').querySelector('.vc-main'))
+}
+
+export function bindDockResize(handle, height, update) {
+  let drag
+  handle.onpointerdown = event => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    handle.setPointerCapture(event.pointerId)
+    drag = { y:event.clientY, height:height() }
+  }
+  handle.onpointermove = event => { if (drag) update(drag.height + drag.y - event.clientY, false) }
+  handle.onlostpointercapture = () => { if (drag) { drag = null; update(height()) } }
+  handle.ondblclick = () => update(null)
+  handle.onkeydown = event => {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    event.preventDefault()
+    update(height() + (event.key === 'ArrowUp' ? 16 : -16))
+  }
 }

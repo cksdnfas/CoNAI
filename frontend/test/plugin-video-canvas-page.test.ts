@@ -7,6 +7,7 @@ import vm from 'node:vm'
 import { randomUUID } from 'node:crypto'
 import { JSDOM } from 'jsdom'
 import * as domain from '../../plugins/video-canvas/domain.mjs'
+import * as timeline from '../../plugins/video-canvas/timeline.mjs'
 import * as publication from '../../plugins/video-canvas/assistant-state.mjs'
 import { copyChatPageData } from '../../shared/src/utils/chatPageAction'
 
@@ -16,6 +17,8 @@ type PageRequest =
   | { op: 'list_projects' }
   | { op: 'read_canvas'; full?: boolean; project_id?: string }
   | { op: 'read_node'; id: string }
+  | { op: 'read_timeline' }
+  | { op: 'edit_timeline'; expected_revision: number; actions: Record<string, unknown>[]; origin: string }
   | { op: 'apply_ops'; ops: Record<string, unknown>[]; expected_revision: number }
   | { op: 'save_profile'; profile: Record<string, unknown>; origin?: string }
   | { op: 'save_settings'; settings: Record<string, string | null> }
@@ -34,24 +37,25 @@ async function bootPage(dom: JSDOM, api: unknown) {
   const handlers: Record<string, PageHandler> = {}
   class Observer { observe() {} unobserve() {} disconnect() {} }
   const sandbox = vm.createContext({
-    ...domain, ...publication, document: dom.window.document, window: dom.window, Event: dom.window.Event,
+    ...domain, ...timeline, ...publication, document: dom.window.document, window: dom.window, Event: dom.window.Event,
     CSS: { escape: (id: string) => id }, IntersectionObserver: Observer, ResizeObserver: Observer,
     requestAnimationFrame: (fn: () => void) => { fn(); return 0 }, crypto: { randomUUID },
-    AbortController, structuredClone, console, setTimeout, clearTimeout,
+    AbortController, structuredClone, console, setTimeout, clearTimeout, setInterval: dom.window.setInterval.bind(dom.window),
+    appUrl: (path: string) => path,
     connectPlugin: async (actions: Record<string, PageHandler>) => { Object.assign(handlers, actions); return api },
   })
   // Package builds inject the SDK and the browser resolves the page's ES modules. Resolve both in memory: each
   // module becomes a function scope returning its exports, and main.js runs last with the SDK and domain as globals.
-  const modules = ['util', 'state', 'ink', 'toast', 'menu', 'session', 'viewport', 'nodes', 'dialogs', 'workflow', 'settings', 'actions', 'inspector', 'sequence', 'home', 'links', 'canvas', 'dispatch']
-  const link = (source: string) => source.split('\n').flatMap(line => {
-    const imported = /^import \{(.+)\} from '\.\/(\w+)\.mjs'$/.exec(line)
+  const modules = ['util', 'state', 'ink', 'toast', 'menu', 'session', 'viewport', 'nodes', 'dialogs', 'workflow', 'settings', 'actions', 'inspector', 'sequence', 'home', 'links', 'canvas', 'dispatch', 'monitor', 'tracks', 'clip-panel', 'studio']
+  const link = (source: string) => source.split(/\r?\n/).flatMap(line => {
+    const imported = /^import \{(.+)\} from '\.\/([\w-]+)\.mjs'$/.exec(line)
     if (!imported) return line.startsWith('import ') ? [] : [line]
-    return modules.includes(imported[2]) ? [`const {${imported[1]}} = __m.${imported[2]};`] : []
+    return modules.includes(imported[2]) ? [`const {${imported[1]}} = __m["${imported[2]}"];`] : []
   }).join('\n')
   const bundle = modules.map(name => {
     const source = fs.readFileSync(path.join(pluginRoot, `${name}.mjs`), 'utf8')
     const exported = [...source.matchAll(/^export (?:async )?(?:function|const|let|class) (\w+|\$)/gm)].map(match => match[1])
-    return `__m.${name} = (() => {\n${link(source).replace(/^export /gm, '')}\nreturn { ${exported.join(', ')} }\n})()`
+    return `__m["${name}"] = (() => {\n${link(source).replace(/^export /gm, '')}\nreturn { ${exported.join(', ')} }\n})()`
   }).join('\n')
   const source = link(fs.readFileSync(path.join(pluginRoot, 'main.js'), 'utf8'))
   await vm.runInContext(`(async () => { const __m = {};\n${bundle}\n${source}\n })()`, sandbox)
@@ -78,7 +82,7 @@ test('video canvas publishes page-action outcomes when return values are discard
   const whenPublished = (matches: (snapshot: Snapshot) => boolean) => new Promise<void>(resolve => { snapshotWaiters.add({ matches, resolve }) })
   const api = {
     supports: () => false,
-    storage: { get: async () => ({ value: null }), set: async () => ({}) },
+    storage: { get: async () => ({ value: { mode: 'nodes' } }), set: async () => ({}) },
     events: { on(name: string, fn: (event: unknown) => void) { events.set(name, fn) } },
     publish(snapshot: Snapshot) {
       assert.ok(JSON.stringify(snapshot).length <= 200000)
@@ -96,6 +100,14 @@ test('video canvas publishes page-action outcomes when return values are discard
       }
       if (body.op === 'workflow_options') return { workflows: [], servers: [], tags: [], profiles: [], settings: {} }
       if (body.op === 'read_node') return nodeDetail(body.id)
+      if (body.op === 'read_timeline') return { revision: project.revision, ...publication.timelinePage(timeline.timelinePlan(project)) }
+      if (body.op === 'edit_timeline') {
+        assert.equal(body.origin, 'assistant')
+        domain.expected(project, body.expected_revision)
+        const next = timeline.applyTimeline(project, body.actions, randomUUID)
+        project.timeline = next.timeline
+        return { revision: ++project.revision, applied: body.actions.map(op => ({ op })), rejected: [], selection: next.selection }
+      }
       if (body.op === 'apply_ops') {
         const result = domain.applyOps(project, body.ops, body.expected_revision, randomUUID)
         project = result.project
@@ -145,6 +157,10 @@ test('video canvas publishes page-action outcomes when return values are discard
   data = await act('read_node', { id: cut.id })
   assert.equal(section<{ preview: { inputDigest: string } }>(data, 'lastNode').preview.inputDigest, '0'.repeat(63) + '1')
   await act('select', { project_id: project.id, id: cut.id })
+  data = await act('read_timeline')
+  assert.equal(data.view, 'nodes')
+  assert.equal(data.clipId, cut.id)
+  assert.equal(section<{ clips: { id: string }[] }>(data, 'lastTimeline').clips[0].id, cut.id)
   const prompt = dom.window.document.querySelector<HTMLTextAreaElement>('[data-field="prompt"]')!
   prompt.value = '방금 편집한 장면'
   prompt.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
@@ -160,6 +176,7 @@ test('video canvas publishes page-action outcomes when return values are discard
   await act('read', { section: 'lastRun' })
   data = snapshots.at(-1)!.data
   const run = section<{ takeId: string; seed: number; resolved: { table: { label: string }[] } }>(data, 'lastRun')
+  assert.equal(section<{ clips: { pendingLabel: string }[] }>(data, 'timeline').clips[0].pendingLabel, '대기 중')
   assert.equal(run.takeId, 'take-one')
   assert.equal(run.seed, 42)
   assert.equal(run.resolved.table[0].label, '<Picture 1>')
@@ -218,6 +235,11 @@ test('video canvas publishes page-action outcomes when return values are discard
   assert.equal(section<{ resultHashes: string[] }[]>(data, 'pendingExtractions')[0].resultHashes[0], 'a'.repeat(32))
   const projects = section<{ id: string; name: string; nodeCount: number }[]>(data, 'projects')
   assert.equal(projects.find(item => item.id === otherProject.id)?.nodeCount, 0)
+  const change = { expected_revision: project.revision, actions: [{ op: 'format', aspect: '9:16' }] }
+  data = await act('edit_timeline', change)
+  assert.equal(section<{ revision: number }>(data, 'lastEdit').revision, change.expected_revision + 1)
+  assert.equal(section<{ aspect: string }>(data, 'timeline').aspect, '9:16')
+  await assert.rejects(() => act('edit_timeline', change), /409/)
   data = await act('select', { project_id: projects.find(item => item.name === '다른 영상')!.id })
   assert.equal(data.projectId, otherProject.id)
   assert.equal(section<{ id: string }[]>(data, 'projects').length, 2)
@@ -248,7 +270,7 @@ test('video canvas detail panel groups inputs by slot, edits the prompt in its t
   const requests: string[] = []
   const api = {
     supports: () => false,
-    storage: { get: async () => ({ value: null }), set: async () => ({}) },
+    storage: { get: async () => ({ value: { mode: 'nodes' } }), set: async () => ({}) },
     events: { on() {} },
     publish() {},
     async server(body: ServerBody) {
@@ -454,7 +476,7 @@ test('video canvas offers to continue a REF2VA cut whose continuation frame sits
   const extractions: Record<string, unknown>[] = []
   const api = {
     supports: () => false,
-    storage: { get: async () => ({ value: null }), set: async () => ({}) },
+    storage: { get: async () => ({ value: { mode: 'nodes' } }), set: async () => ({}) },
     events: { on() {} },
     publish() {},
     async server(body: ServerBody) {
@@ -548,7 +570,7 @@ test('video canvas marks each reference in the prompt by kind, as it is sent, in
   Object.assign(project, { settings: { cutProfileId: null, upscaleProfileId: null } })
   const api = {
     supports: () => false,
-    storage: { get: async () => ({ value: null }), set: async () => ({}) },
+    storage: { get: async () => ({ value: { mode: 'nodes' } }), set: async () => ({}) },
     events: { on() {} },
     publish() {},
     async server(body: ServerBody) {

@@ -1,0 +1,182 @@
+#studio-tracks {
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  container-type: inline-size;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  user-select: none;
+  border-top: 1px solid var(--conai-line);
+}
+.vc-track-space {
+  --aside: 128px;
+  --gap: 10px;
+  --ruler: 35px;
+  --video: 70px;
+  --sound: 51px;
+  --caption: 37px;
+  --name: 21px;
+  --origin: calc(var(--aside) + var(--gap));
+  --head: 0px;
+  width: max-content;
+  min-width: 100%;
+  position: relative;
+  padding: 0 var(--conai-text-inset) var(--conai-edge) 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.vc-track-row { display: flex; align-items: stretch; gap: var(--gap); height: var(--video) }
+.vc-track-row[data-lane=video] { --tone: color-mix(in srgb, var(--vc-mark-bundle) 66%, var(--vc-mark-image)) }
+.vc-track-row[data-lane=overlay] { --tone: var(--conai-warning); height: var(--sound) }
+.vc-track-row[data-lane=audio] { --tone: color-mix(in srgb, var(--conai-success) 45%, var(--vc-mark-image)); height: var(--sound) }
+.vc-track-row[data-lane=text] { --tone: var(--vc-mark-image); height: var(--caption) }
+.vc-track-row + .vc-track-row { margin-top: var(--conai-edge) }
+.vc-track-label {
+  width: var(--aside);
+  position: sticky;
+  left: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--conai-background);
+  padding: 0 var(--conai-edge) 0 var(--conai-sidebar-pad-x);
+  border-right: 1px solid var(--conai-line);
+  border-bottom: 1px solid var(--conai-line);
+}
+.vc-track-label > svg { color: var(--tone) }
+.vc-track-label button { margin-left: auto; color: var(--conai-muted-foreground) }
+.vc-track-label > span { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+.vc-track-top { position: sticky; top: 0; z-index: 7; height: var(--ruler); background: var(--conai-background) }
+.vc-track-top time { font: 11px var(--conai-font-mono) }
+.vc-track-bed, .vc-track-ruler { position: relative; width: var(--span); cursor: crosshair }
+.vc-track-ruler { touch-action: none }
+.vc-track-ruler:focus-visible { outline: 1px solid var(--conai-primary); outline-offset: -1px }
+.vc-track-labels {
+  position: absolute;
+  inset: 0 calc(-1 * var(--conai-text-inset)) 3px 0;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--conai-foreground) 86%, transparent);
+  font: 10px var(--conai-font-mono);
+  background: repeating-linear-gradient(to right, color-mix(in srgb, var(--conai-foreground) 25%, transparent) 0 1px, transparent 1px calc(var(--tick) / 4)) bottom / 100% 7px no-repeat;
+}
+.vc-track-labels span { position: absolute; bottom: 0; padding-bottom: 12px }
+.vc-track-labels span::after { content: ''; position: absolute; bottom: 0; left: 0; height: 9px; width: 1px; background: currentColor; opacity: .55 }
+.vc-track-playhead, .vc-track-ruler i, .vc-track-marker {
+  position: absolute;
+  pointer-events: none;
+  top: 0;
+  bottom: 0;
+  left: var(--origin);
+  transform: translateX(var(--head));
+  z-index: 5;
+  width: 2px;
+  background: var(--conai-primary);
+}
+.vc-track-ruler i { left: 0 }
+.vc-track-ruler i::before {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: -5px;
+  width: 12px;
+  height: 16px;
+  clip-path: polygon(0 0,100% 0,100% 73%,50% 100%,0 73%);
+  border-radius: 2px;
+  background: inherit;
+}
+.vc-track-marker {
+  top: var(--ruler);
+  transform: translateX(var(--mark));
+  color: var(--conai-primary-foreground);
+  font: 11px var(--conai-font-mono);
+  text-shadow: 0 1px 3px var(--conai-scrim);
+  background: var(--conai-foreground);
+  text-indent: 6px;
+}
+.vc-track-bed { border-radius: var(--conai-radius); background: color-mix(in srgb, var(--conai-foreground) 3%, transparent) }
+.vc-track-clip, .vc-track-dissolve {
+  position: absolute;
+  inset-block: 0;
+  left: calc(var(--at) * var(--px));
+  width: max(2px, calc(var(--duration) * var(--px) - 1px));
+  min-height: 0;
+  overflow: hidden;
+}
+.vc-track-bed button.vc-track-clip {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  touch-action: pan-y;
+  cursor: grab;
+  background: color-mix(in srgb, var(--tone) 32%, var(--conai-background));
+  color: color-mix(in srgb, var(--tone) 20%, var(--conai-foreground));
+  font-size: 11px;
+  text-align: left;
+  line-height: 1.2;
+}
+.vc-track-bed button.vc-track-clip:hover { background: color-mix(in srgb, var(--tone) 42%, var(--conai-background)) }
+.vc-track-name {
+  flex: 0 0 var(--name);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: var(--name);
+  padding: 0 var(--conai-text-inset);
+}
+[data-lane=text] .vc-track-name { font-size: 12px }
+.vc-track-poster { position:relative; flex: 1; background-repeat: repeat-x; background-position: left center; background-size: auto 100% }
+.vc-track-poster canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+.vc-track-clip > canvas { width: 100%; flex: 1; min-height: 0; color: var(--tone); pointer-events: none; padding-bottom: 3px }
+.vc-track-bed button.vc-track-dissolve {
+  z-index: 3;
+  top: calc(50% + var(--name) / 2);
+  height: 18px;
+  min-width: 16px;
+  max-width: 32px;
+  padding: 0;
+  border: 1px solid #fff9;
+  border-radius: 4px;
+  background: #1c1925e6;
+  left: calc((var(--at) + var(--duration) / 2) * var(--px));
+  transform: translate(-50%, -50%);
+}
+.vc-track-bed button.vc-track-dissolve::after {
+  content:'';
+  position:absolute;
+  inset:3px;
+  background:#eee;
+  clip-path:polygon(0 0, 100% 100%, 100% 0, 0 100%);
+}
+.vc-track-bed button.vc-track-dissolve:hover { background:var(--conai-primary) }
+.vc-track-clip:is(:focus-visible,[aria-pressed=true]) { z-index: 2; outline: 2px solid var(--conai-primary); outline-offset: -2px }
+.vc-track-clip:focus-visible { outline-color: var(--conai-foreground) }
+.vc-track-bed .vc-track-clip[data-original], [data-locked] button.vc-track-clip { cursor: pointer }
+.vc-track-clip[data-original] { width: max(2px, calc(var(--duration) * var(--px))); border-radius: 0 }
+.vc-track-clip[data-original]:first-child { border-radius: var(--conai-radius) 0 0 var(--conai-radius) }
+.vc-track-clip[data-original]:last-child { border-start-end-radius: var(--conai-radius); border-end-end-radius: var(--conai-radius) }
+.vc-track-clip [data-trim] { position: absolute; inset-block: 0; width: min(12px,25%); cursor: ew-resize; display: grid; place-items: center }
+.vc-track-clip [data-trim=in] { left: 0 }
+.vc-track-clip [data-trim=out] { right: 0 }
+.vc-track-clip [data-trim]::after { content: ''; height: 14px; width: 2px; border-radius: 1px; background: var(--conai-primary); box-shadow: 0 0 2px var(--conai-background) }
+.vc-track-clip:not(:hover,[aria-pressed=true],:focus-visible) [data-trim]::after { visibility: hidden }
+[data-locked] [data-trim] { display:none }
+.vc-track-bed button.vc-track-moving { z-index: 4; cursor: grabbing; opacity: .8; outline: 2px solid var(--conai-primary); outline-offset: -2px }
+.vc-track-overlay-drop { display: none; position: absolute; inset: 50% 0 0; background: var(--conai-surface-high); z-index: 4; align-items: center; justify-content: center }
+.vc-track-importing .vc-track-overlay-drop { display: flex }
+.vc-track-over { outline: 2px dashed var(--conai-primary); outline-offset: -2px }
+
+@container (max-width: 1050px) {
+  .vc-track-space { --aside: 82px; --gap: 7px; --ruler: 30px; --video: 60px; --sound: 42px; --caption: 32px; --name: 18px; font-size: 11px }
+  .vc-track-label { gap: 2px; padding-left: var(--conai-text-inset) }
+  .vc-track-label > svg { display: none }
+  .vc-track-top time { font-size: 10px }
+  [data-lane=text] .vc-track-name { font-size: 11px }
+}
+@container (max-width: 480px) {
+  .vc-track-space { --aside: 66px; --gap: 5px }
+  .vc-track-label { padding-left: var(--conai-edge); padding-right: 0 }
+  .vc-track-top time { font-size: 9px }
+}

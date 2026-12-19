@@ -50,6 +50,8 @@ export async function chooseProject(id) {
   await run
 }
 async function openProject(id, current) {
+  ctx.hooks.leaveEditor?.()
+  s.batch = null
   assistant.clear(); s.nodeDetail = null; s.sel = []; s.selection = null; s.edgeSel = null; s.checks = null; s.viewTake = {}; s.tab = 'detail'
   abortExportWatches(); stopPlayback()
   for (const controller of extractionWatches.values()) controller.abort()
@@ -72,7 +74,7 @@ async function openProject(id, current) {
   Object.assign(s, { x: view?.x ?? 24, y: view?.y ?? 24, zoom: view?.zoom ?? 1, open: view?.open ?? [] })
   setProject(project)
   transform()
-  if (!view) requestAnimationFrame(() => fit())
+  if (!view && !s.timelineView) requestAnimationFrame(() => fit())
 }
 export async function createProject(name, profile, preset, expectedProfileRevision) {
   const project = await request('create_project', { name, ...(profile ? { profile, ...(expectedProfileRevision === undefined ? {} : { expected_profile_revision: expectedProfileRevision }) } : {}), ...(preset ? { preset } : {}) })
@@ -101,7 +103,7 @@ function duplicateProject(project) {
   })
 }
 async function deleteProject(project) {
-  const ok = await confirmDialog('프로젝트를 지울까?', `<p><b>${esc(project.name)}</b>의 노드·연결·생성 이력·시퀀스와 내보내기 기록이 지워져. 되돌릴 수 없어.</p><p class="muted">라이브러리에 있는 이미지·영상·오디오 원본과 이미 만들어진 결과 파일은 지워지지 않아.</p>`, '지우기')
+  const ok = await confirmDialog('프로젝트를 지울까?', `<p><b>${esc(project.name)}</b>의 타임라인·노드·연결·생성 이력과 내보내기 기록이 지워져. 되돌릴 수 없어.</p><p class="muted">라이브러리에 있는 이미지·영상·오디오 원본과 이미 만들어진 결과 파일은 지워지지 않아.</p>`, '지우기')
   if (ok) await ui(async () => {
     const result = await request('delete_project', { project_id: project.id, name: project.name })
     void forgetProject(project.id)

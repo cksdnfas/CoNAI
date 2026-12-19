@@ -19,6 +19,20 @@ export const isTerminal = status => ['completed', 'failed', 'cancelled'].include
 export const fraction = progress => typeof progress === 'number' ? (progress > 1 ? progress / 100 : progress) : progress?.total ? progress.processed / progress.total : null
 // 16px line icons (24-box paths, currentColor) for the icon buttons; a text glyph is never used as an icon.
 const ICONS = {
+  split: '<path d="M8 9l12 12M8 15l12-12M9 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/>',
+  trim: '<path d="M5 4v16M19 4v16M2 7h6M16 17h6M9 12h6"/>',
+  undo: '<path d="M4 10h10a6 6 0 0 1 0 12h-1M9 4 3 10l6 6"/>',
+  redo: '<path d="M20 10H10a6 6 0 0 0 0 12h1m4-18 6 6-6 6"/>',
+  prev: '<path d="M5 5v14M19 5l-11 7 11 7z" fill="currentColor"/>',
+  next: '<path d="M19 5v14M5 5l11 7L5 19z" fill="currentColor"/>',
+  unlock: '<path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0"/>',
+  lock: '<path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3"/>',
+  snap: '<path d="M5 4v9a7 7 0 0 0 14 0V4h-5v9a2 2 0 0 1-4 0V4zM5 8h5m4 0h5"/>',
+  video: '<path d="M3 5h13v14H3zM16 10l5-3v10l-5-3"/>',
+  type: '<path d="M5 7V4h14v3m-7-3v16m-4 0h8"/>',
+  eye: '<path d="M2 12q10-15 20 0-10 15-20 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/>',
+  bars: '<path d="M3 9v6m5-11v16m4-14v12m4-15v18m5-13v8"/>',
+  center: '<path d="M3 5h18M6 10h12M3 15h18M6 20h12"/>',
   play: '<path d="M7 4.5l12 7.5-12 7.5z" fill="currentColor"/>',
   pause: '<path d="M7 4h3.5v16H7zM13.5 4H17v16h-3.5z" fill="currentColor" stroke="none"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/>',
@@ -63,6 +77,8 @@ export function fillIcons() { document.querySelectorAll('[data-icon]').forEach(e
 export const fileUrl = hash => appUrl(`/api/images/${encodeURIComponent(hash)}/file`)
 export const thumbUrl = hash => appUrl(`/api/images/${encodeURIComponent(hash)}/thumbnail`)
 export const audioUrl = id => appUrl(`/api/audio/candidates/${encodeURIComponent(id)}/file`)
+export const sourceUrl = ref => ref?.source === 'library' ? fileUrl(ref.compositeHash) : ref?.source === 'audio' ? audioUrl(ref.candidateId)
+  : ref?.source === 'files' ? appUrl(`/api/files/${encodeURIComponent(ref.fileId)}/download`) : ''
 const rendered = new WeakMap()
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
 /**

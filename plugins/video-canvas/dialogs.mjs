@@ -34,17 +34,18 @@ export async function libraryName(hash, kind = 'image') {
   const path = (await http(`/api/images/${encodeURIComponent(hash)}`)).data?.original_file_path
   return path?.replace(/\\/g, '/').split('/').at(-1) || names[kind]
 }
-export async function importRows(rows, at) {
+export async function importRows(rows, at, track) {
   const spots = at ? spotsAt(at, rows.length) : freeSpots(rows.length)
   const result = await edit(rows.map((row, index) => ({ op: `import_${row.kind}`, ref: row.ref, name: row.name, at: spots[index] })))
-  if (result.applied.length) ctx.hooks.select(result.applied[0].id)
+  if (result.applied.length && track) await ctx.hooks.useImports(result.applied.map(item => item.id), track)
+  else if (result.applied.length && !s.timelineView) await ctx.hooks.select(result.applied[0].id)
 }
 const memberCounts = members => ['image', 'video', 'audio'].map(kind => [kind, members.filter(member => member.kind === kind).length]).filter(([, count]) => count).map(([kind, count]) => `${names[kind]} ${count}`).join(' · ')
-export async function picker(kind, at) {
+export async function picker(kind, at, track) {
   const library = kind === 'image' || kind === 'video'
   if (library && ctx.api.supports('pickMedia')) {
     const picked = await ctx.api.pickMedia({ kind, title: `${names[kind]} 가져오기` })
-    if (picked.length) await ui(() => importRows(picked.map(item => ({ kind: item.kind, name: item.name, ref: { source: 'library', compositeHash: item.compositeHash } })), at))
+    if (picked.length) await ui(() => importRows(picked.map(item => ({ kind: item.kind, name: item.name, ref: { source: 'library', compositeHash: item.compositeHash } })), at, track))
     return
   }
   modal(`${names[kind]} 가져오기`, `<div id="asset-form"><label class="conai-search"><input id="asset-query" type="search" aria-label="검색" placeholder="${{ audio: '오디오 그룹', bundle: '번들 이름' }[kind] ?? '프롬프트'}"></label></div><div id="asset-group" class="toolbar" hidden><button id="asset-back" class="ghost">← 그룹</button><b id="asset-group-name"></b></div><div id="asset-results" class="${library ? 'picker-grid' : 'conai-list picker-list'}"></div><div class="toolbar"><button id="asset-next" hidden>더 보기</button></div>`)
@@ -95,7 +96,7 @@ export async function picker(kind, at) {
     const row = rows[Number(index)]
     if (row.group) { group = row.group; void task(() => search()); return }
     void ui(async () => {
-      await importRows([row], at)
+      await importRows([row], at, track)
       $('modal').close()
     })
   }

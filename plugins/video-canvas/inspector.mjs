@@ -27,7 +27,7 @@ const takeTile = take => take.resultHash && takeOutput(take) !== 'audio' ? `<spa
   : `<span class="vc-tile wide vc-tile-icon" aria-hidden="true">${icon(takeOutput(take) === 'audio' ? 'music' : takeOutput(take) === 'image' ? 'frame' : 'film')}</span>`
 
 // ---- review: the state as a segmented choice and the memo, on one row ----
-const reviewRow = (item, label) => `<div class="vc-review" role="group" aria-label="${esc(label)}"><div class="conai-segmented" role="group" aria-label="검수 상태">${Object.entries(reviewNames).map(([value, name]) => `<button type="button" data-action="review" data-review="${value}" data-item="${esc(item.id)}" aria-pressed="${item.review === value}">${name}</button>`).join('')}</div><input data-memo="${esc(item.id)}" value="${esc(item.memo ?? '')}" aria-label="메모" placeholder="메모"></div>`
+export const reviewRow = (item, label) => `<div class="vc-review" role="group" aria-label="${esc(label)}"><div class="conai-segmented" role="group" aria-label="검수 상태">${Object.entries(reviewNames).map(([value, name]) => `<button type="button" data-action="review" data-review="${value}" data-item="${esc(item.id)}" aria-pressed="${item.review === value}">${name}</button>`).join('')}</div><input data-memo="${esc(item.id)}" value="${esc(item.memo ?? '')}" aria-label="메모" placeholder="메모"></div>`
 const reviewSection = node => section('insp-h-review', '검수', reviewRow(node, `${node.data.name} 검수`))
 const reviewTone = review => review === 'pass' ? 'ok' : review === 'redo' ? 'warn' : ''
 
@@ -219,7 +219,7 @@ function checksView() {
   const row = (id, body, end) => `<li class="vc-check-row" data-select-node="${esc(id)}"><span class="vc-check-main"><button type="button" class="vc-row-link" data-action="select-node" data-node="${esc(id)}" title="${esc(nameOf(id) ?? id)}"><span class="conai-row-title">${esc(nameOf(id) ?? id)}</span></button>${body}</span><span class="vc-check-end">${end}</span></li>`
   const assets = Object.entries(s.checks.assets).map(([id, asset]) => row(id, asset.message ? `<p class="error">${esc(asset.message)}</p>` : '',
     assetBadge(asset) + (asset.status === 'changed' ? iconButton('refresh', '새 파일로 갱신', `data-action="fingerprint" data-item="${esc(id)}"`) + iconButton('check', '그대로 두기', 'data-action="keep"') : ''))).join('')
-  const cuts = s.checks.cuts.map(cut => row(cut.id, issues(cut.errors, 'error') + issues(cut.warnings, 'warning'), cut.blocked ? badge('막힘', 'destructive') : badge('통과', 'ok'))).join('')
+  const cuts = s.checks.cuts.map(cut => row(cut.id, issues(cut.errors, 'error') + issues(cut.warnings, 'warning'), cut.blocked ? badge('막힘', 'destructive') : cut.warnings.length ? badge('확인', 'warn') : badge('통과', 'ok'))).join('')
   return { head, body: section('insp-h-assets', '소재', assets ? `<ul class="conai-list" aria-labelledby="insp-h-assets">${assets}</ul>` : '') + section('insp-h-cuts', '생성', cuts ? `<ul class="conai-list" aria-labelledby="insp-h-cuts">${cuts}</ul>` : '') }
 }
 function extractionRow(item) {
@@ -227,10 +227,23 @@ function extractionRow(item) {
   const tools = item.jobId && !isTerminal(item.status) ? `<div class="vc-take-tools">${iconButton('refresh', '상태 갱신', `data-action="extraction-status" ${id}`)}${iconButton('stop', '작업 취소', `data-action="extraction-cancel" ${id}`)}</div>` : ''
   return `<li class="vc-take"><span class="vc-tile wide vc-tile-icon" aria-hidden="true">${icon('frame')}</span><div class="vc-take-main"><div class="vc-take-title"><span class="conai-row-title">${esc(source ?? '프레임 추출')}</span>${statusBadge(item.status)}</div>${progressText(item.progress) ? `<span class="conai-row-meta">${progressText(item.progress)}</span>` : ''}</div>${tools}${item.error ? `<p class="error vc-take-error">${esc(item.error)}</p>` : ''}</li>`
 }
+const editWords = { add: '클립 추가', set: '속성 변경', format: '출력 설정', split: '분할', cut: '구간 삭제', duplicate: '복제', move: '이동', remove: '삭제', sequence: '순서 변경', add_node: '노드 추가', connect: '연결', disconnect: '연결 해제', reorder: '순서 변경' }
+export function assistantChanges() {
+  const batch = s.project?.editor?.assistant
+  if (!batch) return '<p class="conai-empty">이 프로젝트에 AI가 적용한 편집이 없어.</p>'
+  const changes = batch.changes.map(item => {
+    const clip = s.project.timeline?.clips.find(c => c.id === item.id)
+    const name = clip?.name || clip?.text || nameOf(clip?.nodeId ?? item.id)
+    return `<li class="conai-list-row sm"><span class="conai-row-title">${esc(name ?? '')}</span>${esc(editWords[item.op] ?? item.op)}</li>`
+  }).join('')
+  return `<div class="studio-row"><b>최근 AI 변경 ${batch.count}건</b><span class="conai-spacer"></span>
+    <button data-action="undo" ${batch.canUndo ? '' : 'disabled title="이후에 편집한 내용이 있어"'}>되돌리기</button></div>
+    <ul class="conai-list">${changes}</ul>`
+}
 function assistantView() {
   const proposals = (s.project?.takes ?? []).filter(take => take.status === 'proposed'), extractions = s.project?.extractions ?? []
-  const batch = s.batch ? `<details data-keep="batch"><summary>적용 ${s.batch.applied.length} · 거절 ${s.batch.rejected.length}</summary><pre>${esc(JSON.stringify(s.batch, null, 2))}</pre></details>` : ''
-  return { head: headOf('어시스턴트 변경', '', '<button data-action="undo">직전 배치 되돌리기</button>'),
+  const batch = assistantChanges()
+  return { head: headOf('어시스턴트 변경', '', ''),
     body: batch + section('insp-h-proposals', '생성 제안', proposals.length ? `<ul class="conai-list vc-takes" aria-labelledby="insp-h-proposals">${proposals.map(take => takeRow(take, { titled: true })).join('')}</ul>` : '', proposals.length || '')
       + section('insp-h-extractions', '프레임 추출 작업', extractions.length ? `<ul class="conai-list vc-takes" aria-labelledby="insp-h-extractions">${extractions.map(extractionRow).join('')}</ul>` : '', extractions.length || '') }
 }

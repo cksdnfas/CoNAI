@@ -213,7 +213,7 @@ function onPointerUp(event) {
 }
 function onKeyDown(event) {
   // The detail panel and the menus own their keys: Escape there is no "clear the selection", Delete on a focused button no "delete the node".
-  if (!s.project || $('modal').open || event.target.closest?.('#inspector, #menu')) return
+  if (!s.project || s.timelineView || $('modal').open || event.target.closest?.('#inspector, #menu')) return
   if (event.key === 'Escape') {
     if (link) endLink()
     else if (s.sel.length || s.edgeSel) applySelection([])

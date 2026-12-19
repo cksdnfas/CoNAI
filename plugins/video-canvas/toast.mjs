@@ -15,7 +15,7 @@ function closeToast(el) { clearTimeout(timers.get(el.dataset.toast)); timers.del
 const arm = (el, action) => { clearTimeout(timers.get(el.dataset.toast)); timers.set(el.dataset.toast, setTimeout(() => closeToast(el), action ? 10000 : 4500)) }
 /** Inside the workspace the toasts sit bottom-left on the canvas; on the project home they float over the page. */
 export function dockToasts() {
-  const host = $('toasts'), dock = document.querySelector('.vc-dock'), want = $('workspace').hidden ? document.body : dock
+  const host = $('toasts'), dock = document.querySelector('.vc-dock'), want = !$('studio').hidden ? $('studio-notices') : $('workspace').hidden ? document.body : dock
   if (host.parentElement !== want) want.prepend(host)
 }
 /** Non-blocking message near the canvas. Errors stay until dismissed; an error is also shown inside an open dialog. */

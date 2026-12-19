@@ -1,5 +1,5 @@
 import { createAssistantState } from './assistant-state.mjs'
-import { PORTS, GEN_PORTS, outputOf, roleOf, withResults, staleUpstream, isContinuation, activePorts } from './domain.mjs'
+import { PORTS, GEN_PORTS, outputOf, roleOf, withResults, staleUpstream, isContinuation, activePorts, outdatedFrame } from './domain.mjs'
 import { isTerminal, fraction } from './util.mjs'
 
 export const DOCK_H = 212
@@ -8,7 +8,7 @@ export const DOCK_H = 212
 export const s = {
   project: null, projects: [], projectTotal: 0, nextOffset: null, home: { query: '', sort: 'updated', archived: false, loading: false },
   sel: [], selection: null, edgeSel: null, edges: 'all', x: 24, y: 24, zoom: 1, open: [], ghostEdge: null,
-  launch: null, checks: null, tab: 'detail', batch: null, runBusy: false,
+  launch: null, checks: null, tab: 'detail', batch: null, runBusy: false, timelineView: true, editorDirty: false,
   wf: null, viewTake: {}, inspectorOpen: false, seqOpen: true, seqH: DOCK_H,
   // The detail panel's own view state, kept across redraws: expanded rows (`edge:<id>`, `take:<id>`), the prompt tab, textarea height and
   // 안 쓰는 연결 group the person opened or closed of each node, and the caret of the prompt texts (a chip inserts there after the field lost the focus).
@@ -79,7 +79,7 @@ function staleOf(node) {
   return resultsView.warnings.get(node.id)
 }
 /** The stale-input warnings of a cut or generation node (its result was made from a generation node's older result): the server's own check when it is current, else the same rule run on the loaded project. */
-export const staleWarnings = node => checkOf(node)?.warnings.filter(warning => warning.code === 'stale-input') ?? staleOf(node)
+export const staleWarnings = node => checkOf(node)?.warnings.filter(warning => warning.code === 'stale-input' || warning.code === 'stale-frame') ?? staleOf(node)
 export const staleWarning = node => staleWarnings(node)[0] ?? null
 /** The take that stands for the cut: the one marked on the cut, else the latest with a result (an upscale take is one like any other; the server moves the mark to it). */
 export function repTake(cut) {
@@ -163,8 +163,7 @@ export function allLinks(withOpen = false) {
     if (frameRole(frame) !== 'link' && !(withOpen && s.open.includes(frame.id) && frameSource(frame) && frameSource(frame).cut.id !== edge.to)) continue
     const { cut: source, take } = frameSource(frame), target = nodeById(edge.to)
     // An upscale of the cut's result does not make a frame taken from the generated take stale (either side may be the upscale).
-    const base = item => item?.upscaleOf ?? item?.id
-    if (target) links.push({ edge, frame, source, take, target, stale: base(repTake(source)) !== base(take) })
+    if (target) links.push({ edge, frame, source, take, target, stale: outdatedFrame(s.project, source, take) })
   }
   return links
 }

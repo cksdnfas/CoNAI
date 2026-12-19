@@ -16,6 +16,7 @@ import { select, focusNode, focusFrame, addCut, genMenu, announceChanges } from 
 import { openSettings, bindSettings } from './settings.mjs'
 import { bindDispatch } from './dispatch.mjs'
 import { bindInk } from './ink.mjs'
+import { bindStudio, renderStudio, selectEditor, editTimeline } from './studio.mjs'
 
 // Every `task` below belongs to a page action from the assistant (the person's own two launch-bar tasks use `queued`).
 const task = assistantTask
@@ -35,23 +36,29 @@ function renderLaunch() {
 }
 function render() {
   const open = Boolean(s.project)
-  $('home').hidden = open; $('home-bar').hidden = open; $('workspace').hidden = !open; $('project-bar').hidden = !open
+  $('home').hidden = open; $('home-bar').hidden = open; $('project-bar').hidden = !open
+  $('workspace').hidden = !open || s.timelineView
+  $('studio').hidden = !open || !s.timelineView
+  document.body.classList.toggle('timeline-view', open && s.timelineView)
   dockToasts()
   if (open) {
     // The revision is only a tooltip now: the bar has no room for it.
     if ($('project-title-input').hidden) { $('project-title').textContent = s.project.name; $('project-title').title = `눌러서 이름 바꾸기 · rev ${s.project.revision}` }
-    renderNodes(); renderInspector(); renderSequence(); renderTray()
-    requestAnimationFrame(() => { drawEdges(); renderFloat() })
-    $('canvas').classList.toggle('empty', !s.project.nodes.length)
+    renderStudio()
+    if (!s.timelineView) {
+      renderNodes(); renderInspector(); renderSequence(); renderTray()
+      requestAnimationFrame(() => { drawEdges(); renderFloat() })
+      $('canvas').classList.toggle('empty', !s.project.nodes.length)
+    }
   } else renderHome()
   renderLaunch(); lockRunButtons(); publish()
 }
 Object.assign(ctx.hooks, {
-  render, renderInspector, focusNode, focusFrame, select, openDetail, watchExports, watchChains, reveal, playSequence: startSequencePlayback, markSeqSelection,
-  layoutChanged() { drawEdges() },
-  nodeRead() { if (s.project) { renderInspector(); renderNodes() } },
+  render, renderInspector, focusNode, focusFrame, select, openDetail, watchExports, watchChains, reveal, playSequence: () => s.timelineView ? ctx.hooks.playTimeline() : startSequencePlayback(), markSeqSelection,
+  layoutChanged() { if (!s.timelineView) drawEdges() },
+  nodeRead() { if (s.project && !s.timelineView) { renderInspector(); renderNodes() } },
   showExport: playExport,
-  afterSelection() { renderInspector(); renderFloat(); drawEdges() },
+  afterSelection() { if (!s.timelineView) { renderInspector(); renderFloat(); drawEdges() } },
 })
 function bindHeader() {
   $('new-project').onclick = () => void newProjectDialog()
@@ -80,7 +87,20 @@ const actions = {
     return request('read_canvas', { ...args, origin: 'assistant' })
   },
   'video-canvas.read_node': args => request('read_node', { ...args, origin: 'assistant' }),
-  'video-canvas.select': args => task(async () => { if (args.project_id) await chooseProject(args.project_id); if (args.id) await select(args.id); publish() }),
+  'video-canvas.select': args => task(async () => {
+    if (args.project_id) await chooseProject(args.project_id)
+    if (!s.project) throw new Error('먼저 프로젝트를 골라줘.')
+    if (args.id && args.clip_id) throw new Error('노드 또는 클립 중 하나를 골라줘.')
+    if (args.view === 'nodes' && (args.clip_id || args.time !== undefined)) throw new Error('클립이나 재생 위치는 타임라인 보기에서 선택해줘.')
+    if (args.id) {
+      if (!s.project.nodes.some(n => n.id === args.id)) throw new Error('노드를 찾을 수 없어.')
+      if (args.view === 'nodes') selectEditor({ view:'nodes' })
+      await select(args.id)
+    }
+    selectEditor(args)
+  }),
+  'video-canvas.read_timeline': args => task(() => request('read_timeline', { ...args, origin: 'assistant' })),
+  'video-canvas.edit_timeline': args => task(() => editTimeline(args.actions, args.expected_revision, 'assistant')),
   'video-canvas.list_projects': args => task(async () => {
     Object.assign(s.home, { query: args.query ?? '', sort: args.sort ?? 'updated', archived: args.archived ?? false })
     const page = await request('list_projects', { offset: args.offset ?? 0, limit: args.limit, query: args.query, sort: args.sort, archived: args.archived })
@@ -117,6 +137,7 @@ const actions = {
     await task(reload)
   },
   'video-canvas.edit': args => task(async () => {
+    if (args.ops && (args.create_name || args.undo || args.profile_json || args.preset_json || args.settings_json)) throw new Error('프로젝트·설정 저장과 노드 편집은 따로 요청해줘. 저장 후 최신 revision으로 ops를 보내줘.')
     // One server operation creates the project with its profile; no revision of another project is involved.
     if (args.create_name) {
       const { profileId } = await createProject(args.create_name, args.profile_json ? JSON.parse(args.profile_json) : undefined, args.preset_json ? JSON.parse(args.preset_json) : undefined, args.expected_profile_revision)
@@ -143,7 +164,8 @@ const actions = {
       return published
     }
     const ops = JSON.parse(args.ops)
-    if (ops.some(op => op.op === 'remove')) throw new Error('삭제는 video-canvas.remove 검토 작업으로 요청해줘.')
+    if (!Array.isArray(ops)) throw new Error('ops 배열을 넣어줘.')
+    if (ops.some(op => (op?.op ?? op?.type) === 'remove')) throw new Error('삭제는 video-canvas.remove 검토 작업으로 요청해줘.')
     return edit(ops, args.expected_revision ?? null, 'assistant')
   }),
   'video-canvas.check': args => task(() => doCheck({ ...args, origin: 'assistant' })),
@@ -199,6 +221,7 @@ const gated = Object.fromEntries(Object.entries(actions).map(([id, handler]) => 
   return handler(args, { ...context, deadline })
 }]))
 ctx.api = await connectPlugin(gated)
+bindStudio()
 fillIcons(); initToasts(); initMenu(); bindHeader(); bindNodes(); bindCanvas(); bindLinks(); bindDispatch(); bindInk(); bindSettings(); bindHome(); bindTitle(); bindSequence()
 if (ctx.api.supports('launch.image') && ctx.api.launch?.image) {
   s.launch = { compositeHash: ctx.api.launch.image.compositeHash, kind: 'image' }

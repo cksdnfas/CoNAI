@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises'
 import { adapterOf, applyOps, assertAdapter, buildDirector, buildWorkflowInputs, canonical, checkCut, checkNode, completeProfile, continuationEdges, continuationPort, continuationRoom, cutEdges, cutOf, duplicateCanvas, expected, fail, freePosition, generationRequest, generatorOf, inputEdges, isContinuation, mergeProfile, moveContinuation, nodeOf, normalizeRef, outputOf, previousCut, profileOf, profilePublication, relabelProfile, renameContinuation, representativeTake, resolvePrompt, resultHash, roleOf, sequenceOf, slotMode, staleUpstream, unusedReference, validateGenInputs, validateProfile, withResults, workflowOption } from './domain.mjs'
 import { excerpt, recordPage } from './assistant-state.mjs'
 import { PROFILE_CHANGED, createStore, workflowSourceKey } from './store.mjs'
+import { createEditor } from './studio-service.mjs'
+import { probeDuration } from './render.mjs'
 export { createStore } from './store.mjs'
 
 export function unwrap(result) {
@@ -112,6 +114,8 @@ const reviewFields = (cut, profile, resolved) => ({
   slot_summary: JSON.stringify(resolved.table.map(({ port, slot, label, name, props }) => ({ port, slot, label, name, props }))),
 })
 export function createService(conai, store = createStore(conai.db)) {
+  const editor = createEditor(conai, store, ownerOf, pause)
+  const pageProject = project => ({ ...project, editor: store.editorState(project) })
   const preparing = new Map(), submitting = new Map(), uploads = new Map()
   const call = async (name, args) => unwrap(await conai.tools.call(name, args))
   const json = async (path, options) => {
@@ -270,7 +274,7 @@ export function createService(conai, store = createStore(conai.db)) {
   const ownRevision = (revision, moves) => moves.reduce((current, [from, to]) => current === from ? to : current, revision)
   // A generation node's video or sound result feeds cut slots whose trim range needs the source length.
   async function resultDuration(take, hash) {
-    if (take.output !== 'video' && take.output !== 'audio') return undefined
+    if (take.output === 'image') return undefined
     try {
       const info = take.output === 'audio' ? await call('get_audio_candidate', { candidate_id: hash }) : await call('get_image_metadata', { composite_hash: hash })
       return info.duration_seconds ?? info.duration
@@ -541,6 +545,7 @@ export function createService(conai, store = createStore(conai.db)) {
             next.nodes = connect.project.nodes; next.edges = connect.project.edges
             // The replaced frame goes with its link when it was extracted, is used nowhere else and the person has not reviewed it.
             const stale = new Set(leaving.map(edge => nodeOf(next, edge.from)).filter(old => old.kind === 'frame' && old.data.origin && (old.review ?? 'pending') === 'pending'
+              && !next.timeline?.clips.some(clip => clip.nodeId === old.id)
               && !next.edges.some(edge => edge.from === old.id || edge.to === old.id)).map(old => old.id))
             if (stale.size) next.nodes = next.nodes.filter(old => !stale.has(old.id))
             // A start/end image the cut's mode ignores switched the mode to one that uses it, in the same edit.
@@ -798,15 +803,22 @@ export function createService(conai, store = createStore(conai.db)) {
   }
   async function exportSequence(owner, args, signal) {
     booleanArg(args.cancel, 'cancel')
+    booleanArg(args.timeline, 'timeline')
     const seconds = waitArg(args.wait_seconds)
     if (args.export_id) {
       const item = store.exportJob(owner, args.project_id, args.export_id)
       if (terminal(item.status)) return item
+      if (item.timeline) return editor.wait(owner, args.project_id, item.id, seconds, signal, args.cancel)
       if (!item.jobId) fail('조회할 내보내기 작업이 없어.')
       return waitExport(owner, args.project_id, item.id, seconds, signal, args.cancel === true)
     }
+    if (args.cancel) fail('내보내기를 취소하려면 export_id가 필요해.')
     let project = store.get(owner, args.project_id)
     expected(project, args.expected_revision)
+    if (args.timeline ?? (!!project.timeline && !args.cut_ids)) {
+      const item = await editor.start(owner, project, args, signal)
+      return seconds && !terminal(item.status) ? editor.wait(owner, project.id, item.id, seconds, signal) : item
+    }
     const cutIds = cutList(project, args.cut_ids, '내보낼 컷이 없어.'), moves = []
     for (const take of project.takes.filter(take => cutIds.includes(take.cutId) && unfinished(take))) await refreshTake(owner, project.id, take.id, moves)
     project = store.get(owner, project.id)
@@ -1177,6 +1189,9 @@ export function createService(conai, store = createStore(conai.db)) {
       if (body.name !== undefined && body.name !== project.name) fail('409: 프로젝트 이름이 달라. 목록을 다시 읽고 제안해줘.', 409)
       // An upload still in flight would be linked to a take that no longer exists and never be released.
       if (project.takes.some(take => ['preparing', 'submitting'].includes(take.status))) fail('생성 준비 중인 take가 있어. 끝난 뒤 지워줘.', 409)
+      for (const item of project.exports.filter(item => item.timeline && !terminal(item.status))) {
+        if (!terminal((await editor.wait(owner, project.id, item.id, 0, signal)).status)) fail('내보내기가 진행 중이야. 완료하거나 취소한 뒤 지워줘.', 409)
+      }
       for (const chain of project.chains.filter(chain => !terminal(chain.status))) {
         if (!terminal((await settleChain(owner, project.id, chain.id)).status)) fail('이어 생성이 진행 중이야. 취소한 뒤 지워줘.', 409)
       }
@@ -1197,7 +1212,14 @@ export function createService(conai, store = createStore(conai.db)) {
     if (action === 'export_sequence') return exportSequence(owner, body, signal)
     if (action === 'run_chain') return chainRequest(owner, body, signal)
     const project = store.get(owner, body.project_id)
-    if (action === 'read_canvas') return body.full && actor === 'human' ? project : excerpt(project, body)
+    if (action === 'read_canvas') {
+      if (!body.full || actor !== 'human') return excerpt(project, body)
+      await editor.measure(owner, project, signal, [], 12)
+      return pageProject(project)
+    }
+    if (action === 'read_timeline') return editor.read(owner, project, body, signal)
+    if (action === 'edit_timeline') return editor.edit(owner, project, body, actor, signal)
+    if (action === 'clip_waveform' && page && actor === 'human') return editor.waveform(project, body.id, signal)
     if (action === 'read_node') return readNode(project, body)
     if (action === 'get_take') {
       // A cut is read as its newest take, so a run can be followed without its take ID.
@@ -1215,7 +1237,7 @@ export function createService(conai, store = createStore(conai.db)) {
     if (action === 'refresh') {
       for (const take of project.takes.filter(take => unfinished(take) || take.jobId && take.status === 'failed' && !take.error)) await refreshTake(owner, project.id, take.id)
       for (const chain of project.chains.filter(chain => !terminal(chain.status))) await settleChain(owner, project.id, chain.id)
-      return store.get(owner, project.id)
+      return pageProject(store.get(owner, project.id))
     }
     if (action === 'check') {
       // A shown result made from an older upstream generation warns here and in read_node, not in the checks a new take records.
@@ -1269,7 +1291,9 @@ export function createService(conai, store = createStore(conai.db)) {
             const resolved = await cached(cache, `media:${canonical(ref)}`, () => conai.media.resolve(ref))
             if (!resolved.mimeType.startsWith(`${kind === 'frame' ? 'image' : kind}/`)) fail('가져올 소재 종류와 파일 형식이 달라.')
             const info = ref.source === 'library' ? await cached(cache, `info:${canonical(ref)}`, () => call('get_image_metadata', { composite_hash: ref.compositeHash })) : ref.source === 'audio' ? await cached(cache, `info:${canonical(ref)}`, () => call('get_audio_candidate', { candidate_id: ref.candidateId })) : {}
-            metadata.set(op, { fingerprint: resolved.fingerprint, name: resolved.name, duration: info.duration_seconds ?? info.duration })
+            let duration = info.duration_seconds ?? info.duration
+            if ((kind === 'audio' || kind === 'video') && resolved.path && !duration) duration = await probeDuration(resolved.path, signal)
+            metadata.set(op, { fingerprint: resolved.fingerprint, name: resolved.name, duration })
           } catch (error) { metadata.set(op, { error: error.message }) }
         }
       }
@@ -1296,13 +1320,13 @@ export function createService(conai, store = createStore(conai.db)) {
           const settings = store.settings(owner)
           if (!settings.cutProfileId) store.setSettings(owner, { ...settings, cutProfileId: autoProfile.id })
         }
-        store.save(owner, project, result.project, actor === 'assistant' ? { ops, actor } : null)
+        store.save(owner, project, result.project, actor === 'assistant' ? { ops: result.applied.map(item => ({ op: item.op.op ?? item.op.type, id: item.id })), actor } : null)
       })()
       return { revision: result.revision, applied: result.applied, rejected: result.rejected, tempIds: result.tempIds, ...(autoUsed ? { autoProfile: profileSummary(autoProfile) } : {}) }
     }
     fail(`모르는 요청이야: ${action}`)
   }
-  return { dispatch, store, runChain, async finished({ jobId, status, history }) {
+  return { dispatch, store, runChain, render: editor.run, async finished({ jobId, status, history }) {
     const rows = store.byJob(jobId)
     // The hook carries only a failure code; the job's failure text is read once for the takes it ended.
     let job = null
@@ -1321,29 +1345,33 @@ export function activate(conai) {
   const common = { project_id: { type: 'string' }, expected_revision: { type: 'integer', minimum: 0 } }
   // A null cursor is the same as an omitted one (the first page).
   const cursor = { type: ['string', 'null'] }, wait = { type: 'number', minimum: 0, maximum: 120 }
-  conai.onJob((data, context) => service.runChain(data, context))
+  conai.onJob((data, context) => data.export_id ? service.render(data, context) : service.runChain(data, context))
   const definitions = [
     ['list_projects', 'read', { offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1 }, query: { type: 'string' }, sort: { type: 'string', enum: ['updated', 'name', 'created'] }, archived: { type: 'boolean' } }, []],
     ['manage_project', 'organize', { project_id: common.project_id, action: { type: 'string', enum: ['rename', 'archive', 'duplicate'] }, name: { type: 'string' }, archived: { type: 'boolean' } }, ['project_id', 'action']],
     ['workflow_options', 'read', { presets: { type: 'boolean' }, skills: { type: 'boolean' } }, []],
     ['read_canvas', 'read', { project_id: common.project_id, node_id: { type: 'string' }, cursor: cursor, edge_cursor: cursor, take_cursor: cursor, limit: { type: 'integer', minimum: 1 } }, ['project_id']],
+    ['read_timeline', 'read', { project_id: common.project_id, cursor, limit: { type: 'integer', minimum: 1 } }, ['project_id']],
+    ['edit_timeline', 'organize', { ...common, actions: { type: 'array', items: { type: 'object' }, minItems: 1 } }, ['project_id', 'expected_revision', 'actions']],
     ['apply_ops', 'organize', { ...common, ops: { type: 'array', items: { type: 'object' } }, create_name: { type: 'string' }, undo: { type: 'boolean' }, profile: { type: 'object' }, expected_profile_revision: { type: 'integer' }, preset: { type: 'object' }, settings: { type: 'object', properties: { cutProfileId: { type: ['string', 'null'] }, upscaleProfileId: { type: ['string', 'null'] } } } }, []],
     ['check', 'organize', { ...common, cut_id: { type: 'string' } }, ['project_id']],
     ['run_cut', 'generate', { ...common, requestId: { type: 'string' }, input_digest: { type: 'string' }, cut_id: { type: 'string' }, mode: { type: 'string', enum: ['now', 'propose'] }, profile_id: { type: 'string' }, take_id: { type: 'string' }, inputs: { type: 'string', enum: ['take', 'canvas'] }, new_seed: { type: 'boolean' }, action: { type: 'string', enum: ['retry', 'cancel', 'upscale'] }, wait_seconds: wait }, ['project_id']],
     ['get_take', 'read', { project_id: common.project_id, take_id: { type: 'string' }, cut_id: { type: 'string' }, wait_seconds: wait }, ['project_id']],
     ['run_chain', 'generate', { ...common, cut_ids: { type: 'array', items: { type: 'string' } }, regenerate: { type: 'boolean' }, keep_start: { type: 'boolean' }, chain_id: { type: 'string' }, cancel: { type: 'boolean' }, wait_seconds: wait }, ['project_id']],
     ['extract_frame', 'generate', { ...common, node_id: { type: 'string' }, take_id: { type: 'string' }, extraction_id: { type: 'string' }, position: { type: 'string', enum: ['first', 'middle', 'last'] }, at_seconds: { type: 'array', items: { type: 'number', minimum: 0 } }, frame_index: { type: 'integer', minimum: 0 }, format: { type: 'string', enum: ['png', 'webp'] }, target: { type: 'object', properties: { cut: { type: 'string' }, port: { type: 'string', enum: ['start', 'end', 'ref_image'] }, position: { type: 'integer', minimum: 0 } }, required: ['cut', 'port'] }, cancel: { type: 'boolean' }, wait_seconds: wait }, ['project_id']],
-    ['export_sequence', 'generate', { ...common, cut_ids: { type: 'array', items: { type: 'string' } }, export_id: { type: 'string' }, cancel: { type: 'boolean' }, wait_seconds: wait }, ['project_id']],
+    ['export_sequence', 'generate', { ...common, timeline: { type: 'boolean' }, request_id: { type: 'string' }, cut_ids: { type: 'array', items: { type: 'string' } }, export_id: { type: 'string' }, cancel: { type: 'boolean' }, wait_seconds: wait }, ['project_id']],
   ]
   for (const [name, scope, properties, required] of definitions) conai.tools.register({
     name, scope,
     description: {
+      read_timeline: 'Read the editable timeline: output format, duration in seconds, history and page of clips. Use clip id (not nodeId) to edit. at and end are absolute timeline seconds. in and out refer to the original media. Non-null nextCursor continues the list.',
+      edit_timeline: 'Atomic timeline actions with expected_revision from read_timeline. Seconds, absolute playhead. add {track:video|overlay|audio,nodeId,takeId?,at?,in?,out?}. Add captions and style in one action, e.g. {"op":"add","track":"text","at":0.25,"end":1.75,"text":"Hello","color":"#ffffff"}. Set caption times with at and end (absolute seconds), never out. Layers can use end or out, never both. set {id,fields} edits the specified clip. Verify each clip at/end after edits. split {id,time}; cut {id,from,to} closes the gap; duplicate/remove {id}; move {id,index} (video, 0-based) or {id,at}; format {aspect:16:9|9:16|1:1,resolution:720|1080,fps:24|30|60}; undo/redo alone. Each object has op. Fields speed,volume,fadeIn,fadeOut,transition (incoming dissolve), fit (contain or cover on main video), x,y,scale,opacity (0..1), size,color (#RRGGBB),stroke,align. Changing takeId replaces only that clip. export_sequence timeline:true renders MP4.',
       list_projects: 'List account-owned video canvas projects (40 per page by default) with total and nextOffset. query searches names; sort updated|name|created; archived:true lists only archived projects. Rows carry cutCount and a cover composite hash.',
       manage_project: 'Rename (name), archive/unarchive (archived, default true) or duplicate (optional name) a project. Duplicates copy nodes, edges and sequence with fresh IDs (nodes keep their settings from the account library), not takes/extractions/exports. Deletion is only offered on the canvas page.',
       workflow_options: 'List image and sound workflows: usable/reason and the detected Director/seed fields, adjustable Director defaults (override keys) and other simple marked fields (extraFields) for cuts; `generator` {usable, reason, output (a guess: say video for a video workflow), promptFieldId, seedFieldId, imageFieldIds, imageFields} for generation nodes; plus active ComfyUI servers and routing tags. presets:true (administrators) adds the app generation presets {id, name, instruction, kind comfyui|nai, usable, workflowId, hasGuide, guideSkill}; skills:true (administrators) adds the skill sections a profile guide can link {skillId, name, enabled, sections [{path, title}], groups [{path, title, count}]}. Both are left out for other accounts. `upscale` {usable, reason, videoFields [{id, label}], seedFieldId} is the workflow as an upscale setting. Also returns the account\'s settings library shared by all its projects, `profiles` (each with role cut|gen|upscale and revision, the expected_profile_revision of a save of that entry), and `settings` {cutProfileId, upscaleProfileId}: the defaults new cuts and upscales use. Cut profile: apply_ops profile {workflowId, label?, serverId|serverTag?, overrides?, inputs?}. Generation profile: apply_ops profile {workflowId, output: video|image|audio, label?, promptFieldId?, seedFieldId?, imageFieldIds?, exposedFieldIds?, fixedInputs?, instruction?, guide?, serverId|serverTag?} or apply_ops preset {id, output?, label?, promptFieldId?, seedFieldId?, imageFieldIds?} to copy a preset (NovelAI presets only this way). Upscale profile: apply_ops profile {workflowId, videoFieldId (one of upscale.videoFields), fixedInputs?, seedFieldId?, label?, serverId|serverTag?}; its result is a video.',
-      export_sequence: 'Last step of a multi-cut video, after run_chain completed. Join the cuts\' representing takes (data.pickTakeId, else the latest take with a result) into one library video in sequence order, or cut_ids order. Needs expected_revision; cuts without a ready result block it. Returns id/status/jobId/progress/resultHash (and warnings when upscaled and not upscaled cuts are mixed); export_id reads, waits (0..120 s) or cancels.',
+      export_sequence: 'Render one MP4 into the library. For the complete edited timeline including overlays, text, audio and dissolves use timeline:true and expected_revision from read_timeline. request_id deduplicates retries. Without timeline or cut_ids an edited timeline is rendered, otherwise original representative takes are joined (at least two). timeline:false or explicit cut_ids always joins the originals. Missing media blocks export. Read id/status/jobId/progress/resultHash/warnings with export_id, wait_seconds (0..120), cancel:true to stop.',
       read_canvas: 'Read paged canvas nodes/edges. Each cut row has newestTakeId/newestTakeStatus/newestTakeError, hasReadyResult, representingTakeId and resultHash (generation state); humanReview is only the person\'s review, not a generation state. node_id reads detail, paged edges/takes and preview.inputDigest; for a generation node or a cut whose profile has a guide, preview.guide {text, skill {title, text}, guideWarning} is the prompt guide to follow before writing that node\'s prompt (preview.instruction says what the generator is for). Gen rows carry output and the same generation state as cuts. Pass nextCursor/nextEdgeCursor/nextTakeCursor back only while they are non-null; null or omitted means the first page.',
-      apply_ops: 'Create and edit cuts. Multi-cut video: 1) create_name makes a project (expected_revision is ignored; with profile in the same call it also saves that profile to the account library and returns id, revision and profileId), 2) one ops batch adds the cuts (add_node kind cut with name and fields {prompt, duration, mode}: add_node of a cut or gen node takes the same fields as set; unknown op keys are rejected) in story order, 3) run_chain, 4) export_sequence. Consistency: give every cut of one video the same style/subject/setting description in its prompt and describe only what changes; run_chain continues each later cut from the previous cut\'s last frame; a REF2VA cut gets it as a reference image named "<previous cut name> 마지막 프레임", used only when its prompt names it as @<that name> (sent as <Picture N>; naming it before the frame exists is fine), e.g. subject_definitions: "@<previous cut name> 마지막 프레임 is the first frame of [Shot 1]." RefMod: set the cut mode to REF2VA, then import_bundle {ref:{name}, target:{cut, port:"refmod", props:{strength, description}}} with a name from list_comfy_refmods, and mention it in the prompt as @name (it becomes <RefMod N>); it cannot be given through set fields or profile overrides. Ops need expected_revision; tempIds and applied/rejected are returned. Connecting an image to a start/end slot the cut\'s mode ignores switches the mode (start: T2VA->I2VA, L2VA->FL2VA; end: T2VA->L2VA, I2VA->FL2VA), reported as modeChange on that connect or add/import op. Nodes without at are placed without overlap. sequence {order:[cutId]} reorders the export sequence (unlisted cuts follow); set {fields:{pickTakeId}} picks the take representing a cut. A profile save of an existing id may pass expected_profile_revision (that entry\'s revision from workflow_options profiles) and fails with 409 when the entry changed since. Settings (profiles) are one library shared by all of the account\'s projects: profile saves a validated profile there (only workflowId is required; an equal one already saved is reused) and returns profileId; settings {cutProfileId, upscaleProfileId} sets the defaults (null clears). A new cut gets the default cut setting (or the only cut setting); give add_node profileId to use another. With no cut setting at all, adding or running a cut creates the default profile of the only usable workflow and makes it the default (reported as autoProfile), and with several usable workflows you save one with profile. set fields upscaleProfileId on a cut picks its upscale setting (null follows the default). undo restores the latest assistant batch (library edits are not undone). Human reviews cannot be supplied by an assistant. Generation nodes: add_node kind gen (gets the generation setting only when the library has exactly one; else give profileId; set fields name/prompt/seed/profileId/pickTakeId, inputs {exposedFieldId: value}, size for a NovelAI profile) runs a generation profile (see workflow_options; preset copies an app preset) with run_cut cut_id=<gen id>; read its preview.guide with read_canvas node_id before writing its prompt. Its input port image takes image/frame nodes (position N fills the profile\'s Nth image field). Its result connects to cut slots by output: image -> start/end/ref_image, video -> ref_video, audio -> ref_audio (connect from the gen node); the slot uses the gen node\'s representing take and blocks until it has a result; once the gen node is regenerated, check and read_canvas node_id warn (stale-input) on nodes whose result used its older result. run_chain does not generate gen nodes.',
+      apply_ops: 'Create and edit cuts. Multi-cut video: 1) create_name makes a project (expected_revision is ignored; with profile in the same call it also saves that profile to the account library and returns id, revision and profileId), 2) one ops batch adds the cuts (add_node kind cut with name and fields {prompt, duration, mode}: set fields.mode for T2VA, I2VA, L2VA, FL2VA or REF2VA. Keep mode names out of prompts. add_node of a cut or gen node takes the same fields as set; unknown op keys are rejected) in story order, 3) run_chain, 4) export_sequence. Consistency: give every cut of one video the same style/subject/setting description in its prompt and describe only what changes; run_chain continues each later cut from the previous cut\'s last frame; a REF2VA cut gets it as a reference image named "<previous cut name> 마지막 프레임", used only when its prompt names it as @<that name> (sent as <Picture N>; naming it before the frame exists is fine), e.g. subject_definitions: "@<previous cut name> 마지막 프레임 is the first frame of [Shot 1]." RefMod: set the cut mode to REF2VA, then import_bundle {ref:{name}, target:{cut, port:"refmod", props:{strength, description}}} with a name from list_comfy_refmods, and mention it in the prompt as @name (it becomes <RefMod N>); it cannot be given through set fields or profile overrides. Ops need expected_revision; tempIds and applied/rejected are returned. Connecting an image to a start/end slot the cut\'s mode ignores switches the mode (start: T2VA->I2VA, L2VA->FL2VA; end: T2VA->L2VA, I2VA->FL2VA), reported as modeChange on that connect or add/import op. Nodes without at are placed without overlap. sequence {order:[cutId]} reorders the export sequence (unlisted cuts follow); set {fields:{pickTakeId}} picks the take representing a cut. A profile save of an existing id may pass expected_profile_revision (that entry\'s revision from workflow_options profiles) and fails with 409 when the entry changed since. Settings (profiles) are one library shared by all of the account\'s projects: profile saves a validated profile there (only workflowId is required; an equal one already saved is reused) and returns profileId; settings {cutProfileId, upscaleProfileId} sets the defaults (null clears). A new cut gets the default cut setting (or the only cut setting); give add_node profileId to use another. With no cut setting at all, adding or running a cut creates the default profile of the only usable workflow and makes it the default (reported as autoProfile), and with several usable workflows you save one with profile. set fields upscaleProfileId on a cut picks its upscale setting (null follows the default). undo restores the latest assistant batch (library edits are not undone). Human reviews cannot be supplied by an assistant. Generation nodes: add_node kind gen (gets the generation setting only when the library has exactly one; else give profileId; set fields name/prompt/seed/profileId/pickTakeId, inputs {exposedFieldId: value}, size for a NovelAI profile) runs a generation profile (see workflow_options; preset copies an app preset) with run_cut cut_id=<gen id>; read its preview.guide with read_canvas node_id before writing its prompt. Its input port image takes image/frame nodes (position N fills the profile\'s Nth image field). Its result connects to cut slots by output: image -> start/end/ref_image, video -> ref_video, audio -> ref_audio (connect from the gen node); the slot uses the gen node\'s representing take and blocks until it has a result; once the gen node is regenerated, check and read_canvas node_id warn (stale-input) on nodes whose result used its older result. run_chain does not generate gen nodes.',
       check: 'Check live source fingerprints, permissions, typed slots, limits and prompt names. Missing/permission/required-slot/limit/token errors block; changed files, unused references and results made from a since-regenerated gen node (stale-input) warn.',
       run_cut: 'The normal way to generate one cut now (several cuts of one video: run_chain). New runs need requestId and expected_revision; wait_seconds (0..120) waits for the take to finish with its result hash in the same call. mode propose (cuts only) is only for when the person asked to review before generating; proposals are approved only by a human. take_id + inputs take|canvas reruns with profile_id; action retry/cancel manages a take. action upscale (requestId and expected_revision; take_id = the source take, default the cut\'s representing take; profile_id, default the cut\'s upscaleProfileId while it is in the library, then settings.upscaleProfileId) adds a take to the cut (upscaleOf = its source) that sends the source video through an upscale setting; once it has a result it takes over the cut\'s pick from its source. cut_id may be a generation node: read its preview.guide (read_canvas node_id) before writing its prompt; its take result (image/video/audio) then feeds the cut slots it is connected to.',
       get_take: 'Read a take by take_id, or a cut\'s newest take by cut_id (error holds the failure text). Only when this answer needs the result, wait_seconds (0..120) waits once for it to finish (completed with result hash, failed or cancelled). If still unfinished, do not call again: task_wait its jobId (job_ids) and end the answer.',
@@ -1353,6 +1381,7 @@ export function activate(conai) {
     inputSchema: { type: 'object', properties, required },
     handler: async (args, context) => {
       try {
+        if (name === 'apply_ops' && args.ops && (args.create_name || args.undo || args.profile || args.preset || args.settings)) fail('프로젝트·설정 저장과 노드 편집은 따로 요청해줘. 저장 후 최신 revision으로 ops를 보내줘.')
         const body = name === 'manage_project'
           ? { ...args, op: `${args.action}_project`, archived: args.action === 'archive' ? args.archived ?? true : undefined }
           : { ...args, op: name === 'read_canvas' && args.node_id ? 'read_node' : name === 'apply_ops' && args.create_name ? 'create_project' : name === 'apply_ops' && args.profile ? 'save_profile' : name === 'apply_ops' && args.preset ? 'import_preset' : name === 'apply_ops' && args.settings ? 'save_settings' : name === 'apply_ops' && args.undo ? 'undo' : name, name: args.create_name, id: args.node_id }
