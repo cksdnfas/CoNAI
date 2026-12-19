@@ -1,14 +1,15 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { Headphones, LoaderCircle, Pause, Play, X } from 'lucide-react'
+import { Pause, Play, X } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { Button } from '@/components/ui/button'
+import { EditorFooter } from '@/components/ui/editor-footer'
 import { floatingSurfaceClassName } from '@/components/ui/floating-surface'
 import { Field, FieldInfo } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Modal } from '@/components/ui/modal'
 import { SliderRow } from '@/components/ui/slider-row'
 import { Textarea } from '@/components/ui/textarea'
-import { Tip } from '@/components/ui/tooltip'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useI18n } from '@/i18n'
 import { AUDIO_QUERY_KEY, audioCandidateFileUrl, previewAudioEdit, saveAudioEdit, setAudioReview, type AudioCandidate, type AudioEditParams } from '@/lib/api-audio'
@@ -52,15 +53,13 @@ function provenanceRows(candidate: AudioCandidate, t: ReturnType<typeof useI18n>
 
 type DragMode = { kind: 'start' | 'end' | 'move' | 'new' | 'seek'; originX: number; originStart: number; originEnd: number; anchor: number } | null
 
-/** The right-hand editor: region on the waveform, gain/pitch/speed/fades, region play, server preview, save as a new take. */
-export function AudioEditorPanel({ candidate, canEdit, onClose, onSaved, className, showHeader = true }: {
+/** Tasks and comparisons edit in place. The inbox keeps its docked panel or phone sheet. */
+export function AudioEditorPanel({ candidate, canEdit, onClose, onSaved, mode }: {
   candidate: AudioCandidate
-  /** Off inside the narrow-screen sheet, which has its own title and close. */
-  showHeader?: boolean
+  mode: 'modal' | 'panel' | 'sheet'
   canEdit: boolean
   onClose: () => void
   onSaved: (created: AudioCandidate) => void
-  className?: string
 }) {
   const { t } = useI18n()
   const { showSnackbar } = useSnackbar()
@@ -206,8 +205,9 @@ export function AudioEditorPanel({ candidate, canEdit, onClose, onSaved, classNa
       }
     }
   }
+  const canSave = canEdit && duration > 0 && !problem && changed && busy === null
   const save = async () => {
-    if (problem || !changed) return
+    if (!canSave) return
     setBusy('save')
     try {
       const created = await saveAudioEdit(candidate.id, params, createRandomUuid())
@@ -223,9 +223,16 @@ export function AudioEditorPanel({ candidate, canEdit, onClose, onSaved, classNa
   const right = duration > 0 ? 100 - (params.end / duration) * 100 : 0
   const number = (value: number, digits = 3) => (Number.isFinite(value) ? value.toFixed(digits) : '')
 
-  return (
-    <div className={cn('flex min-w-0 flex-col gap-4', className)}>
-      {showHeader ? (
+  const modal = mode === 'modal'
+  const source = provenanceRows(candidate, t)
+  const footer = (
+    <EditorFooter onRevert={() => setParams(defaultParams(duration))} canRevert={changed}
+      onSave={canEdit ? save : undefined} canSave={canSave} saving={busy === 'save'}
+      saveLabel={t({ ko: '새 후보로 저장', en: 'Save as new take' })} />
+  )
+  const content = (
+    <div className="flex min-w-0 flex-col gap-4" inert={busy === 'save'}>
+      {mode === 'panel' ? (
         <div className="flex items-center gap-2">
           <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{candidate.name}</h2>
           <IconButton variant="ghost" size="icon-sm" label={t({ ko: '닫기', en: 'Close' })} onClick={onClose}><X /></IconButton>
@@ -251,7 +258,7 @@ export function AudioEditorPanel({ candidate, canEdit, onClose, onSaved, classNa
         aria-valuenow={Math.min(duration, playhead ?? 0)}
         aria-valuetext={`${number(playhead ?? 0, 2)} / ${number(duration, 2)}s`}
         aria-disabled={duration <= 0}
-        className={cn('relative h-24 overflow-hidden touch-none select-none rounded-sm bg-foreground/[0.03] outline-none focus-visible:ring-2 focus-visible:ring-ring', selectRegion ? 'cursor-crosshair' : 'cursor-pointer')}
+        className={cn('relative h-24 shrink-0 overflow-hidden touch-none select-none rounded-sm bg-foreground/[0.03] outline-none focus-visible:ring-2 focus-visible:ring-ring', modal && 'sm:h-32', selectRegion ? 'cursor-crosshair' : 'cursor-pointer')}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={(event) => { drag.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }}
@@ -281,12 +288,31 @@ export function AudioEditorPanel({ candidate, canEdit, onClose, onSaved, classNa
         )) : null}
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <IconButton variant="secondary" size="icon-sm" disabled={duration <= 0} label={playing ? t({ ko: '일시정지', en: 'Pause' }) : t({ ko: '재생', en: 'Play' })} onClick={togglePlayback}>{playing ? <Pause /> : <Play />}</IconButton>
+        <Button variant="ghost" size="sm" disabled={duration <= 0 || Boolean(problem)} onClick={playRegion}>{t({ ko: '구간 재생', en: 'Play region' })}</Button>
+        {canEdit ? (
+          <Button variant="secondary" size="sm" disabled={duration <= 0 || Boolean(problem) || busy !== null} onClick={() => void playPreview()}>
+            {busy === 'preview' ? t({ ko: '준비 중…', en: 'Preparing…' }) : t({ ko: '편집 미리듣기', en: 'Preview edit' })}
+          </Button>
+        ) : null}
+        <span className="ml-auto text-xs tabular-nums text-muted-foreground">
+          {t({ ko: '결과 {time}', en: 'Result {time}' }, { time: length > 0 ? `${length.toFixed(2)}s` : '—' })}
+        </span>
+      </div>
+
+      <div className={cn('grid grid-cols-2 gap-3', modal && 'sm:grid-cols-4')}>
         <Field label={t({ ko: '시작', en: 'Start' })} className="min-w-0">
-          <Input mono className="min-w-0" type="number" step="0.001" min={0} value={number(params.start)} onChange={(event) => set({ start: Number(event.target.value) })} />
+          <Input mono className="min-w-0" type="number" step="0.001" min={0} value={params.start} onChange={(event) => set({ start: Number(event.target.value) })} />
         </Field>
         <Field label={t({ ko: '끝', en: 'End' })} className="min-w-0">
-          <Input mono className="min-w-0" type="number" step="0.001" min={0} value={number(params.end)} onChange={(event) => set({ end: Number(event.target.value) })} />
+          <Input mono className="min-w-0" type="number" step="0.001" min={0} value={params.end} onChange={(event) => set({ end: Number(event.target.value) })} />
+        </Field>
+        <Field label={t({ ko: '페이드 인', en: 'Fade in' })} className="min-w-0">
+          <Input mono className="min-w-0" type="number" step="0.005" min={0} max={5} value={params.fade_in} onChange={(event) => set({ fade_in: Number(event.target.value) })} />
+        </Field>
+        <Field label={t({ ko: '페이드 아웃', en: 'Fade out' })} className="min-w-0">
+          <Input mono className="min-w-0" type="number" step="0.005" min={0} max={5} value={params.fade_out} onChange={(event) => set({ fade_out: Number(event.target.value) })} />
         </Field>
       </div>
 
@@ -296,48 +322,37 @@ export function AudioEditorPanel({ candidate, canEdit, onClose, onSaved, classNa
           ['pitch_semitones', t({ ko: '피치', en: 'Pitch' }), -24, 24, 0.5, `${params.pitch_semitones > 0 ? '+' : ''}${params.pitch_semitones.toFixed(1)}`],
           ['speed', t({ ko: '속도', en: 'Speed' }), 0.25, 4, 0.05, `${params.speed.toFixed(2)}×`],
         ] as const).map(([key, label, min, max, step, readout]) => (
-          <SliderRow key={key} label={label} min={min} max={max} step={step} value={params[key]} readout={readout} onChange={(value) => set({ [key]: value } as Partial<AudioEditParams>)} />
+          <SliderRow key={key} className="min-h-8 sm:min-h-6" label={label} min={min} max={max} step={step} value={params[key]} readout={readout} onChange={(value) => set({ [key]: value } as Partial<AudioEditParams>)} />
         ))}
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        <Field label={t({ ko: '페이드 인', en: 'Fade in' })} className="min-w-0">
-          <Input mono className="min-w-0" type="number" step="0.005" min={0} max={5} value={params.fade_in} onChange={(event) => set({ fade_in: Number(event.target.value) })} />
-        </Field>
-        <Field label={t({ ko: '페이드 아웃', en: 'Fade out' })} className="min-w-0">
-          <Input mono className="min-w-0" type="number" step="0.005" min={0} max={5} value={params.fade_out} onChange={(event) => set({ fade_out: Number(event.target.value) })} />
-        </Field>
-      </div>
-      {problem ? <p className="text-xs text-destructive">{problem}</p> : null}
-
-      <div className="flex items-center gap-1">
-        <IconButton variant="secondary" size="icon-sm" disabled={duration <= 0} label={playing ? t({ ko: '일시정지', en: 'Pause' }) : t({ ko: '재생', en: 'Play' })} onClick={togglePlayback}>{playing ? <Pause /> : <Play />}</IconButton>
-        <Button variant="ghost" size="xs" disabled={duration <= 0 || Boolean(problem)} onClick={playRegion}>{t({ ko: '구간 재생', en: 'Play region' })}</Button>
-        {canEdit ? <IconButton variant="secondary" size="icon-sm" label={t({ ko: '편집 미리듣기', en: 'Preview edit' })} disabled={Boolean(problem) || busy !== null} onClick={() => void playPreview()}><Headphones /></IconButton> : null}
-        <Button variant="ghost" size="sm" disabled={!changed} onClick={() => setParams(defaultParams(duration))}>{t({ ko: '되돌리기', en: 'Revert' })}</Button>
-        <span className="flex-1" />
-        <Tip content={t({ ko: '결과 길이', en: 'Result length' })}>
-          <span className="font-mono text-xs text-muted-foreground" tabIndex={0}>{length > 0 ? `${length.toFixed(2)}s` : '—'}</span>
-        </Tip>
-        {canEdit ? (
-          <Button size="sm" variant="default" disabled={Boolean(problem) || !changed || busy !== null} onClick={() => void save()}>
-            {busy === 'save' ? <LoaderCircle className="animate-spin" /> : null}
-            {t({ ko: '저장', en: 'Save' })}
-          </Button>
-        ) : null}
-      </div>
-
-      <dl className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 border-t border-line pt-3 text-xs">
-        {provenanceRows(candidate, t).map(([label, value, prose]) => (
-          <div key={label} className="contents">
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className={cn('min-w-0', prose ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'truncate font-mono')}>{value}</dd>
-          </div>
-        ))}
-      </dl>
-
-      <AudioCandidateNotes key={candidate.id} candidate={candidate} canEdit={canEdit} />
+      {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
+      {!modal ? footer : null}
+      {source.length ? (
+        <details open={!modal} className="text-xs">
+          <summary className="cursor-pointer text-muted-foreground">{t({ ko: '후보 정보', en: 'Take details' })}</summary>
+          <dl className="mt-2 grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+            {source.map(([label, value, prose]) => (
+              <div key={label} className="contents">
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className={cn('min-w-0', prose ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'truncate font-mono')}>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      ) : null}
+      {!modal ? <AudioCandidateNotes key={candidate.id} candidate={candidate} canEdit={canEdit} /> : null}
     </div>
+  )
+  if (!modal) return content
+  return (
+    <Modal open size="lg" title={t({ ko: '후보 편집', en: 'Edit take' })}
+      description={<span className="block truncate" title={candidate.name}>{candidate.name}</span>}
+      dirty={canEdit && changed && busy !== 'save'} onSave={canSave ? save : undefined}
+      onClose={() => { if (busy !== 'save') onClose() }}>
+      {content}
+      {footer}
+    </Modal>
   )
 }
 

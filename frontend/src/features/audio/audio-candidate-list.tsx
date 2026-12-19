@@ -16,7 +16,7 @@ export interface AudioListRow {
   depth: number
 }
 
-/** Edits follow their source take (indented); a take whose source is not on this page stays at the top level. */
+/** Keep edits next to their source while all takes share the same columns. */
 export function arrangeCandidates(items: AudioCandidate[]): AudioListRow[] {
   const ids = new Set(items.map((item) => item.id))
   const children = new Map<string, AudioCandidate[]>()
@@ -126,7 +126,7 @@ export function AudioCandidateRow({ row, compact = false, selected, canEdit, onS
   /** Ids a drag from this row carries (the checked takes when this one is among them). */
   dragIds?: () => string[]
 }) {
-  const { t } = useI18n()
+  const { t, language } = useI18n()
   const shortcuts = useAudioShortcuts()
   const detail = useRowDetail()
   const { candidate, depth } = row
@@ -166,10 +166,9 @@ export function AudioCandidateRow({ row, compact = false, selected, canEdit, onS
         }}
         className={cn(
           compact ? 'grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-2' : onCheck ? CHECK_ROW_GRID : ROW_GRID,
-          'group min-h-14 cursor-pointer border-b border-line py-2 pr-1 transition-colors [-webkit-touch-callout:none] hover:bg-fill/60',
+          'group min-h-14 cursor-pointer border-b border-line py-2 pr-1 pl-2 transition-colors [-webkit-touch-callout:none] hover:bg-fill/60',
           selected && 'bg-primary/10 shadow-nav-active hover:bg-primary/10',
         )}
-        style={depth > 0 ? { paddingLeft: `${Math.min(depth, compact ? 2 : 5) * (compact ? 0.65 : 1.5)}rem` } : undefined}
       >
         {onCheck ? (
           <Checkbox
@@ -189,7 +188,7 @@ export function AudioCandidateRow({ row, compact = false, selected, canEdit, onS
         </IconButton>
         {!compact ? <WaveformThumb candidateId={candidate.id} fileHash={candidate.file_hash} progress={progress} duration={player.key === candidate.id && player.duration > 0 ? player.duration : candidate.file.duration ?? 0} onToggle={onPlay} onSeek={(seconds) => { onSelect(); audioPlayer.seekOrPlay(candidate.id, seconds) }} className="hidden @3xl:block" /> : null}
         <div className="min-w-0">
-          <p className={cn('truncate text-sm', depth > 0 && 'text-muted-foreground', selected && 'font-semibold text-foreground')}>{candidate.name}</p>
+          <p title={candidate.name} className={cn('truncate text-sm', depth > 0 && 'text-muted-foreground', selected && 'font-semibold text-foreground')}>{candidate.name}</p>
           <p className="flex min-w-0 items-center gap-1 font-mono text-2xs text-muted-foreground" title={detail(candidate)}>
             <span className="truncate">{compact ? detail(candidate).split(' · ')[0] : detail(candidate)}</span>
             <span className={cn('shrink-0', !compact && '@xl:hidden')}>· {formatSeconds(candidate.file.duration)}</span>
@@ -199,7 +198,9 @@ export function AudioCandidateRow({ row, compact = false, selected, canEdit, onS
         {!compact ? <span className="hidden @xl:block"><ReviewPill review={candidate.review} /></span> : null}
         <div className="flex items-center gap-0.5">
           {compact && waveform ? <WaveformThumb candidateId={candidate.id} fileHash={candidate.file_hash} progress={progress} className={cn('mr-1 hidden h-6 w-16 @xs:block', selected && 'text-primary')} /> : null}
-          <span className={compact ? 'text-xs text-muted-foreground' : '@xl:hidden'}>{compact && candidate.review === 'pending' ? t({ ko: '미검수', en: 'Pending' }) : <ReviewPill review={candidate.review} />}</span>
+          <span className={compact ? cn('inline-flex shrink-0 justify-center text-xs text-muted-foreground', language === 'ko' ? 'w-12' : 'w-18') : '@xl:hidden'}>
+            {compact && candidate.review === 'pending' ? t({ ko: '미검수', en: 'Pending' }) : <ReviewPill review={candidate.review} />}
+          </span>
           {canEdit && onMove ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -250,7 +251,7 @@ export function AudioOrderRow({ order, canEdit, onCancel, onRetry, onDismiss }: 
     seeds,
   ].filter(Boolean).join(' · ')
   return (
-    <div className={cn(ROW_GRID, 'min-h-14 border-b border-line py-2 pr-1')}>
+    <div className={cn(ROW_GRID, 'min-h-14 border-b border-line py-2 pr-1 pl-2')}>
       <span className="flex size-8 items-center justify-center text-muted-foreground">
         {active > 0 ? <LoaderCircle className="size-4 animate-spin" /> : <TriangleAlert className="size-4 text-destructive" />}
       </span>

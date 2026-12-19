@@ -499,7 +499,7 @@ export function listAudioWork(projectId: string, options: WorkOptions = {}): { i
   LEFT JOIN order_states o ON o.id = (SELECT id FROM audio_orders WHERE group_id = s.id ORDER BY created_at DESC, id LIMIT 1)
   LEFT JOIN audio_candidates t ON t.id = (
     SELECT id FROM audio_candidates WHERE group_id = s.id AND deleted_at IS NULL
-      AND review = CASE WHEN s.pending_review_count > 0 THEN 'pending' WHEN s.selected_count > 0 THEN 'selected' ELSE 'rejected' END
+      AND review = CASE WHEN s.selected_count > 0 THEN 'selected' WHEN s.pending_review_count > 0 THEN 'pending' ELSE 'rejected' END
     ORDER BY created_at DESC, id DESC LIMIT 1
   )
   LEFT JOIN audio_files f ON f.hash = t.file_hash ORDER BY ${order}`).all(params)) as Array<GroupRow & WorkPreview & { summary: string; total: number; task_position: number }>;

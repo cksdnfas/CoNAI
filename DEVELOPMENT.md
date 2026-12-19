@@ -85,7 +85,7 @@
 - 공유 계약: 변경에 맞는 기존 계약 테스트 또는 영향을 받는 backend/frontend 타입 검사.
 - 타입 검사: `npm run typecheck --prefix backend`, `npm run typecheck --prefix frontend`.
 - 프론트 린트: frontend 디렉터리에서 변경 파일 대상으로 `npx eslint <files>`.
-- [오디오 작업 목록과 연결 폴더](docs/GUIDE/AUDIO.md)는 [미디어 저장 흐름](docs/DEV/media-and-storage.md)과 [페이지 어시스턴트](docs/DEV/chat-and-page-assistant.md)를 함께 본다. 작업 조회·검수는 `backend/src/services/audio/audioService.ts`, 생성 기록은 `audioOrders.ts`, 연결 폴더는 `frontend/src/features/audio/audio-folder-library.tsx`와 기존 파일함 서비스가 담당한다.
+- [오디오 작업 목록과 연결 폴더](docs/GUIDE/AUDIO.md)는 [미디어 저장 흐름](docs/DEV/media-and-storage.md)과 [페이지 어시스턴트](docs/DEV/chat-and-page-assistant.md)를 함께 본다. 작업 조회·검수는 `backend/src/services/audio/audioService.ts`, 생성 기록은 `audioOrders.ts`, 연결 폴더는 `frontend/src/features/audio/audio-folder-library.tsx`와 기존 파일함 서비스가 담당한다. `listAudioWork`가 고른 채택 우선 후보를 목록 파형과 재생이 공유한다. 작업·비교 화면은 `audio-page.tsx`에서 `audio-editor-panel.tsx`를 모달로 연다.
 - 오디오 파형 공유·취소·계정 경계: `npm run test:audio-waveform --prefix frontend`.
 - 미리보기 자원 해제·필터 워커 취소·오디오 재생 경합·배경화면 로딩 취소: `npm run test:media-previews --prefix frontend`. 썸네일 동시 생성·실패 복구는 `backend/test/media-lifecycle.test.ts`, 서버 폴더 원본 변경 검사는 `backend/test/system-folders.test.ts`.
 - 그룹 ZIP 선택 범위·동시 다운로드·캡션 무결성·HTTP 취소: `npx tsx --test backend/test/group-download.test.ts`.

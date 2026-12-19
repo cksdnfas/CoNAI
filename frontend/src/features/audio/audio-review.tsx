@@ -66,7 +66,7 @@ interface DecisionsProps {
   canEdit: boolean
   busy: boolean
   onReview: (candidate: AudioCandidate, review: AudioReview) => void
-  onEdit: () => void
+  onEdit: (candidate: AudioCandidate) => void
   onReuse?: () => void
   advance?: boolean
 }
@@ -90,7 +90,7 @@ export function TakeDecisions({ candidate, canEdit, onReview, busy, onEdit, onRe
           </Button>
         </>
       ) : null}
-      <IconButton variant="secondary" size="icon-sm" label={t({ ko: '후보 편집 및 상세 정보', en: 'Take editor and details' })} onClick={onEdit}><Scissors /></IconButton>
+      <IconButton variant="secondary" size="icon-sm" label={t({ ko: '후보 편집 및 상세 정보', en: 'Take editor and details' })} onClick={() => onEdit(candidate)}><Scissors /></IconButton>
       {canEdit && onReuse ? <IconButton variant="secondary" size="icon-sm" label={t({ ko: '이 후보의 생성 설정 불러오기', en: 'Load generation settings for this take' })} onClick={onReuse}><CopyPlus /></IconButton> : null}
     </div>
   )

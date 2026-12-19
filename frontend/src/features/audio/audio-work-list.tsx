@@ -181,7 +181,7 @@ function WorkTitle({ item, folder, active, onOpen, onListen }: Pick<TaskListProp
         {item.preview_candidate_id && item.preview_file_hash ? (
           <Button type="button" variant="ghost" size="content" className="relative z-1 w-full" aria-label={t({ ko: '{name} 재생', en: 'Play {name}' }, { name: item.name })} onClick={() => onListen(item)}>
             {(item.preview_size ?? Infinity) <= 8 * 1024 * 1024 && (item.preview_duration ?? Infinity) <= 60
-              ? <WaveformThumb candidateId={item.preview_candidate_id} fileHash={item.preview_file_hash} className={active ? 'text-primary' : undefined} />
+              ? <WaveformThumb key={item.preview_candidate_id} candidateId={item.preview_candidate_id} fileHash={item.preview_file_hash} className={active ? 'text-primary' : undefined} />
               : formatSeconds(item.preview_duration)}
           </Button>
         ) : <span className="text-xs text-muted-foreground">{t(workLabels.empty)}</span>}

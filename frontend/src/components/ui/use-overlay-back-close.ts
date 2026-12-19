@@ -6,16 +6,12 @@ interface UseOverlayBackCloseOptions {
   enabled?: boolean
 }
 
-const OVERLAY_HISTORY_BACK_BYPASS_WINDOW_MS = 1000
-let overlayHistoryBackBypassUntil = 0
+const overlayRewinds = new WeakSet<PopStateEvent>()
 
-/** While one overlay closes by rewinding its own history entry, other open overlays ignore that back navigation. */
-function shouldBypassOverlayHistoryBackNavigation() {
-  return overlayHistoryBackBypassUntil > Date.now()
-}
-
-function markOverlayHistoryBackBypassWindow() {
-  overlayHistoryBackBypassUntil = Date.now() + OVERLAY_HISTORY_BACK_BYPASS_WINDOW_MS
+/** Only the popstate caused by this close should be ignored by other overlays. */
+function rewindOverlayEntry() {
+  window.addEventListener('popstate', (event) => overlayRewinds.add(event), { capture: true, once: true })
+  window.history.back()
 }
 
 // The entry of an overlay that closed to make way for another one opened in the same update (see `handOff`).
@@ -30,7 +26,6 @@ export function useOverlayBackClose({ open, onClose, enabled = true }: UseOverla
   const overlayId = useId()
   const pushedRef = useRef(false)
   const handOffRef = useRef(false)
-  const programmaticBackRef = useRef(false)
   const openRef = useRef(open)
   const onCloseRef = useRef(onClose)
   // Bumped after a browser-back close attempt so a declined close (e.g. discard confirm cancelled) re-pushes the entry.
@@ -50,50 +45,45 @@ export function useOverlayBackClose({ open, onClose, enabled = true }: UseOverla
     }
 
     if (open && !pushedRef.current) {
-      const baseState = window.history.state && typeof window.history.state === 'object'
-        ? window.history.state
-        : {}
-      const takeOver = pendingOverlayHandoff !== null && baseState.__conaiOverlayBackClose === pendingOverlayHandoff
-      pendingOverlayHandoff = null
+      // Strict Mode replays mount effects. Only the surviving setup should write a history entry.
+      let cancelled = false
+      queueMicrotask(() => {
+        if (cancelled) return
+        const baseState = window.history.state && typeof window.history.state === 'object'
+          ? window.history.state
+          : {}
+        const takeOver = pendingOverlayHandoff !== null && baseState.__conaiOverlayBackClose === pendingOverlayHandoff
+        pendingOverlayHandoff = null
 
-      window.history[takeOver ? 'replaceState' : 'pushState']({
-        ...baseState,
-        __conaiOverlayBackClose: overlayId,
-      }, '', window.location.href)
-      pushedRef.current = true
-      programmaticBackRef.current = false
-      return
+        window.history[takeOver ? 'replaceState' : 'pushState']({
+          ...baseState,
+          __conaiOverlayBackClose: overlayId,
+        }, '', window.location.href)
+        pushedRef.current = true
+      })
+      return () => { cancelled = true }
     }
 
     if (!open && pushedRef.current) {
       const currentOverlayId = window.history.state?.__conaiOverlayBackClose
       const handingOff = handOffRef.current
       handOffRef.current = false
-      if (currentOverlayId !== overlayId) {
-        pushedRef.current = false
-        programmaticBackRef.current = false
-        return
-      }
+      pushedRef.current = false
+      if (currentOverlayId !== overlayId) return
 
       if (handingOff) {
-        // The overlay opened in this update runs its effect right after (a parent's runs after its children's):
-        // it takes the entry over. Nobody did by the next task → rewind it as a plain close would.
-        pushedRef.current = false
-        programmaticBackRef.current = false
+        // Give the next overlay until the next task to take over this entry.
         pendingOverlayHandoff = overlayId
         window.setTimeout(() => {
           if (pendingOverlayHandoff !== overlayId) return
           pendingOverlayHandoff = null
           if (window.history.state?.__conaiOverlayBackClose !== overlayId) return
-          markOverlayHistoryBackBypassWindow()
-          window.history.back()
+          rewindOverlayEntry()
         }, 0)
         return
       }
 
-      programmaticBackRef.current = true
-      markOverlayHistoryBackBypassWindow()
-      window.history.back()
+      rewindOverlayEntry()
     }
   }, [backCloseAttempt, enabled, open, overlayId])
 
@@ -102,25 +92,12 @@ export function useOverlayBackClose({ open, onClose, enabled = true }: UseOverla
       return
     }
 
-    const handlePopState = () => {
-      if (!pushedRef.current) {
-        return
-      }
+    const handlePopState = (event: PopStateEvent) => {
+      if (!pushedRef.current || overlayRewinds.has(event)) return
+      if (window.history.state?.__conaiOverlayBackClose === overlayId) return
 
-      const currentOverlayId = window.history.state?.__conaiOverlayBackClose
-      if (currentOverlayId === overlayId) {
-        return
-      }
-
-      if (shouldBypassOverlayHistoryBackNavigation() && openRef.current) {
-        return
-      }
-
-      const wasProgrammaticBack = programmaticBackRef.current
       pushedRef.current = false
-      programmaticBackRef.current = false
-
-      if (!wasProgrammaticBack && openRef.current) {
+      if (openRef.current) {
         onCloseRef.current()
         setBackCloseAttempt((current) => current + 1)
       }
@@ -133,13 +110,8 @@ export function useOverlayBackClose({ open, onClose, enabled = true }: UseOverla
         return
       }
 
-      const currentOverlayId = window.history.state?.__conaiOverlayBackClose
       pushedRef.current = false
-      programmaticBackRef.current = false
-      if (currentOverlayId === overlayId) {
-        markOverlayHistoryBackBypassWindow()
-        window.history.back()
-      }
+      if (window.history.state?.__conaiOverlayBackClose === overlayId) rewindOverlayEntry()
     }
   }, [enabled, overlayId])
 

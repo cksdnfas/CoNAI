@@ -163,7 +163,8 @@ export function BottomDrawerSheet({
         ) : null}
 
         <div className={cn(
-          'theme-drawer-body min-h-0 flex-1 overflow-y-auto pb-[calc(env(safe-area-inset-bottom)+5rem)]',
+          'theme-drawer-body min-h-0 flex-1 overflow-y-auto',
+          footer === null ? 'pb-[calc(env(safe-area-inset-bottom)+var(--theme-drawer-body-padding-y))]' : 'pb-[calc(env(safe-area-inset-bottom)+5rem)]',
           useControllerSurface && 'bg-background/92',
           bodyClassName,
         )}>

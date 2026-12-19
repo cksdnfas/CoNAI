@@ -167,7 +167,7 @@ export function WaveformThumb({ candidateId, fileHash, src, progress, ghost = fa
     const observer = new ResizeObserver(render)
     observer.observe(canvas)
     return () => observer.disconnect()
-  }, [canvasRef, peaks, progress, ghost])
+  }, [canvasRef, peaks, progress, ghost, className])
 
   // With seeking the wrapper takes the caller's size and the canvas fills it.
   const seekable = !!onSeek && !ghost

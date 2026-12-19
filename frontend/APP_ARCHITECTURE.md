@@ -38,7 +38,7 @@ current screen state. See `components/layout/app-shell.tsx`; these providers are
 | `/chat/mine` | `features/codex-chat` reuses `ChatSettingsMine` (내 설정) | `page.chat.view` |
 | `/files` | `features/files`. The legacy `?view=audio&folder=<id>` redirects to the audio route before rendering Files. | `page.files.view` |
 | `/posts` | `features/posts` (board and knowledge) | `page.posts.view` |
-| `/audio` (tasks by default, `?group=<id>` opens a task, optional `take=<id>` selects a take once, `view=review`, `history`, `editor`, `library&folder=<id>`) | `features/audio/audio-page.tsx`, `audio-folder-library.tsx`. The folder view uses shared Files IDs and the global `file:<id>` queue. | `page.audio.view` |
+| `/audio` (tasks by default, `?group=<id>` opens a task, optional `take=<id>` selects a take once, `view=review`, `history`, `library&folder=<id>`) | `features/audio/audio-page.tsx`, `audio-folder-library.tsx`. Task and review editors open in a modal. Legacy `view=editor` opens it once over the task. The folder view uses shared Files IDs and the global `file:<id>` queue. | `page.audio.view` |
 | `/sprite` | `features/sprite` | `page.sprite.view` |
 | `/settings` | `features/settings` | `page.settings.view`; `section=mine` uses `page.chat.view` |
 | `/wallpaper` | `features/wallpaper` | `page.wallpaper.view` |
@@ -54,6 +54,8 @@ The public workflow route has its own access flow; being inside the shell does n
 The library search drawer dismisses suggestions on an outside `click`. Collapsing the list on `pointerdown` moves the search, filter and history controls before the pointer is released.
 
 The skip link focuses the current main region without changing the router hash. A mobile sidebar keeps its opener for the entire open interval. `openDialogs()` excludes closed and inert surfaces so the top dialog owns Escape and background shortcuts resume on close.
+
+`useOverlayBackClose` adds one history entry per open overlay after React's effect replay. Closing from the UI consumes only its own `popstate` event. An immediate browser Back still reaches the next open overlay. On mobile, the audio task drawer waits for the requested group so switching tasks never opens the previous drawer in between.
 
 `components/layout/app-navigation.ts` is the one navigation model: each built-in page's path, pinnable header key,
 menu group (라이브러리 · 만들기 · 확장; `area` for `/characters`, `/prompts`, `/wildcards`, which are pinnable but in no menu; none for `/access` and `/settings`), plus the
