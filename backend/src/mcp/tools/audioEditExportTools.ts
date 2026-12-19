@@ -4,7 +4,8 @@ import { resolveMcpInlineWaitMs, type McpRequestContext } from '../context';
 import { errorResult, runToolResult as run } from '../toolResults';
 import { McpArtifactService } from '../../services/mcpArtifactService';
 import { saveAudioEdit } from '../../services/audio/audioEdit';
-import { AudioServiceError, audioCandidateFile, deleteAudioGroupCandidates, getAudioCandidate, restoreAudioCandidates } from '../../services/audio/audioService';
+import { AudioServiceError, audioCandidateFile, audioProjectCleanupPlan, deleteAudioGroupCandidates, deleteAudioProjectUnselectedCandidates, getAudioCandidate, restoreAudioCandidates } from '../../services/audio/audioService';
+import { publishRuntimeEvent } from '../../services/runtime-events/runtimeEventBus';
 import { audioBlobPath } from '../../services/audio/audioStore';
 import { AUDIO_ANALYSIS_MAX_SECONDS, analyzeAudioFile, type AudioAnalysisSource } from '../../services/audio/audioAnalysis';
 import { requireFileStoreReader } from '../../services/fileStoreAccess';
@@ -104,6 +105,21 @@ export function registerAudioEditExportTools(server: McpServer, context: McpRequ
   }) }, ({ group_id, candidate_ids, restore }) => run(() => changed(group_id, () => (restore
     ? restoreAudioCandidates(candidate_ids, group_id)
     : { deleted: deleteAudioGroupCandidates(group_id, candidate_ids, false).deleted }))));
+
+  server.registerTool('cleanup_audio_project_unselected', { description: 'Preview or soft-delete unselected candidates across an audio project. Omit expected_revision to preview counts and get plan_revision; pass expected_revision to soft-delete only if the matched set is unchanged. Defaults skip effects with zero selected takes and the 받은 파일 inbox. Selected takes are never deleted; files follow the normal retention policy.', inputSchema: z.object({
+    project_id: id,
+    exclude_unadopted_groups: z.boolean().optional().describe('Skip non-inbox effects with zero selected takes (default true)'),
+    exclude_inbox: z.boolean().optional().describe('Skip the project\'s 받은 파일 inbox (default true)'),
+    expected_revision: z.string().regex(/^[a-f0-9]{64}$/).optional().describe('plan_revision from a preview call; omit to preview without deleting'),
+  }) }, ({ project_id, exclude_unadopted_groups, exclude_inbox, expected_revision }) => run(() => {
+    const options = { excludeUnadoptedGroups: exclude_unadopted_groups, excludeInbox: exclude_inbox };
+    if (expected_revision === undefined) return audioProjectCleanupPlan(project_id, options);
+    const result = deleteAudioProjectUnselectedCandidates(project_id, expected_revision, options);
+    for (const groupId of result.affected_group_ids) {
+      publishRuntimeEvent({ name: 'audio.changed', topic: 'audio', payload: { group_id: groupId, project_id } });
+    }
+    return { deleted: result.deleted, group_count: result.group_count };
+  }));
 
   server.registerTool('export_audio_selected', { description: `Export selected takes with group-label names: one WAV/OGG or a ZIP. Returns download or export_job_id for get_audio_download when over ${AUDIO_EXPORT_INLINE_MAX_FILES} files. Manifest shows the first ${MANIFEST_FILE_LIMIT} files. Options follow saved settings unless supplied; if empty, select takes first.`, inputSchema: z.object({
     project_id: id,

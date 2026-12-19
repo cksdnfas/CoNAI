@@ -871,6 +871,120 @@ export function deleteAudioGroupCandidates(groupId: string, ids: unknown, includ
   }).immediate();
 }
 
+export interface AudioProjectCleanupOptions {
+  /** Skip non-inbox effects that have zero live selected takes (default true). */
+  excludeUnadoptedGroups?: boolean;
+  /** Skip the project's 받은 파일 inbox group (default true). */
+  excludeInbox?: boolean;
+}
+
+export interface AudioProjectCleanupPlan {
+  project_id: string;
+  exclude_unadopted_groups: boolean;
+  exclude_inbox: boolean;
+  /** Opaque revision over the options and sorted candidate IDs; required when executing the delete. */
+  plan_revision: string;
+  count: number;
+  group_count: number;
+  skipped_unadopted_group_count: number;
+  skipped_inbox_count: number;
+}
+
+const PROJECT_CLEANUP_UNDO_LIMIT = 5_000;
+
+function computeProjectCleanupPlan(projectId: string, options: AudioProjectCleanupOptions = {}): { plan: AudioProjectCleanupPlan; ids: string[]; groupIds: string[] } {
+  const project = getAudioProjectInfo(projectId);
+  const excludeUnadoptedGroups = options.excludeUnadoptedGroups !== false;
+  const excludeInbox = options.excludeInbox !== false;
+  const rows = db().prepare(`
+    SELECT c.id, c.group_id FROM audio_candidates c
+    JOIN audio_groups g ON g.id = c.group_id
+    WHERE g.project_id = ?
+      AND c.deleted_at IS NULL
+      AND c.review != 'selected'
+      AND (
+        (g.is_inbox = 1 AND ? = 0)
+        OR (
+          g.is_inbox = 0
+          AND (? = 0 OR EXISTS (
+            SELECT 1 FROM audio_candidates s
+            WHERE s.group_id = g.id AND s.deleted_at IS NULL AND s.review = 'selected'
+          ))
+        )
+      )
+    ORDER BY c.id
+  `).all(project.id, excludeInbox ? 1 : 0, excludeUnadoptedGroups ? 1 : 0) as Array<{ id: string; group_id: string }>;
+  const skippedUnadoptedGroupCount = excludeUnadoptedGroups
+    ? (db().prepare(`
+      SELECT count(*) AS n FROM audio_groups g
+      WHERE g.project_id = ?
+        AND g.is_inbox = 0
+        AND EXISTS (SELECT 1 FROM audio_candidates c WHERE c.group_id = g.id AND c.deleted_at IS NULL AND c.review != 'selected')
+        AND NOT EXISTS (SELECT 1 FROM audio_candidates s WHERE s.group_id = g.id AND s.deleted_at IS NULL AND s.review = 'selected')
+    `).get(project.id) as { n: number }).n
+    : 0;
+  const skippedInboxCount = excludeInbox
+    ? (db().prepare(`
+      SELECT count(*) AS n FROM audio_candidates c
+      JOIN audio_groups g ON g.id = c.group_id
+      WHERE g.project_id = ? AND g.is_inbox = 1 AND c.deleted_at IS NULL AND c.review != 'selected'
+    `).get(project.id) as { n: number }).n
+    : 0;
+  const ids = rows.map((row) => row.id);
+  const groupIds = [...new Set(rows.map((row) => row.group_id))];
+  const plan: AudioProjectCleanupPlan = {
+    project_id: project.id,
+    exclude_unadopted_groups: excludeUnadoptedGroups,
+    exclude_inbox: excludeInbox,
+    plan_revision: nativeEditRevision({
+      project_id: project.id,
+      exclude_unadopted_groups: excludeUnadoptedGroups,
+      exclude_inbox: excludeInbox,
+      ids,
+    }),
+    count: ids.length,
+    group_count: groupIds.length,
+    skipped_unadopted_group_count: skippedUnadoptedGroupCount,
+    skipped_inbox_count: skippedInboxCount,
+  };
+  return { plan, ids, groupIds };
+}
+
+/** Preview unselected candidates to soft-delete across a project, returning a compact revision instead of raw IDs. */
+export function audioProjectCleanupPlan(projectId: string, options: AudioProjectCleanupOptions = {}): AudioProjectCleanupPlan {
+  return computeProjectCleanupPlan(projectId, options).plan;
+}
+
+/**
+ * Soft-delete unselected candidates across a project only if the matched set still matches `expectedRevision`.
+ * Existing retention rules move unreferenced blobs to the RecycleBin when `recycleBinRetentionDays > 0`.
+ */
+export function deleteAudioProjectUnselectedCandidates(
+  projectId: string,
+  expectedRevision: unknown,
+  options: AudioProjectCleanupOptions = {},
+): { deleted: number; group_count: number; deleted_ids: string[]; affected_group_ids: string[] } {
+  if (typeof expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(expectedRevision)) {
+    throw new AudioServiceError('정리 확인용 plan_revision이 필요해.', 422);
+  }
+  return db().transaction(() => {
+    const { plan, ids, groupIds } = computeProjectCleanupPlan(projectId, options);
+    if (plan.plan_revision !== expectedRevision) {
+      throw new AudioServiceError('정리 대상이 바뀌었어. 다시 확인해줘.', 409);
+    }
+    if (ids.length === 0) return { deleted: 0, group_count: 0, deleted_ids: [], affected_group_ids: [] };
+    const at = now();
+    const info = db().prepare(`UPDATE audio_candidates SET deleted_at = ?, updated_at = ? WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))`)
+      .run(at, at, JSON.stringify(ids));
+    return {
+      deleted: info.changes,
+      group_count: groupIds.length,
+      deleted_ids: ids.length <= PROJECT_CLEANUP_UNDO_LIMIT ? ids : [],
+      affected_group_ids: groupIds,
+    };
+  }).immediate();
+}
+
 /* ---------------------------------------------------------------- comments */
 
 export function listAudioGroupComments(groupId: string, options: { status?: unknown; limit?: unknown; offset?: unknown } = {}): AudioComment[] {

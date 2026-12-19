@@ -498,6 +498,75 @@ test('audio workspace: edits, exports, deletion plan and MCP tools', { timeout: 
     assert.ok(service.getAudioCandidate(b.id).deleted_at)
   })
 
+  await t.test('project cleanup: options, permissions, stale plan_revision 409, and undo preservation', async () => {
+    const target = service.createAudioProject({ name: '프로젝트 정리' }, editorId)
+    const untouched = service.createAudioProject({ name: '다른 프로젝트' }, editorId)
+    const adopted = service.createAudioGroup(target.id, { name: '채택 있음', label: 'proj_adopted_[00]' })
+    const unadopted = service.createAudioGroup(target.id, { name: '채택 없음', label: 'proj_unadopted_[00]' })
+    const otherGroup = service.createAudioGroup(untouched.id, { name: '타 프로젝트', label: 'proj_other_[00]' })
+    const at = new Date().toISOString()
+    const add = (groupId: string, name: string, review: 'pending' | 'selected' | 'rejected', deletedAt: string | null = null) => {
+      const id = crypto.randomUUID()
+      audioDb.prepare(`INSERT INTO audio_candidates (id, group_id, file_hash, origin, name, review, notes, created_at, updated_at, deleted_at)
+        VALUES (?, ?, ?, 'uploaded', ?, ?, '', ?, ?, ?)`).run(id, groupId, source.file_hash, name, review, at, at, deletedAt)
+      return id
+    }
+    const aSel = add(adopted.id, 'a-sel', 'selected')
+    const aPend = add(adopted.id, 'a-pend', 'pending')
+    const aRej = add(adopted.id, 'a-rej', 'rejected')
+    const aOldDel = add(adopted.id, 'a-old-del', 'pending', '2026-01-01T00:00:00.000Z')
+    const uPend = add(unadopted.id, 'u-pend', 'pending')
+    const iPend = add(target.inbox_group_id!, 'i-pend', 'pending')
+    const iSel = add(target.inbox_group_id!, 'i-sel', 'selected')
+    const oPend = add(otherGroup.id, 'o-pend', 'pending')
+
+    const defPlan = (await call(`/api/audio/projects/${target.id}/candidates/deletion`, listenerId)).json().data
+    assert.equal(defPlan.exclude_unadopted_groups, true)
+    assert.equal(defPlan.exclude_inbox, true)
+    assert.equal(defPlan.count, 2)
+    assert.equal(defPlan.group_count, 1)
+    assert.equal(defPlan.skipped_unadopted_group_count, 1)
+    assert.equal(defPlan.skipped_inbox_count, 1)
+    assert.match(defPlan.plan_revision, /^[a-f0-9]{64}$/)
+
+    const inclUnadopted = (await call(`/api/audio/projects/${target.id}/candidates/deletion?exclude_unadopted_groups=false&exclude_inbox=true`, listenerId)).json().data
+    assert.equal(inclUnadopted.count, 3)
+    assert.equal(inclUnadopted.skipped_unadopted_group_count, 0)
+    const inclInbox = (await call(`/api/audio/projects/${target.id}/candidates/deletion?exclude_unadopted_groups=true&exclude_inbox=false`, listenerId)).json().data
+    assert.equal(inclInbox.count, 3)
+    assert.equal(inclInbox.skipped_inbox_count, 0)
+    const allPlan = (await call(`/api/audio/projects/${target.id}/candidates/deletion?exclude_unadopted_groups=false&exclude_inbox=false`, listenerId)).json().data
+    assert.equal(allPlan.count, 4)
+    assert.equal(allPlan.group_count, 3)
+
+    assert.equal((await call(`/api/audio/projects/${target.id}/candidates/deletion?exclude_inbox=bad`, listenerId)).status, 422)
+    assert.equal((await call(`/api/audio/projects/${target.id}/candidates/delete`, editorId, { method: 'POST', body: JSON.stringify({ plan_revision: 'bad' }) })).status, 422)
+    assert.equal((await call(`/api/audio/projects/${target.id}/candidates/delete`, listenerId, { method: 'POST', body: JSON.stringify({ plan_revision: defPlan.plan_revision }) })).status, 403)
+
+    select(aPend)
+    const conflict = await call(`/api/audio/projects/${target.id}/candidates/delete`, editorId, { method: 'POST', body: JSON.stringify({ plan_revision: defPlan.plan_revision }) })
+    assert.equal(conflict.status, 409)
+    assert.equal(service.getAudioCandidate(aRej).deleted_at, null, 'stale plan deletes nothing')
+    service.setAudioCandidateReview(aPend, { review: 'pending' })
+
+    const done = await call(`/api/audio/projects/${target.id}/candidates/delete`, editorId, { method: 'POST', body: JSON.stringify({ plan_revision: defPlan.plan_revision }) })
+    assert.equal(done.status, 200)
+    assert.equal(done.json().data.deleted, 2)
+    assert.equal(done.json().data.group_count, 1)
+    assert.deepEqual([...done.json().data.deleted_ids].sort(), [aPend, aRej].sort())
+    assert.ok(service.getAudioCandidate(aPend).deleted_at)
+    assert.ok(service.getAudioCandidate(aRej).deleted_at)
+    assert.equal(service.getAudioCandidate(aSel).deleted_at, null)
+    assert.equal(service.getAudioCandidate(aOldDel).deleted_at, '2026-01-01T00:00:00.000Z')
+    assert.equal(service.getAudioCandidate(uPend).deleted_at, null)
+    assert.equal(service.getAudioCandidate(iPend).deleted_at, null)
+    assert.equal(service.getAudioCandidate(iSel).deleted_at, null)
+    assert.equal(service.getAudioCandidate(oPend).deleted_at, null)
+    assert.equal((await call(`/api/audio/projects/${target.id}/candidates/delete`, editorId, { method: 'POST', body: JSON.stringify({ plan_revision: defPlan.plan_revision }) })).status, 409)
+    assert.deepEqual(service.restoreAudioCandidates(done.json().data.deleted_ids), { restored: 2 })
+    assert.equal(service.getAudioCandidate(aOldDel).deleted_at, '2026-01-01T00:00:00.000Z')
+  })
+
   // ---------------------------------------------------------------- MCP
   await t.test('MCP: edit / cleanup / export / download tools, artifact ownership, review follows edit grants', async () => {
     const { createMcpServer } = await import('../src/mcp/server')
@@ -527,9 +596,9 @@ test('audio workspace: edits, exports, deletion plan and MCP tools', { timeout: 
     const editor = await connect({ accountId: editorId, accountType: 'guest' })
     const listenerTools = await names(listener)
     assert.ok(listenerTools.includes('get_audio_download') && listenerTools.includes('export_audio_selected'))
-    assert.ok(!listenerTools.includes('edit_audio_candidate') && !listenerTools.includes('delete_unselected_audio_candidates'))
+    assert.ok(!listenerTools.includes('edit_audio_candidate') && !listenerTools.includes('delete_unselected_audio_candidates') && !listenerTools.includes('cleanup_audio_project_unselected'))
     const editorTools = await names(editor)
-    assert.ok(editorTools.includes('edit_audio_candidate') && editorTools.includes('delete_unselected_audio_candidates'))
+    assert.ok(editorTools.includes('edit_audio_candidate') && editorTools.includes('delete_unselected_audio_candidates') && editorTools.includes('cleanup_audio_project_unselected'))
     assert.ok(['set_audio_candidate_review', 'delete_audio_candidate', 'create_audio_group_comment'].every((name) => editorTools.includes(name)), 'edit grants include requested review, comments and single-take deletion')
 
     const edited = await tool(editor, 'edit_audio_candidate', { candidate_id: source.id, start: 0.1, end: 0.9, speed: 1.5, request_key: 'mcp-edit-0001' })
@@ -543,6 +612,31 @@ test('audio workspace: edits, exports, deletion plan and MCP tools', { timeout: 
     assert.match(refused.text, /채택/)
     const cleared = await tool(editor, 'delete_unselected_audio_candidates', { group_id: snow.id, candidate_ids: [edited.json().candidate_id] })
     assert.deepEqual(cleared.json(), { deleted: 1 })
+
+    const { subscribeToRuntimeEvents } = await import('../src/services/runtime-events/runtimeEventBus')
+    const audioEvents: Array<{ group_id: string; project_id: string }> = []
+    const unsubAudio = subscribeToRuntimeEvents((envelope) => {
+      if (envelope.name === 'audio.changed') audioEvents.push(envelope.payload as { group_id: string; project_id: string })
+    })
+    try {
+      const mcpProject = service.createAudioProject({ name: 'MCP 정리' }, editorId)
+      const mcpGroup = service.createAudioGroup(mcpProject.id, { name: '효과', label: 'mcp_clean_[00]' })
+      const keep = await service.importAudioUpload({ groupId: mcpGroup.id }, staged(tone('mc1.wav', 410)), 'keep.wav', null)
+      const drop = await service.importAudioUpload({ groupId: mcpGroup.id }, staged(tone('mc2.wav', 420)), 'drop.wav', null)
+      select(keep.id)
+      const preview = await tool(editor, 'cleanup_audio_project_unselected', { project_id: mcpProject.id })
+      assert.equal(preview.error, false, preview.text)
+      assert.equal(preview.json().count, 1)
+      const cleaned = await tool(editor, 'cleanup_audio_project_unselected', { project_id: mcpProject.id, expected_revision: preview.json().plan_revision })
+      assert.equal(cleaned.error, false, cleaned.text)
+      assert.deepEqual(cleaned.json(), { deleted: 1, group_count: 1 })
+      assert.ok(service.getAudioCandidate(drop.id).deleted_at)
+      assert.equal(service.getAudioCandidate(keep.id).deleted_at, null)
+      assert.deepEqual(audioEvents.filter((event) => event.project_id === mcpProject.id), [{ group_id: mcpGroup.id, project_id: mcpProject.id }])
+      assert.equal((await tool(editor, 'cleanup_audio_project_unselected', { project_id: mcpProject.id, expected_revision: preview.json().plan_revision })).error, true)
+    } finally {
+      unsubAudio()
+    }
 
     const exported = await tool(editor, 'export_audio_selected', { project_id: project.id, audio_group_id: snow.id, format: 'wav', normalize: false, trim_silence: true })
     assert.equal(exported.error, false, exported.text)

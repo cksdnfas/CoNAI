@@ -203,6 +203,7 @@ const TOOLS: Record<string, { group: ChatToolGroupId; label: Copy; ko: string }>
   set_audio_group_comment_status: { group: 'audio-ops', label: { ko: '코멘트 완료 처리', en: 'Complete comment' }, ko: '작업 요청 코멘트를 완료로 표시하거나 다시 열어.' },
   edit_audio_candidate: { group: 'audio-ops', label: { ko: '편집본 저장', en: 'Save audio edit' }, ko: '후보를 자르고 음량·피치·속도·페이드를 바꾼 편집본을 새 후보로 저장해. 원본은 그대로야.' },
   delete_unselected_audio_candidates: { group: 'audio-delete', label: { ko: '미채택 정리', en: 'Clear unselected takes' }, ko: '그룹의 미채택 후보를 지우거나(되돌릴 수 있어) 되살려. 채택된 후보는 지우지 않아.' },
+  cleanup_audio_project_unselected: { group: 'audio-delete', label: { ko: '프로젝트 미채택 정리', en: 'Clear project unselected takes' }, ko: '프로젝트 전체의 미채택 후보를 미리 보고 리비전이 같을 때 소프트 삭제해. 기본으로 채택본 없는 효과음과 받은 파일은 건너뛰어.' },
   export_audio_selected: { group: 'audio-ops', label: { ko: '채택본 내보내기', en: 'Export selected takes' }, ko: '채택된 효과음을 그룹 라벨 파일명으로 WAV·OGG 또는 ZIP으로 내보내.' },
   get_audio_download: { group: 'audio', label: { ko: '오디오 내려받기', en: 'Download audio' }, ko: '후보 파일이나 내보내기 결과의 다운로드 링크를 받아.' },
   get_chat_setup_guide: { group: 'configure', label: { ko: '설정 안내 읽기', en: 'Read setup guide' }, ko: '프로필·표시 블록을 어떻게 짜는지 안내를 읽어.' },

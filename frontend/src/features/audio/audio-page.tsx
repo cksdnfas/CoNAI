@@ -88,7 +88,7 @@ import { runtimeJobQueryKey, useRuntimeJob } from '@/lib/use-runtime-job'
 import { useDesktopPageLayout } from '@/lib/use-desktop-page-layout'
 import { cn } from '@/lib/utils'
 import { AudioCandidateRow, AudioOrderRow, activeJobCount, arrangeCandidates } from './audio-candidate-list'
-import { AudioCleanupDialog, AudioCommentsDialog, AudioDeletedTakesDialog, AudioGroupDialog, AudioProjectDialog } from './audio-dialogs'
+import { AudioCleanupDialog, AudioCommentsDialog, AudioDeletedTakesDialog, AudioGroupDialog, AudioProjectCleanupDialog, AudioProjectDialog } from './audio-dialogs'
 import { AudioEditorPanel, defaultParams, editProblem } from './audio-editor-panel'
 import { AudioGenerateBar, useAudioGenerateDraft } from './audio-generate-bar'
 import { autoAudioLabel } from './audio-naming'
@@ -106,7 +106,7 @@ const PAGE_SIZE = 200
 /** Failed orders stay listed (with retry) for a day. */
 const FAILED_ORDER_WINDOW_MS = 24 * 60 * 60 * 1000
 
-type Dialog = 'project-new' | 'project-edit' | 'group-edit' | 'comments' | 'cleanup' | 'deleted' | 'settings' | null
+type Dialog = 'project-new' | 'project-edit' | 'project-cleanup' | 'group-edit' | 'comments' | 'cleanup' | 'deleted' | 'settings' | null
 type ReviewTab = 'all' | AudioReview
 
 function readStored(key: string) {
@@ -856,6 +856,7 @@ function AudioPageContent() {
           onNewProject={() => setDialog('project-new')}
           onEditProject={(entry) => { setEditingProject(entry); setDialog('project-edit') }}
           onExportProject={(entry) => void runExport({ projectId: entry.id })}
+          onCleanupProject={(entry) => { setEditingProject(entry); setDialog('project-cleanup') }}
           onDeleteProject={(entry) => void removeProject(entry)}
           onCreateGroup={createEffect}
           onCreateFolder={createFolder}
@@ -1073,6 +1074,18 @@ function AudioPageContent() {
             setGroupId(null)
           }
         }}
+      />
+      <AudioProjectCleanupDialog
+        open={dialog === 'project-cleanup'}
+        project={editingProject}
+        onClose={() => setDialog(null)}
+        onDone={() => {
+          setDialog(null)
+          setSelectedId(null)
+          setChecked(new Set())
+          refreshAll()
+        }}
+        onRestored={refreshAll}
       />
       <AudioGroupDialog
         open={dialog === 'group-edit'}

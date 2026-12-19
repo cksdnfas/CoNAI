@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  Eraser,
   Filter,
   Folder,
   FolderOpen,
@@ -76,6 +77,7 @@ export function AudioSidebar({
   onNewProject,
   onEditProject,
   onExportProject,
+  onCleanupProject,
   onDeleteProject,
   onCreateGroup,
   onCreateFolder,
@@ -115,6 +117,7 @@ export function AudioSidebar({
   onNewProject: () => void
   onEditProject: (project: AudioProject) => void
   onExportProject: (project: AudioProject) => void
+  onCleanupProject: (project: AudioProject) => void
   onDeleteProject: (project: AudioProject) => void
   /** Resolves true once the effect exists (the page opens it). */
   onCreateGroup: (projectId: string, name: string, folderId: string | null) => Promise<boolean>
@@ -303,6 +306,7 @@ export function AudioSidebar({
               {canDelete ? (
                 <>
                   <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => onCleanupProject(project)}><Eraser />{t({ ko: '미채택 후보 일괄 정리', en: 'Clean up unselected takes' })}</DropdownMenuItem>
                   <DropdownMenuItem variant="destructive" onSelect={() => onDeleteProject(project)}><Trash2 />{t({ ko: '프로젝트 삭제', en: 'Delete project' })}</DropdownMenuItem>
                 </>
               ) : null}

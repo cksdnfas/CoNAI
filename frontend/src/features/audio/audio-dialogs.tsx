@@ -12,19 +12,23 @@ import { Input } from '@/components/ui/input'
 import { LoadingState } from '@/components/ui/loading-state'
 import { Modal, ModalBody, ModalFooter } from '@/components/ui/modal'
 import { Select } from '@/components/ui/select'
+import { SettingsSwitchRow } from '@/components/ui/settings-switch-row'
 import { Textarea } from '@/components/ui/textarea'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useI18n } from '@/i18n'
 import {
   AUDIO_QUERY_KEY,
   audioDeletionPlan,
+  audioProjectCleanupPlan,
   createAudioComment,
   createAudioProject,
   deleteAudioComment,
   deleteAudioGroupCandidates,
+  deleteAudioProjectUnselectedCandidates,
   listAudioCandidates,
   listAudioComments,
   listAudioGroups,
+  restoreAudioCandidateIds,
   restoreAudioCandidates,
   setAudioCommentStatus,
   updateAudioComment,
@@ -403,6 +407,112 @@ export function AudioCleanupDialog({ open, group, onClose, onDone, onRestored }:
         <span className="flex-1" />
         <Button variant="ghost" disabled={busy} onClick={onClose}>{t({ ko: '취소', en: 'Cancel' })}</Button>
         <Button variant="destructive" disabled={busy || !plan.data || plan.data.count === 0} onClick={() => void run()}>{t({ ko: '정리', en: 'Clean up' })}</Button>
+      </ModalFooter>
+    </Modal>
+  )
+}
+
+/* ------------------------------------------------------------------------------------------------ project cleanup */
+
+export function AudioProjectCleanupDialog({ open, project, onClose, onDone, onRestored }: {
+  open: boolean
+  project: AudioProject | null
+  onClose: () => void
+  onDone: () => void
+  onRestored: () => void
+}) {
+  const { t } = useI18n()
+  const { showSnackbar } = useSnackbar()
+  const [excludeUnadoptedGroups, setExcludeUnadoptedGroups] = useState(true)
+  const [excludeInbox, setExcludeInbox] = useState(true)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    setExcludeUnadoptedGroups(true)
+    setExcludeInbox(true)
+  }, [open, project?.id])
+
+  const plan = useQuery({
+    // Outside the 'audio' prefix: queue events must not shift the plan under confirmation.
+    queryKey: ['audio-project-cleanup-plan', project?.id, excludeUnadoptedGroups, excludeInbox],
+    queryFn: () => audioProjectCleanupPlan(project!.id, { excludeUnadoptedGroups, excludeInbox }),
+    enabled: open && Boolean(project),
+    staleTime: Infinity,
+    gcTime: 0,
+  })
+  const data = plan.data
+  const skipped = data ? [
+    data.skipped_unadopted_group_count > 0 ? t({ ko: '채택 없는 효과음 {count}개', en: '{count} effects with no adopted take' }, { count: data.skipped_unadopted_group_count }) : null,
+    data.skipped_inbox_count > 0 ? t({ ko: '받은 파일 후보 {count}개', en: '{count} inbox takes' }, { count: data.skipped_inbox_count }) : null,
+  ].filter((part): part is string => Boolean(part)) : []
+
+  const run = async () => {
+    if (!project || !data || data.count === 0) return
+    setBusy(true)
+    try {
+      const result = await deleteAudioProjectUnselectedCandidates(project.id, data.plan_revision, { excludeUnadoptedGroups, excludeInbox })
+      const ids = result.deleted_ids
+      const canUndo = ids.length > 0 && ids.length === result.deleted
+      const undo = async () => {
+        try {
+          const restored = await restoreAudioCandidateIds(ids)
+          showSnackbar({ message: t({ ko: '후보 {count}개를 되돌렸어.', en: 'Brought back {count} takes.' }, { count: restored.restored }) })
+        } catch (error) {
+          showSnackbar({ message: getErrorMessage(error, t({ ko: '되돌리지 못했어.', en: 'Could not bring them back.' })), tone: 'error' })
+        } finally {
+          onRestored()
+        }
+      }
+      showSnackbar({
+        message: t({ ko: '효과음 {groups}개에서 후보 {count}개를 지웠어.', en: 'Deleted {count} takes across {groups} effects.' }, { groups: result.group_count, count: result.deleted }),
+        ...(canUndo ? { action: { label: t({ ko: '되돌리기', en: 'Undo' }), onClick: () => { void undo() } } } : {}),
+      })
+      onDone()
+    } catch (error) {
+      showSnackbar({ message: getErrorMessage(error, t({ ko: '실패했어.', en: 'Failed.' })), tone: 'error' })
+      await plan.refetch()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal open={open && Boolean(project)} title={t({ ko: '미채택 후보 일괄 정리', en: 'Clean up unselected takes' })} onClose={() => { if (!busy) onClose() }} size="md">
+      <ModalBody>
+        <div className="border-y border-line">
+          <SettingsSwitchRow
+            label={t({ ko: '채택본 없는 효과음 건너뛰기', en: 'Skip effects with no adopted take' })}
+            checked={excludeUnadoptedGroups}
+            disabled={busy}
+            onCheckedChange={setExcludeUnadoptedGroups}
+          />
+          <SettingsSwitchRow
+            label={t({ ko: '받은 파일 제외', en: 'Exclude inbox' })}
+            checked={excludeInbox}
+            disabled={busy}
+            onCheckedChange={setExcludeInbox}
+          />
+        </div>
+        <div className="space-y-1">
+          <p className="text-sm">
+            {plan.isError
+              ? t({ ko: '정리 대상을 불러오지 못했어.', en: 'Could not load takes to clean up.' })
+              : !data
+                ? '…'
+                : data.count === 0
+                  ? t({ ko: '정리할 미채택 후보가 없어.', en: 'No unselected takes to clean up.' })
+                  : t({ ko: '효과음 {groups}개에서 미채택 후보 {count}개를 지워. 나중에 되돌릴 수 있어.', en: 'Deletes {count} unselected takes across {groups} effects. You can bring them back later.' }, { groups: data.group_count, count: data.count })}
+          </p>
+          {skipped.length > 0 ? (
+            <p className="text-xs text-muted-foreground">{t({ ko: '건너뜀: {items}', en: 'Skipped: {items}' }, { items: skipped.join(' · ') })}</p>
+          ) : null}
+        </div>
+      </ModalBody>
+      <ModalFooter separated className="mt-4">
+        <span className="flex-1" />
+        <Button variant="ghost" disabled={busy} onClick={onClose}>{t({ ko: '취소', en: 'Cancel' })}</Button>
+        {plan.isError ? <Button variant="secondary" disabled={busy} onClick={() => void plan.refetch()}>{t({ ko: '다시 시도', en: 'Retry' })}</Button> : null}
+        <Button variant="destructive" disabled={busy || !data || data.count === 0} onClick={() => void run()}>{t({ ko: '정리', en: 'Clean up' })}</Button>
       </ModalFooter>
     </Modal>
   )

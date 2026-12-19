@@ -127,7 +127,7 @@ export const CHAT_PAGE_KIND_TOOLS: Partial<Record<string, ReadonlySet<string>>> 
     'list_audio_folders', 'create_audio_folder', 'update_audio_folder',
     'set_audio_candidate_review', 'delete_audio_candidate', 'create_audio_group_comment', 'update_audio_group_comment', 'delete_audio_group_comment',
     'set_audio_group_comment_status', 'list_audio_workflows', 'order_audio', 'get_audio_order', 'cancel_audio_order', 'retry_audio_order_job',
-    'edit_audio_candidate', 'delete_unselected_audio_candidates', 'export_audio_selected', 'get_audio_download', 'analyze_audio',
+    'edit_audio_candidate', 'delete_unselected_audio_candidates', 'cleanup_audio_project_unselected', 'export_audio_selected', 'get_audio_download', 'analyze_audio',
   ]),
 };
 
@@ -401,6 +401,7 @@ const TOOL_SCOPES: Record<string, McpHttpScope> = {
   delete_audio_group_comment: 'delete',
   edit_audio_candidate: 'organize',
   delete_unselected_audio_candidates: 'delete',
+  cleanup_audio_project_unselected: 'delete',
   // Whole effect / folder / project deletes require the general organize grant.
   delete_audio_group: 'delete',
   delete_audio_folder: 'delete',

@@ -287,7 +287,44 @@ export const audioDeletionPlan = (groupId: string, scope: 'all' | 'unselected', 
 export const deleteAudioGroupCandidates = (groupId: string, candidateIds: string[], includeSelected: boolean) =>
   requestApiData<{ deleted: number; deleted_ids: string[] }>(`/api/audio/groups/${enc(groupId)}/candidates/delete`, body({ candidate_ids: candidateIds, include_selected: includeSelected }))
 
+export interface AudioProjectCleanupOptions {
+  excludeUnadoptedGroups?: boolean
+  excludeInbox?: boolean
+}
+export interface AudioProjectCleanupPlan {
+  project_id: string
+  exclude_unadopted_groups: boolean
+  exclude_inbox: boolean
+  plan_revision: string
+  count: number
+  group_count: number
+  skipped_unadopted_group_count: number
+  skipped_inbox_count: number
+}
+export const audioProjectCleanupPlan = (projectId: string, options: AudioProjectCleanupOptions = {}) => {
+  const params = new URLSearchParams()
+  if (options.excludeUnadoptedGroups !== undefined) params.set('exclude_unadopted_groups', String(options.excludeUnadoptedGroups))
+  if (options.excludeInbox !== undefined) params.set('exclude_inbox', String(options.excludeInbox))
+  const query = params.toString()
+  return requestApiData<AudioProjectCleanupPlan>(`/api/audio/projects/${enc(projectId)}/candidates/deletion${query ? `?${query}` : ''}`)
+}
+export const deleteAudioProjectUnselectedCandidates = (projectId: string, planRevision: string, options: AudioProjectCleanupOptions = {}) =>
+  requestApiData<{ deleted: number; group_count: number; deleted_ids: string[] }>(`/api/audio/projects/${enc(projectId)}/candidates/delete`, body({
+    plan_revision: planRevision,
+    exclude_unadopted_groups: options.excludeUnadoptedGroups,
+    exclude_inbox: options.excludeInbox,
+  }))
+
 export const restoreAudioCandidates = (ids: string[]) => requestApiData<{ restored: number }>('/api/audio/candidates/restore', body({ ids }))
+
+/** Restore more than the 500-id endpoint cap sequentially. */
+export async function restoreAudioCandidateIds(ids: string[]): Promise<{ restored: number }> {
+  let restored = 0
+  for (let offset = 0; offset < ids.length; offset += 500) {
+    restored += (await restoreAudioCandidates(ids.slice(offset, offset + 500))).restored
+  }
+  return { restored }
+}
 
 /** Upload into a group (or a project's inbox). Partial failures come back in `failed`. */
 export async function uploadAudioFiles(target: { groupId: string } | { projectId: string }, files: File[]) {

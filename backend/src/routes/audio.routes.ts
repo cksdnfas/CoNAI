@@ -49,7 +49,7 @@ import {
   type AudioListOptions,
   type AudioListPage,
 } from '../services/audio/audioService';
-import { audioDeletionPlan, deleteAudioGroupCandidates } from '../services/audio/audioService';
+import { audioDeletionPlan, audioProjectCleanupPlan, deleteAudioGroupCandidates, deleteAudioProjectUnselectedCandidates } from '../services/audio/audioService';
 import { renderAudioEditPreview, saveAudioEdit } from '../services/audio/audioEdit';
 import {
   AUDIO_EXPORT_INLINE_MAX_FILES,
@@ -328,6 +328,14 @@ router.post('/candidates/:candidateId/edit', edit, asyncHandler(async (req, res)
 
 /* ------------------------------------------------------------------ deletion plan */
 
+function parseOptionalBoolean(value: unknown): boolean | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value === 'boolean') return value;
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  throw new AudioServiceError('옵션은 true 또는 false여야 해.', 422);
+}
+
 /** GET /api/audio/groups/:id/candidates/deletion?scope=all|unselected&candidate_id= — the frozen id list to confirm. */
 router.get('/groups/:groupId/candidates/deletion', (req, res) => {
   res.json({ success: true, data: audioDeletionPlan(param(req, 'groupId'), req.query.scope, req.query.candidate_id ?? req.query.candidateId) });
@@ -336,6 +344,29 @@ router.get('/groups/:groupId/candidates/deletion', (req, res) => {
 router.post('/groups/:groupId/candidates/delete', requireDelete, (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   res.json({ success: true, data: deleteAudioGroupCandidates(param(req, 'groupId'), body.candidate_ids ?? body.candidateIds, body.include_selected === true || body.includeSelected === true) });
+});
+/** GET /api/audio/projects/:id/candidates/deletion?exclude_unadopted_groups=true&exclude_inbox=true — preview plan with opaque revision. */
+router.get('/projects/:projectId/candidates/deletion', (req, res) => {
+  res.json({
+    success: true,
+    data: audioProjectCleanupPlan(param(req, 'projectId'), {
+      excludeUnadoptedGroups: parseOptionalBoolean(req.query.exclude_unadopted_groups ?? req.query.excludeUnadoptedGroups),
+      excludeInbox: parseOptionalBoolean(req.query.exclude_inbox ?? req.query.excludeInbox),
+    }),
+  });
+});
+/** POST /api/audio/projects/:id/candidates/delete { plan_revision, exclude_unadopted_groups?, exclude_inbox? } — soft delete matching unselected takes. */
+router.post('/projects/:projectId/candidates/delete', requireDelete, (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const { deleted, group_count, deleted_ids } = deleteAudioProjectUnselectedCandidates(
+    param(req, 'projectId'),
+    body.plan_revision ?? body.planRevision,
+    {
+      excludeUnadoptedGroups: parseOptionalBoolean(body.exclude_unadopted_groups ?? body.excludeUnadoptedGroups),
+      excludeInbox: parseOptionalBoolean(body.exclude_inbox ?? body.excludeInbox),
+    },
+  );
+  res.json({ success: true, data: { deleted, group_count, deleted_ids } });
 });
 
 /* ------------------------------------------------------------------ export */

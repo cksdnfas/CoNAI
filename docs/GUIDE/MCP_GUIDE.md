@@ -543,6 +543,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `set_audio_group_comment_status` | 작업 요청 완료 처리·되돌리기(읽은 `revision` 필요) | `organize` |
 | `edit_audio_candidate` | 구간·음량·피치·속도·페이드 편집본을 새 후보로 저장(원본 보존) | `organize` |
 | `delete_unselected_audio_candidates` | 미채택 후보를 지움(소프트 삭제, 되돌릴 수 있음). `restore: true`면 그 그룹의 지운 후보를 되살림(`list_audio_candidates`의 `deleted: "only"`로 확인). 지울 때 채택 후보가 섞이면 전체 거부 | `delete` |
+| `cleanup_audio_project_unselected` | 프로젝트 전체의 미채택 후보를 미리 보거나 소프트 삭제(기본: 채택본 0개인 효과음과 받은 파일 제외). `expected_revision`을 생략하면 건수·건너뛴 수·`plan_revision`만 반환, 넘기면 대상이 그대로일 때만 실행(바뀌었으면 409) | `delete` |
 | `export_audio_selected` | 채택본을 그룹 라벨 파일명으로 내보내기(WAV/OGG, 여러 개면 ZIP, 20개 초과는 백그라운드; 제어·다운로드 필드를 우선 반환하고 `manifest.files`는 최대 25건 요약) | `organize` |
 | `order_audio` | 그룹에 생성 주문(1~50개, seed는 기준값 +1씩). `seconds`는 길이 역할이 있는 워크플로에서만 쓰고(생략 시 필드 기본값, 없으면 3), seed 역할이 없으면 작업마다 새 시드. 가사·BPM 같은 커스텀 스칼라 필드는 `inputs`로 보내며 필수 누락·잘못된 선택지는 주문을 저장하기 전에 거절 | `generate` |
 | `wait_audio_order` | 주문이 끝날 때까지 대기(채팅에서는 제공되지 않음) | `generate` |
