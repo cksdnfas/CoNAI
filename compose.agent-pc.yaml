@@ -1,0 +1,52 @@
+# Optional isolated Agent PC (opencue/agenticbrowser + Chromium + noVNC + Streamable HTTP MCP).
+#
+# Overlay with production CoNAI:
+#   docker compose -f compose.yaml -f compose.agent-pc.yaml up -d --build
+# Overlay with QA CoNAI:
+#   docker compose -f compose.qa.yaml -f compose.agent-pc.yaml up -d --build
+# Standalone:
+#   docker compose -f compose.agent-pc.yaml up -d --build
+#
+# In CoNAI (Settings -> AI Connections -> External MCP):
+#   Transport: HTTP (Streamable HTTP)
+#   URL:       http://agent-pc:8080/mcp   (or http://127.0.0.1:18080/mcp if CoNAI runs on the host)
+#   Header:    Authorization: Bearer <AGENT_PC_MCP_TOKEN>
+#   noVNC UI:  http://127.0.0.1:6080/vnc.html
+services:
+  agent-pc:
+    image: conai-agent-pc:latest
+    build:
+      context: ./docker/agent-pc
+      dockerfile: Dockerfile
+    hostname: agent-pc
+    ports:
+      - "127.0.0.1:${AGENT_PC_VNC_PORT:-6080}:6080"
+      - "127.0.0.1:${AGENT_PC_MCP_PORT:-18080}:8080"
+    environment:
+      AGENT_PC_MCP_TOKEN: ${AGENT_PC_MCP_TOKEN:-}
+      AGENT_PC_VNC_PASSWORD: ${AGENT_PC_VNC_PASSWORD:-}
+      AGENT_PC_ALLOW_NO_AUTH: ${AGENT_PC_ALLOW_NO_AUTH:-false}
+      AGENT_PC_SCREEN_SIZE: ${AGENT_PC_SCREEN_SIZE:-1366x900x24}
+      AGENT_PC_AUTO_OPEN_BROWSER: ${AGENT_PC_AUTO_OPEN_BROWSER:-1}
+      EGO_LINUX_LOW_MEMORY_MB: ${EGO_LINUX_LOW_MEMORY_MB:-0}
+      EGO_LINUX_TASK_SPACE_STORAGE: ${EGO_LINUX_TASK_SPACE_STORAGE:-}
+      TZ: ${TZ:-Asia/Seoul}
+    volumes:
+      - conai-agent-pc-data:/data
+    shm_size: 1gb
+    mem_limit: ${AGENT_PC_MEM_LIMIT:-2g}
+    cpus: ${AGENT_PC_CPUS:-2}
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  conai-agent-pc-data:

@@ -1,0 +1,93 @@
+# Isolated Docker Agent PC: opencue/agenticbrowser (EGO browser) + Chromium + noVNC + Streamable HTTP MCP.
+FROM node:24-bookworm-slim AS build
+
+ARG AGENTICBROWSER_REPO=https://github.com/opencue/agenticbrowser.git
+ARG AGENTICBROWSER_REF=9bdc394c6c3d778ce9e175d8c899db5ee4764735
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    git \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN git init agenticbrowser \
+  && cd agenticbrowser \
+  && git remote add origin "${AGENTICBROWSER_REPO}" \
+  && git fetch --depth 1 origin "${AGENTICBROWSER_REF}" \
+  && git checkout --detach FETCH_HEAD
+
+RUN cd /src/agenticbrowser/package/ego-browser-v2 \
+  && CI=true npm ci --no-audit --no-fund \
+  && CI=true npm run build \
+  && rm -rf node_modules
+
+RUN cd /src/agenticbrowser/package/ego-linux \
+  && CI=true npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+WORKDIR /src/agent-pc
+COPY package.json ./
+RUN npm install --omit=dev --no-audit --no-fund
+
+FROM node:24-bookworm-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    ca-certificates \
+    chromium \
+    curl \
+    fonts-noto-cjk \
+    fonts-noto-color-emoji \
+    gosu \
+    jq \
+    novnc \
+    openbox \
+    python3 \
+    scrot \
+    tini \
+    websockify \
+    x11vnc \
+    xdotool \
+    xvfb \
+  && rm -rf /var/lib/apt/lists/* \
+  && useradd -m -u 1001 -s /bin/bash agent \
+  && mkdir -p /opt/agenticbrowser/package /opt/agenticbrowser/skills /opt/agent-pc /data
+
+COPY --from=build /src/agenticbrowser/package/ego-browser-v2/package.json /opt/agenticbrowser/package/ego-browser-v2/package.json
+COPY --from=build /src/agenticbrowser/package/ego-browser-v2/dist /opt/agenticbrowser/package/ego-browser-v2/dist
+COPY --from=build /src/agenticbrowser/package/ego-v2-ext /opt/agenticbrowser/package/ego-v2-ext
+COPY --from=build /src/agenticbrowser/package/ego-linux /opt/agenticbrowser/package/ego-linux
+COPY --from=build /src/agenticbrowser/skills/ego-browser /opt/agenticbrowser/skills/ego-browser
+COPY --from=build /src/agent-pc/node_modules /opt/agent-pc/node_modules
+COPY --from=build /src/agent-pc/package.json /opt/agent-pc/package.json
+
+COPY pc-tools.mjs mcp-http-server.mjs /opt/agent-pc/
+COPY chromium-wrapper.sh /usr/local/bin/chromium-wrapper
+COPY entrypoint.sh /usr/local/bin/agent-pc-entrypoint
+
+RUN sed -i 's/\r$//' /usr/local/bin/chromium-wrapper /usr/local/bin/agent-pc-entrypoint \
+  && chmod +x \
+    /usr/local/bin/chromium-wrapper \
+    /usr/local/bin/agent-pc-entrypoint \
+    /opt/agenticbrowser/package/ego-linux/bin/ego-browser.mjs \
+    /opt/agenticbrowser/package/ego-linux/bin/ego-browser-mcp.mjs \
+  && ln -sf /opt/agenticbrowser/package/ego-linux/bin/ego-browser.mjs /usr/local/bin/ego-browser \
+  && ln -sf /opt/agenticbrowser/package/ego-linux/bin/ego-browser-mcp.mjs /usr/local/bin/ego-browser-mcp
+
+ENV NODE_ENV=production \
+    DISPLAY=:99 \
+    AGENT_PC_MCP_PORT=8080 \
+    AGENT_PC_VNC_INTERNAL_PORT=6080 \
+    AGENT_PC_WORKSPACE=/data/workspace \
+    AGENT_PC_SCREEN_SIZE=1366x900x24 \
+    AGENT_PC_AUTO_OPEN_BROWSER=1 \
+    EGO_LINUX_CHROME=/usr/local/bin/chromium-wrapper \
+    EGO_LINUX_LOW_MEMORY_MB=0 \
+    EGO_LINUX_WINDOW_BACKEND=x11
+
+EXPOSE 8080 6080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=5 \
+  CMD curl -fsS http://127.0.0.1:8080/health >/dev/null || exit 1
+
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["/usr/local/bin/agent-pc-entrypoint"]

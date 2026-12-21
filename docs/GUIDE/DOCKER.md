@@ -164,6 +164,56 @@ Docker 컨테이너를 실행하는 플러그인을 쓸 때만 Persistent Storag
 
 빌드 단계 대상을 비워 두면 GPU가 있는 서버에서도 CPU 이미지가 만들어집니다. 배포 후에는 위의 [GPU 확인 명령](#gpu가-실제로-쓰이는지-확인)으로 확인하세요.
 
+## 격리 에이전트 PC (EGO 브라우저 · 선택)
+
+채팅과 작업 루틴에서 격리된 Chromium(`opencue/agenticbrowser` 기반 EGO 브라우저)과 작업 폴더(`/data/workspace`)를 쓸 수 있는 선택 컨테이너입니다. `docker/agent-pc/`와 `compose.agent-pc.yaml`을 사용하며 CoNAI 본체와 같은 Docker 네트워크 안에서 Streamable HTTP MCP로 연결합니다.
+
+### 실행
+
+```bash
+# 운영 CoNAI와 함께 실행
+docker compose -f compose.yaml -f compose.agent-pc.yaml up -d --build
+
+# 테스트 인스턴스(conai-qa)에 붙여서 실행
+docker compose -f compose.qa.yaml -f compose.agent-pc.yaml up -d --build --no-deps agent-pc
+```
+
+- **MCP 주소(컨테이너 내부)**: `http://agent-pc:8080/mcp` (호스트 루프백은 `http://127.0.0.1:18080/mcp`)
+- **화면 보기(noVNC)**: `http://127.0.0.1:6080/vnc.html` — 시작 시 EGO **Spaces** 패널이 열리며, 실시간 동작 확인과 최초 사이트 로그인·2FA·캡차 개입에 사용합니다.
+- **데이터 볼륨**: `conai-agent-pc-data` → `/data` (브라우저 프로필·로그인 쿠키·Task Space·`/data/workspace` 파일 보관, 호스트 폴더는 마운트하지 않음).
+- **세션 격리 옵션**: 기본값은 EGO와 동일하게 로그인 상태를 공유하면서 요청별 Task Space(탭 묶음)만 분리합니다. 요청별 쿠키·스토리지 격리가 필요하면 `EGO_LINUX_TASK_SPACE_STORAGE=isolated`(또는 `isolated-sync`)를 설정하세요. 서로 다른 로그인 계정을 영구 분리하려면 프로필별로 컨테이너를 따로 띄워 외부 MCP에 개별 등록합니다.
+
+### 인증과 보안
+
+- `AGENT_PC_MCP_TOKEN`(Bearer 토큰)과 `AGENT_PC_VNC_PASSWORD`(noVNC 비밀번호, RFB 표준상 앞 8자 검증)를 환경 변수로 지정합니다.
+- 비워 둔 채 시작하면 컨테이너가 최초 1회 랜덤 값을 `/data/secrets/mcp-token`, `/data/secrets/vnc-password`(`root` 전용 `0600`)에 생성합니다. 에이전트가 실행하는 브라우저·셸(`agent` 유저)과 환경 변수에서는 이 비밀값을 읽지 못합니다.
+
+```bash
+docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/secrets/mcp-token
+docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/secrets/vnc-password
+```
+
+- `AGENT_PC_ALLOW_NO_AUTH=true`는 루프백 전용 로컬 테스트에만 사용하세요.
+
+### CoNAI 외부 MCP 연결
+
+1. **설정 → AI 연결 → 외부 MCP**에서 **+**를 눌러 서버를 추가합니다.
+2. **ID**: `agentpc`(예시), **방식**: `HTTP`, **주소**: `http://agent-pc:8080/mcp`, **헤더**: `Authorization` = `Bearer <MCP 토큰>`.
+3. **도구 범위**: 처음에는 **관리자만**(`configure`)을 권장하며, **호출 제한 시간**은 브라우저 탐색을 고려해 `180`초 이상으로 잡습니다.
+4. 저장 후 `browser_guide`, `browser_run`, `browser_status`, `browser_screenshot`, `pc_list_files`, `pc_read_file`, `pc_write_file`, `pc_exec` 도구가 연결됩니다. 전용 프로필에 이 도구를 허용하고 **에이전트로 사용** 또는 **루틴**을 연결해 사용합니다.
+
+### Coolify로 단독 배포할 때
+
+| 항목 | 값 |
+| --- | --- |
+| Build Pack | `Dockerfile` |
+| Base Directory | `/docker/agent-pc` |
+| Dockerfile Location | `/Dockerfile` |
+| Ports Exposes | `8080` (MCP), `6080` (noVNC, 관리자 접근 제한 권장) |
+| Persistent Storage | `/data` |
+| Environment Variables | `AGENT_PC_MCP_TOKEN`, `AGENT_PC_VNC_PASSWORD` |
+| Custom Docker Options | `--shm-size=1g` |
+
 ## 업데이트와 백업
 
 ### 별도 테스트 인스턴스
