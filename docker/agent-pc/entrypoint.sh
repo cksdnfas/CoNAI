@@ -5,9 +5,11 @@ AGENT_USER="agent"
 DATA_ROOT="/data"
 SECRETS_DIR="${DATA_ROOT}/secrets"
 DISPLAY_NUM="${DISPLAY:-:99}"
-SCREEN_SIZE="${AGENT_PC_SCREEN_SIZE:-1366x900x24}"
+SCREEN_SIZE="${AGENT_PC_SCREEN_SIZE:-1440x900}"
 ENABLE_VNC="${AGENT_PC_ENABLE_VNC:-1}"
 VNC_PORT="${AGENT_PC_VNC_INTERNAL_PORT:-6080}"
+VNC_USER="${AGENT_PC_VNC_USER:-admin}"
+VNC_MAX_FPS="${AGENT_PC_VNC_MAX_FPS:-60}"
 AUTO_OPEN_BROWSER="${AGENT_PC_AUTO_OPEN_BROWSER:-1}"
 ALLOW_NO_AUTH="${AGENT_PC_ALLOW_NO_AUTH:-false}"
 
@@ -22,8 +24,13 @@ export EGO_LINUX_LOW_MEMORY_MB="${EGO_LINUX_LOW_MEMORY_MB:-0}"
 export EGO_LINUX_WINDOW_BACKEND="x11"
 export DISPLAY="${DISPLAY_NUM}"
 
+# Accept both WxH and legacy WxHxD values cleanly.
+GEOMETRY="${SCREEN_SIZE%x24}"
+GEOMETRY="${GEOMETRY%x16}"
+
 mkdir -p \
-  "${HOME}" \
+  "${HOME}/.vnc" \
+  "${HOME}/.config/openbox" \
   "${XDG_DATA_HOME}" \
   "${XDG_STATE_HOME}" \
   "${XDG_CACHE_HOME}" \
@@ -34,17 +41,62 @@ mkdir -p \
 
 chmod 1777 /tmp/.X11-unix
 
-# Secrets directory stays root-only so unprivileged agent/pc_exec processes cannot read it.
+# Clear stale Chromium singleton locks and previous-container PID/port state on container boot
+# so a fresh PID namespace cannot collide with an old SingletonLock PID (keeps cookies/logins/spaces intact).
+rm -rf \
+  "${EGO_LINUX_PROFILE}/SingletonLock" \
+  "${EGO_LINUX_PROFILE}/SingletonSocket" \
+  "${EGO_LINUX_PROFILE}/SingletonCookie" \
+  "${EGO_LINUX_PROFILE}/.browser-launch.lock" \
+  "${XDG_STATE_HOME}/ego-lite-linux/browser.json" \
+  "${XDG_STATE_HOME}/ego-lite-linux/spaces-server.json" \
+  "${XDG_STATE_HOME}/ego-lite-linux/spaces-launch.lock"
+
+# Secrets directory stays root-only so unprivileged agent/pc_exec processes cannot read plaintext secrets.
 chown root:root "${SECRETS_DIR}"
 chmod 700 "${SECRETS_DIR}"
 
-chown -R "${AGENT_USER}:${AGENT_USER}" \
-  "${HOME}" \
-  "${XDG_DATA_HOME}" \
-  "${XDG_STATE_HOME}" \
-  "${XDG_CACHE_HOME}" \
-  "${EGO_LINUX_PROFILE}" \
-  "${AGENT_PC_WORKSPACE}"
+# Seed Openbox config once so browser windows maximize cleanly inside KasmVNC's dynamic viewport.
+OPENBOX_RC="${HOME}/.config/openbox/rc.xml"
+if [[ ! -f "${OPENBOX_RC}" && -f /etc/xdg/openbox/rc.xml ]]; then
+  cp /etc/xdg/openbox/rc.xml "${OPENBOX_RC}"
+fi
+if [[ -f "${OPENBOX_RC}" ]]; then
+  node -e '
+    const fs = require("node:fs");
+    const file = process.argv[1];
+    let xml = fs.readFileSync(file, "utf8");
+    const rule = "\n  <application class=\"*\">\n    <maximized>yes</maximized>\n  </application>\n";
+    if (xml.includes("class=\"ego-lite-linux\"")) {
+      xml = xml.replace("class=\"ego-lite-linux\"", "class=\"*\"");
+      fs.writeFileSync(file, xml, "utf8");
+    } else if (!xml.includes("class=\"*\"") && xml.includes("</applications>")) {
+      xml = xml.replace("</applications>", rule + "</applications>");
+      fs.writeFileSync(file, xml, "utf8");
+    }
+  ' "${OPENBOX_RC}"
+fi
+
+# Seed clean initial Chromium preferences on first boot only (never overwrites user logins/settings).
+DEFAULT_PREFS="${EGO_LINUX_PROFILE}/Default/Preferences"
+if [[ ! -f "${DEFAULT_PREFS}" ]]; then
+  mkdir -p "${EGO_LINUX_PROFILE}/Default"
+  cat > "${DEFAULT_PREFS}" <<'EOF'
+{
+  "intl": {
+    "accept_languages": "ko-KR,ko,en-US,en"
+  },
+  "browser": {
+    "check_default_browser": false,
+    "has_seen_welcome_page": true
+  },
+  "profile": {
+    "exit_type": "Normal",
+    "exited_cleanly": true
+  }
+}
+EOF
+fi
 
 # Resolve MCP Bearer token
 MCP_TOKEN="${AGENT_PC_MCP_TOKEN:-}"
@@ -59,9 +111,77 @@ if [[ -z "${MCP_TOKEN}" && "${ALLOW_NO_AUTH}" != "true" ]]; then
   echo "[agent-pc] Read MCP token via: docker exec <container> cat ${TOKEN_FILE}"
 fi
 
-# Start virtual X11 display reparented to PID 1 (tini) so no zombies remain under node.
-rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
-(gosu "${AGENT_USER}" Xvfb "${DISPLAY_NUM}" -screen 0 "${SCREEN_SIZE}" -ac +extension RANDR >/tmp/xvfb.log 2>&1 </dev/null &)
+# Resolve KasmVNC credentials (HTTP Basic Auth, bcrypt-hashed in .kasmpasswd, plaintext kept root-only).
+KASM_PASSWD_FILE="${HOME}/.kasmpasswd"
+KASM_AUTH_ARGS=()
+if [[ "${ENABLE_VNC}" != "0" ]]; then
+  VNC_PASS="${AGENT_PC_VNC_PASSWORD:-}"
+  if [[ -z "${VNC_PASS}" && "${ALLOW_NO_AUTH}" == "true" ]]; then
+    echo "[agent-pc] WARNING: KasmVNC started without authentication (AGENT_PC_ALLOW_NO_AUTH=true)."
+    KASM_AUTH_ARGS=(-disableBasicAuth -SecurityTypes None)
+  else
+    if [[ -z "${VNC_PASS}" ]]; then
+      VNC_PASS_FILE="${SECRETS_DIR}/vnc-password"
+      if [[ ! -s "${VNC_PASS_FILE}" ]]; then
+        node -e "const c='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'; const b=require('node:crypto').randomBytes(14); process.stdout.write([...b].map(x=>c[x%c.length]).join(''))" > "${VNC_PASS_FILE}"
+        chmod 600 "${VNC_PASS_FILE}"
+        echo "[agent-pc] Generated KasmVNC password at ${VNC_PASS_FILE} (user: ${VNC_USER})"
+      fi
+      VNC_PASS="$(cat "${VNC_PASS_FILE}")"
+      echo "[agent-pc] KasmVNC login user='${VNC_USER}', read password via: docker exec <container> cat ${VNC_PASS_FILE}"
+    fi
+    rm -f "${KASM_PASSWD_FILE}"
+    printf '%s\n%s\n' "${VNC_PASS}" "${VNC_PASS}" | kasmvncpasswd -u "${VNC_USER}" -wo "${KASM_PASSWD_FILE}" >/dev/null
+    chmod 600 "${KASM_PASSWD_FILE}"
+    # HTTP BasicAuth protects both web assets and WebSocket upgrade; inner RFB uses SecurityTypes None (KasmVNC standard).
+    KASM_AUTH_ARGS=(-DisableBasicAuth 0 -KasmPasswordFile "${KASM_PASSWD_FILE}" -SecurityTypes None)
+  fi
+fi
+
+chown -R "${AGENT_USER}:${AGENT_USER}" \
+  "${HOME}" \
+  "${XDG_DATA_HOME}" \
+  "${XDG_STATE_HOME}" \
+  "${XDG_CACHE_HOME}" \
+  "${EGO_LINUX_PROFILE}" \
+  "${AGENT_PC_WORKSPACE}"
+
+# Start KasmVNC (single C++ X11 + WebP/JPEG WebSocket server on port 6080; native MIT-SHM with agent Chromium).
+rm -f "/tmp/.X${DISPLAY_NUM#:}-lock" "/tmp/.X11-unix/X${DISPLAY_NUM#:}"
+
+if [[ "${ENABLE_VNC}" != "0" ]]; then
+  (gosu "${AGENT_USER}" Xvnc "${DISPLAY_NUM}" \
+    -geometry "${GEOMETRY}" \
+    -depth 24 \
+    -desktop "CoNAI Agent PC" \
+    -interface 0.0.0.0 \
+    -websocketPort "${VNC_PORT}" \
+    -httpd /usr/share/kasmvnc/www \
+    -rfbport 0 \
+    -sslOnly 0 \
+    -publicIP 127.0.0.1 \
+    -BlacklistThreshold 1000 \
+    -BlacklistTimeout 1 \
+    -FrameRate "${VNC_MAX_FPS}" \
+    -DynamicQualityMin 7 \
+    -DynamicQualityMax 8 \
+    -RectThreads 0 \
+    -DetectScrolling 1 \
+    -AcceptSetDesktopSize 1 \
+    -AlwaysShared 1 \
+    -PreferBandwidth 0 \
+    "${KASM_AUTH_ARGS[@]}" \
+    >/tmp/kasmvnc.log 2>&1 </dev/null &)
+else
+  (gosu "${AGENT_USER}" Xvnc "${DISPLAY_NUM}" \
+    -geometry "${GEOMETRY}" \
+    -depth 24 \
+    -interface 127.0.0.1 \
+    -rfbport 0 \
+    -DisableBasicAuth 1 \
+    -SecurityTypes None \
+    >/tmp/kasmvnc.log 2>&1 </dev/null &)
+fi
 
 for _ in $(seq 1 50); do
   if [[ -S "/tmp/.X11-unix/X${DISPLAY_NUM#:}" ]]; then
@@ -70,57 +190,11 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 
+gosu "${AGENT_USER}" xsetroot -solid "#1e222a" >/dev/null 2>&1 || true
 (gosu "${AGENT_USER}" openbox >/tmp/openbox.log 2>&1 </dev/null &)
 sleep 0.3
 
-# Start x11vnc (loopback-only, root-owned password file, -noshm across uid boundary) + noVNC web viewer
-if [[ "${ENABLE_VNC}" != "0" ]]; then
-  VNC_PASS="${AGENT_PC_VNC_PASSWORD:-}"
-  VNC_AUTH_ARGS=()
-
-  if [[ -z "${VNC_PASS}" && "${ALLOW_NO_AUTH}" == "true" ]]; then
-    echo "[agent-pc] WARNING: noVNC started without password (AGENT_PC_ALLOW_NO_AUTH=true)."
-    VNC_AUTH_ARGS=(-nopw)
-  else
-    if [[ -z "${VNC_PASS}" ]]; then
-      VNC_PASS_FILE="${SECRETS_DIR}/vnc-password"
-      if [[ ! -s "${VNC_PASS_FILE}" ]]; then
-        # Standard RFB VNC passwords use up to 8 characters.
-        node -e "const c='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'; const b=require('node:crypto').randomBytes(8); process.stdout.write([...b].map(x=>c[x%c.length]).join(''))" > "${VNC_PASS_FILE}"
-        chmod 600 "${VNC_PASS_FILE}"
-        echo "[agent-pc] Generated noVNC password at ${VNC_PASS_FILE}"
-      fi
-      VNC_PASS="$(cat "${VNC_PASS_FILE}")"
-      echo "[agent-pc] Read noVNC password via: docker exec <container> cat ${VNC_PASS_FILE}"
-    elif [[ "${#VNC_PASS}" -gt 8 ]]; then
-      echo "[agent-pc] NOTE: RFB VNC password protocol checks only the first 8 characters of AGENT_PC_VNC_PASSWORD."
-    fi
-
-    VNC_PASSWD_BIN="${SECRETS_DIR}/x11vnc.passwd"
-    x11vnc -storepasswd "${VNC_PASS}" "${VNC_PASSWD_BIN}" >/dev/null
-    chmod 600 "${VNC_PASSWD_BIN}"
-    VNC_AUTH_ARGS=(-rfbauth "${VNC_PASSWD_BIN}")
-  fi
-
-  # x11vnc stays root only to keep VNC password unreadable by agent/pc_exec; -noshm avoids cross-uid MIT-SHM errors.
-  (x11vnc \
-    -display "${DISPLAY_NUM}" \
-    -listen 127.0.0.1 \
-    -rfbport 5900 \
-    -noshm \
-    -shared \
-    -forever \
-    -noxdamage \
-    -quiet \
-    "${VNC_AUTH_ARGS[@]}" >/tmp/x11vnc.log 2>&1 </dev/null &)
-
-  (gosu "${AGENT_USER}" websockify \
-    --web /usr/share/novnc \
-    "0.0.0.0:${VNC_PORT}" \
-    127.0.0.1:5900 >/tmp/novnc.log 2>&1 </dev/null &)
-fi
-
-# Optionally open Chromium and the EGO Spaces panel so noVNC shows it immediately.
+# Optionally open Chromium and the EGO Spaces panel so KasmVNC shows it immediately.
 if [[ "${AUTO_OPEN_BROWSER}" == "1" ]]; then
   (
     (
@@ -135,6 +209,7 @@ if [[ "${AUTO_OPEN_BROWSER}" == "1" ]]; then
         EGO_LINUX_LOW_MEMORY_MB="${EGO_LINUX_LOW_MEMORY_MB}" \
         EGO_LINUX_WINDOW_BACKEND="${EGO_LINUX_WINDOW_BACKEND}" \
         EGO_LINUX_TASK_SPACE_STORAGE="${EGO_LINUX_TASK_SPACE_STORAGE:-}" \
+        AGENT_PC_BROWSER_LANG="${AGENT_PC_BROWSER_LANG:-ko-KR}" \
         DISPLAY="${DISPLAY_NUM}" \
         sh -c 'ego-browser --open && ego-browser --spaces' >/tmp/ego-open.log 2>&1 || true
     ) </dev/null &

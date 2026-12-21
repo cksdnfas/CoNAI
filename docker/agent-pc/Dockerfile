@@ -1,4 +1,4 @@
-# Isolated Docker Agent PC: opencue/agenticbrowser (EGO browser) + Chromium + noVNC + Streamable HTTP MCP.
+# Isolated Docker Agent PC: opencue/agenticbrowser (EGO browser) + Chromium + KasmVNC + Streamable HTTP MCP.
 FROM node:24-bookworm-slim AS build
 
 ARG AGENTICBROWSER_REPO=https://github.com/opencue/agenticbrowser.git
@@ -30,6 +30,9 @@ RUN npm install --omit=dev --no-audit --no-fund
 
 FROM node:24-bookworm-slim AS runtime
 
+ARG TARGETARCH=amd64
+ARG KASMVNC_VERSION=1.5.2
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     ca-certificates \
@@ -39,15 +42,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-noto-color-emoji \
     gosu \
     jq \
-    novnc \
     openbox \
     python3 \
     scrot \
     tini \
-    websockify \
-    x11vnc \
+    x11-xserver-utils \
     xdotool \
-    xvfb \
+  && curl -fsSL -o /tmp/kasmvnc.deb \
+    "https://github.com/kasmtech/KasmVNC/releases/download/v${KASMVNC_VERSION}/kasmvncserver_debian_bookworm_${KASMVNC_VERSION}_${TARGETARCH}.deb" \
+  && apt-get install -y --no-install-recommends /tmp/kasmvnc.deb \
+  && rm -f /tmp/kasmvnc.deb \
   && rm -rf /var/lib/apt/lists/* \
   && useradd -m -u 1001 -s /bin/bash agent \
   && mkdir -p /opt/agenticbrowser/package /opt/agenticbrowser/skills /opt/agent-pc /data
@@ -74,11 +78,14 @@ RUN sed -i 's/\r$//' /usr/local/bin/chromium-wrapper /usr/local/bin/agent-pc-ent
   && ln -sf /opt/agenticbrowser/package/ego-linux/bin/ego-browser-mcp.mjs /usr/local/bin/ego-browser-mcp
 
 ENV NODE_ENV=production \
+    LANG=C.UTF-8 \
     DISPLAY=:99 \
     AGENT_PC_MCP_PORT=8080 \
     AGENT_PC_VNC_INTERNAL_PORT=6080 \
+    AGENT_PC_VNC_USER=admin \
     AGENT_PC_WORKSPACE=/data/workspace \
-    AGENT_PC_SCREEN_SIZE=1366x900x24 \
+    AGENT_PC_SCREEN_SIZE=1440x900 \
+    AGENT_PC_BROWSER_LANG=ko-KR \
     AGENT_PC_AUTO_OPEN_BROWSER=1 \
     EGO_LINUX_CHROME=/usr/local/bin/chromium-wrapper \
     EGO_LINUX_LOW_MEMORY_MB=0 \

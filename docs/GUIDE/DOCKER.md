@@ -166,7 +166,7 @@ Docker 컨테이너를 실행하는 플러그인을 쓸 때만 Persistent Storag
 
 ## 격리 에이전트 PC (EGO 브라우저 · 선택)
 
-채팅과 작업 루틴에서 격리된 Chromium(`opencue/agenticbrowser` 기반 EGO 브라우저)과 작업 폴더(`/data/workspace`)를 쓸 수 있는 선택 컨테이너입니다. `docker/agent-pc/`와 `compose.agent-pc.yaml`을 사용하며 CoNAI 본체와 같은 Docker 네트워크 안에서 Streamable HTTP MCP로 연결합니다.
+채팅과 작업 루틴에서 격리된 Chromium(`opencue/agenticbrowser` 기반 EGO 브라우저)과 작업 폴더(`/data/workspace`)를 쓸 수 있는 선택 컨테이너입니다. `docker/agent-pc/`와 `compose.agent-pc.yaml`을 사용하며, 원격 화면은 **KasmVNC**(WebP/동적 품질 60fps 스트리밍·자동 리사이즈), 에이전트 통신은 Streamable HTTP MCP로 연결합니다.
 
 ### 실행
 
@@ -179,14 +179,15 @@ docker compose -f compose.qa.yaml -f compose.agent-pc.yaml up -d --build --no-de
 ```
 
 - **MCP 주소(컨테이너 내부)**: `http://agent-pc:8080/mcp` (호스트 루프백은 `http://127.0.0.1:18080/mcp`)
-- **화면 보기(noVNC)**: `http://127.0.0.1:6080/vnc.html` — 시작 시 EGO **Spaces** 패널이 열리며, 실시간 동작 확인과 최초 사이트 로그인·2FA·캡차 개입에 사용합니다.
+- **화면 보기(KasmVNC)**: `http://127.0.0.1:6080/` — 시작 시 EGO **Spaces** 패널이 최대화되어 열리며, 실시간 동작 확인과 최초 사이트 로그인·2FA·캡차 개입에 사용합니다.
 - **데이터 볼륨**: `conai-agent-pc-data` → `/data` (브라우저 프로필·로그인 쿠키·Task Space·`/data/workspace` 파일 보관, 호스트 폴더는 마운트하지 않음).
+- **리소스 기본값**: CPU `4`코어(`AGENT_PC_CPUS`), 메모리 `4g`(`AGENT_PC_MEM_LIMIT`), 공유 메모리 `/dev/shm` `1gb`(`AGENT_PC_SHM_SIZE`). 공유 메모리가 256MB 이상이면 Chromium이 `/dev/shm`을 직접 사용해 렌더링 지연을 줄입니다.
 - **세션 격리 옵션**: 기본값은 EGO와 동일하게 로그인 상태를 공유하면서 요청별 Task Space(탭 묶음)만 분리합니다. 요청별 쿠키·스토리지 격리가 필요하면 `EGO_LINUX_TASK_SPACE_STORAGE=isolated`(또는 `isolated-sync`)를 설정하세요. 서로 다른 로그인 계정을 영구 분리하려면 프로필별로 컨테이너를 따로 띄워 외부 MCP에 개별 등록합니다.
 
 ### 인증과 보안
 
-- `AGENT_PC_MCP_TOKEN`(Bearer 토큰)과 `AGENT_PC_VNC_PASSWORD`(noVNC 비밀번호, RFB 표준상 앞 8자 검증)를 환경 변수로 지정합니다.
-- 비워 둔 채 시작하면 컨테이너가 최초 1회 랜덤 값을 `/data/secrets/mcp-token`, `/data/secrets/vnc-password`(`root` 전용 `0600`)에 생성합니다. 에이전트가 실행하는 브라우저·셸(`agent` 유저)과 환경 변수에서는 이 비밀값을 읽지 못합니다.
+- `AGENT_PC_MCP_TOKEN`(Bearer 토큰)과 KasmVNC 로그인 정보(`AGENT_PC_VNC_USER` 기본 `admin`, `AGENT_PC_VNC_PASSWORD` 길이 제한 없음)를 환경 변수로 지정합니다.
+- 비워 둔 채 시작하면 컨테이너가 최초 1회 랜덤 값을 `/data/secrets/mcp-token`, `/data/secrets/vnc-password`(`root` 전용 `0600`)에 생성합니다. KasmVNC에는 bcrypt 해시만 전달하며, 에이전트가 실행하는 브라우저·셸(`agent` 유저)과 환경 변수에서는 평문 비밀값을 읽지 못합니다.
 
 ```bash
 docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/secrets/mcp-token
@@ -209,10 +210,11 @@ docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/
 | Build Pack | `Dockerfile` |
 | Base Directory | `/docker/agent-pc` |
 | Dockerfile Location | `/Dockerfile` |
-| Ports Exposes | `8080` (MCP), `6080` (noVNC, 관리자 접근 제한 권장) |
+| Ports Exposes | `6080` (KasmVNC 화면, 관리자 접근 제한 권장; MCP `8080`은 내부 네트워크 전용) |
+| Connect To Predefined Network | ON (`coolify` 네트워크에서 CoNAI와 직접 통신) |
 | Persistent Storage | `/data` |
-| Environment Variables | `AGENT_PC_MCP_TOKEN`, `AGENT_PC_VNC_PASSWORD` |
-| Custom Docker Options | `--shm-size=1g` |
+| Environment Variables | `AGENT_PC_MCP_TOKEN`, `AGENT_PC_VNC_USER`, `AGENT_PC_VNC_PASSWORD` |
+| Custom Docker Options | `--shm-size=1g --network-alias agent-pc` |
 
 ## 업데이트와 백업
 
