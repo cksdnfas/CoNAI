@@ -336,6 +336,22 @@ function mcpHealthUrlOf(mcpUrl: string): string {
   return url.toString();
 }
 
+function describeProbeError(error: unknown): string {
+  const err = error as { name?: string; message?: string; cause?: { code?: string; message?: string } } | null;
+  const code = err?.cause?.code ?? '';
+  const message = err?.message ?? String(error);
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+    return '주소를 찾지 못했어. CoNAI와 에이전트 PC가 같은 Docker 네트워크(별칭 agent-pc)에 있는지 확인해줘.';
+  }
+  if (err?.name === 'TimeoutError' || /timeout|timed out|aborted/i.test(message)) {
+    return '시간 초과 — CoNAI와 에이전트 PC가 같은 Docker 네트워크(별칭 agent-pc)에 있는지 확인해줘.';
+  }
+  if (code === 'ECONNREFUSED') {
+    return '연결이 거부됐어. 에이전트 PC 컨테이너가 실행 중인지와 포트를 확인해줘.';
+  }
+  return message.slice(0, 200);
+}
+
 export async function probeAgentPcInstance(id: string): Promise<AgentPcProbeResult> {
   const instance = getAgentPcInstance(id);
   if (!instance) throw new AgentPcError('에이전트 PC를 찾을 수 없어.', 404);
@@ -356,7 +372,7 @@ export async function probeAgentPcInstance(id: string): Promise<AgentPcProbeResu
       return {
         ok: false,
         status: null,
-        error: error instanceof Error ? error.message.slice(0, 200) : String(error),
+        error: describeProbeError(error),
       };
     }
   };
@@ -386,7 +402,7 @@ export async function probeAgentPcInstance(id: string): Promise<AgentPcProbeResu
       return {
         ok: false,
         status: null,
-        error: error instanceof Error ? error.message.slice(0, 200) : String(error),
+        error: describeProbeError(error),
       };
     }
   };

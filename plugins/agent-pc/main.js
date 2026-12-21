@@ -5,31 +5,43 @@ const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&
 
 const DEPLOY_GUIDES = {
   compose: {
-    note: 'CoNAI와 같은 호스트에서 Docker Compose로 띄우는 표준 방식이야. 같은 네트워크를 쓰므로 화면 포트(6080)를 외부에 열지 않아도 CoNAI 안에서 바로 볼 수 있어.',
+    note: 'CoNAI와 같은 호스트에서 Docker Compose로 함께 띄우는 표준 방식이야. CoNAI가 다른 Docker 네트워크(예: Coolify)에 떠 있다면 이 탭의 단독 실행 대신 Coolify 탭을 쓰거나 같은 네트워크로 연결해야 해.',
     defaults: { id: 'agentpc', name: '메인 에이전트 PC', mcpUrl: 'http://agent-pc:8080/mcp', displayUrl: 'http://agent-pc:6080', vncUser: 'admin' },
     steps: [
       {
         title: '1. CoNAI와 에이전트 PC 컨테이너 실행',
-        desc: 'CoNAI 저장소 루트에서 실행해. CoNAI를 이미 다른 방식(예: Coolify·호스트 직접 실행)으로 돌리고 있다면 아래 두 번째 줄(에이전트 PC 단독)만 실행해.',
+        desc: 'CoNAI 저장소 루트에서 실행해. compose.yaml과 함께 띄우면 자동으로 같은 네트워크에 묶여 바로 통신해. 에이전트 PC만 단독으로 띄우면 별도 네트워크(conai_default)에 생기므로 아래 2번 네트워크 연결이 필요해.',
         code: [
-          '# CoNAI와 함께 Compose로 실행',
+          '# CoNAI와 함께 Compose로 실행 (자동으로 같은 네트워크)',
           'docker compose -f compose.yaml -f compose.agent-pc.yaml up -d --build',
           '',
-          '# 이미 실행 중인 다른 CoNAI 옆에 에이전트 PC만 띄울 때',
+          '# 에이전트 PC만 단독 Compose로 띄울 때 (별도 네트워크 생성됨)',
           'docker compose -f compose.agent-pc.yaml up -d --build',
         ].join('\n'),
       },
       {
-        title: '2. 자동 생성된 MCP 토큰 · 화면 비밀번호 확인',
+        title: '2. (단독 실행 시 필수) CoNAI와 같은 Docker 네트워크 연결',
+        desc: 'CoNAI가 Coolify 등 다른 Docker 네트워크에 떠 있는데 1번의 단독 Compose로 띄웠다면, 서로 agent-pc 주소를 찾지 못해 타임아웃이 나. 아래 한 줄로 같은 네트워크에 붙여줘(컨테이너를 다시 만들면 풀리므로, 영구 유지하려면 Coolify 탭의 방법 A·B를 써).',
+        code: [
+          '# 예: Coolify 운영 CoNAI(coolify 네트워크)에 연결',
+          'docker network connect --alias agent-pc coolify conai-agent-pc-1',
+        ].join('\n'),
+      },
+      {
+        title: '3. 자동 생성된 MCP 토큰 · 화면 비밀번호 확인',
         desc: '별도 환경 변수를 지정하지 않으면 첫 기동 시 /data/secrets/ 아래에 랜덤 값이 만들어져. 1번에서 쓴 compose 파일 조합 그대로 exec를 실행해.',
         code: [
           'docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/secrets/mcp-token',
           'docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/secrets/vnc-password',
+          '',
+          '# 단독 Compose(compose.agent-pc.yaml)로 띄웠을 때',
+          'docker exec conai-agent-pc-1 cat /data/secrets/mcp-token',
+          'docker exec conai-agent-pc-1 cat /data/secrets/vnc-password',
         ].join('\n'),
       },
       {
-        title: '3. CoNAI 연결 정보 입력 (원클릭 자동 연결)',
-        desc: '위 "이 구성으로 PC 추가하기"를 누르면 내부 주소가 자동으로 채워져. 2번에서 확인한 토큰·비밀번호만 붙여넣고 "저장하고 자동 연결"을 눌러줘.',
+        title: '4. CoNAI 연결 정보 입력 (원클릭 자동 연결)',
+        desc: '위 "이 구성으로 PC 추가하기"를 누르면 내부 주소가 자동으로 채워져. CoNAI를 Docker가 아닌 호스트에서 직접 실행 중이라면 주소의 agent-pc를 127.0.0.1(포트 18080/6080)로 바꿔 입력해.',
         code: [
           'MCP 주소:   http://agent-pc:8080/mcp',
           '화면 주소:  http://agent-pc:6080',

@@ -179,6 +179,7 @@ docker compose -f compose.qa.yaml -f compose.agent-pc.yaml up -d --build --no-de
 ```
 
 - **MCP 주소(컨테이너 내부)**: `http://agent-pc:8080/mcp` (호스트 루프백은 `http://127.0.0.1:18080/mcp`)
+- **네트워크 주의**: `compose.yaml`과 함께 띄우면 자동으로 같은 네트워크에 연결됩니다. 반대로 `compose.agent-pc.yaml`만 단독 실행하면 별도 네트워크(`conai_default`)가 생성되므로, Coolify 등 다른 Docker 네트워크에 있는 CoNAI와 연결할 때는 같은 네트워크에 `agent-pc` 별칭으로 붙여야 타임아웃이 나지 않습니다(`docker network connect --alias agent-pc coolify conai-agent-pc-1`, 컨테이너 재생성 시 재실행 필요; 영구 유지는 Coolify 배포 또는 `docker run --network coolify --network-alias agent-pc ...` 사용).
 - **화면 보기(KasmVNC)**: `http://127.0.0.1:6080/` — 시작 시 EGO **Spaces** 패널이 최대화되어 열리며, 실시간 동작 확인과 최초 사이트 로그인·2FA·캡차 개입에 사용합니다.
 - **데이터 볼륨**: `conai-agent-pc-data` → `/data` (브라우저 프로필·로그인 쿠키·Task Space·`/data/workspace` 파일 보관, 호스트 폴더는 마운트하지 않음).
 - **리소스 기본값**: CPU `4`코어(`AGENT_PC_CPUS`), 메모리 `4g`(`AGENT_PC_MEM_LIMIT`), 공유 메모리 `/dev/shm` `1gb`(`AGENT_PC_SHM_SIZE`). 공유 메모리가 256MB 이상이면 Chromium이 `/dev/shm`을 직접 사용해 렌더링 지연을 줄입니다.
