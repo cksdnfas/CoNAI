@@ -72,7 +72,7 @@
 
 ## 선택 설치 확장
 
-[플러그인 구조와 연결 지점](docs/DEV/plugins-and-extensions.md)을 참고한다. [Video Canvas](plugins/video-canvas/README.md#타임라인)는 생성 노드와 편집본이 같은 프로젝트를 쓰며 화면과 채팅이 같은 편집 규칙을 따른다.
+[플러그인 구조와 연결 지점](docs/DEV/plugins-and-extensions.md)을 참고한다. [Video Canvas](plugins/video-canvas/README.md#타임라인)는 생성 노드와 편집본이 같은 프로젝트를 쓰며 화면과 채팅이 같은 편집 규칙을 따른다. 공식 번들 `plugins/agent-pc`는 관리자 전용 `/api/agent-pc`(`agentPcService.ts`, `agentPcProxy.ts`)와 원격 화면 HTTP/WebSocket 프록시를 통해 격리 Docker 에이전트 PC를 연결한다(`backend/test/agent-pc-proxy.test.ts`).
 
 ## 검증 선택
 

@@ -1,0 +1,60 @@
+{
+  "apiVersion": 1,
+  "id": "agent-pc",
+  "name": "에이전트 PC",
+  "version": "1.0.0",
+  "description": "격리된 Docker 에이전트 PC(EGO 브라우저·작업 공간)를 CoNAI 안에서 보고 외부 MCP와 전용 에이전트를 자동으로 연결해.",
+  "capabilities": [],
+  "skills": [
+    "skills/agent-pc"
+  ],
+  "pages": [
+    {
+      "id": "console",
+      "title": "에이전트 PC",
+      "entry": "index.html",
+      "icon": "terminal",
+      "accepts": [],
+      "actions": [
+        {
+          "id": "agent-pc.select_instance",
+          "label": "에이전트 PC 선택",
+          "description": "표시하거나 설정할 에이전트 PC를 전환한다.",
+          "effect": "draft",
+          "tier": "view",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "maxLength": 16 },
+              "tab": { "type": "string", "enum": ["display", "setup", "guide"] }
+            }
+          }
+        },
+        {
+          "id": "agent-pc.check_status",
+          "label": "연결 상태 확인",
+          "description": "선택한 에이전트 PC의 MCP 서버와 원격 화면 연결을 점검한다.",
+          "effect": "draft",
+          "tier": "view",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "maxLength": 16 }
+            }
+          }
+        },
+        {
+          "id": "agent-pc.reload_screen",
+          "label": "화면 새로고침",
+          "description": "내장된 에이전트 PC 원격 화면을 다시 연결한다.",
+          "effect": "draft",
+          "tier": "view",
+          "schema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -196,21 +196,25 @@ docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/
 
 - `AGENT_PC_ALLOW_NO_AUTH=true`는 루프백 전용 로컬 테스트에만 사용하세요.
 
-### CoNAI 외부 MCP 연결
+### CoNAI 연결 (권장: 공식 `에이전트 PC` 플러그인)
 
-1. **설정 → AI 연결 → 외부 MCP**에서 **+**를 눌러 서버를 추가합니다.
-2. **ID**: `agentpc`(예시), **방식**: `HTTP`, **주소**: `http://agent-pc:8080/mcp`, **헤더**: `Authorization` = `Bearer <MCP 토큰>`.
-3. **도구 범위**: 처음에는 **관리자만**(`configure`)을 권장하며, **호출 제한 시간**은 브라우저 탐색을 고려해 `180`초 이상으로 잡습니다.
-4. 저장 후 `browser_guide`, `browser_run`, `browser_status`, `browser_screenshot`, `pc_list_files`, `pc_read_file`, `pc_write_file`, `pc_exec` 도구가 연결됩니다. 전용 프로필에 이 도구를 허용하고 **에이전트로 사용** 또는 **루틴**을 연결해 사용합니다.
+1. **설정 → 플러그인**에서 기본 번들된 **에이전트 PC** 플러그인을 켭니다(EGO 작업 지침 스킬도 함께 등록됩니다).
+2. 상단 확장 메뉴에서 **에이전트 PC** 페이지를 엽니다.
+   - **설치 가이드** 탭에서 사용 중인 환경(**Docker Compose**, **단독 Docker**, **Coolify**)에 맞는 실행 명령과 토큰 확인 방법을 복사할 수 있습니다.
+   - **연결 · 셋팅** 탭에서 MCP 주소(`http://agent-pc:8080/mcp`)·토큰과 KasmVNC 내부 주소(`http://agent-pc:6080`)·아이디·비밀번호를 입력하고 **저장하고 자동 연결**을 누릅니다.
+   - 외부 MCP 등록, 전용 에이전트 프로필 생성, 번들 EGO 스킬 연결이 한 번에 완료되며 여러 대의 에이전트 PC도 등록할 수 있습니다.
+3. **화면** 탭에서 별도 창이나 이중 로그인 없이 CoNAI 관리자 세션 안에서 KasmVNC 화면을 바로 확인·조작할 수 있습니다. 내장 화면을 쓰면 KasmVNC 포트(`6080`)를 외부에 공개하지 않아도 됩니다.
 
-### Coolify로 단독 배포할 때
+수동으로 외부 MCP만 등록하려면 **설정 → AI 연결 → 외부 MCP**에서 **ID**: `agentpc`, **방식**: `HTTP`, **주소**: `http://agent-pc:8080/mcp`, **헤더**: `Authorization` = `Bearer <MCP 토큰>`, **도구 범위**: `configure`, **호출 제한 시간**: `180`초로 저장합니다.
+
+### Coolify로 단독 배포할 때 (선택)
 
 | 항목 | 값 |
 | --- | --- |
 | Build Pack | `Dockerfile` |
 | Base Directory | `/docker/agent-pc` |
 | Dockerfile Location | `/Dockerfile` |
-| Ports Exposes | `6080` (KasmVNC 화면, 관리자 접근 제한 권장; MCP `8080`은 내부 네트워크 전용) |
+| Ports Exposes | 없음 권장 (CoNAI 내장 화면 프록시 사용 시 `6080`·`8080` 모두 내부 네트워크 전용; 외부 브라우저 직결이 필요할 때만 `6080` 공개 후 관리자 접근 제한) |
 | Connect To Predefined Network | ON (`coolify` 네트워크에서 CoNAI와 직접 통신) |
 | Persistent Storage | `/data` |
 | Environment Variables | `AGENT_PC_MCP_TOKEN`, `AGENT_PC_VNC_USER`, `AGENT_PC_VNC_PASSWORD` |

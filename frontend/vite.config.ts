@@ -94,6 +94,12 @@ export default defineConfig(({ command, mode }) => {
           target: backendTarget,
           changeOrigin: false,
         },
+        // Preserve Host for same-origin WS checks and proxy KasmVNC display WebSockets.
+        '/api/agent-pc': {
+          target: backendTarget,
+          changeOrigin: false,
+          ws: true,
+        },
         '/api': {
           target: backendTarget,
           changeOrigin: true,

@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>에이전트 PC</title>
+  <link rel="stylesheet" href="conai-plugin.css">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body class="conai-app">
+  <header class="conai-header">
+    <button type="button" id="toggle-sidebar" class="conai-icon-button" aria-label="PC 목록 토글" title="PC 목록 접기/펼치기" aria-pressed="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+    </button>
+    <nav class="conai-tabs" id="tabs" aria-label="보기">
+      <button type="button" data-tab="display" aria-selected="true">화면</button>
+      <button type="button" data-tab="setup" aria-selected="false">연결 · 셋팅</button>
+      <button type="button" data-tab="guide" aria-selected="false">설치 가이드</button>
+    </nav>
+    <span class="conai-spacer"></span>
+    <span id="header-badge" class="badge dot" hidden></span>
+    <div id="display-actions" class="toolbar" hidden>
+      <button type="button" id="btn-check-header" class="ghost">연결 확인</button>
+      <button type="button" id="btn-reload-screen" class="ghost">새로고침</button>
+      <button type="button" id="btn-fullscreen" class="ghost">전체화면</button>
+      <a id="btn-open-tab" class="link-btn" target="_blank" rel="noopener">새 탭</a>
+    </div>
+    <button type="button" id="btn-add-pc">+ PC 추가</button>
+  </header>
+
+  <div id="access-denied" class="conai-pane" hidden>
+    <div class="onboarding">
+      <h2>관리자 전용 기능이야</h2>
+      <p class="muted">에이전트 PC 연결 설정과 원격 화면은 관리자 계정에서만 열 수 있어.</p>
+    </div>
+  </div>
+
+  <div id="workspace" class="conai-split">
+    <aside id="sidebar" class="conai-sidebar" aria-label="등록된 에이전트 PC">
+      <div class="side-head">
+        <span class="conai-overline">등록된 PC</span>
+        <span id="pc-count" class="conai-nav-count">0대</span>
+      </div>
+      <nav id="pc-list" class="conai-nav" aria-label="PC 목록"></nav>
+      <div class="side-foot">
+        <button type="button" id="btn-add-pc-side" class="ghost side-add">+ 새 PC 등록</button>
+      </div>
+    </aside>
+
+    <!-- Tab 1: Embedded KasmVNC Display -->
+    <section id="view-display" class="conai-pane display-pane" aria-label="에이전트 PC 화면">
+      <div id="display-empty" class="onboarding" hidden>
+        <h2>연결된 에이전트 PC가 아직 없어</h2>
+        <p class="muted">격리된 Docker 컨테이너를 띄운 뒤 주소와 토큰을 넣으면, 외부 MCP와 전용 에이전트 프로필이 한 번에 연결돼.</p>
+        <ol class="steps">
+          <li><strong>컨테이너 실행</strong> — Docker Compose, 단독 Docker, Coolify 중 편한 방식으로 띄워.</li>
+          <li><strong>주소·비밀번호 입력</strong> — MCP 주소·토큰과 KasmVNC 화면 정보를 입력해.</li>
+          <li><strong>원클릭 자동 연결</strong> — MCP 등록, 전용 에이전트 생성, 스킬 연결이 끝나면 여기서 바로 화면을 볼 수 있어.</li>
+        </ol>
+        <div class="toolbar">
+          <button type="button" id="btn-empty-guide" class="primary">설치 가이드 보기</button>
+          <button type="button" id="btn-empty-add">바로 PC 추가</button>
+        </div>
+      </div>
+
+      <div id="display-shell" class="display-shell" hidden>
+        <div id="display-frame-wrap" class="screen-stage">
+          <iframe id="display-frame" title="에이전트 PC 화면" allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+        </div>
+        <footer class="screen-foot">
+          <span id="foot-pc-name" class="foot-title"></span>
+          <span id="foot-mcp-badge" class="badge dot"></span>
+          <span id="foot-profile-badge" class="badge"></span>
+          <button type="button" id="btn-open-chat" class="ghost foot-btn" hidden>채팅 열기</button>
+          <span class="conai-spacer"></span>
+          <p id="status-display" role="status" class="status"></p>
+        </footer>
+      </div>
+    </section>
+
+    <!-- Tab 2: Connection & One-click Setup -->
+    <section id="view-setup" class="conai-pane" aria-label="연결 및 자동 셋팅" hidden>
+      <form id="setup-form" class="setup-layout" autocomplete="off">
+        <div class="setup-grid">
+          <div class="setup-col">
+            <h2 class="conai-group-head">
+              <span id="setup-heading">에이전트 PC 연결 정보</span>
+              <span id="setup-mode-badge" class="badge"></span>
+            </h2>
+            <div class="field-row">
+              <label>
+                PC ID
+                <input id="f-id" name="id" required pattern="[a-z][a-z0-9]{0,15}" maxlength="16" placeholder="agentpc">
+              </label>
+              <label>
+                표시 이름
+                <input id="f-name" name="name" maxlength="60" placeholder="메인 에이전트 PC">
+              </label>
+            </div>
+            <label>
+              MCP 주소
+              <input id="f-mcp-url" name="mcpUrl" type="url" required placeholder="http://agent-pc:8080/mcp">
+            </label>
+            <label>
+              MCP 토큰 (Bearer)
+              <input id="f-mcp-token" name="mcpToken" type="password" placeholder="컨테이너 /data/secrets/mcp-token 값">
+            </label>
+            <label>
+              화면 주소 (KasmVNC 내부 주소)
+              <input id="f-display-url" name="displayUrl" type="url" required placeholder="http://agent-pc:6080">
+            </label>
+            <div class="field-row">
+              <label>
+                화면 아이디
+                <input id="f-vnc-user" name="vncUser" maxlength="64" placeholder="admin">
+              </label>
+              <label>
+                화면 비밀번호
+                <input id="f-vnc-password" name="vncPassword" type="password" placeholder="/data/secrets/vnc-password 값">
+              </label>
+            </div>
+          </div>
+
+          <div class="setup-col">
+            <h2 class="conai-group-head"><span>원클릭 자동 셋팅</span></h2>
+            <div class="toggle-group">
+              <label class="check-row">
+                <input type="checkbox" id="f-opt-mcp" checked>
+                <span>외부 MCP 서버 자동 등록 · 갱신</span>
+              </label>
+              <div id="opt-mcp-detail" class="field-row sub-fields">
+                <label>
+                  MCP 권한 범위
+                  <select id="f-mcp-scope">
+                    <option value="configure" selected>설정 포함 (configure · 추천)</option>
+                    <option value="organize">정리 (organize)</option>
+                    <option value="read">읽기 전용 (read)</option>
+                  </select>
+                </label>
+                <label>
+                  타임아웃 (초)
+                  <input id="f-mcp-timeout" type="number" min="5" max="600" value="180">
+                </label>
+              </div>
+            </div>
+
+            <div class="toggle-group">
+              <label class="check-row">
+                <input type="checkbox" id="f-opt-profile" checked>
+                <span>전용 에이전트 프로필 자동 생성 · 갱신</span>
+              </label>
+              <div id="opt-profile-detail" class="sub-fields">
+                <div class="field-row">
+                  <label>
+                    프로필 이름
+                    <input id="f-profile-name" maxlength="60" placeholder="메인 에이전트 PC (EGO)">
+                  </label>
+                  <label>
+                    채팅 모델
+                    <select id="f-model-slot">
+                      <option value="">기본 채팅 모델 사용</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="check-row">
+                  <input type="checkbox" id="f-opt-skill" checked>
+                  <span>번들 EGO 에이전트 스킬 자동 연결</span>
+                </label>
+              </div>
+            </div>
+
+            <div id="instance-summary" class="summary-box" hidden>
+              <h3 class="conai-group-head"><span>현재 연결 상태</span></h3>
+              <dl class="conai-kv" id="summary-kv"></dl>
+            </div>
+          </div>
+        </div>
+
+        <div class="setup-actions">
+          <button type="submit" id="btn-save-setup" class="primary">저장하고 자동 연결</button>
+          <button type="button" id="btn-save-only">접속 정보만 저장</button>
+          <button type="button" id="btn-check-setup" class="ghost" hidden>연결 확인</button>
+          <button type="button" id="btn-go-display" class="ghost" hidden>화면 보기</button>
+          <span class="conai-spacer"></span>
+          <p id="status-setup" role="status" class="status"></p>
+          <button type="button" id="btn-delete-pc" class="destructive" hidden>삭제</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Tab 3: Deployment-agnostic Install Guide -->
+    <section id="view-guide" class="conai-pane" aria-label="설치 가이드" hidden>
+      <div class="guide-layout">
+        <div class="guide-head">
+          <div class="conai-segmented" id="guide-env" role="group" aria-label="배포 환경">
+            <button type="button" data-env="compose" aria-pressed="true">Docker Compose (기본)</button>
+            <button type="button" data-env="docker" aria-pressed="false">단독 Docker</button>
+            <button type="button" data-env="coolify" aria-pressed="false">Coolify (선택)</button>
+          </div>
+          <button type="button" id="btn-guide-apply" class="primary">이 구성으로 PC 추가하기</button>
+        </div>
+
+        <p class="guide-note muted" id="guide-note"></p>
+        <div id="guide-steps" class="guide-steps"></div>
+      </div>
+    </section>
+  </div>
+
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <h2 id="confirm-title">에이전트 PC를 삭제할까?</h2>
+    <p id="confirm-desc" class="muted"></p>
+    <div class="conai-dialog-foot">
+      <button type="button" id="confirm-cancel" class="ghost">취소</button>
+      <button type="button" id="confirm-ok" class="destructive">삭제</button>
+    </div>
+  </dialog>
+</body>
+</html>

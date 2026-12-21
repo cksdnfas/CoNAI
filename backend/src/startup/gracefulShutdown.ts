@@ -56,6 +56,8 @@ export interface ShutdownSignalRegistrar {
 export function createProductionGracefulShutdownDependencies(): GracefulShutdownDependencies {
   return {
     shutdownRuntimeEventStreams: async () => {
+      const { closeAgentPcDisplayTunnels } = await import('../services/agentPcProxy');
+      closeAgentPcDisplayTunnels();
       const { RuntimeEventBroadcaster } = await import('../services/runtime-events/runtimeEventBroadcaster');
       return RuntimeEventBroadcaster.shutdown();
     },

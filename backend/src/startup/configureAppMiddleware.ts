@@ -235,6 +235,10 @@ export function configureAppMiddleware(
   app.use(dependencies.createCompression({
     threshold: 1024,
     filter: (req, res) => {
+      // Proxied KasmVNC display responses stream directly from the Agent PC container.
+      if (req.originalUrl.startsWith('/api/agent-pc/instances/') && req.originalUrl.includes('/display')) {
+        return false;
+      }
       const contentType = String(res.getHeader('Content-Type') ?? '');
       // Streams (SSE, Codex chat NDJSON) must reach the client as they are written, not after a gzip block fills.
       if (contentType.includes('event-stream') || contentType.includes('x-ndjson')) {

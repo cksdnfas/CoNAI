@@ -17,29 +17,31 @@ export interface SessionMiddlewareOptions {
   isDevelopment: boolean;
 }
 
-export interface SessionApiRouteAssemblyOptions<TBeforeRoutes, TRouteRegistration> {
+export interface SessionApiRouteAssemblyOptions<TBeforeRoutes, TRouteRegistration, TSessionResult = void> {
   app: Express;
   apiLimiter: RequestHandler;
-  initializeSession(): void | Promise<void>;
+  initializeSession(): TSessionResult | Promise<TSessionResult>;
   beforeRoutes(): TBeforeRoutes | Promise<TBeforeRoutes>;
   registerRoutes(): TRouteRegistration;
 }
 
 /** Keep the authentication-dependent bootstrap order executable without importing the server entry point. */
-export async function assembleSessionApiRoutes<TBeforeRoutes, TRouteRegistration>({
+export async function assembleSessionApiRoutes<TBeforeRoutes, TRouteRegistration, TSessionResult = void>({
   app,
   apiLimiter,
   initializeSession,
   beforeRoutes,
   registerRoutes,
-}: SessionApiRouteAssemblyOptions<TBeforeRoutes, TRouteRegistration>): Promise<{
+}: SessionApiRouteAssemblyOptions<TBeforeRoutes, TRouteRegistration, TSessionResult>): Promise<{
+  sessionResult: TSessionResult;
   beforeRoutesResult: TBeforeRoutes;
   routeRegistration: TRouteRegistration;
 }> {
-  await initializeSession();
+  const sessionResult = await initializeSession();
   app.use('/api', apiLimiter);
   const beforeRoutesResult = await beforeRoutes();
   return {
+    sessionResult,
     beforeRoutesResult,
     routeRegistration: registerRoutes(),
   };
@@ -49,7 +51,7 @@ export async function assembleSessionApiRoutes<TBeforeRoutes, TRouteRegistration
 export async function initializeSessionMiddleware(
   app: Express,
   options: SessionMiddlewareOptions,
-): Promise<void> {
+): Promise<RequestHandler> {
   initializeAuthDb();
   initializeUserSettingsDb();
   migrateChatPermissionsV3(getUserSettingsDb(), getAuthDb());
@@ -80,7 +82,7 @@ export async function initializeSessionMiddleware(
     },
   }) as SessionStore;
 
-  app.use(session({
+  const sessionMiddleware = session({
     store: throttleSessionStoreTouch(sessionStore),
     secret: sessionSecret,
     resave: false,
@@ -92,5 +94,7 @@ export async function initializeSessionMiddleware(
       sameSite: 'lax',
     },
     name: 'conai.sid',
-  }));
+  });
+  app.use(sessionMiddleware);
+  return sessionMiddleware;
 }

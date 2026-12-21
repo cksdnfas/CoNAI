@@ -22,6 +22,7 @@ import {
   registerGracefulShutdownSignalHandlers,
 } from './startup/gracefulShutdown';
 import { assembleSessionApiRoutes, initializeSessionMiddleware } from './startup/initializeSessionMiddleware';
+import { attachAgentPcDisplayUpgradeProxy } from './services/agentPcProxy';
 import { registerAppRoutes } from './startup/registerAppRoutes';
 import { startRuntimeSideEffectServices } from './startup/startRuntimeSideEffectServices';
 import {
@@ -106,6 +107,7 @@ async function startServer() {
     // 4. Initialize sessions, install API throttling, sync custom nodes, then register routes.
     const customNodeSyncSkipped = !shouldRunWorkerStartupTasks;
     const {
+      sessionResult: sessionMiddleware,
       beforeRoutesResult: customNodeSyncResult,
       routeRegistration,
     } = await assembleSessionApiRoutes({
@@ -381,6 +383,7 @@ ${tips.join('\n')}
       server.setTimeout?.(TIMEOUTS.SERVER);
       (server as any).keepAliveTimeout = TIMEOUTS.KEEP_ALIVE;
       (server as any).headersTimeout = TIMEOUTS.HEADERS;
+      attachAgentPcDisplayUpgradeProxy(server, sessionMiddleware);
     }
 
     const shutdown = createGracefulShutdownCoordinator({

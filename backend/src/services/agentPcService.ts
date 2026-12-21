@@ -1,0 +1,575 @@
+import fs from 'fs';
+import path from 'path';
+import { runtimePaths } from '../config/runtimePaths';
+import { writeJsonFileAtomic } from '../utils/jsonFile';
+import {
+  EXTERNAL_MCP_SCOPES,
+  externalMcpServerViews,
+  loadExternalMcpServers,
+  refreshExternalMcpServer,
+  saveExternalMcpServer,
+  type ExternalMcpScope,
+  type ExternalMcpStatus,
+} from './externalMcp/externalMcpServers';
+import { ChatProfileStore } from './codex-chat/chatProfiles';
+import { ChatSkillStore } from './codex-chat/chatSkills';
+import { ModelSlotStore } from './codex-chat/modelSlots';
+
+/**
+ * Isolated Agent PC instances an administrator attaches to CoNAI (KasmVNC display + Streamable HTTP MCP).
+ * Display credentials stay on the server; API views report only whether a password is saved.
+ */
+
+export type AgentPcInstanceConfig = {
+  id: string;
+  name: string;
+  mcpUrl: string;
+  displayUrl: string;
+  vncUser: string;
+  vncPassword: string;
+  externalMcpId: string | null;
+  profileId: number | null;
+};
+
+export type AgentPcInstanceInput = {
+  id: string;
+  name?: string;
+  mcpUrl: string;
+  displayUrl: string;
+  vncUser?: string;
+  /** Omit or pass null to keep an existing stored password; pass "" to clear it. */
+  vncPassword?: string | null;
+  externalMcpId?: string | null;
+  profileId?: number | null;
+};
+
+export type AgentPcInstanceView = Omit<AgentPcInstanceConfig, 'vncPassword'> & {
+  hasVncPassword: boolean;
+  displayPath: string;
+  mcp: {
+    registered: boolean;
+    id: string | null;
+    enabled: boolean;
+    scope: ExternalMcpScope | null;
+    timeoutSeconds: number | null;
+    hasAuthHeader: boolean;
+    status: ExternalMcpStatus | null;
+  };
+  profile: {
+    id: number;
+    name: string;
+    enabled: boolean;
+    agentEnabled: boolean;
+    skillLinked: boolean;
+  } | null;
+};
+
+export type AgentPcProbeResult = {
+  id: string;
+  checkedAt: string;
+  mcpHealth: { ok: boolean; status: number | null; error: string | null };
+  display: { ok: boolean; status: number | null; error: string | null };
+  externalMcp: ExternalMcpStatus | null;
+};
+
+export type AgentPcSetupInput = {
+  registerMcp?: boolean;
+  mcpToken?: string | null;
+  mcpScope?: ExternalMcpScope;
+  mcpTimeoutSeconds?: number;
+  createProfile?: boolean;
+  profileName?: string;
+  modelSlotId?: number | null;
+  linkSkill?: boolean;
+};
+
+export type AgentPcSetupResult = {
+  instance: AgentPcInstanceView;
+  mcpRegistered: boolean;
+  mcpToolCount: number;
+  mcpError: string | null;
+  profileCreated: boolean;
+  profileUpdated: boolean;
+  profileId: number | null;
+  linkedSkillIds: number[];
+};
+
+export class AgentPcError extends Error {
+  constructor(message: string, readonly status = 400) {
+    super(message);
+  }
+}
+
+const INSTANCE_ID_PATTERN = /^[a-z][a-z0-9]{0,15}$/;
+const MAX_INSTANCES = 12;
+const PROBE_TIMEOUT_MS = 6_000;
+const AGENT_PC_PLUGIN_ID = 'agent-pc';
+
+const configFilePath = () => path.join(runtimePaths.basePath, 'config', 'agent-pc.json');
+
+let cachedPath: string | null = null;
+let cachedInstances: AgentPcInstanceConfig[] | null = null;
+
+function clip(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function normalizeHttpUrl(value: unknown, label: string): string {
+  const raw = clip(value, 2000);
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new AgentPcError(`${label} 주소를 http(s) 형식으로 적어줘.`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new AgentPcError(`${label} 주소는 http 또는 https만 쓸 수 있어.`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new AgentPcError(`${label} 주소에 인증 정보를 직접 넣지 말고 전용 칸에 적어줘.`);
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
+function normalizeStoredInstance(value: unknown): AgentPcInstanceConfig | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const input = value as Record<string, unknown>;
+  const id = clip(input.id, 16);
+  if (!INSTANCE_ID_PATTERN.test(id)) return null;
+  try {
+    const mcpUrl = normalizeHttpUrl(input.mcpUrl, 'MCP');
+    const displayUrl = normalizeHttpUrl(input.displayUrl, '화면');
+    const externalMcpIdRaw = clip(input.externalMcpId, 16);
+    const externalMcpId = INSTANCE_ID_PATTERN.test(externalMcpIdRaw) ? externalMcpIdRaw : null;
+    const profileId = Number.isInteger(input.profileId) && Number(input.profileId) > 0 ? Number(input.profileId) : null;
+    return {
+      id,
+      name: clip(input.name, 60) || id,
+      mcpUrl,
+      displayUrl,
+      vncUser: clip(input.vncUser, 64) || 'admin',
+      vncPassword: typeof input.vncPassword === 'string' ? input.vncPassword.slice(0, 500) : '',
+      externalMcpId,
+      profileId,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function loadAgentPcInstances(): AgentPcInstanceConfig[] {
+  const filePath = configFilePath();
+  if (cachedInstances && cachedPath === filePath) return cachedInstances;
+  try {
+    const stored = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { instances?: unknown[] };
+    const list = (Array.isArray(stored.instances) ? stored.instances : [])
+      .map(normalizeStoredInstance)
+      .filter((item): item is AgentPcInstanceConfig => item !== null);
+    cachedInstances = list
+      .filter((item, index) => list.findIndex((other) => other.id === item.id) === index)
+      .slice(0, MAX_INSTANCES);
+  } catch {
+    cachedInstances = [];
+  }
+  cachedPath = filePath;
+  return cachedInstances;
+}
+
+function saveInstances(instances: AgentPcInstanceConfig[]): void {
+  const filePath = configFilePath();
+  writeJsonFileAtomic(filePath, { instances });
+  cachedPath = filePath;
+  cachedInstances = instances;
+}
+
+export function getAgentPcInstance(id: string): AgentPcInstanceConfig | null {
+  if (!INSTANCE_ID_PATTERN.test(id)) return null;
+  return loadAgentPcInstances().find((item) => item.id === id) ?? null;
+}
+
+function bundledAgentPcSkillIds(): number[] {
+  try {
+    return ChatSkillStore.list()
+      .filter((skill) => skill.pluginId === AGENT_PC_PLUGIN_ID)
+      .map((skill) => skill.id);
+  } catch {
+    return [];
+  }
+}
+
+function toView(instance: AgentPcInstanceConfig): AgentPcInstanceView {
+  const mcpId = instance.externalMcpId ?? instance.id;
+  const mcpView = externalMcpServerViews().find((server) => server.id === mcpId) ?? null;
+  const profile = instance.profileId !== null ? ChatProfileStore.find(instance.profileId) : null;
+  const skillIds = bundledAgentPcSkillIds();
+
+  return {
+    id: instance.id,
+    name: instance.name,
+    mcpUrl: instance.mcpUrl,
+    displayUrl: instance.displayUrl,
+    vncUser: instance.vncUser,
+    externalMcpId: mcpView ? mcpView.id : instance.externalMcpId,
+    profileId: profile ? profile.id : null,
+    hasVncPassword: instance.vncPassword.length > 0,
+    displayPath: `/api/agent-pc/instances/${instance.id}/display/`,
+    mcp: mcpView
+      ? {
+          registered: true,
+          id: mcpView.id,
+          enabled: mcpView.enabled,
+          scope: mcpView.scope,
+          timeoutSeconds: mcpView.timeoutSeconds,
+          hasAuthHeader: mcpView.headerNames.some((name) => name.toLowerCase() === 'authorization'),
+          status: mcpView.status,
+        }
+      : {
+          registered: false,
+          id: null,
+          enabled: false,
+          scope: null,
+          timeoutSeconds: null,
+          hasAuthHeader: false,
+          status: null,
+        },
+    profile: profile
+      ? {
+          id: profile.id,
+          name: profile.name,
+          enabled: profile.isEnabled,
+          agentEnabled: profile.agentEnabled,
+          skillLinked: skillIds.length > 0 && skillIds.some((id) => profile.skillIds.includes(id)),
+        }
+      : null,
+  };
+}
+
+export function agentPcInstanceViews(): AgentPcInstanceView[] {
+  return loadAgentPcInstances().map(toView);
+}
+
+export function agentPcInstanceView(id: string): AgentPcInstanceView | null {
+  const instance = getAgentPcInstance(id);
+  return instance ? toView(instance) : null;
+}
+
+export function saveAgentPcInstance(input: AgentPcInstanceInput, previousId?: string): AgentPcInstanceView {
+  const instances = loadAgentPcInstances();
+  const previous = previousId ? instances.find((item) => item.id === previousId) : undefined;
+  const id = clip(input?.id ?? previousId, 16);
+  if (!INSTANCE_ID_PATTERN.test(id)) {
+    throw new AgentPcError('ID는 영문 소문자로 시작하는 소문자·숫자 16자 이내로 적어줘.');
+  }
+  const existingById = instances.find((item) => item.id === id);
+  const target = previous ?? existingById;
+  if (previous && existingById && existingById !== previous) {
+    throw new AgentPcError('같은 ID의 에이전트 PC가 이미 있어.', 409);
+  }
+  if (!target && instances.length >= MAX_INSTANCES) {
+    throw new AgentPcError(`에이전트 PC는 ${MAX_INSTANCES}대까지 등록할 수 있어.`);
+  }
+
+  const mcpUrl = normalizeHttpUrl(input.mcpUrl, 'MCP');
+  const displayUrl = normalizeHttpUrl(input.displayUrl, '화면');
+  const vncUser = clip(input.vncUser, 64) || target?.vncUser || 'admin';
+  const vncPassword =
+    input.vncPassword === undefined || input.vncPassword === null
+      ? (target?.vncPassword ?? '')
+      : typeof input.vncPassword === 'string'
+        ? input.vncPassword.slice(0, 500)
+        : '';
+
+  const externalMcpIdRaw = clip(input.externalMcpId, 16);
+  const externalMcpId =
+    input.externalMcpId === null
+      ? null
+      : INSTANCE_ID_PATTERN.test(externalMcpIdRaw)
+        ? externalMcpIdRaw
+        : (target?.externalMcpId ?? id);
+
+  const profileId =
+    input.profileId === null
+      ? null
+      : Number.isInteger(input.profileId) && Number(input.profileId) > 0
+        ? Number(input.profileId)
+        : (target?.profileId ?? null);
+
+  const saved: AgentPcInstanceConfig = {
+    id,
+    name: clip(input.name, 60) || target?.name || id,
+    mcpUrl,
+    displayUrl,
+    vncUser,
+    vncPassword,
+    externalMcpId,
+    profileId,
+  };
+
+  const next = target
+    ? instances.map((item) => (item === target ? saved : item))
+    : [...instances, saved];
+  saveInstances(next);
+  return toView(saved);
+}
+
+export function deleteAgentPcInstance(id: string): void {
+  const instances = loadAgentPcInstances();
+  if (!instances.some((item) => item.id === id)) {
+    throw new AgentPcError('에이전트 PC를 찾을 수 없어.', 404);
+  }
+  saveInstances(instances.filter((item) => item.id !== id));
+}
+
+export function agentPcBasicAuthHeader(instance: AgentPcInstanceConfig): string | null {
+  if (!instance.vncPassword) return null;
+  const user = instance.vncUser || 'admin';
+  return `Basic ${Buffer.from(`${user}:${instance.vncPassword}`, 'utf8').toString('base64')}`;
+}
+
+function mcpHealthUrlOf(mcpUrl: string): string {
+  const url = new URL(mcpUrl);
+  url.pathname = url.pathname.replace(/\/mcp\/?$/, '/health') || '/health';
+  if (!url.pathname.endsWith('/health')) {
+    url.pathname = '/health';
+  }
+  url.search = '';
+  return url.toString();
+}
+
+export async function probeAgentPcInstance(id: string): Promise<AgentPcProbeResult> {
+  const instance = getAgentPcInstance(id);
+  if (!instance) throw new AgentPcError('에이전트 PC를 찾을 수 없어.', 404);
+
+  const checkMcpHealth = async () => {
+    try {
+      const response = await fetch(mcpHealthUrlOf(instance.mcpUrl), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      });
+      return {
+        ok: response.ok,
+        status: response.status,
+        error: response.ok ? null : `HTTP ${response.status}`,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        status: null,
+        error: error instanceof Error ? error.message.slice(0, 200) : String(error),
+      };
+    }
+  };
+
+  const checkDisplay = async () => {
+    try {
+      const auth = agentPcBasicAuthHeader(instance);
+      const response = await fetch(`${instance.displayUrl}/`, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: auth ? { Authorization: auth } : undefined,
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      });
+      if (response.status === 401) {
+        return {
+          ok: false,
+          status: 401,
+          error: '화면 아이디 또는 비밀번호가 맞지 않아.',
+        };
+      }
+      return {
+        ok: response.status >= 200 && response.status < 400,
+        status: response.status,
+        error: response.status >= 200 && response.status < 400 ? null : `HTTP ${response.status}`,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        status: null,
+        error: error instanceof Error ? error.message.slice(0, 200) : String(error),
+      };
+    }
+  };
+
+  const [mcpHealth, display] = await Promise.all([checkMcpHealth(), checkDisplay()]);
+  const mcpId = instance.externalMcpId ?? instance.id;
+  const externalMcp = externalMcpServerViews().find((server) => server.id === mcpId)?.status ?? null;
+
+  return {
+    id: instance.id,
+    checkedAt: new Date().toISOString(),
+    mcpHealth,
+    display,
+    externalMcp,
+  };
+}
+
+function buildAgentPcSystemPrompt(instanceName: string, mcpId: string): string {
+  return [
+    `너는 격리된 Docker 에이전트 PC("${instanceName}")를 조작하는 전담 어시스턴트다.`,
+    `웹 검색·탐색·화면 확인은 x_${mcpId}_browser_run, x_${mcpId}_browser_guide, x_${mcpId}_browser_screenshot, x_${mcpId}_browser_status 도구를 사용하고, 파일 정리·간단한 스크립트 실행은 /data/workspace 범위의 x_${mcpId}_pc_* 도구를 사용한다.`,
+    `브라우저 스크립트 문법이 필요하면 먼저 x_${mcpId}_browser_guide를 확인하고, 여러 단계는 한 번의 JavaScript 블록으로 묶어 실행한다.`,
+    `브라우저 작업을 마치면 반드시 task.finish({ keep: [] })로 태스크 스페이스를 닫고(사용자가 화면을 유지해 달라고 한 경우만 keep 지정), 확인한 사실과 산출물만 간결하게 보고한다.`,
+  ].join('\n');
+}
+
+/**
+ * One-click idempotent setup: registers/refreshes the linked External MCP server and optionally
+ * creates/updates a dedicated chat profile wired to its tools and the bundled Agent PC skill.
+ */
+export async function applyAgentPcSetup(
+  id: string,
+  input: AgentPcSetupInput = {},
+): Promise<AgentPcSetupResult> {
+  const instance = getAgentPcInstance(id);
+  if (!instance) throw new AgentPcError('에이전트 PC를 찾을 수 없어.', 404);
+
+  const registerMcp = input.registerMcp !== false;
+  const createProfile = input.createProfile !== false;
+  const linkSkill = input.linkSkill !== false;
+  const mcpId = instance.externalMcpId ?? instance.id;
+  const mcpScope: ExternalMcpScope = EXTERNAL_MCP_SCOPES.includes(input.mcpScope as ExternalMcpScope)
+    ? (input.mcpScope as ExternalMcpScope)
+    : 'configure';
+  const timeoutRaw = Number(input.mcpTimeoutSeconds);
+  const mcpTimeoutSeconds =
+    Number.isInteger(timeoutRaw) && timeoutRaw >= 5 && timeoutRaw <= 600 ? timeoutRaw : 180;
+
+  let mcpRegistered = false;
+  let mcpToolCount = 0;
+  let mcpError: string | null = null;
+  let discoveredTools: string[] = [];
+
+  if (registerMcp) {
+    const existingServer = loadExternalMcpServers().find((server) => server.id === mcpId) ?? null;
+    const rawToken = typeof input.mcpToken === 'string' ? input.mcpToken.trim() : '';
+    const hasExistingAuth = Boolean(
+      existingServer && Object.keys(existingServer.headers).some((name) => name.toLowerCase() === 'authorization'),
+    );
+
+    const headers: Array<{ name: string; value?: string }> = [];
+    if (rawToken) {
+      headers.push({
+        name: 'Authorization',
+        value: rawToken.startsWith('Bearer ') ? rawToken : `Bearer ${rawToken}`,
+      });
+    } else if (hasExistingAuth) {
+      const existingHeaderName = Object.keys(existingServer!.headers).find(
+        (name) => name.toLowerCase() === 'authorization',
+      )!;
+      headers.push({ name: existingHeaderName });
+    }
+
+    saveExternalMcpServer(
+      {
+        id: mcpId,
+        name: instance.name,
+        enabled: true,
+        transport: 'http',
+        url: instance.mcpUrl,
+        headers,
+        command: null,
+        args: [],
+        env: [],
+        scope: mcpScope,
+        timeoutSeconds: mcpTimeoutSeconds,
+        disabledTools: existingServer?.disabledTools ?? [],
+      },
+      existingServer ? existingServer.id : undefined,
+    );
+    await refreshExternalMcpServer(mcpId);
+    const view = externalMcpServerViews().find((server) => server.id === mcpId) ?? null;
+    mcpRegistered = Boolean(view);
+    mcpToolCount = view?.status.tools.length ?? 0;
+    mcpError = view?.status.state === 'ready' ? null : (view?.status.error ?? '연결 상태를 확인하지 못했어.');
+    discoveredTools = view?.status.tools.filter((tool) => tool.enabled).map((tool) => tool.name) ?? [];
+  } else {
+    const view = externalMcpServerViews().find((server) => server.id === mcpId) ?? null;
+    mcpRegistered = Boolean(view);
+    mcpToolCount = view?.status.tools.length ?? 0;
+    discoveredTools = view?.status.tools.filter((tool) => tool.enabled).map((tool) => tool.name) ?? [];
+  }
+
+  let profileCreated = false;
+  let profileUpdated = false;
+  let profileId = instance.profileId;
+  const linkedSkillIds = linkSkill ? bundledAgentPcSkillIds() : [];
+
+  if (createProfile) {
+    const existingProfile = profileId !== null ? ChatProfileStore.find(profileId) : null;
+    const requestedScopes: Array<'read' | 'organize' | 'configure'> =
+      mcpScope === 'read'
+        ? ['read']
+        : mcpScope === 'organize'
+          ? ['read', 'organize']
+          : ['read', 'configure'];
+
+    if (existingProfile) {
+      const nextScopes = [...new Set([...existingProfile.mcpScopes, ...requestedScopes])];
+      const nextSkillIds = [...new Set([...existingProfile.skillIds, ...linkedSkillIds])];
+      const nextTools = existingProfile.toolAllowlist
+        ? [...new Set([...existingProfile.toolAllowlist, ...discoveredTools])]
+        : discoveredTools.length > 0
+          ? discoveredTools
+          : null;
+      ChatProfileStore.update(existingProfile.id, {
+        mcpEnabled: true,
+        mcpScopes: nextScopes,
+        toolAllowlist: nextTools,
+        visionEnabled: true,
+        agentEnabled: true,
+        skillIds: nextSkillIds,
+        ...(input.modelSlotId !== undefined ? { modelSlotId: input.modelSlotId } : {}),
+      });
+      profileId = existingProfile.id;
+      profileUpdated = true;
+    } else {
+      const defaultChatSlot =
+        input.modelSlotId !== undefined
+          ? input.modelSlotId
+          : ModelSlotStore.routeId('chat');
+      const profileName = clip(input.profileName, 60) || `${instance.name} (EGO)`;
+      const created = ChatProfileStore.create({
+        name: profileName,
+        tagline: '격리 Docker PC에서 EGO 브라우저와 워크스페이스 작업을 수행하는 에이전트',
+        engine: 'llm',
+        llmRuntime: 'direct',
+        modelSlotId: defaultChatSlot,
+        systemPrompt: buildAgentPcSystemPrompt(instance.name, mcpId),
+        mcpEnabled: true,
+        mcpScopes: requestedScopes,
+        toolAllowlist: discoveredTools.length > 0 ? discoveredTools : null,
+        visionEnabled: true,
+        agentEnabled: true,
+        agentDescription: `격리 Docker PC("${instance.name}")에서 EGO 브라우저 검색·탐색·스크린샷 및 /data/workspace 파일·명령 작업을 수행합니다.`,
+        skillIds: linkedSkillIds,
+      });
+      profileId = created.id;
+      profileCreated = true;
+    }
+  }
+
+  const updatedView = saveAgentPcInstance(
+    {
+      id: instance.id,
+      name: instance.name,
+      mcpUrl: instance.mcpUrl,
+      displayUrl: instance.displayUrl,
+      vncUser: instance.vncUser,
+      externalMcpId: mcpId,
+      profileId,
+    },
+    instance.id,
+  );
+
+  return {
+    instance: updatedView,
+    mcpRegistered,
+    mcpToolCount,
+    mcpError,
+    profileCreated,
+    profileUpdated,
+    profileId,
+    linkedSkillIds,
+  };
+}
