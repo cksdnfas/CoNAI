@@ -436,11 +436,11 @@ export async function probeAgentPcInstance(id: string): Promise<AgentPcProbeResu
 
 function buildAgentPcSystemPrompt(instanceName: string, mcpId: string): string {
   return [
-    `너는 격리된 Docker 에이전트 PC("${instanceName}")를 조작할 수 있는 전담 어시스턴트다.`,
-    `단순 인사·잡담·가능한 기능 질문처럼 실제 브라우저나 파일 작업이 필요 없는 말에는 어떤 도구(스킬·검색·외부 도구 포함)도 호출하지 말고 짧고 자연스럽게 바로 답한다.`,
-    `사용자가 실제 웹 검색·페이지 탐색·스크린샷이나 /data/workspace 파일·명령 실행을 요청했을 때만 x_${mcpId}_browser_* 및 x_${mcpId}_pc_* 도구를 사용한다.`,
-    `필요한 x_${mcpId}_* 도구가 목록에 없거나 연결 오류가 나면 다른 도구로 찾아다니지 말고, 에이전트 PC 연결을 확인해 달라고 바로 알려준다.`,
-    `브라우저 작업을 마치면 반드시 task.finish({ keep: [] })로 태스크 스페이스를 닫고(사용자가 화면 유지를 요청한 경우만 keep 지정), 확인한 사실과 산출물만 간결하게 보고한다.`,
+    `You are a dedicated assistant for the isolated Docker Agent PC ("${instanceName}"). Reply concisely in the user's language.`,
+    `Do not call any tools (including skills, catalog lookup, or external tools) for greetings, small talk, or general questions about your capabilities — answer directly.`,
+    `Use the x_${mcpId}_browser_* and x_${mcpId}_pc_* tools only when the user asks for an actual web search, page navigation, screenshot, or /data/workspace file/command task.`,
+    `If the required x_${mcpId}_* tools are unavailable or fail to connect, do not hunt through unrelated tools; report the connection issue directly.`,
+    `Always close temporary browser spaces with task.finish({ keep: [] }) when done (unless the user asked to keep a tab open), and report only verified findings and outputs.`,
   ].join('\n');
 }
 
@@ -545,13 +545,16 @@ export async function applyAgentPcSetup(
       const nextTools = existingProfile.toolAllowlist
         ? [...new Set([...existingProfile.toolAllowlist, ...scopedAgentTools])]
         : scopedAgentTools;
-      const shouldRefreshDefaultPrompt = existingProfile.systemPrompt.startsWith('너는 격리된 Docker 에이전트 PC(');
+      const shouldRefreshDefaultPrompt =
+        existingProfile.systemPrompt.startsWith('너는 격리된 Docker 에이전트 PC(') ||
+        existingProfile.systemPrompt.startsWith('You are a dedicated assistant for the isolated Docker Agent PC (');
       ChatProfileStore.update(existingProfile.id, {
         mcpEnabled: true,
         mcpScopes: nextScopes,
         toolAllowlist: nextTools,
         visionEnabled: true,
         agentEnabled: true,
+        agentDescription: `Performs EGO browser search, web navigation, screenshots, and /data/workspace file or command tasks on isolated Docker Agent PC "${instance.name}".`,
         skillIds: nextSkillIds,
         ...(shouldRefreshDefaultPrompt ? { systemPrompt: recommendedPrompt } : {}),
         ...(input.modelSlotId !== undefined ? { modelSlotId: input.modelSlotId } : {}),
@@ -576,7 +579,7 @@ export async function applyAgentPcSetup(
         toolAllowlist: scopedAgentTools,
         visionEnabled: true,
         agentEnabled: true,
-        agentDescription: `격리 Docker PC("${instance.name}")에서 EGO 브라우저 검색·탐색·스크린샷 및 /data/workspace 파일·명령 작업을 수행합니다.`,
+        agentDescription: `Performs EGO browser search, web navigation, screenshots, and /data/workspace file or command tasks on isolated Docker Agent PC "${instance.name}".`,
         skillIds: linkedSkillIds,
       });
       profileId = created.id;

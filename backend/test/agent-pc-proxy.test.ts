@@ -292,6 +292,18 @@ test('agent-pc routes and HTTP/WS display proxy enforce admin access, secret iso
     assert.ok(Array.isArray(profile.toolAllowlist))
     assert.ok(profile.toolAllowlist.length === 8)
     assert.ok(profile.toolAllowlist.every((name) => name.startsWith('x_pc1_')))
-    assert.ok(profile.systemPrompt.includes('단순 인사'))
+    assert.ok(profile.systemPrompt.includes('Do not call any tools'))
+    assert.equal(/[가-힣]/.test(profile.systemPrompt.replaceAll('테스트 PC 2', '')), false)
+
+    // Bundled SKILL.md description and instructions must stay English for reliable model adherence.
+    const skillMd = fs.readFileSync(
+      path.resolve(__dirname, '../../plugins/agent-pc/skills/agent-pc/SKILL.md'),
+      'utf8',
+    )
+    const skillBody = skillMd.replace(/^---[\s\S]*?---\s*/, '')
+    const descMatch = /^description:\s*(.+)$/m.exec(skillMd)
+    assert.ok(descMatch && descMatch[1].length > 20)
+    assert.equal(/[가-힣]/.test(descMatch[1]), false)
+    assert.equal(/[가-힣]/.test(skillBody), false)
   })
 })

@@ -1,37 +1,41 @@
 ---
 name: ego-agent-pc
-description: 사용자가 실제 웹 검색·사이트 탐색·스크린샷 또는 /data/workspace 파일·명령 실행을 요청했을 때만 사용한다. 단순 인사·잡담·가능한 기능 질문에는 절대 호출하지 않는다.
+description: Use ONLY when the user explicitly requests real web search, website navigation, page screenshots, or file/command execution inside /data/workspace on the isolated Docker Agent PC. NEVER call this skill for greetings, small talk, or general questions about capabilities.
 metadata:
-  conai-name: EGO 에이전트 PC
+  conai-name: EGO Agent PC
   conai-category: 자동화
 ---
 
-# EGO 에이전트 PC 작업 지침
+# EGO Agent PC Operating Guide
 
-- 단순 인사·잡담·기능 질문에는 어떤 도구도 호출하지 않고 짧고 자연스럽게 답한다.
-- 실제 작업 요청을 받았을 때만 격리된 Docker 에이전트 PC의 외부 MCP 도구(`x_<pc_id>_*`)를 사용한다.
-- `x_<pc_id>_*` 도구가 없거나 연결 오류가 나면 다른 MCP 도구를 탐색하지 말고 바로 연결 확인을 요청한다.
+## 0. When to Use Tools
 
-## 1. EGO 브라우저 작업 (`browser_*`)
+- For greetings, casual chat, or questions about what you can do, do **not** call any tools; reply briefly and naturally in the user's language.
+- Use the Agent PC MCP tools (`x_<pc_id>_*`) **only** when the user asks to perform an actual browser or `/data/workspace` task.
+- If the expected `x_<pc_id>_*` tools are missing or fail to connect, do **not** search or invoke unrelated MCP servers; tell the user directly to check the Agent PC connection.
 
-- **도구 목록**:
-  - `browser_guide`: EGO v2 JavaScript API 문법이 헷갈릴 때 먼저 조회한다.
-  - `browser_run`: JavaScript 블록을 실행한다. 여러 단계(이동 → 대기 → 텍스트/링크 추출)를 한 블록으로 묶어 왕복을 줄인다.
-  - `browser_screenshot`: 현재 페이지 스크린샷을 이미지로 반환한다. 화면 레이아웃·시각 확인이 필요할 때 사용한다.
-  - `browser_status`: 현재 열려 있는 태스크 스페이스와 탭 상태를 확인한다.
-- **핵심 규칙**:
-  - 페이지를 열 때는 `const task = await createTaskSpace('작업명'); const page = task.page('p1'); await page.goto(url);` 패턴을 사용한다. 다음 라운드에서 이어서 작업할 때는 `useTaskSpace('작업명')`으로 같은 공간을 다시 연다.
-  - `page.goto(url)`는 기본적으로 `load` 완료까지 대기한다(`page.waitForLoad()`는 존재하지 않는다).
-  - 로그인·세션·쿠키는 `/data/profile`에 유지되므로, 사용자가 미리 로그인해 둔 사이트를 재사용할 수 있다.
-  - 작업을 마치면 **반드시 새 라운드에서 `await task.finish({ keep: [] })`**로 임시 태스크 스페이스를 정리한다(사용자가 결과 탭을 화면에 남겨 달라고 요청한 경우만 `keep: ['p1']`처럼 남긴다).
+## 1. EGO Browser Workflow (`browser_*`)
 
-## 2. 기본 PC 작업 (`pc_*`)
+- **Tools**:
+  - `browser_guide`: Read the exact EGO v2 JavaScript API reference whenever syntax is uncertain.
+  - `browser_run`: Execute a JavaScript block inside EGO. Batch multiple steps (navigate, wait, extract text/links) into one block to minimize round trips.
+  - `browser_screenshot`: Capture the current page as an image returned directly to you for visual inspection.
+  - `browser_status`: Check active task spaces and open tabs.
+- **Core Rules**:
+  - Open pages with:
+    `const task = await createTaskSpace('task-name'); const page = task.page('p1'); await page.goto(url);`
+  - To continue in a subsequent round, reopen the same space with `useTaskSpace('task-name')`.
+  - `page.goto(url)` waits for `load` by default (do not call `page.waitForLoad()`, which does not exist).
+  - Cookies, sessions, and logins persist in `/data/profile`, so previously signed-in sites can be reused.
+  - Always clean up in a final round with `await task.finish({ keep: [] })` when finished. Only pass labels in `keep` (e.g., `keep: ['p1']`) when the user explicitly asks to keep a tab open on screen.
 
-- 모든 파일과 명령은 컨테이너 내부 `/data/workspace`로 격리된다.
-- `pc_list_files`, `pc_read_file`, `pc_write_file`: 작업 메모·CSV·스크립트·추출 결과를 읽고 쓴다.
-- `pc_exec`: 데이터 정리, curl 확인, Node/Python 간단 실행 등 짧은 명령을 수행한다(장기 데몬 실행 금지).
+## 2. Isolated Workspace Tools (`pc_*`)
 
-## 3. 보고 원칙
+- All file operations and commands are confined to `/data/workspace` inside the container.
+- `pc_list_files`, `pc_read_file`, `pc_write_file`: Read and write notes, CSVs, scripts, and extracted outputs.
+- `pc_exec`: Run short commands for data processing, HTTP checks, or small Node/Python scripts (never start long-running daemons).
 
-- 실제로 도구로 확인한 내용·URL·수치·생성 파일 경로만 간결하게 보고한다.
-- 로그인 차단, CAPTCHA, 사이트 접근 제한을 만나면 우회하지 말고 사용자에게 에이전트 PC 화면에서 직접 처리하도록 안내한다.
+## 3. Reporting & Boundaries
+
+- Report only facts, URLs, numbers, and output paths actually observed from tool results.
+- Never attempt to bypass logins, CAPTCHAs, or anti-bot walls; pause and ask the user to handle interactive checks directly on the Agent PC display.
