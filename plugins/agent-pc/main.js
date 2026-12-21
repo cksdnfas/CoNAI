@@ -5,17 +5,23 @@ const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&
 
 const DEPLOY_GUIDES = {
   compose: {
-    note: 'CoNAI와 같은 호스트에서 Docker Compose로 띄우는 표준 방식이야. 컨테이너끼리 같은 네트워크를 쓰므로 화면 포트(6080)를 외부에 열지 않아도 CoNAI 안에서 바로 볼 수 있어.',
+    note: 'CoNAI와 같은 호스트에서 Docker Compose로 띄우는 표준 방식이야. 같은 네트워크를 쓰므로 화면 포트(6080)를 외부에 열지 않아도 CoNAI 안에서 바로 볼 수 있어.',
     defaults: { id: 'agentpc', name: '메인 에이전트 PC', mcpUrl: 'http://agent-pc:8080/mcp', displayUrl: 'http://agent-pc:6080', vncUser: 'admin' },
     steps: [
       {
-        title: '1. CoNAI와 에이전트 PC 컨테이너 함께 실행',
-        desc: '프로젝트 루트에서 선택형 오버레이 compose.agent-pc.yaml을 붙여 빌드·실행해. CPU 4코어·RAM 4GB·공유 메모리 1GB와 KasmVNC(60fps WebP)가 기본으로 적용돼.',
-        code: 'docker compose -f compose.yaml -f compose.agent-pc.yaml up -d --build',
+        title: '1. CoNAI와 에이전트 PC 컨테이너 실행',
+        desc: 'CoNAI 저장소 루트에서 실행해. CoNAI를 이미 다른 방식(예: Coolify·호스트 직접 실행)으로 돌리고 있다면 아래 두 번째 줄(에이전트 PC 단독)만 실행해.',
+        code: [
+          '# CoNAI와 함께 Compose로 실행',
+          'docker compose -f compose.yaml -f compose.agent-pc.yaml up -d --build',
+          '',
+          '# 이미 실행 중인 다른 CoNAI 옆에 에이전트 PC만 띄울 때',
+          'docker compose -f compose.agent-pc.yaml up -d --build',
+        ].join('\n'),
       },
       {
         title: '2. 자동 생성된 MCP 토큰 · 화면 비밀번호 확인',
-        desc: '별도 환경 변수를 지정하지 않으면 첫 기동 시 /data/secrets/ 아래에 랜덤 토큰과 비밀번호가 만들어져.',
+        desc: '별도 환경 변수를 지정하지 않으면 첫 기동 시 /data/secrets/ 아래에 랜덤 값이 만들어져. 1번에서 쓴 compose 파일 조합 그대로 exec를 실행해.',
         code: [
           'docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/secrets/mcp-token',
           'docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/secrets/vnc-password',
@@ -33,25 +39,18 @@ const DEPLOY_GUIDES = {
     ],
   },
   docker: {
-    note: 'Compose 없이 일반 Docker 명령으로 직접 띄우는 방식이야. CoNAI와 같은 Docker 네트워크에 붙이면 내부 서비스 이름으로 통신할 수 있고, CoNAI를 호스트에서 직접 실행 중이면 127.0.0.1 포트로 연결하면 돼.',
+    note: 'Compose 없이 일반 Docker 명령으로 직접 띄우는 방식이야. PowerShell·CMD·Linux 셸 모두 그대로 붙여넣어 실행할 수 있게 한 줄 명령으로 정리했어.',
     defaults: { id: 'agentpc', name: '단독 에이전트 PC', mcpUrl: 'http://127.0.0.1:18080/mcp', displayUrl: 'http://127.0.0.1:6080', vncUser: 'admin' },
     steps: [
       {
         title: '1. 에이전트 PC 이미지 빌드',
-        desc: 'CoNAI 저장소의 docker/agent-pc 폴더에서 이미지를 빌드해.',
+        desc: 'CoNAI 저장소 루트에서 docker/agent-pc 이미지를 빌드해.',
         code: 'docker build -t conai-agent-pc:latest ./docker/agent-pc',
       },
       {
-        title: '2. 격리 컨테이너 실행 (로컬 바인딩 예시)',
-        desc: '127.0.0.1에만 바인딩하면 외부 인터넷에 노출되지 않아. CoNAI도 Docker 컨테이너라면 --network <CoNAI네트워크>를 붙이고 포트는 생략해도 돼.',
-        code: [
-          'docker run -d --name agent-pc --restart unless-stopped \\',
-          '  --init --shm-size=1g --cpus=4 --memory=4g \\',
-          '  --security-opt no-new-privileges:true \\',
-          '  -p 127.0.0.1:6080:6080 -p 127.0.0.1:18080:8080 \\',
-          '  -v agent-pc-data:/data \\',
-          '  conai-agent-pc:latest',
-        ].join('\n'),
+        title: '2. 격리 컨테이너 실행 (호스트 직접 실행 CoNAI용)',
+        desc: '127.0.0.1에만 바인딩해서 외부 노출을 막아. CoNAI도 Docker 컨테이너(예: coolify 네트워크)라면 아래 Coolify 탭의 네트워크 연결 명령을 쓰면 포트 공개 없이 바로 통신해.',
+        code: 'docker run -d --name agent-pc --restart unless-stopped --init --shm-size=1g --cpus=4 --memory=4g --security-opt no-new-privileges:true -p 127.0.0.1:6080:6080 -p 127.0.0.1:18080:8080 -v conai-agent-pc-data:/data conai-agent-pc:latest',
       },
       {
         title: '3. 토큰 · 비밀번호 확인 후 연결',
@@ -64,34 +63,48 @@ const DEPLOY_GUIDES = {
     ],
   },
   coolify: {
-    note: 'Coolify에서 운영 중이라면 별도 서비스로 docker/agent-pc를 배포하고 CoNAI와 같은 coolify Docker 네트워크에 연결해. 도메인·포트 6080을 외부 공개할 필요 없이 CoNAI 관리자 세션 뒤에서 안전하게 화면을 열 수 있어.',
+    note: 'Coolify에서 CoNAI를 운영 중이라면 같은 coolify 네트워크에 agent-pc 별칭으로 띄워. 6080·8080 포트를 외부 공개할 필요 없이 CoNAI 관리자 세션 뒤에서 안전하게 화면을 열 수 있어.',
     defaults: { id: 'agentpc', name: 'Coolify 에이전트 PC', mcpUrl: 'http://agent-pc:8080/mcp', displayUrl: 'http://agent-pc:6080', vncUser: 'admin' },
     steps: [
       {
-        title: '1. Coolify 서비스 추가',
-        desc: 'Dockerfile 경로를 docker/agent-pc/Dockerfile, 빌드 컨텍스트를 docker/agent-pc로 지정하고, 영구 볼륨 /data와 공유 메모리(shm_size: 1gb)·CPU 4·RAM 4GB 제한을 설정해.',
+        title: '방법 A. Coolify 대시보드에서 서비스 추가',
+        desc: '새 Dockerfile 리소스를 만들고 아래 항목을 입력해. CPU 4 / RAM 4096M은 Resource Limits에서 지정하고, 포트·도메인은 비워 둬도 돼.',
         code: [
-          'Dockerfile:      docker/agent-pc/Dockerfile',
-          'Build Context:   docker/agent-pc',
-          'Persistent Dir:  /data',
-          'Network:         coolify (CoNAI 컨테이너와 동일 네트워크)',
-          'Network Alias:   agent-pc',
+          'Build Pack:                  Dockerfile',
+          'Base Directory:              /docker/agent-pc',
+          'Dockerfile Location:         /Dockerfile',
+          'Connect To Predefined Net:   ON (coolify)',
+          'Persistent Storage:          /data',
+          'Custom Docker Options:       --shm-size=1g --network-alias agent-pc',
         ].join('\n'),
       },
       {
-        title: '2. 환경 변수 (선택)',
-        desc: '고정 비밀값을 원하면 Coolify Environment Variables에 지정해. 비워 두면 /data/secrets/에 자동 생성돼.',
+        title: '방법 B. 같은 호스트에서 CLI 한 줄로 coolify 네트워크에 바로 띄우기',
+        desc: 'Coolify 서버(또는 로컬 Docker Desktop) 터미널에서 바로 실행할 때 쓰는 한 줄 명령이야(PowerShell·Linux 공통, 포트 충돌 없음).',
+        code: 'docker run -d --name agent-pc --restart unless-stopped --network coolify --network-alias agent-pc --init --shm-size=1g --cpus=4 --memory=4g --security-opt no-new-privileges:true -v conai-agent-pc-data:/data conai-agent-pc:latest',
+      },
+      {
+        title: '토큰 · 비밀번호 지정(선택) 또는 자동 생성값 확인',
+        desc: '환경 변수를 안 넣었다면 방법 A는 Coolify 서비스 Terminal 탭에서, 방법 B는 docker exec agent-pc로 아래 두 파일을 확인해.',
         code: [
-          'AGENT_PC_MCP_TOKEN=<랜덤 32바이트 이상 토큰>',
+          '# 환경 변수로 직접 고정할 때 (선택)',
+          'AGENT_PC_MCP_TOKEN=<32자 이상 랜덤 토큰>',
           'AGENT_PC_VNC_PASSWORD=<화면 비밀번호>',
           'AGENT_PC_VNC_USER=admin',
-          'AGENT_PC_SCREEN_WIDTH=1440',
-          'AGENT_PC_SCREEN_HEIGHT=900',
+          'AGENT_PC_SCREEN_SIZE=1440x900',
+          '',
+          '# 자동 생성값 확인 (Coolify Terminal 내부)',
+          'cat /data/secrets/mcp-token',
+          'cat /data/secrets/vnc-password',
+          '',
+          '# 방법 B(CLI)로 띄웠을 때',
+          'docker exec agent-pc cat /data/secrets/mcp-token',
+          'docker exec agent-pc cat /data/secrets/vnc-password',
         ].join('\n'),
       },
       {
-        title: '3. CoNAI 내부 주소로 연결 (외부 도메인 불필요)',
-        desc: 'Coolify에서 6080/8080 공개 도메인을 붙이지 않고, 내부 네트워크 별칭(agent-pc)으로 바로 연결해.',
+        title: 'CoNAI 내부 주소로 연결 (외부 도메인 불필요)',
+        desc: '위 "이 구성으로 PC 추가하기"를 눌러 아래 내부 주소와 토큰·비밀번호를 넣고 "저장하고 자동 연결"을 눌러줘.',
         code: [
           'MCP 주소:   http://agent-pc:8080/mcp',
           '화면 주소:  http://agent-pc:6080',
