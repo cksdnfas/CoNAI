@@ -248,6 +248,36 @@ label + .field-row { margin-top: 10px }
   font-size: 12px;
 }
 
+/* Files tab */
+.files-layout {
+  max-width: 1020px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.files-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--conai-line);
+}
+.files-root { font-size: 12px }
+.file-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: none;
+}
+.file-actions button,
+.file-actions .link-btn {
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
 @media (max-width: 900px) {
   .setup-grid { grid-template-columns: minmax(0, 1fr); gap: 20px }
   .field-row { grid-template-columns: minmax(0, 1fr) }

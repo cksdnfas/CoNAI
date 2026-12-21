@@ -10,7 +10,7 @@ const JOB_RESULT_TOOLS = new Set(['submit_generation_job', 'get_generation_job',
 const AUDIO_ORDER_RESULT_TOOLS = new Set(['order_audio', 'get_audio_order', 'wait_audio_order', 'cancel_audio_order', 'retry_audio_order_job'])
 const AUDIO_CANDIDATE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** Shared file-store tools whose results list entries the reader opens with their own session (`/api/files/:id/view`). */
-const FILE_STORE_RESULT_TOOLS = new Set(['list_files', 'search_files', 'get_file_info', 'get_file_download', 'write_binary_file', 'copy_library_media_to_files', 'rename_file'])
+const FILE_STORE_RESULT_TOOLS = new Set(['list_files', 'search_files', 'get_file_info', 'get_file_download', 'write_binary_file', 'copy_library_media_to_files', 'rename_file', 'agent_pc_pull_file'])
 const STORED_FILE_ID = /^[a-f0-9]{32}$/
 const AUDIO_FILE_EXTENSION = /\.(?:mp3|wav|ogg|oga|opus|flac|m4a|aac|weba)$/i
 

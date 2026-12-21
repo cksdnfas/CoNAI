@@ -15,6 +15,7 @@
     </button>
     <nav class="conai-tabs" id="tabs" aria-label="보기">
       <button type="button" data-tab="display" aria-selected="true">화면</button>
+      <button type="button" data-tab="files" aria-selected="false">파일</button>
       <button type="button" data-tab="setup" aria-selected="false">연결 · 셋팅</button>
       <button type="button" data-tab="guide" aria-selected="false">설치 가이드</button>
     </nav>
@@ -76,6 +77,29 @@
           <span class="conai-spacer"></span>
           <p id="status-display" role="status" class="status"></p>
         </footer>
+      </div>
+    </section>
+
+    <!-- Tab 2: Workspace File Transfer -->
+    <section id="view-files" class="conai-pane" aria-label="에이전트 PC 파일 전송" hidden>
+      <div id="files-empty-pc" class="onboarding" hidden>
+        <h2>연결된 에이전트 PC가 없어</h2>
+        <p class="muted">먼저 에이전트 PC를 연결하면 <code>/data/workspace</code> 파일을 바로 주고받을 수 있어.</p>
+        <button type="button" id="btn-files-go-setup" class="primary">PC 연결하기</button>
+      </div>
+      <div id="files-shell" class="files-layout" hidden>
+        <div class="files-bar">
+          <div class="toolbar">
+            <button type="button" id="btn-files-upload" class="primary">내 PC에서 올리기</button>
+            <input type="file" id="files-input" multiple hidden>
+            <button type="button" id="btn-files-pick-library" hidden>라이브러리에서 보내기</button>
+            <button type="button" id="btn-files-refresh" class="ghost">새로고침</button>
+          </div>
+          <span class="conai-spacer"></span>
+          <span id="files-root-label" class="muted files-root"><code>/data/workspace</code></span>
+        </div>
+        <p id="status-files" role="status" class="status"></p>
+        <ul id="files-list" class="conai-list"></ul>
       </div>
     </section>
 

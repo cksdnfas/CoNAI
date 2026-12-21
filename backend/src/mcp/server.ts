@@ -44,6 +44,7 @@ import { registerAudioTools } from './tools/audioTools';
 import { registerAudioGenerationTools } from './tools/audioGenerationTools';
 import { registerAudioEditExportTools } from './tools/audioEditExportTools';
 import { registerWebTools } from './tools/webTools';
+import { registerAgentPcTools } from './tools/agentPcTools';
 import { registerExternalMcpTools } from './tools/externalMcpTools';
 import { registerPluginServerTools } from './tools/pluginServerTools';
 import { findPluginServerTool } from '../services/plugins/pluginServerTools';
@@ -110,7 +111,8 @@ export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_H
     if (!isContextToolAllowed(context, toolName)) return undefined;
     const handler = args[args.length - 1];
     const nativeImageResult = currentRegistrar === registerImageTools && NATIVE_IMAGE_LOOKUP_RESULTS.has(toolName)
-      || currentRegistrar === registerEmoticonTools && (toolName === 'view_images' || toolName === 'view_media_frames');
+      || currentRegistrar === registerEmoticonTools && (toolName === 'view_images' || toolName === 'view_media_frames')
+      || currentRegistrar === registerAgentPcTools && toolName === 'agent_pc_pull_file';
     if (typeof handler === 'function' && (isChatMcpSource(context.source) || context.requester || context.keyGroup !== undefined)) {
       args[args.length - 1] = async (...input: unknown[]) => {
         try {
@@ -191,7 +193,10 @@ export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_H
   registerSelected(registerChatPageTools);
   inCategory('sprite', () => registerSelected(registerSpriteTools));
   inCategory('web', () => registerSelected(registerWebTools));
-  inCategory('external', () => registerSelected(registerExternalMcpTools));
+  inCategory('external', () => {
+    registerSelected(registerExternalMcpTools);
+    registerSelected(registerAgentPcTools);
+  });
   inCategory('plugins', () => registerSelected(registerPluginServerTools));
   inCategory('guide', () => registerSelected(registerAppGuideTools));
   catalog?.install();

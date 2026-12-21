@@ -138,9 +138,31 @@ const state = {
   modelOptions: [],
   loadedFrameSrc: '',
   probes: new Map(),
+  files: [],
+  filesLoadedFor: null,
+  filesLoading: false,
+  pendingConfirm: null,
   busy: false,
   forbidden: false,
   snapshotRev: 0,
+}
+
+const IMAGE_OR_VIDEO_EXT = /\.(?:png|jpe?g|webp|gif|bmp|avif|mp4|webm|mov)$/i
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '-'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function formatDate(iso) {
+  if (!iso) return ''
+  try {
+    return new Date(iso).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return ''
+  }
 }
 
 let api = null
@@ -432,6 +454,149 @@ function renderGuideTab() {
     .join('')
 }
 
+function renderFilesTab() {
+  const inst = activeInstance()
+  $('files-empty-pc').hidden = Boolean(inst)
+  $('files-shell').hidden = !inst
+  if (!inst) return
+
+  $('btn-files-pick-library').hidden = !api?.supports('pickMedia')
+  $('files-root-label').innerHTML = `${esc(inst.name)} · <code>/data/workspace</code>`
+
+  const list = $('files-list')
+  if (state.filesLoading) {
+    list.innerHTML = '<li class="conai-empty">파일 목록을 불러오는 중…</li>'
+    return
+  }
+
+  const fileEntries = state.files.filter((entry) => entry.type === 'file')
+  if (fileEntries.length === 0) {
+    list.innerHTML = '<li class="conai-empty">/data/workspace에 파일이 없어. 위 버튼으로 올리거나 채팅에서 웹 파일을 저장해 봐.</li>'
+    return
+  }
+
+  list.innerHTML = fileEntries
+    .map((entry) => {
+      const dlUrl = `/api/agent-pc/instances/${encodeURIComponent(inst.id)}/files/download?path=${encodeURIComponent(entry.path)}`
+      const isMedia = IMAGE_OR_VIDEO_EXT.test(entry.path)
+      const meta = [formatBytes(entry.size), formatDate(entry.modifiedAt)].filter(Boolean).join(' · ')
+      return `<li class="conai-list-row">
+        <div class="conai-row-main">
+          <span class="conai-row-title"><code>${esc(entry.path)}</code></span>
+          <span class="conai-row-meta">${esc(meta)}</span>
+        </div>
+        <div class="file-actions">
+          <a class="link-btn" href="${esc(dlUrl)}" download>다운로드</a>
+          <button type="button" class="ghost" data-file-pull="${esc(entry.path)}">파일함 저장</button>
+          ${isMedia ? `<button type="button" class="ghost" data-file-library="${esc(entry.path)}">라이브러리 저장</button>` : ''}
+          <button type="button" class="ghost" data-file-delete="${esc(entry.path)}">삭제</button>
+        </div>
+      </li>`
+    })
+    .join('')
+}
+
+async function refreshFiles(force = false) {
+  const inst = activeInstance()
+  if (!inst) return
+  if (!force && state.filesLoadedFor === inst.id && !state.filesLoading) {
+    renderFilesTab()
+    return
+  }
+  state.filesLoading = true
+  renderFilesTab()
+  try {
+    const res = await call(`/api/agent-pc/instances/${encodeURIComponent(inst.id)}/files?depth=4&limit=200`)
+    state.files = Array.isArray(res.data?.entries) ? res.data.entries : []
+    state.filesLoadedFor = inst.id
+    setStatus('status-files', `총 ${state.files.filter((e) => e.type === 'file').length}개 파일`)
+  } catch (error) {
+    state.files = []
+    state.filesLoadedFor = null
+    setStatus('status-files', error.message, 'error')
+  } finally {
+    state.filesLoading = false
+    renderFilesTab()
+  }
+}
+
+async function uploadBrowserFiles(fileList) {
+  const inst = activeInstance()
+  if (!inst || !fileList || fileList.length === 0) return
+  setStatus('status-files', `${fileList.length}개 파일 올리는 중…`)
+  let okCount = 0
+  let lastError = null
+  for (const file of [...fileList]) {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    form.append('dir', 'inbox')
+    try {
+      await call(`/api/agent-pc/instances/${encodeURIComponent(inst.id)}/files/upload`, {
+        method: 'POST',
+        body: form,
+      })
+      okCount += 1
+    } catch (error) {
+      lastError = error.message
+    }
+  }
+  await refreshFiles(true)
+  if (lastError) {
+    setStatus('status-files', `${okCount}개 완료 · 오류: ${lastError}`, 'error')
+  } else {
+    setStatus('status-files', `${okCount}개 파일을 /data/workspace/inbox/에 올렸어.`, 'ok')
+  }
+}
+
+async function pushPickedLibraryMedia() {
+  const inst = activeInstance()
+  if (!inst || !api?.supports('pickMedia')) return
+  const picked = await api.pickMedia({ kind: 'all', max: 10, title: '에이전트 PC로 보낼 미디어 선택' })
+  if (!Array.isArray(picked) || picked.length === 0) return
+  setStatus('status-files', `라이브러리 미디어 ${picked.length}개 보내는 중…`)
+  let okCount = 0
+  let lastError = null
+  for (const item of picked) {
+    try {
+      await call(
+        `/api/agent-pc/instances/${encodeURIComponent(inst.id)}/files/push`,
+        jsonInit('POST', { compositeHash: item.compositeHash }),
+      )
+      okCount += 1
+    } catch (error) {
+      lastError = error.message
+    }
+  }
+  await refreshFiles(true)
+  if (lastError) {
+    setStatus('status-files', `${okCount}개 전송 · 오류: ${lastError}`, 'error')
+  } else {
+    setStatus('status-files', `${okCount}개 미디어를 /data/workspace/inbox/로 보냈어.`, 'ok')
+  }
+}
+
+async function pullWorkspaceFile(remotePath, importToLibrary) {
+  const inst = activeInstance()
+  if (!inst) return
+  setStatus('status-files', importToLibrary ? '파일함 · 라이브러리로 가져오는 중…' : '공용 파일함으로 가져오는 중…')
+  try {
+    const res = await call(
+      `/api/agent-pc/instances/${encodeURIComponent(inst.id)}/files/pull`,
+      jsonInit('POST', { remotePath, importToLibrary }),
+    )
+    const d = res.data
+    if (importToLibrary && d.composite_hash) {
+      setStatus('status-files', `"${d.name}"을 파일함과 라이브러리에 저장했어.`, 'ok')
+    } else if (importToLibrary && d.library_error) {
+      setStatus('status-files', `파일함 저장 완료 · 라이브러리: ${d.library_error}`, 'error')
+    } else {
+      setStatus('status-files', `"${d.name}"을 공용 파일함(에이전트 PC/${inst.id})에 저장했어.`, 'ok')
+    }
+  } catch (error) {
+    setStatus('status-files', error.message, 'error')
+  }
+}
+
 function renderAll({ reloadFrame = false, fillForm = false, formDefaults = null } = {}) {
   if (state.forbidden) {
     $('access-denied').hidden = false
@@ -445,12 +610,14 @@ function renderAll({ reloadFrame = false, fillForm = false, formDefaults = null 
   $('workspace').hidden = false
 
   $('view-display').hidden = state.tab !== 'display'
+  $('view-files').hidden = state.tab !== 'files'
   $('view-setup').hidden = state.tab !== 'setup'
   $('view-guide').hidden = state.tab !== 'guide'
 
   renderHeader()
   renderSidebar()
   if (state.tab === 'display') renderDisplayTab(reloadFrame)
+  if (state.tab === 'files') void refreshFiles(false)
   if (state.tab === 'setup' && fillForm) fillSetupForm(state.creating ? null : activeInstance(), formDefaults)
   if (state.tab === 'guide') renderGuideTab()
   publishSnapshot()
@@ -639,9 +806,45 @@ function bindEvents() {
     if (!btn) return
     state.creating = false
     state.activeId = btn.dataset.pcId
+    state.filesLoadedFor = null
     setStatus('status-display', '')
+    setStatus('status-files', '')
     setStatus('status-setup', '')
     renderAll({ fillForm: state.tab === 'setup' })
+  })
+
+  $('btn-files-go-setup').addEventListener('click', () => openCreatePc(DEPLOY_GUIDES.compose.defaults))
+  $('btn-files-refresh').addEventListener('click', () => void refreshFiles(true))
+  $('btn-files-upload').addEventListener('click', () => $('files-input').click())
+  $('files-input').addEventListener('change', (event) => {
+    const input = event.target
+    if (input.files?.length) void uploadBrowserFiles(input.files)
+    input.value = ''
+  })
+  $('btn-files-pick-library').addEventListener('click', () => void pushPickedLibraryMedia().catch((e) => setStatus('status-files', e.message, 'error')))
+  $('files-list').addEventListener('click', (event) => {
+    const pullBtn = event.target.closest('button[data-file-pull]')
+    if (pullBtn) { void pullWorkspaceFile(pullBtn.dataset.filePull, false); return }
+    const libBtn = event.target.closest('button[data-file-library]')
+    if (libBtn) { void pullWorkspaceFile(libBtn.dataset.fileLibrary, true); return }
+    const delBtn = event.target.closest('button[data-file-delete]')
+    if (delBtn) {
+      const targetPath = delBtn.dataset.fileDelete
+      $('confirm-title').textContent = '워크스페이스 파일을 삭제할까?'
+      $('confirm-desc').textContent = `/data/workspace/${targetPath} 파일을 삭제해. 되돌릴 수 없어.`
+      state.pendingConfirm = async () => {
+        const inst = activeInstance()
+        if (!inst) return
+        try {
+          await call(`/api/agent-pc/instances/${encodeURIComponent(inst.id)}/files?path=${encodeURIComponent(targetPath)}`, { method: 'DELETE' })
+          await refreshFiles(true)
+          setStatus('status-files', `"${targetPath}" 파일을 삭제했어.`, 'ok')
+        } catch (error) {
+          setStatus('status-files', error.message, 'error')
+        }
+      }
+      $('confirm-dialog').showModal()
+    }
   })
 
   $('btn-check-header').addEventListener('click', () => void runCheck().catch((e) => setStatus('status-display', e.message, 'error')))
@@ -696,23 +899,30 @@ function bindEvents() {
   $('btn-delete-pc').addEventListener('click', () => {
     const inst = activeInstance()
     if (!inst) return
+    $('confirm-title').textContent = '에이전트 PC를 삭제할까?'
     $('confirm-desc').textContent = `"${inst.name}" (${inst.id}) 연결 설정을 지워. 이미 등록된 외부 MCP 서버와 채팅 프로필은 그대로 남아.`
+    state.pendingConfirm = async () => {
+      try {
+        await call(`/api/agent-pc/instances/${encodeURIComponent(inst.id)}`, { method: 'DELETE' })
+        state.probes.delete(inst.id)
+        await refreshInstances()
+        setStatus('status-setup', '에이전트 PC 설정을 삭제했어.', 'ok')
+        switchTab(state.instances.length > 0 ? 'display' : 'guide')
+      } catch (error) {
+        setStatus('status-setup', error.message, 'error')
+      }
+    }
     dialog.showModal()
   })
-  $('confirm-cancel').addEventListener('click', () => dialog.close())
-  $('confirm-ok').addEventListener('click', async () => {
-    const inst = activeInstance()
+  $('confirm-cancel').addEventListener('click', () => {
+    state.pendingConfirm = null
     dialog.close()
-    if (!inst) return
-    try {
-      await call(`/api/agent-pc/instances/${encodeURIComponent(inst.id)}`, { method: 'DELETE' })
-      state.probes.delete(inst.id)
-      await refreshInstances()
-      setStatus('status-setup', '에이전트 PC 설정을 삭제했어.', 'ok')
-      switchTab(state.instances.length > 0 ? 'display' : 'guide')
-    } catch (error) {
-      setStatus('status-setup', error.message, 'error')
-    }
+  })
+  $('confirm-ok').addEventListener('click', async () => {
+    const action = state.pendingConfirm
+    state.pendingConfirm = null
+    dialog.close()
+    if (action) await action()
   })
 
   $('guide-env').addEventListener('click', (event) => {
@@ -742,7 +952,7 @@ async function boot() {
         state.creating = false
         state.activeId = args.id
       }
-      if (args.tab === 'display' || args.tab === 'setup' || args.tab === 'guide') {
+      if (args.tab === 'display' || args.tab === 'files' || args.tab === 'setup' || args.tab === 'guide') {
         state.tab = args.tab
       }
       renderAll({ fillForm: state.tab === 'setup' })

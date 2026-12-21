@@ -29,6 +29,50 @@ const IMAGE_MIME_BY_EXT = new Map([
   [".gif", "image/gif"],
 ]);
 
+const MIME_BY_EXT = new Map([
+  ...IMAGE_MIME_BY_EXT,
+  [".svg", "image/svg+xml"],
+  [".bmp", "image/bmp"],
+  [".avif", "image/avif"],
+  [".mp4", "video/mp4"],
+  [".webm", "video/webm"],
+  [".mov", "video/quicktime"],
+  [".mp3", "audio/mpeg"],
+  [".wav", "audio/wav"],
+  [".ogg", "audio/ogg"],
+  [".flac", "audio/flac"],
+  [".m4a", "audio/mp4"],
+  [".pdf", "application/pdf"],
+  [".zip", "application/zip"],
+  [".json", "application/json; charset=utf-8"],
+  [".txt", "text/plain; charset=utf-8"],
+  [".md", "text/markdown; charset=utf-8"],
+  [".csv", "text/csv; charset=utf-8"],
+  [".html", "text/html; charset=utf-8"],
+  [".xml", "application/xml; charset=utf-8"],
+]);
+
+export function guessMimeType(filePath) {
+  return MIME_BY_EXT.get(path.extname(filePath).toLowerCase()) || "application/octet-stream";
+}
+
+export async function deleteWorkspaceFile(workspaceRoot, relativePath) {
+  const raw = typeof relativePath === "string" ? relativePath.trim() : "";
+  if (!raw || raw === ".") {
+    throw new Error("Refusing to delete workspace root.");
+  }
+  const target = await resolveWorkspacePath(workspaceRoot, raw);
+  if (target.relativePath === ".") {
+    throw new Error("Refusing to delete workspace root.");
+  }
+  const stat = await fsp.lstat(target.absolutePath);
+  if (stat.isDirectory()) {
+    throw new Error(`Cannot delete directory through single-file endpoint: ${target.relativePath}`);
+  }
+  await fsp.unlink(target.absolutePath);
+  return { deleted: true, path: target.relativePath };
+}
+
 /** Strip auth secrets before launching browser or workspace shell children. */
 export function sanitizeChildEnv(baseEnv = process.env) {
   const clean = {};

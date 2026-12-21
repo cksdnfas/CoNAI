@@ -235,8 +235,11 @@ export function configureAppMiddleware(
   app.use(dependencies.createCompression({
     threshold: 1024,
     filter: (req, res) => {
-      // Proxied KasmVNC display responses stream directly from the Agent PC container.
-      if (req.originalUrl.startsWith('/api/agent-pc/instances/') && req.originalUrl.includes('/display')) {
+      // Proxied KasmVNC display and binary workspace downloads stream directly from the Agent PC container.
+      if (
+        req.originalUrl.startsWith('/api/agent-pc/instances/') &&
+        (req.originalUrl.includes('/display') || req.originalUrl.includes('/files/download'))
+      ) {
         return false;
       }
       const contentType = String(res.getHeader('Content-Type') ?? '');

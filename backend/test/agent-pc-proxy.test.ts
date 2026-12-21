@@ -27,10 +27,74 @@ test('agent-pc routes and HTTP/WS display proxy enforce admin access, secret iso
   const { invalidateConfiguredAuthCache } = await import('../src/services/auth/sessionAccess')
   const { attachAgentPcDisplayUpgradeProxy, closeAgentPcDisplayTunnels } = await import('../src/services/agentPcProxy')
 
-  // Fake upstream KasmVNC server (HTTP + WebSocket requiring BasicAuth).
+  // Fake upstream KasmVNC + Agent PC /files server (HTTP + WebSocket requiring BasicAuth / Bearer).
   const expectedAuth = `Basic ${Buffer.from('admin:super-secret-pass', 'utf8').toString('base64')}`
+  const expectedBearer = 'Bearer test-mcp-secret'
   const seenAuthHeaders: string[] = []
+  const upstreamFiles = new Map<string, Buffer>([
+    ['notes/sample.txt', Buffer.from('hello-from-agent-pc', 'utf8')],
+  ])
   const upstreamServer = http.createServer((req, res) => {
+    const parsed = new URL(req.url || '/', 'http://127.0.0.1')
+    if (parsed.pathname === '/files' || parsed.pathname.startsWith('/files/')) {
+      if (req.headers.authorization !== expectedBearer) {
+        res.writeHead(401, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Unauthorized' }))
+        return
+      }
+      if (parsed.pathname === '/files/list' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            root: '.',
+            entries: [...upstreamFiles.entries()].map(([p, buf]) => ({
+              path: p,
+              type: 'file',
+              size: buf.length,
+              modifiedAt: new Date().toISOString(),
+            })),
+            truncated: false,
+          }),
+        )
+        return
+      }
+      if (parsed.pathname === '/files/download' && req.method === 'GET') {
+        const rel = parsed.searchParams.get('path') || ''
+        const buf = upstreamFiles.get(rel)
+        if (!buf) {
+          res.writeHead(404, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Not found' }))
+          return
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Content-Length': String(buf.length),
+          'Content-Disposition': `attachment; filename="${path.basename(rel)}"`,
+        })
+        res.end(buf)
+        return
+      }
+      if (parsed.pathname === '/files/upload' && (req.method === 'PUT' || req.method === 'POST')) {
+        const rel = parsed.searchParams.get('path') || ''
+        const chunks: Buffer[] = []
+        req.on('data', (c: Buffer) => chunks.push(c))
+        req.on('end', () => {
+          const buf = Buffer.concat(chunks)
+          upstreamFiles.set(rel, buf)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ path: rel, size: buf.length, mimeType: 'application/octet-stream' }))
+        })
+        return
+      }
+      if (parsed.pathname === '/files' && req.method === 'DELETE') {
+        const rel = parsed.searchParams.get('path') || ''
+        upstreamFiles.delete(rel)
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ deleted: true, path: rel }))
+        return
+      }
+    }
+
     seenAuthHeaders.push(String(req.headers.authorization ?? ''))
     if (req.headers.authorization !== expectedAuth) {
       res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="KasmVNC"' })
@@ -290,8 +354,14 @@ test('agent-pc routes and HTTP/WS display proxy enforce admin access, secret iso
     assert.ok(profileId > 0)
     const profile = ChatProfileStore.find(profileId)!
     assert.ok(Array.isArray(profile.toolAllowlist))
-    assert.ok(profile.toolAllowlist.length === 8)
-    assert.ok(profile.toolAllowlist.every((name) => name.startsWith('x_pc1_')))
+    assert.equal(profile.toolAllowlist.length, 10)
+    assert.ok(profile.toolAllowlist.includes('agent_pc_pull_file'))
+    assert.ok(profile.toolAllowlist.includes('agent_pc_push_file'))
+    assert.ok(
+      profile.toolAllowlist.every(
+        (name) => name.startsWith('x_pc1_') || name === 'agent_pc_pull_file' || name === 'agent_pc_push_file',
+      ),
+    )
     assert.ok(profile.systemPrompt.includes('Do not call any tools'))
     assert.equal(/[가-힣]/.test(profile.systemPrompt.replaceAll('테스트 PC 2', '')), false)
 
@@ -305,5 +375,63 @@ test('agent-pc routes and HTTP/WS display proxy enforce admin access, secret iso
     assert.ok(descMatch && descMatch[1].length > 20)
     assert.equal(/[가-힣]/.test(descMatch[1]), false)
     assert.equal(/[가-힣]/.test(skillBody), false)
+  })
+
+  await t.test('binary file bridge lists, downloads, pulls to CoNAI file store, and pushes back with admin guard', async () => {
+    const { saveExternalMcpServer } = await import('../src/services/externalMcp/externalMcpServers')
+    saveExternalMcpServer({
+      id: 'pc1',
+      name: 'PC1',
+      enabled: true,
+      transport: 'http',
+      url: `${upstreamBase}/mcp`,
+      headers: [{ name: 'Authorization', value: expectedBearer }],
+      command: null,
+      args: [],
+      env: [],
+      scope: 'configure',
+      timeoutSeconds: 60,
+      disabledTools: [],
+    })
+
+    // Non-admin must be blocked from all file transfer routes.
+    assert.equal((await callJson('/api/agent-pc/instances/pc1/files', guestId)).status, 403)
+    assert.equal((await callJson('/api/agent-pc/instances/pc1/files/pull', guestId, 'POST', { remotePath: 'notes/sample.txt' })).status, 403)
+
+    // List workspace files via Bearer-authenticated bridge.
+    const listRes = await callJson('/api/agent-pc/instances/pc1/files', adminId)
+    assert.equal(listRes.status, 200)
+    assert.equal(listRes.body.data.entries.length, 1)
+    assert.equal(listRes.body.data.entries[0].path, 'notes/sample.txt')
+
+    // Pull file from Agent PC into CoNAI shared file store.
+    const pullRes = await callJson('/api/agent-pc/instances/pc1/files/pull', adminId, 'POST', {
+      remotePath: 'notes/sample.txt',
+    })
+    assert.equal(pullRes.status, 200)
+    const pulledFileId = pullRes.body.data.file_id as string
+    assert.match(pulledFileId, /^[a-f0-9]{32}$/)
+    assert.equal(pullRes.body.data.name, 'sample.txt')
+
+    // Push the stored CoNAI file back into Agent PC under inbox/returned.txt and verify exact bytes.
+    const pushRes = await callJson('/api/agent-pc/instances/pc1/files/push', adminId, 'POST', {
+      fileId: pulledFileId,
+      remotePath: 'inbox/returned.txt',
+    })
+    assert.equal(pushRes.status, 200)
+    assert.equal(pushRes.body.data.path, 'inbox/returned.txt')
+    assert.equal(upstreamFiles.get('inbox/returned.txt')?.toString('utf8'), 'hello-from-agent-pc')
+
+    // Direct stream download returns exact bytes.
+    const dlRes = await fetch(`${origin}/api/agent-pc/instances/pc1/files/download?path=inbox/returned.txt`, {
+      headers: { 'x-test-account': String(adminId) },
+    })
+    assert.equal(dlRes.status, 200)
+    assert.equal(await dlRes.text(), 'hello-from-agent-pc')
+
+    // Delete file through bridge removes it upstream.
+    const delRes = await callJson('/api/agent-pc/instances/pc1/files?path=inbox/returned.txt', adminId, 'DELETE')
+    assert.equal(delRes.status, 200)
+    assert.equal(upstreamFiles.has('inbox/returned.txt'), false)
   })
 })

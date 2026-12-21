@@ -10,7 +10,9 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
 import {
+  deleteWorkspaceFile,
   execWorkspaceCommand,
+  guessMimeType,
   listWorkspaceFiles,
   loadAuthToken,
   readImageWithinBudget,
@@ -32,6 +34,7 @@ const EGO_GUIDE_PATH =
   process.env.EGO_GUIDE_PATH ||
   "/opt/agenticbrowser/skills/ego-browser/SKILL.md";
 const MAX_HTTP_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_TRANSFER_BYTES = 50 * 1024 * 1024;
 
 const { token: EXPECTED_TOKEN } = loadAuthToken();
 const EXPECTED_TOKEN_DIGEST = EXPECTED_TOKEN
@@ -348,21 +351,38 @@ function createAgentPcMcpServer() {
           .max(500)
           .optional()
           .describe('Relative path inside /data/workspace when source="file".'),
+        saveTo: z
+          .string()
+          .max(500)
+          .optional()
+          .describe('Optional relative path inside /data/workspace (e.g. "shots/page.png") to also save the captured image so CoNAI can pull it into the file store or library.'),
       }),
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: false },
     },
-    async ({ source = "desktop", taskSpaceId, pageLabel, fullPage, path: relPath }, ctx) => {
+    async ({ source = "desktop", taskSpaceId, pageLabel, fullPage, path: relPath, saveTo }, ctx) => {
+      const maybeSaveCopy = async (image) => {
+        if (!saveTo || !saveTo.trim()) return null;
+        const target = await resolveWorkspacePath(WORKSPACE_ROOT, saveTo);
+        await fsp.mkdir(path.dirname(target.absolutePath), { recursive: true });
+        await resolveWorkspacePath(WORKSPACE_ROOT, saveTo);
+        const buf = Buffer.from(image.data, "base64");
+        const tmp = `${target.absolutePath}.tmp-${process.pid}-${Date.now()}`;
+        await fsp.writeFile(tmp, buf);
+        await fsp.rename(tmp, target.absolutePath);
+        return target.relativePath;
+      };
       try {
         if (source === "file") {
           if (!relPath) throw new Error('path is required when source="file".');
           const resolved = await resolveWorkspacePath(WORKSPACE_ROOT, relPath);
           const image = await readImageWithinBudget(resolved.absolutePath);
+          const savedPath = await maybeSaveCopy(image);
           return {
             content: [
               { type: "image", data: image.data, mimeType: image.mimeType },
               {
                 type: "text",
-                text: `Workspace image ${resolved.relativePath} (${image.bytes} bytes, ${image.mimeType})`,
+                text: `Workspace image ${resolved.relativePath} (${image.bytes} bytes, ${image.mimeType})${savedPath ? `; saved copy: ${savedPath}` : ""}`,
               },
             ],
           };
@@ -372,23 +392,25 @@ function createAgentPcMcpServer() {
             { taskSpaceId, pageLabel, fullPage },
             ctx.mcpReq.signal,
           );
+          const savedPath = await maybeSaveCopy(image);
           return {
             content: [
               { type: "image", data: image.data, mimeType: image.mimeType },
               {
                 type: "text",
-                text: `Page screenshot (${image.bytes} bytes): ${meta}`,
+                text: `Page screenshot (${image.bytes} bytes): ${meta}${savedPath ? `; saved_path: ${savedPath}` : ""}`,
               },
             ],
           };
         }
         const image = await captureDesktopScreenshot(ctx.mcpReq.signal);
+        const savedPath = await maybeSaveCopy(image);
         return {
           content: [
             { type: "image", data: image.data, mimeType: image.mimeType },
             {
               type: "text",
-              text: `Desktop screenshot (${image.bytes} bytes, ${image.mimeType})`,
+              text: `Desktop screenshot (${image.bytes} bytes, ${image.mimeType})${savedPath ? `; saved_path: ${savedPath}` : ""}`,
             },
           ],
         };
@@ -606,6 +628,157 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
+function contentDispositionAttachment(filename) {
+  const safeAscii = filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  const encoded = encodeURIComponent(filename);
+  return `attachment; filename="${safeAscii}"; filename*=UTF-8''${encoded}`;
+}
+
+async function handleFilesRoute(req, res, url) {
+  if (!isAuthorized(req)) {
+    res.setHeader("WWW-Authenticate", 'Bearer realm="conai-agent-pc"');
+    sendJson(res, 401, { error: "Unauthorized" });
+    return;
+  }
+
+  try {
+    if (url.pathname === "/files/list" && req.method === "GET") {
+      const relativePath = url.searchParams.get("path") || "";
+      const depth = Number(url.searchParams.get("depth") || 3);
+      const limit = Number(url.searchParams.get("limit") || 200);
+      const result = await listWorkspaceFiles(WORKSPACE_ROOT, {
+        relativePath,
+        depth: Number.isFinite(depth) ? depth : 3,
+        limit: Number.isFinite(limit) ? limit : 200,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (url.pathname === "/files/download" && req.method === "GET") {
+      const rel = url.searchParams.get("path") || "";
+      if (!rel.trim()) {
+        sendJson(res, 400, { error: "path query parameter is required" });
+        return;
+      }
+      const target = await resolveWorkspacePath(WORKSPACE_ROOT, rel);
+      const stat = await fsp.stat(target.absolutePath).catch((e) => {
+        if (e?.code === "ENOENT") return null;
+        throw e;
+      });
+      if (!stat || !stat.isFile()) {
+        sendJson(res, 404, { error: `File not found: ${target.relativePath}` });
+        return;
+      }
+      if (stat.size > MAX_TRANSFER_BYTES) {
+        sendJson(res, 413, {
+          error: `File exceeds transfer limit (${MAX_TRANSFER_BYTES} bytes).`,
+        });
+        return;
+      }
+      const filename = path.basename(target.absolutePath);
+      res.writeHead(200, {
+        "Content-Type": guessMimeType(target.absolutePath),
+        "Content-Length": String(stat.size),
+        "Content-Disposition": contentDispositionAttachment(filename),
+        "X-Agent-PC-Path": encodeURIComponent(target.relativePath),
+      });
+      const stream = fs.createReadStream(target.absolutePath);
+      stream.on("error", () => {
+        if (!res.writableEnded) res.end();
+      });
+      res.on("close", () => stream.destroy());
+      stream.pipe(res);
+      return;
+    }
+
+    if (url.pathname === "/files/upload" && (req.method === "PUT" || req.method === "POST")) {
+      const rel = (url.searchParams.get("path") || "").trim();
+      if (!rel || rel === ".") {
+        sendJson(res, 400, { error: "path query parameter is required" });
+        return;
+      }
+      const contentLen = Number(req.headers["content-length"] || 0);
+      if (Number.isFinite(contentLen) && contentLen > MAX_TRANSFER_BYTES) {
+        sendJson(res, 413, {
+          error: `Upload exceeds transfer limit (${MAX_TRANSFER_BYTES} bytes).`,
+        });
+        return;
+      }
+      const target = await resolveWorkspacePath(WORKSPACE_ROOT, rel);
+      if (target.relativePath === ".") {
+        sendJson(res, 400, { error: "Invalid file path" });
+        return;
+      }
+      await fsp.mkdir(path.dirname(target.absolutePath), { recursive: true });
+      await resolveWorkspacePath(WORKSPACE_ROOT, rel);
+
+      const tempPath = `${target.absolutePath}.tmp-${process.pid}-${Date.now()}`;
+      const writeStream = fs.createWriteStream(tempPath);
+      let bytes = 0;
+      let aborted = false;
+
+      await new Promise((resolve, reject) => {
+        const fail = async (err) => {
+          if (aborted) return;
+          aborted = true;
+          writeStream.destroy();
+          await fsp.rm(tempPath, { force: true }).catch(() => {});
+          reject(err);
+        };
+        req.on("data", (chunk) => {
+          if (aborted) return;
+          bytes += chunk.length;
+          if (bytes > MAX_TRANSFER_BYTES) {
+            req.pause();
+            void fail(
+              Object.assign(
+                new Error(`Upload exceeds transfer limit (${MAX_TRANSFER_BYTES} bytes).`),
+                { status: 413 },
+              ),
+            );
+            return;
+          }
+          if (!writeStream.write(chunk)) {
+            req.pause();
+            writeStream.once("drain", () => {
+              if (!aborted) req.resume();
+            });
+          }
+        });
+        req.on("end", () => {
+          if (!aborted) writeStream.end();
+        });
+        req.on("error", (err) => void fail(err));
+        writeStream.on("error", (err) => void fail(err));
+        writeStream.on("finish", () => {
+          if (!aborted) resolve();
+        });
+      });
+
+      await fsp.rename(tempPath, target.absolutePath);
+      sendJson(res, 200, {
+        path: target.relativePath,
+        size: bytes,
+        mimeType: guessMimeType(target.absolutePath),
+      });
+      return;
+    }
+
+    if (url.pathname === "/files" && req.method === "DELETE") {
+      const rel = url.searchParams.get("path") || "";
+      const result = await deleteWorkspaceFile(WORKSPACE_ROOT, rel);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    sendJson(res, 405, { error: "Method not allowed" });
+  } catch (error) {
+    const status = error?.status || (error?.code === "ENOENT" ? 404 : 400);
+    sendJson(res, status, { error: error?.message || String(error) });
+  }
+}
+
 fs.mkdirSync(WORKSPACE_ROOT, { recursive: true });
 
 const server = http.createServer(async (req, res) => {
@@ -618,6 +791,11 @@ const server = http.createServer(async (req, res) => {
       workspace: WORKSPACE_ROOT,
       authEnabled: Boolean(EXPECTED_TOKEN_DIGEST),
     });
+    return;
+  }
+
+  if (url.pathname === "/files" || url.pathname.startsWith("/files/")) {
+    await handleFilesRoute(req, res, url);
     return;
   }
 

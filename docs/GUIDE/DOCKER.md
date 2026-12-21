@@ -204,7 +204,7 @@ docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/
    - **설치 가이드** 탭에서 사용 중인 환경(**Docker Compose**, **단독 Docker**, **Coolify**)에 맞는 실행 명령과 토큰 확인 방법을 복사할 수 있습니다.
    - **연결 · 셋팅** 탭에서 MCP 주소(`http://agent-pc:8080/mcp`)·토큰과 KasmVNC 내부 주소(`http://agent-pc:6080`)·아이디·비밀번호를 입력하고 **저장하고 자동 연결**을 누릅니다.
    - 외부 MCP 등록, 전용 에이전트 프로필 생성, 번들 EGO 스킬 연결이 한 번에 완료되며 여러 대의 에이전트 PC도 등록할 수 있습니다.
-3. **화면** 탭에서 별도 창이나 이중 로그인 없이 CoNAI 관리자 세션 안에서 KasmVNC 화면을 바로 확인·조작할 수 있습니다. 내장 화면을 쓰면 KasmVNC 포트(`6080`)를 외부에 공개하지 않아도 됩니다.
+3. **화면** 탭에서 별도 창이나 이중 로그인 없이 CoNAI 관리자 세션 안에서 KasmVNC 화면을 바로 확인·조작할 수 있고, **파일** 탭에서 `/data/workspace` 파일을 올리거나 내려받고 공용 파일함·라이브러리로 바로 가져올 수 있습니다. 채팅 에이전트도 `agent_pc_pull_file`·`agent_pc_push_file` 도구로 이미지·파일을 양방향 전송할 수 있습니다. 내장 화면을 쓰면 KasmVNC 포트(`6080`)를 외부에 공개하지 않아도 됩니다.
 
 수동으로 외부 MCP만 등록하려면 **설정 → AI 연결 → 외부 MCP**에서 **ID**: `agentpc`, **방식**: `HTTP`, **주소**: `http://agent-pc:8080/mcp`, **헤더**: `Authorization` = `Bearer <MCP 토큰>`, **도구 범위**: `configure`, **호출 제한 시간**: `180`초로 저장합니다.
 

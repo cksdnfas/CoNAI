@@ -281,6 +281,8 @@ const TOOL_SCOPES: Record<string, McpHttpScope> = {
   write_binary_file: 'organize',
   copy_library_media_to_files: 'organize',
   import_files_to_library: 'organize',
+  agent_pc_pull_file: 'configure',
+  agent_pc_push_file: 'configure',
   update_file_text: 'organize',
   edit_file_text: 'organize',
   rename_file: 'organize',

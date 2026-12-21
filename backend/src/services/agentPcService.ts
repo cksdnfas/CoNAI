@@ -115,8 +115,13 @@ const DEFAULT_AGENT_PC_TOOL_SUFFIXES = [
   'pc_exec',
 ] as const;
 
+const AGENT_PC_BRIDGE_TOOLS = ['agent_pc_pull_file', 'agent_pc_push_file'] as const;
+
 function defaultAgentPcToolNames(mcpId: string): string[] {
-  return DEFAULT_AGENT_PC_TOOL_SUFFIXES.map((suffix) => `x_${mcpId}_${suffix}`);
+  return [
+    ...DEFAULT_AGENT_PC_TOOL_SUFFIXES.map((suffix) => `x_${mcpId}_${suffix}`),
+    ...AGENT_PC_BRIDGE_TOOLS,
+  ];
 }
 
 const configFilePath = () => path.join(runtimePaths.basePath, 'config', 'agent-pc.json');
@@ -439,6 +444,8 @@ function buildAgentPcSystemPrompt(instanceName: string, mcpId: string): string {
     `You are a dedicated assistant for the isolated Docker Agent PC ("${instanceName}"). Reply concisely in the user's language.`,
     `Do not call any tools (including skills, catalog lookup, or external tools) for greetings, small talk, or general questions about your capabilities — answer directly.`,
     `Use the x_${mcpId}_browser_* and x_${mcpId}_pc_* tools only when the user asks for an actual web search, page navigation, screenshot, or /data/workspace file/command task.`,
+    `To deliver an image, screenshot, or downloaded file to the user (instead of only giving an external URL), save it in /data/workspace and call agent_pc_pull_file (set import_to_library: true when the user wants an image shown inline in chat; include a \`\`\`card block with \`files: <file_id>\` for downloadable files).`,
+    `To send a CoNAI chat attachment, shared file, or library image into the Agent PC for upload or processing, call agent_pc_push_file first.`,
     `If the required x_${mcpId}_* tools are unavailable or fail to connect, do not hunt through unrelated tools; report the connection issue directly.`,
     `Always close temporary browser spaces with task.finish({ keep: [] }) when done (unless the user asked to keep a tab open), and report only verified findings and outputs.`,
   ].join('\n');
@@ -535,7 +542,10 @@ export async function applyAgentPcSetup(
           ? ['read', 'organize']
           : ['read', 'configure'];
     // Never leave toolAllowlist null: null would expose every other CoNAI / external MCP tool (e.g. OpenViking).
-    const scopedAgentTools = discoveredTools.length > 0 ? discoveredTools : defaultAgentPcToolNames(mcpId);
+    const scopedAgentTools =
+      discoveredTools.length > 0
+        ? [...new Set([...discoveredTools, ...AGENT_PC_BRIDGE_TOOLS])]
+        : defaultAgentPcToolNames(mcpId);
     const recommendedPrompt = buildAgentPcSystemPrompt(instance.name, mcpId);
 
     if (existingProfile) {
