@@ -265,4 +265,33 @@ test('agent-pc routes and HTTP/WS display proxy enforce admin access, secret iso
     assert.equal(manifest.pages.length, 1)
     assert.equal(manifest.pages[0].actions.length, 3)
   })
+
+  await t.test('one-click profile setup locks toolAllowlist to x_<id>_* even before MCP discovery succeeds', async () => {
+    const { ExternalApiProvider } = await import('../src/models/ExternalApiProvider')
+    const { ModelSlotStore } = await import('../src/services/codex-chat/modelSlots')
+    const { ChatProfileStore } = await import('../src/services/codex-chat/chatProfiles')
+    ExternalApiProvider.create({
+      provider_name: 'agentpc-test-llm',
+      display_name: 'Test LLM',
+      provider_type: 'llm_ollama',
+      base_url: 'http://unused.invalid',
+    })
+    const slotId = ModelSlotStore.ensure('agentpc-test-llm', 'test-model')!
+
+    const setup = await callJson('/api/agent-pc/instances/pc1/setup', adminId, 'POST', {
+      registerMcp: false,
+      createProfile: true,
+      profileName: '격리 테스트 PC',
+      modelSlotId: slotId,
+      linkSkill: false,
+    })
+    assert.equal(setup.status, 200)
+    const profileId = setup.body.data.profileId as number
+    assert.ok(profileId > 0)
+    const profile = ChatProfileStore.find(profileId)!
+    assert.ok(Array.isArray(profile.toolAllowlist))
+    assert.ok(profile.toolAllowlist.length === 8)
+    assert.ok(profile.toolAllowlist.every((name) => name.startsWith('x_pc1_')))
+    assert.ok(profile.systemPrompt.includes('단순 인사'))
+  })
 })

@@ -1,6 +1,6 @@
 ---
 name: ego-agent-pc
-description: 격리된 Docker 에이전트 PC에서 EGO 브라우저 검색·웹 탐색·스크린샷 및 /data/workspace 파일·명령 작업을 수행할 때 사용한다.
+description: 사용자가 실제 웹 검색·사이트 탐색·스크린샷 또는 /data/workspace 파일·명령 실행을 요청했을 때만 사용한다. 단순 인사·잡담·가능한 기능 질문에는 절대 호출하지 않는다.
 metadata:
   conai-name: EGO 에이전트 PC
   conai-category: 자동화
@@ -8,7 +8,9 @@ metadata:
 
 # EGO 에이전트 PC 작업 지침
 
-격리된 Docker 에이전트 PC는 외부 MCP 도구(`x_<pc_id>_*`)로 조작한다.
+- 단순 인사·잡담·기능 질문에는 어떤 도구도 호출하지 않고 짧고 자연스럽게 답한다.
+- 실제 작업 요청을 받았을 때만 격리된 Docker 에이전트 PC의 외부 MCP 도구(`x_<pc_id>_*`)를 사용한다.
+- `x_<pc_id>_*` 도구가 없거나 연결 오류가 나면 다른 MCP 도구를 탐색하지 말고 바로 연결 확인을 요청한다.
 
 ## 1. EGO 브라우저 작업 (`browser_*`)
 

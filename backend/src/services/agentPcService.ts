@@ -104,6 +104,20 @@ const INSTANCE_ID_PATTERN = /^[a-z][a-z0-9]{0,15}$/;
 const MAX_INSTANCES = 12;
 const PROBE_TIMEOUT_MS = 6_000;
 const AGENT_PC_PLUGIN_ID = 'agent-pc';
+const DEFAULT_AGENT_PC_TOOL_SUFFIXES = [
+  'browser_guide',
+  'browser_run',
+  'browser_status',
+  'browser_screenshot',
+  'pc_list_files',
+  'pc_read_file',
+  'pc_write_file',
+  'pc_exec',
+] as const;
+
+function defaultAgentPcToolNames(mcpId: string): string[] {
+  return DEFAULT_AGENT_PC_TOOL_SUFFIXES.map((suffix) => `x_${mcpId}_${suffix}`);
+}
 
 const configFilePath = () => path.join(runtimePaths.basePath, 'config', 'agent-pc.json');
 
@@ -422,10 +436,11 @@ export async function probeAgentPcInstance(id: string): Promise<AgentPcProbeResu
 
 function buildAgentPcSystemPrompt(instanceName: string, mcpId: string): string {
   return [
-    `너는 격리된 Docker 에이전트 PC("${instanceName}")를 조작하는 전담 어시스턴트다.`,
-    `웹 검색·탐색·화면 확인은 x_${mcpId}_browser_run, x_${mcpId}_browser_guide, x_${mcpId}_browser_screenshot, x_${mcpId}_browser_status 도구를 사용하고, 파일 정리·간단한 스크립트 실행은 /data/workspace 범위의 x_${mcpId}_pc_* 도구를 사용한다.`,
-    `브라우저 스크립트 문법이 필요하면 먼저 x_${mcpId}_browser_guide를 확인하고, 여러 단계는 한 번의 JavaScript 블록으로 묶어 실행한다.`,
-    `브라우저 작업을 마치면 반드시 task.finish({ keep: [] })로 태스크 스페이스를 닫고(사용자가 화면을 유지해 달라고 한 경우만 keep 지정), 확인한 사실과 산출물만 간결하게 보고한다.`,
+    `너는 격리된 Docker 에이전트 PC("${instanceName}")를 조작할 수 있는 전담 어시스턴트다.`,
+    `단순 인사·잡담·가능한 기능 질문처럼 실제 브라우저나 파일 작업이 필요 없는 말에는 어떤 도구(스킬·검색·외부 도구 포함)도 호출하지 말고 짧고 자연스럽게 바로 답한다.`,
+    `사용자가 실제 웹 검색·페이지 탐색·스크린샷이나 /data/workspace 파일·명령 실행을 요청했을 때만 x_${mcpId}_browser_* 및 x_${mcpId}_pc_* 도구를 사용한다.`,
+    `필요한 x_${mcpId}_* 도구가 목록에 없거나 연결 오류가 나면 다른 도구로 찾아다니지 말고, 에이전트 PC 연결을 확인해 달라고 바로 알려준다.`,
+    `브라우저 작업을 마치면 반드시 task.finish({ keep: [] })로 태스크 스페이스를 닫고(사용자가 화면 유지를 요청한 경우만 keep 지정), 확인한 사실과 산출물만 간결하게 보고한다.`,
   ].join('\n');
 }
 
@@ -519,15 +534,18 @@ export async function applyAgentPcSetup(
         : mcpScope === 'organize'
           ? ['read', 'organize']
           : ['read', 'configure'];
+    // Never leave toolAllowlist null: null would expose every other CoNAI / external MCP tool (e.g. OpenViking).
+    const scopedAgentTools = discoveredTools.length > 0 ? discoveredTools : defaultAgentPcToolNames(mcpId);
+    const recommendedPrompt = buildAgentPcSystemPrompt(instance.name, mcpId);
 
     if (existingProfile) {
       const nextScopes = [...new Set([...existingProfile.mcpScopes, ...requestedScopes])];
       const nextSkillIds = [...new Set([...existingProfile.skillIds, ...linkedSkillIds])];
+      // If an earlier setup left toolAllowlist null, tighten it to this PC's own tools; otherwise merge.
       const nextTools = existingProfile.toolAllowlist
-        ? [...new Set([...existingProfile.toolAllowlist, ...discoveredTools])]
-        : discoveredTools.length > 0
-          ? discoveredTools
-          : null;
+        ? [...new Set([...existingProfile.toolAllowlist, ...scopedAgentTools])]
+        : scopedAgentTools;
+      const shouldRefreshDefaultPrompt = existingProfile.systemPrompt.startsWith('너는 격리된 Docker 에이전트 PC(');
       ChatProfileStore.update(existingProfile.id, {
         mcpEnabled: true,
         mcpScopes: nextScopes,
@@ -535,6 +553,7 @@ export async function applyAgentPcSetup(
         visionEnabled: true,
         agentEnabled: true,
         skillIds: nextSkillIds,
+        ...(shouldRefreshDefaultPrompt ? { systemPrompt: recommendedPrompt } : {}),
         ...(input.modelSlotId !== undefined ? { modelSlotId: input.modelSlotId } : {}),
       });
       profileId = existingProfile.id;
@@ -551,10 +570,10 @@ export async function applyAgentPcSetup(
         engine: 'llm',
         llmRuntime: 'direct',
         modelSlotId: defaultChatSlot,
-        systemPrompt: buildAgentPcSystemPrompt(instance.name, mcpId),
+        systemPrompt: recommendedPrompt,
         mcpEnabled: true,
         mcpScopes: requestedScopes,
-        toolAllowlist: discoveredTools.length > 0 ? discoveredTools : null,
+        toolAllowlist: scopedAgentTools,
         visionEnabled: true,
         agentEnabled: true,
         agentDescription: `격리 Docker PC("${instance.name}")에서 EGO 브라우저 검색·탐색·스크린샷 및 /data/workspace 파일·명령 작업을 수행합니다.`,
