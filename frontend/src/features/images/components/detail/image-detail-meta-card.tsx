@@ -1,7 +1,7 @@
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useMemo, useState, type ReactNode } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, Search, Settings2, SlidersHorizontal } from 'lucide-react'
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Copy, RefreshCw, Search, Settings2, SlidersHorizontal, Tags, WandSparkles } from 'lucide-react'
 import { ExtractedPromptSections } from '@/components/common/extracted-prompt-sections'
 import { MediaCard } from '@/components/common/media-card'
 import { SegmentedControl } from '@/components/common/segmented-control'
@@ -16,14 +16,20 @@ import { Button } from '@/components/ui/button'
 import { CollapsibleRow } from '@/components/ui/collapsible-row'
 import { IconButton } from '@/components/ui/icon-button'
 import { Chip } from '@/components/ui/chip'
+import { Spinner } from '@/components/ui/loading-state'
 import { SettingRow } from '@/components/ui/setting-row'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Text } from '@/components/ui/text'
 import { useSnackbar } from '@/components/ui/snackbar-context'
-import { useHomeSearch, type TextSearchScope } from '@/features/home/home-search-context'
+import { useOptionalHomeSearch, type TextSearchScope } from '@/features/home/home-search-context'
+import { canSendToGeneration, useSendToGeneration } from '@/features/image-generation/use-generation-carry'
 import { useImageViewModal } from '@/features/images/components/detail/image-view-modal-context'
+import { resolveImageFeedSafety } from '@/features/images/components/image-list/image-rating-safety'
 import { useI18n } from '@/i18n'
 import { resolvePromptGroups } from '@/lib/api-prompts'
+import { ApiRequestError } from '@/lib/api-request'
+import { getRatingTiers } from '@/lib/api-search'
 import { libraryThumbnailUrl } from '@/lib/api-sprite'
 import { getImageViewerSettings } from '@/lib/api-settings'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
@@ -31,7 +37,8 @@ import { updateKaloscopeSettings } from '@/lib/api-settings-kaloscope'
 import { buildArtistPromptTagUrl } from '@/lib/artist-prompt-links'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { buildDanbooruTagUrl } from '@/lib/danbooru-tag-links'
-import { buildGroupedPromptSections, formatGroupedPromptText, getImageExtractedPromptCards, getImageLayoutPrompt, getImagePromptTermItems, type ExtractedPromptActionScope, type LayoutPromptView, type PromptGroupingDisplayOptions } from '@/lib/image-extracted-prompts'
+import { useNow } from '@/lib/use-now'
+import { buildGroupedPromptSections, formatGroupedPromptText, getImageExtractedPromptCards, getImageExtractedPromptSummary, getImageLayoutPrompt, getImagePromptTermItems, type ExtractedPromptActionScope, type LayoutPromptView, type PromptGroupingDisplayOptions } from '@/lib/image-extracted-prompts'
 import type { ImageRecord } from '@/types/image'
 import { useActivePromptRegion, useSetActivePromptRegion } from './prompt-region-highlight-context'
 import { PromptRegionMap } from './prompt-region-map'
@@ -40,9 +47,16 @@ import { DetailSettingsFlyout } from './detail-settings-flyout'
 import { formatImageAiTool, formatImageFileFormat, getDownloadName, getImageArtistPromptSection, getImageAutoPromptContent, getImageAutoPromptCopyText, getImageGenerationParamItems, parseImageTimestamp } from './image-detail-utils'
 import { formatFileSize } from '@/lib/format-size'
 import { NumberStepperInput } from '@/components/ui/number-stepper-input'
+import { mediaTaggingKey, useMediaTagging } from './use-media-tagging'
 
 interface ImageDetailMetaCardProps {
   image: ImageRecord
+  /** False while `image` is only what the list knew: whether it has tags is not known yet. */
+  detailLoaded: boolean
+  /** The gallery detail stopped answering: a run that this tab did not finish has rated the picture into a hidden tier. */
+  nowHidden: boolean
+  /** Closes the viewer the card is in, once a button here has opened another page. */
+  onLeave?: () => void
 }
 
 type PromptDisplayMode = 'plain' | 'grouped'
@@ -175,12 +189,138 @@ function getImageModelSearchValue(image: ImageRecord) {
 function MetaSection({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
   return (
     <section className="space-y-2">
-      <div className="flex min-h-8 items-center justify-between gap-2">
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
         <h3 className="text-xs font-semibold text-foreground">{title}</h3>
-        {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
+        {actions ? <div className="ml-auto flex shrink-0 items-center gap-1">{actions}</div> : null}
       </div>
       {children}
     </section>
+  )
+}
+
+/** What a tag run is doing now, with the seconds since it started. */
+function TaggingProgress({ phase, startedAt }: { phase: 'queued' | 'downloading' | 'loading' | 'tagging'; startedAt: string }) {
+  const { t } = useI18n()
+  const now = useNow(1000, true)
+  const seconds = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 1000))
+  const label = phase === 'queued'
+    ? t({ ko: '대기 중', en: 'Waiting' })
+    : phase === 'downloading'
+      ? t({ ko: '모델 받는 중 · {seconds}초', en: 'Downloading the model · {seconds}s' }, { seconds })
+      : phase === 'loading'
+        ? t({ ko: '모델 여는 중 · {seconds}초', en: 'Opening the model · {seconds}s' }, { seconds })
+        : t({ ko: '추출 중 · {seconds}초', en: 'Extracting · {seconds}s' }, { seconds })
+
+  return (
+    <>
+      <Text as="span" variant="caption" className="tabular-nums">{label}</Text>
+      <Spinner size="sm" />
+    </>
+  )
+}
+
+/** The tagger's result with its extract button and run status. Keyed by the item, so a run never shows on the next one. */
+function AutoPromptSection({ image, detailLoaded, nowHidden, onAddSearchFilter, onUseTags }: Omit<ImageDetailMetaCardProps, 'onLeave'> & { onAddSearchFilter?: (tag: string) => void; onUseTags?: () => void }) {
+  const { showSnackbar } = useSnackbar()
+  const { t } = useI18n()
+  const { canTag, start } = useMediaTagging(image)
+  const run = useMutationState({
+    filters: { mutationKey: mediaTaggingKey(image.stored_file_id ?? image.composite_hash ?? ''), exact: true },
+    select: (mutation) => mutation.state,
+  }).at(-1)
+  const autoPromptContent = getImageAutoPromptContent(image)
+  const autoPromptCopyText = getImageAutoPromptCopyText(image)
+  const running = image.tagging?.status === 'running' && !nowHidden
+    ? image.tagging
+    : run?.status === 'pending' ? { phase: 'queued' as const, startedAt: new Date(run.submittedAt).toISOString() } : null
+  const ratedHere = !running && run?.status === 'success' && !image.stored_file_id
+  const tiersQuery = useQuery({ queryKey: ['rating-tiers'], queryFn: getRatingTiers, enabled: ratedHere, staleTime: 60_000 })
+  const isHiddenFromGallery = (nowHidden && !running) || (ratedHere && tiersQuery.data !== undefined && resolveImageFeedSafety(image, tiersQuery.data).visibility === 'hide')
+
+  let failure: string | null = null
+  if (!running && image.tagging?.status === 'failed') {
+    failure = image.tagging.error
+  } else if (!running && run?.status === 'error') {
+    // A failed run (500) stands in `image.tagging` until a later one succeeds. Without an answer of the server itself
+    // (a dropped line, a proxy's 502 or 524) the run may have finished: then the tags are here.
+    if (run.error instanceof ApiRequestError && (run.error.status < 500 || (run.error.status === 500 && !autoPromptContent))) failure = run.error.message
+    else if (!autoPromptContent && !nowHidden) failure = t({ ko: '연결이 끊겼어. 다시 추출해줘.', en: 'The connection was lost. Extract again.' })
+  }
+
+  if (!autoPromptContent && !running && !(canTag && detailLoaded)) {
+    return null
+  }
+
+  const handleCopyAutoPrompt = async () => {
+    if (!autoPromptCopyText) {
+      return
+    }
+
+    try {
+      await copyTextToClipboard(autoPromptCopyText)
+      showSnackbar({ message: t('images.components.detail.image.detail.meta.card.auto.prompt.copied'), tone: 'info' })
+    } catch {
+      showSnackbar({ message: t('images.components.detail.image.detail.meta.card.auto.prompt.copy.failed'), tone: 'error' })
+    }
+  }
+
+  const actions = running ? <TaggingProgress phase={running.phase} startedAt={running.startedAt} /> : (
+    <>
+      {onUseTags && autoPromptCopyText ? (
+        <IconButton size="icon-sm" variant="ghost" onClick={onUseTags} label={t({ ko: '태그를 생성에 넣기', en: 'Use the tags in generation' })}>
+          <WandSparkles />
+        </IconButton>
+      ) : null}
+      {!canTag || !detailLoaded ? null : autoPromptContent ? (
+        <IconButton size="icon-sm" variant="ghost" onClick={start} label={t({ ko: '태그 다시 추출', en: 'Extract tags again' })}>
+          <RefreshCw />
+        </IconButton>
+      ) : (
+        <Button size="compact" variant="secondary" onClick={start}>
+          <Tags />
+          {t({ ko: '태그 추출', en: 'Extract tags' })}
+        </Button>
+      )}
+    </>
+  )
+
+  return (
+    <div data-auto-prompt>
+      <MetaSection title={t({ ko: '오토 프롬프트', en: 'Auto prompt' })} actions={actions}>
+        {failure ? <Text variant="caption" tone="destructive" role="alert" className="line-clamp-2 break-words" title={failure}>{failure}</Text> : null}
+        {isHiddenFromGallery ? <Text variant="caption" role="status">{t({ ko: '이 등급은 갤러리에서 숨겨져', en: 'This rating is hidden in the gallery' })}</Text> : null}
+        {autoPromptContent ? (
+          <div className="space-y-3">
+            <RatingPromptSection entries={autoPromptContent.ratingEntries} />
+            <CharacterPromptSection entries={autoPromptContent.characterEntries} />
+            <GeneralPromptSection
+              label={t({ ko: '일반 태그', en: 'General tags' })}
+              tags={autoPromptContent.generalTags}
+              entries={autoPromptContent.generalEntries}
+              collapsibleScores
+              getTagHref={buildDanbooruTagUrl}
+              onAddSearchFilter={onAddSearchFilter}
+              tagsHeaderAction={(
+                <IconButton
+                  size="icon-xs"
+                  variant="ghost"
+                  onClick={() => void handleCopyAutoPrompt()}
+                  disabled={!autoPromptCopyText}
+                  label={t('images.components.detail.image.detail.meta.card.auto.prompt.copy')}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                </IconButton>
+              )}
+            />
+          </div>
+        ) : running ? (
+          <div className="space-y-2">
+            <Skeleton radius="sm" className="h-4 w-full" />
+            <Skeleton radius="sm" className="h-4 w-2/3" />
+          </div>
+        ) : null}
+      </MetaSection>
+    </div>
   )
 }
 
@@ -188,13 +328,17 @@ function MetaSection({ title, actions, children }: { title: string; actions?: Re
  * Flat metadata column shared by the image page and the viewer: file name, key-value lines, prompt blocks behind a
  * left accent line, groups as chips and a collapsed "기술 정보". No cards; sections are spacing plus small headings.
  */
-export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
+export function ImageDetailMetaCard({ image, detailLoaded, nowHidden, onLeave }: ImageDetailMetaCardProps) {
   const canConfigure = useAuthStatusQuery().data?.isAdmin === true
   // Scoped viewers (a public workflow run) see the card without gallery access: no gallery search or viewer settings.
   const { canViewImages } = useImagePermissions()
   const queryClient = useQueryClient()
   const imageViewModal = useImageViewModal()
-  const { addScopedTextChip } = useHomeSearch()
+  const homeSearch = useOptionalHomeSearch()
+  // A 파일함 file is not in the gallery, and outside the app shell there is no gallery to search.
+  const canSearchGallery = canViewImages && homeSearch !== null && Boolean(image.composite_hash)
+  const sendToGeneration = useSendToGeneration(onLeave)
+  const sendText = sendToGeneration && canSendToGeneration(image) ? (text: 'prompt' | 'tags') => sendToGeneration(image, text) : null
   const { showSnackbar } = useSnackbar()
   const { t, formatDateTime } = useI18n()
   const [promptDisplayMode, setPromptDisplayMode] = useState<PromptDisplayMode>(() => loadPromptDisplayMode())
@@ -223,13 +367,14 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
   const negativePromptTermItems = useMemo(() => getImagePromptTermItems(image, 'negative'), [image])
   const positivePromptTerms = useMemo(() => positivePromptTermItems.map((term) => term.searchValue), [positivePromptTermItems])
   const negativePromptTerms = useMemo(() => negativePromptTermItems.map((term) => term.searchValue), [negativePromptTermItems])
-  const autoPromptContent = getImageAutoPromptContent(image)
   const artistPromptSection = getImageArtistPromptSection(image)
-  const autoPromptCopyText = useMemo(() => getImageAutoPromptCopyText(image), [image])
   const generationParamItems = getImageGenerationParamItems(image, t)
   const fileName = image.original_file_path ? getDownloadName(image.original_file_path) : null
   const firstSeenDate = parseImageTimestamp(image.first_seen_date)
   const firstSeenLabel = firstSeenDate ? formatDateTime(firstSeenDate) : null
+  const folderLabel = image.detail_scope_key === 'file-store' && detailLoaded
+    ? image.original_file_path?.split('/').slice(0, -1).filter(Boolean).join(' › ') || t({ ko: '공용 파일', en: 'Shared files' })
+    : null
   const technicalItems = [
     image.original_file_path ? { id: 'path', label: t({ ko: '파일 경로', en: 'File path' }), value: image.original_file_path } : null,
     image.composite_hash ? { id: 'hash', label: t({ ko: '복합 해시', en: 'Composite hash' }), value: image.composite_hash } : null,
@@ -240,6 +385,8 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
   const groundingQueries = image.grounding?.queries ?? []
   const groundingSources = (image.grounding?.sources ?? []).filter((source) => /^https?:\/\//i.test(source.url))
   const canTogglePromptGrouping = positivePromptTermItems.length > 0 || negativePromptTermItems.length > 0
+  const { positivePrompt, negativePrompt } = getImageExtractedPromptSummary(image)
+  const canSendPrompt = sendText !== null && Boolean(positivePrompt || negativePrompt)
 
   const settingsQuery = useQuery({
     queryKey: ['image-viewer-settings'],
@@ -321,19 +468,6 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
     t,
   ])
 
-  const handleCopyAutoPrompt = async () => {
-    if (!autoPromptCopyText) {
-      return
-    }
-
-    try {
-      await copyTextToClipboard(autoPromptCopyText)
-      showSnackbar({ message: t('images.components.detail.image.detail.meta.card.auto.prompt.copied'), tone: 'info' })
-    } catch {
-      showSnackbar({ message: t('images.components.detail.image.detail.meta.card.auto.prompt.copy.failed'), tone: 'error' })
-    }
-  }
-
   const handleCopyTechnicalValue = async (value: string) => {
     try {
       await copyTextToClipboard(value)
@@ -349,17 +483,17 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
 
   const handleAddExtractedPromptSearchFilter = (scope: ExtractedPromptActionScope, tag: string) => {
     imageViewModal?.closeImageView()
-    addScopedTextChip(getTextSearchScopeForExtractedPrompt(scope), tag, { apply: true })
+    homeSearch?.addScopedTextChip(getTextSearchScopeForExtractedPrompt(scope), tag, { apply: true })
   }
 
   const handleAddAutoPromptSearchFilter = (tag: string) => {
     imageViewModal?.closeImageView()
-    addScopedTextChip('auto', tag, { apply: true })
+    homeSearch?.addScopedTextChip('auto', tag, { apply: true })
   }
 
   const handleAddModelSearchFilter = (modelName: string) => {
     imageViewModal?.closeImageView()
-    addScopedTextChip('model', modelName, { apply: true })
+    homeSearch?.addScopedTextChip('model', modelName, { apply: true })
   }
 
   const sizeLabel = [image.width && image.height ? `${image.width} × ${image.height}` : null, image.file_size ? formatFileSize(image.file_size) : null, formatImageFileFormat(image.mime_type, image.original_file_path)]
@@ -378,6 +512,12 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
         </div>
 
         <dl className="mt-3 grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+          {folderLabel ? (
+            <>
+              <dt>{t({ ko: '폴더', en: 'Folder' })}</dt>
+              <dd className="break-words text-foreground">{folderLabel}</dd>
+            </>
+          ) : null}
           {firstSeenLabel ? (
             <>
               <dt>{t({ ko: '추가', en: 'Added' })}</dt>
@@ -397,7 +537,7 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
               <dt>{t({ ko: '모델', en: 'Model' })}</dt>
               <dd className="flex min-w-0 items-start gap-1 text-foreground">
                 <span className="min-w-0 break-words">{modelSearchValue}</span>
-                {canViewImages ? (
+                {canSearchGallery ? (
                   <IconButton
                     size="icon-xs"
                     variant="ghost"
@@ -423,8 +563,13 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
       {extractedPromptCards.length > 0 ? (
         <MetaSection
           title={t({ ko: '프롬프트', en: 'Prompt' })}
-          actions={layoutPrompt || canTogglePromptGrouping ? (
+          actions={canSendPrompt || layoutPrompt || canTogglePromptGrouping ? (
             <>
+              {canSendPrompt ? (
+                <IconButton size="icon-sm" variant="ghost" onClick={() => sendText?.('prompt')} label={t({ ko: '프롬프트를 생성에 넣기', en: 'Use the prompt in generation' })}>
+                  <WandSparkles />
+                </IconButton>
+              ) : null}
               {layoutPrompt ? (
                 <SegmentedControl
                   value={layoutView}
@@ -462,40 +607,14 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
           <ExtractedPromptSections
             items={displayedPromptCards}
             variant="accent"
-            onAddSearchFilter={canViewImages ? handleAddExtractedPromptSearchFilter : undefined}
+            onAddSearchFilter={canSearchGallery ? handleAddExtractedPromptSearchFilter : undefined}
             activeRegionIndex={activePromptRegion}
             onRegionHover={setActivePromptRegion}
           />
         </MetaSection>
       ) : null}
 
-      {autoPromptContent ? (
-        <MetaSection title={t({ ko: '오토 프롬프트', en: 'Auto prompt' })}>
-          <div className="space-y-3">
-            <RatingPromptSection entries={autoPromptContent.ratingEntries} />
-            <CharacterPromptSection entries={autoPromptContent.characterEntries} />
-            <GeneralPromptSection
-              label={t({ ko: '일반 태그', en: 'General tags' })}
-              tags={autoPromptContent.generalTags}
-              entries={autoPromptContent.generalEntries}
-              collapsibleScores
-              getTagHref={buildDanbooruTagUrl}
-              onAddSearchFilter={canViewImages ? handleAddAutoPromptSearchFilter : undefined}
-              tagsHeaderAction={(
-                <IconButton
-                  size="icon-xs"
-                  variant="ghost"
-                  onClick={() => void handleCopyAutoPrompt()}
-                  disabled={!autoPromptCopyText}
-                  label={t('images.components.detail.image.detail.meta.card.auto.prompt.copy')}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                </IconButton>
-              )}
-            />
-          </div>
-        </MetaSection>
-      ) : null}
+      <AutoPromptSection key={String(image.id)} image={image} detailLoaded={detailLoaded} nowHidden={nowHidden} onAddSearchFilter={canSearchGallery ? handleAddAutoPromptSearchFilter : undefined} onUseTags={sendText ? () => sendText('tags') : undefined} />
 
       {artistPromptSection ? (
         <MetaSection
@@ -517,7 +636,7 @@ export function ImageDetailMetaCard({ image }: ImageDetailMetaCardProps) {
             entries={artistPromptSection.entries}
             collapsibleScores
             getTagHref={(tag) => buildArtistPromptTagUrl(tag, artistLinkUrlTemplate)}
-            onAddSearchFilter={canViewImages ? handleAddAutoPromptSearchFilter : undefined}
+            onAddSearchFilter={canSearchGallery ? handleAddAutoPromptSearchFilter : undefined}
           />
         </MetaSection>
       ) : null}

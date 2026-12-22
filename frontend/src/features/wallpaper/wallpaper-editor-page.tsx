@@ -532,7 +532,7 @@ export function WallpaperEditorPage() {
               setDraftBase(beforeBase)
               resetLayoutPreset(before)
               setSelectedIds([])
-              closeSnackbar()
+              closeSnackbar('wallpaper-canvas-replaced')
             }}
           >
             {t({ ko: '되돌리기', en: 'Undo' })}

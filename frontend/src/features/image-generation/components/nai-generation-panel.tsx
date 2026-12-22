@@ -27,6 +27,7 @@ import {
   resolveNaiSamplingSettings,
   supportsNaiTransparentBackground,
   supportsNaiVibes,
+  type SelectedImageDraft,
 } from '../image-generation-shared'
 import { getNaiFixedModelSettings, getNaiQualityTags, prependNaiUcPreset } from '@conai/shared'
 import {
@@ -36,9 +37,11 @@ import {
   hasNaiPromptContent,
   hasNaiPromptDifference,
 } from '../history-settings-mapping'
+import { naiSettingsFromImage } from '../image-metadata-form'
+import { GenerationCarryStrip, type CarryImageSlot, type CarryMode, type CarryTextField } from './generation-carry-strip'
 import { NaiAuthModal } from './nai-auth-modal'
 import { NaiAssetSaveModal } from './nai-asset-save-modal'
-import { NaiGenerationEditorSections, type NaiEditorBlockNodes } from './nai-generation-editor-sections'
+import { NaiGenerationEditorSections, type NaiEditorBlockNodes, type NaiImageSection } from './nai-generation-editor-sections'
 import { GenerationBlockLayout, StackedPluginBlocks } from '../layout/generation-block-layout'
 import { useGenerationLayoutSurface } from '../layout/generation-layout-context'
 import { stackedLayoutBlocks } from '../layout/generation-layout-ops'
@@ -53,13 +56,14 @@ import { useNaiAssetLibrary } from './use-nai-asset-library'
 import { useNaiAuthController } from './use-nai-auth-controller'
 import { useNaiGenerationActions } from './use-nai-generation-actions'
 import { useNaiImageEditorBridge } from './use-nai-image-editor-bridge'
-import { useNaiFormController } from './use-nai-form-controller'
+import { applyNaiFormPatch, dropDoubledNaiPresets, placeNaiImage, useNaiFormController } from './use-nai-form-controller'
 import { useNaiImageSize } from './nai-generation-panel-helpers'
 import { ChatGenerationPresetSaveModal } from '@/features/settings/components/chat-generation-preset-save-modal'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { normalizeTextSegmentSpreadsheetText } from './text-segment-spreadsheet-input'
 import { useNaiChatPage } from './use-generation-chat-page'
 import type { GenerationHistoryRecord } from '@/lib/api-image-generation-types'
+import type { ImageRecord } from '@/types/image'
 
 const ImageEditor = lazy(() => import('@/features/image-editor/image-editor'))
 
@@ -115,6 +119,14 @@ export function NaiGenerationPanel({
     handleLoadCharacterReference,
     handleRemoveCharacterReference,
   } = useNaiFormController({ showSnackbar })
+
+  // Sections with pictures kept from the last visit start open.
+  const [openSections, setOpenSections] = useState<Record<NaiImageSection, boolean>>(() => ({
+    images: Boolean(naiForm.sourceImage),
+    references: supportsCharacterReference,
+    vibes: naiForm.vibes.length > 0,
+  }))
+  const handleOpenSectionChange = (section: NaiImageSection, open: boolean) => setOpenSections((current) => ({ ...current, [section]: open }))
 
   // Enhance plans from the source's natural size; read it for any source so one assistant patch can switch to img2img and enhance.
   const sourceImageSize = useNaiImageSize(naiForm.sourceImage?.dataUrl)
@@ -425,10 +437,80 @@ export function NaiGenerationPanel({
 
   // Narrow screens stack the preset's visible sections in column order; the generate bar keeps its own sticky slot.
   const { preset: layoutPreset } = useGenerationLayoutSurface('nai')
+
+  // 생성에 쓰기: a brought picture goes only into blocks the preset shows.
+  const showsBlock = (block: keyof NaiEditorBlockNodes) => !layoutPreset.hidden.includes(block)
+  const carrySlots: CarryImageSlot[] = []
+  if (showsBlock('images')) {
+    carrySlots.push({
+      id: 'sourceImage',
+      label: t({ ko: '원본', en: 'Source' }),
+      // Text to image ignores the source, so there the slot counts as empty.
+      holds: naiForm.action === 'generate' ? [] : [naiForm.sourceImage],
+      place: (image) => {
+        setNaiForm((current) => placeNaiImage(current.action === 'generate' ? applyNaiFormPatch(current, { action: 'img2img' }) : current, 'sourceImage', image))
+        handleOpenSectionChange('images', true)
+      },
+    })
+  }
+  const addCarriedRow = (section: NaiImageSection, target: string) => (image: SelectedImageDraft) => {
+    setNaiForm((current) => placeNaiImage(current, target, image))
+    handleOpenSectionChange(section, true)
+  }
+  if (showsBlock('references') && supportsCharacterReference) {
+    carrySlots.push({
+      id: 'characterReference',
+      label: t({ ko: '레퍼런스', en: 'Reference' }),
+      holds: naiForm.characterReferences.map((reference) => reference.image),
+      place: addCarriedRow('references', 'characterReference:new'),
+    })
+  }
+  if (showsBlock('vibes') && supportsNaiVibes(naiForm.model)) {
+    carrySlots.push({
+      id: 'vibe',
+      label: t({ ko: '바이브', en: 'Vibe' }),
+      holds: naiForm.vibes.map((vibe) => vibe.image),
+      place: addCarriedRow('vibes', 'vibe:new'),
+    })
+  }
+  const carryTextField = (field: 'prompt' | 'negativePrompt'): CarryTextField => ({
+    value: naiForm[field],
+    onChange: (value) => setNaiForm((current) => dropDoubledNaiPresets(applyNaiFormPatch(current, { [field]: value }))),
+  })
+  // Without character rows on screen, character prompts join the prompt instead.
+  const hasCharacterRows = supportsCharacterPrompts && showsBlock('characters')
+  const carrySettings = (image: ImageRecord) => {
+    const brought = naiSettingsFromImage(image, naiForm)
+    if (!brought) return null
+    const { characterPositionAiChoice, ...patch } = brought.patch
+    const characters = hasCharacterRows ? brought.characters : []
+    return {
+      asks: characters.length > 0 && naiForm.characters.length > 0,
+      apply: (mode: CarryMode) => setNaiForm((current) => applyNaiFormPatch(current, {
+        ...patch,
+        // Added rows follow the form's own position choice.
+        ...(characters.length === 0 ? {} : mode === 'append' ? { characters: [...current.characters, ...characters] } : { characters, characterPositionAiChoice }),
+      })),
+    }
+  }
+  const carryStrip = (
+    <GenerationCarryStrip
+      surface="nai"
+      slots={carrySlots}
+      text={showsBlock('prompt') ? {
+        positive: carryTextField('prompt'),
+        negative: getNaiFixedModelSettings(naiForm.model) ? undefined : carryTextField('negativePrompt'),
+        nai: true,
+        inlineCharacters: !hasCharacterRows,
+      } : undefined}
+      settings={showsBlock('settings') ? carrySettings : undefined}
+    />
+  )
+
   const renderEditorBlocks = (editorBlocks: NaiEditorBlockNodes) => {
     const blocks = { ...editorBlocks }
     return blockLayout
-      ? <GenerationBlockLayout surface="nai" blocks={{ ...blocks, action: actionSection, result: blockLayout.result }} />
+      ? <GenerationBlockLayout surface="nai" leading={carryStrip} blocks={{ ...blocks, action: actionSection, result: blockLayout.result }} />
       : (
         <>
           {stackedLayoutBlocks(layoutPreset).map((block) => (
@@ -491,6 +573,8 @@ export function NaiGenerationPanel({
       showActionSection={!useInlineActionBar}
       renderBlocks={renderEditorBlocks}
       fileNameField={layoutPreset.hidden.includes('filename') ? undefined : <GenerationFileNameField losslessToggle />}
+      openSections={openSections}
+      onOpenSectionChange={handleOpenSectionChange}
     />
   )
 
@@ -560,6 +644,7 @@ export function NaiGenerationPanel({
           'space-y-6',
           splitPaneScroll && 'ring-room-scroll min-h-0 flex-1 overflow-y-auto pr-2 pb-1',
         )}>
+          {carryStrip}
           {useDrawerCompactChrome && compactActionBarPortalTarget ? createPortal(compactActionSection, compactActionBarPortalTarget) : null}
           {editorSections}
         </div>

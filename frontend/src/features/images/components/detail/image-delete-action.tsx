@@ -28,7 +28,7 @@ export function useCanDeleteImages() {
 
 /** Move one image to the Recycle Bin after a destructive confirm. Renders nothing without the permission. */
 export function ImageDeleteAction({ image, className, variant = 'secondary', onDeleted }: ImageDeleteActionProps) {
-  const action = useImageDeleteMenuAction(image, onDeleted)
+  const action = useImageDeleteMenuAction(onDeleted)(image)
 
   if (!action) {
     return null
@@ -48,14 +48,13 @@ export function ImageDeleteAction({ image, className, variant = 'secondary', onD
   )
 }
 
-export function useImageDeletion(image: ImageRecord | undefined, onDeleted?: (compositeHash: string) => void) {
+export function useImageDeletion(onDeleted?: (compositeHash: string) => void) {
   const queryClient = useQueryClient()
   const notifyImageDeleted = useImageDeleteUndo()
   const { t } = useI18n()
   const canDeleteImages = useCanDeleteImages()
   const [isDeleting, setIsDeleting] = useState(false)
-  const compositeHash = typeof image?.composite_hash === 'string' && image.composite_hash.length > 0 ? image.composite_hash : null
-  const deleteImage = async () => {
+  const deleteImage = async (compositeHash: string) => {
     if (!canDeleteImages || !compositeHash || isDeleting) throw new Error(t({ ko: '이미지를 지우지 못했어.', en: 'Could not delete the image.' }))
     try {
       setIsDeleting(true)
@@ -69,30 +68,33 @@ export function useImageDeletion(image: ImageRecord | undefined, onDeleted?: (co
       setIsDeleting(false)
     }
   }
-  return { canDeleteImages, compositeHash, isDeleting, deleteImage }
+  return { canDeleteImages, isDeleting, deleteImage }
 }
 
 /** The same deletion as a ⋯ menu entry (destructive, confirm first); null without the permission. */
-export function useImageDeleteMenuAction(image: ImageRecord | undefined, onDeleted?: (compositeHash: string) => void): (ActionMenuAction & { label: string }) | null {
-  const { canDeleteImages, compositeHash, isDeleting, deleteImage } = useImageDeletion(image, onDeleted)
+export function useImageDeleteMenuAction(onDeleted?: (compositeHash: string) => void): (image?: ImageRecord) => (ActionMenuAction & { label: string }) | null {
+  const { canDeleteImages, isDeleting, deleteImage } = useImageDeletion(onDeleted)
   const confirmDelete = useConfirmImageDelete()
   const { showSnackbar } = useSnackbar()
   const { t } = useI18n()
-  if (!canDeleteImages || !compositeHash) return null
-  const handleDelete = async () => {
+  const handleDelete = async (compositeHash: string) => {
     if (isDeleting) return
     const confirmed = await confirmDelete([compositeHash], t({ ko: '이미지 삭제', en: 'Delete image' }))
     if (!confirmed) return
-    try { await deleteImage() }
+    try { await deleteImage(compositeHash) }
     catch (error) { showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '이미지를 지우지 못했어.', en: 'Could not delete the image.' }), tone: 'error' }) }
   }
 
-  return {
-    key: 'delete',
-    icon: Trash2,
-    label: isDeleting ? t({ ko: '삭제 중', en: 'Deleting' }) : t({ ko: '휴지통으로 보내기', en: 'Move to Recycle Bin' }),
-    destructive: true,
-    disabled: isDeleting,
-    onSelect: () => void handleDelete(),
+  return (image) => {
+    const compositeHash = image?.composite_hash
+    if (!canDeleteImages || !compositeHash) return null
+    return {
+      key: 'delete',
+      icon: Trash2,
+      label: isDeleting ? t({ ko: '삭제 중', en: 'Deleting' }) : t({ ko: '휴지통으로 보내기', en: 'Move to Recycle Bin' }),
+      destructive: true,
+      disabled: isDeleting,
+      onSelect: () => void handleDelete(compositeHash),
+    }
   }
 }

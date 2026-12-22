@@ -1,15 +1,15 @@
 import type { MiniMaxH3DirectorMediaType } from './minimax-h3-director-dasiwa-utils'
 
-/** Read browser media metadata without retaining an object URL. */
-export async function probeMediaDuration(file: File, type: MiniMaxH3DirectorMediaType) {
+/** Read browser media metadata from a file or a media URL without retaining an object URL. */
+export async function probeMediaDuration(source: Blob | string, type: MiniMaxH3DirectorMediaType) {
   if (type === 'image') {
     return null
   }
 
   const media = document.createElement(type === 'video' ? 'video' : 'audio')
-  const objectUrl = URL.createObjectURL(file)
+  const src = typeof source === 'string' ? source : URL.createObjectURL(source)
   media.preload = 'metadata'
-  media.src = objectUrl
+  media.src = src
 
   try {
     return await new Promise<number | null>((resolve) => {
@@ -19,16 +19,16 @@ export async function probeMediaDuration(file: File, type: MiniMaxH3DirectorMedi
   } finally {
     media.removeAttribute('src')
     media.load()
-    URL.revokeObjectURL(objectUrl)
+    if (src !== source) URL.revokeObjectURL(src)
   }
 }
 
 /** Read image/video intrinsic dimensions for Auto aspect without retaining an object URL. */
-export async function probeMediaDimensions(file: File, type: MiniMaxH3DirectorMediaType) {
+export async function probeMediaDimensions(source: Blob | string, type: MiniMaxH3DirectorMediaType) {
   if (type !== 'image' && type !== 'video') return null
   const media = document.createElement(type === 'video' ? 'video' : 'img')
-  const objectUrl = URL.createObjectURL(file)
-  media.src = objectUrl
+  const src = typeof source === 'string' ? source : URL.createObjectURL(source)
+  media.src = src
   if (media instanceof HTMLVideoElement) media.preload = 'metadata'
 
   try {
@@ -49,6 +49,6 @@ export async function probeMediaDimensions(file: File, type: MiniMaxH3DirectorMe
     } else {
       media.removeAttribute('src')
     }
-    URL.revokeObjectURL(objectUrl)
+    if (src !== source) URL.revokeObjectURL(src)
   }
 }

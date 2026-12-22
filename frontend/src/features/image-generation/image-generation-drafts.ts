@@ -134,7 +134,7 @@ function normalizeWorkflowTextDraftSegments(value: unknown): WorkflowTextDraftSe
   return ['']
 }
 
-function isSelectedImageDraft(value: unknown): value is SelectedImageDraft {
+export function isSelectedImageDraft(value: unknown): value is SelectedImageDraft {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false
   }

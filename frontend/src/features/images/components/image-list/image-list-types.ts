@@ -40,8 +40,13 @@ export interface ImageListProps {
   selectionAreaClass?: string
   renderItemOverlay?: (image: ImageRecord) => ReactNode
   renderItemPersistentOverlay?: (image: ImageRecord) => ReactNode
-  /** Per-tile action menu: a mouse right-click opens it at the pointer, touch gets a ⋯ button (long-press keeps selecting). */
+  /**
+   * Action menu of the tile a mouse right-click lands on, built on that press. Keep it defined or undefined for the
+   * whole life of the list: a switch remounts the list.
+   */
   getItemMenu?: (image: ImageRecord) => ActionMenuEntry[]
+  /** Touch: a ⋯ button on every tile opens the same menu (a long-press keeps selecting). */
+  touchMenuButton?: boolean
   showDefaultQuickActions?: boolean
   shouldBlurItemPreview?: (image: ImageRecord) => boolean
   onPreviewIntent?: (image: ImageRecord) => void

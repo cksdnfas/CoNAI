@@ -1,6 +1,7 @@
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { useLocation } from 'react-router-dom'
 import { useOverlayBackClose } from '@/components/ui/use-overlay-back-close'
 import type { ImageRecord } from '@/types/image'
 import {
@@ -13,7 +14,7 @@ import {
 import { getImage, getImageDetailQueryKey, IMAGE_DETAIL_STALE_TIME_MS } from '@/lib/api-images'
 import { registerTranslationCatalog } from '@/i18n'
 import { lockBodyScroll } from '@/lib/body-scroll-lock'
-import { isTypingTarget, openDialogCount } from '@/lib/keyboard-shortcut'
+import { isTypingTarget, openDialogs } from '@/lib/keyboard-shortcut'
 
 type ImageViewModalOverlayModule = typeof import('./image-view-modal-overlay')
 type ImageViewModalOverlayComponent = ImageViewModalOverlayModule['ImageViewModalOverlay']
@@ -24,7 +25,7 @@ type IdlePreloadWindow = Window & {
 
 let imageViewModalOverlayLoadPromise: Promise<{ default: ImageViewModalOverlayComponent }> | null = null
 
-function loadImageViewModalOverlay() {
+export function loadImageViewModalOverlay() {
   // The overlay opens from any route (chat, files, ...), so it must bring its own
   // catalogs instead of relying on the current route having registered them.
   imageViewModalOverlayLoadPromise ??= Promise.all([
@@ -230,6 +231,7 @@ export function ImageViewModalProvider({ children }: PropsWithChildren) {
 
   // Images deleted from the viewer; a source list re-sync that still lists them must not bring them back.
   const removedCompositeHashesRef = useRef(new Set<string>())
+  const dialogRef = useRef<HTMLDivElement | null>(null)
   const activeIndex = useMemo(() => getModalActiveIndex(modalState), [modalState])
 
   const canViewPrevious = activeIndex > 0
@@ -385,6 +387,14 @@ export function ImageViewModalProvider({ children }: PropsWithChildren) {
 
   useOverlayBackClose({ open: isModalOpen, onClose: closeImageView })
 
+  // Left open, it would cover the page that comes next (a page jump of the quick launcher or the assistant).
+  const { pathname } = useLocation()
+  const shownPathRef = useRef(pathname)
+  useEffect(() => {
+    if (isModalOpen && shownPathRef.current !== pathname) closeImageView()
+    shownPathRef.current = pathname
+  }, [closeImageView, isModalOpen, pathname])
+
   /** Move to the previous image within the active modal navigation context. */
   const viewPreviousImage = useCallback(() => {
     setModalState((current) => {
@@ -454,7 +464,8 @@ export function ImageViewModalProvider({ children }: PropsWithChildren) {
       }
 
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        if (isTypingTarget(event) || openDialogCount() > 1) {
+        // A window opened over the viewer takes them; one underneath (a 파일함 file's) leaves them here.
+        if (isTypingTarget(event) || openDialogs().at(-1) !== dialogRef.current) {
           return
         }
 
@@ -527,6 +538,7 @@ export function ImageViewModalProvider({ children }: PropsWithChildren) {
             canViewPrevious={canViewPrevious}
             canViewNext={canViewNext}
             accessOptions={modalState.accessOptions}
+            dialogRef={dialogRef}
             onClose={closeImageView}
             onViewPrevious={viewPreviousImage}
             onViewNext={viewNextImage}

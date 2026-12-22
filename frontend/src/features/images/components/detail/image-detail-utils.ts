@@ -97,7 +97,7 @@ export function getImageDetailDownloadUrl(image?: ImageRecord | null) {
     return null
   }
 
-  if (image.generation_history_id) {
+  if (image.generation_history_id && image.detail_url) {
     return image.image_url || image.thumbnail_url || null
   }
 

@@ -3,6 +3,7 @@ import { UnsavedSettingsGuardProvider } from '@/features/settings/use-unsaved-se
 import { PageSettingsButton } from '@/features/settings/page-settings-button'
 import { Suspense, lazy, useEffect, useState } from 'react'
 import { NavLink, Outlet, ScrollRestoration, useLocation } from 'react-router-dom'
+import { chatPageActionAllowed } from '@conai/shared'
 import { prefetchAppRoute } from '@/app/lazy-routes'
 import { HomeSearchProvider } from '@/features/home/home-search-context'
 import { HomeSearchDrawer, HomeSearchHeaderBox } from '@/features/home/components/home-search-ui'
@@ -10,9 +11,11 @@ import { HeaderAccountMenu } from '@/features/auth/header-account-menu'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useChatGenerationNotifications } from '@/features/runtime-events/use-chat-generation-notifications'
 import { CodexChatProvider } from '@/features/codex-chat/codex-chat-provider'
-import { ChatPageProvider } from '@/features/codex-chat/chat-page-context'
+import { ChatPageProvider, useChatPage } from '@/features/codex-chat/chat-page-context'
 import { CodexChatDock, CodexChatHeaderButton, useCodexChatDockVisible } from '@/features/codex-chat/codex-chat-shell'
 import { ImageViewModalProvider } from '@/features/images/components/detail/image-view-modal-provider'
+import { ItemTransferProvider } from '@/features/item-tools/item-transfer-provider'
+import { MediaTagJobResume } from '@/features/item-tools/media-tag-job'
 import { useAudioPlayerKey } from '@/features/audio/audio-player'
 import { isFileTrackKey, useAudioQueue } from '@/features/files/audio-queue'
 import { registerTranslationCatalog, useI18n } from '@/i18n'
@@ -64,6 +67,20 @@ function GlobalAudioPlayerBar() {
   )
 }
 
+const SendItemPageActionLazy = lazy(async () => ({ default: (await import('@/features/item-tools/send-item-page-action')).SendItemPageAction }))
+
+/** Loaded only while a chat is linked to a page that shows items. */
+function DeferredSendItemPageAction() {
+  const linked = useChatPage()?.enabled === true
+  const { pathname } = useLocation()
+  if (!linked || !chatPageActionAllowed(pathname, 'page.send_item')) return null
+  return (
+    <Suspense fallback={null}>
+      <SendItemPageActionLazy />
+    </Suspense>
+  )
+}
+
 function DeferredGenerationQueueHeaderWidget() {
   const [shouldRender, setShouldRender] = useState(false)
 
@@ -90,9 +107,12 @@ export function AppShell() {
       <ChatPageProvider>
         <CodexChatProvider>
           {/* Inside the chat: the viewer's "참조" button and its room for the docked panel read the chat state. */}
-          <ImageViewModalProvider>
-            <AppShellLayout />
-          </ImageViewModalProvider>
+          {/* Around the viewer, which renders beside its children: its ⋯ menu saves and edits through this. */}
+          <ItemTransferProvider>
+            <ImageViewModalProvider>
+              <AppShellLayout />
+            </ImageViewModalProvider>
+          </ItemTransferProvider>
         </CodexChatProvider>
       </ChatPageProvider>
       </PageSettingsProvider></UnsavedSettingsGuardProvider>
@@ -216,6 +236,8 @@ function AppShellLayout() {
 
       <HomeSearchDrawer active={shouldShowHeaderSearch} />
       <CommandPaletteLauncher />
+      <MediaTagJobResume />
+      <DeferredSendItemPageAction />
       {shouldUseGlobalScrollRestoration ? <ScrollRestoration getKey={scrollRestorationKey} /> : null}
     </div>
   )

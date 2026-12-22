@@ -7,10 +7,11 @@ import { Heading } from '@/components/ui/heading'
 import { resolveFloatingLayer, type FloatingLayer } from '@/components/ui/floating-surface'
 import { IconButton } from '@/components/ui/icon-button'
 import { useOverlayBackClose } from '@/components/ui/use-overlay-back-close'
+import { SNAPREF_SIMPLE_MAX_REFERENCES } from '@conai/shared'
 import { useI18n } from '@/i18n'
 import type { ComfyUIServer, WorkflowMarkedField } from '@/lib/api-image-generation-types'
 import { cn } from '@/lib/utils'
-import { collectWorkflowNodeDraftIssues, hasWorkflowFieldValue } from '../image-generation-drafts'
+import { collectWorkflowNodeDraftIssues, hasWorkflowFieldValue, isSelectedImageDraft } from '../image-generation-drafts'
 import type { ComfyUIServerTestState, SelectedImageDraft, WorkflowFieldDraftValue } from '../image-generation-shared'
 import { GenerationControllerFieldStack } from './shared-generation-controller'
 import { GenerateActionBar, GenerateActionBarIconButton } from './generate-action-bar'
@@ -185,6 +186,8 @@ type ComfyWorkflowControllerPanelProps = {
   serverTests: Record<number, ComfyUIServerTestState>
   selectedTarget: string
   workflowDraft: Record<string, WorkflowFieldDraftValue>
+  /** The generation page, once this workflow's draft is open: the picture brought by 생성에 쓰기 sits above the form. */
+  carrySurface?: string
   queueRegistrationCount: string
   isGenerating: boolean
   loraOptions?: string[]
@@ -241,6 +244,7 @@ export function ComfyWorkflowControllerPanel({
   serverTests,
   selectedTarget,
   workflowDraft,
+  carrySurface,
   queueRegistrationCount,
   isGenerating,
   loraOptions,
@@ -291,23 +295,34 @@ export function ComfyWorkflowControllerPanel({
         ? isComfyWorkflowServerRoutable(selectedServer, serverTests[selectedServer.id])
         : false
   // "캐릭터·스타일 불러오기": tags go into a marked text field, images into a marked image field (one) or a SnapRef node (several).
-  const characterTextTargets = workflowFields.filter((field) => field.type === 'text' || field.type === 'textarea').map((field) => ({ id: field.id, label: formatWorkflowFieldLabel(field) }))
+  const characterTextTargets = workflowFields.filter((field) => field.type === 'text' || field.type === 'textarea').map((field) => ({ id: field.id, label: formatWorkflowFieldLabel(field), role: field.role, isLong: field.type === 'textarea' }))
   const snapRefFieldIds = new Set(workflowFields.filter((field) => field.type === 'node' && field.node_editor === 'snapref_simple').map((field) => field.id))
-  const characterImageTargets = workflowFields.filter((field) => field.type === 'image' || snapRefFieldIds.has(field.id)).map((field) => ({ id: field.id, label: formatWorkflowFieldLabel(field), multiple: snapRefFieldIds.has(field.id) }))
-  /** Loaded images into their field: an image field takes the first; a SnapRef node gets them uploaded and appended. */
+  const nodeValue = (value: WorkflowFieldDraftValue | undefined) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  const snapRefFull = t({ ko: 'SnapRef 사진은 {count}장까지야', en: 'At most {count} SnapRef pictures' }, { count: SNAPREF_SIMPLE_MAX_REFERENCES })
+  const characterImageTargets = workflowFields.filter((field) => field.type === 'image' || snapRefFieldIds.has(field.id)).map((field) => ({
+    id: field.id,
+    label: formatWorkflowFieldLabel(field),
+    multiple: snapRefFieldIds.has(field.id),
+    disabledReason: snapRefFieldIds.has(field.id) && appendSnapRefSimplePictures(nodeValue(workflowDraft[field.id]), [null]).added === 0 ? snapRefFull : undefined,
+  }))
+  // Loading and uploading take a while: a SnapRef node is read when it is written, so an edit made meanwhile stays.
+  const latestDraft = useRef(workflowDraft)
+  useEffect(() => { latestDraft.current = workflowDraft }, [workflowDraft])
+  const readSnapRefNode = (fieldId: string) => nodeValue(latestDraft.current[fieldId])
+  /** Loaded images into their field: an image field takes the first; a SnapRef node gets them uploaded and appended. False when nothing went in. */
   const loadImages = async (fieldId: string, images: SelectedImageDraft[]) => {
-    if (!images.length) return
-    if (!snapRefFieldIds.has(fieldId)) { await onImageChange(fieldId, images[0]); return }
-    const current = workflowDraft[fieldId]
-    const node = current && typeof current === 'object' && !Array.isArray(current) ? current as Record<string, unknown> : {}
+    if (!images.length) return false
+    if (!snapRefFieldIds.has(fieldId)) { await onImageChange(fieldId, images[0]); return true }
     // Only what fits is uploaded, so nothing is left stored for pictures the node cannot take.
-    const room = appendSnapRefSimplePictures(node, images).added
+    const room = appendSnapRefSimplePictures(readSnapRefNode(fieldId), images).added
     try {
       const assets = await Promise.all(images.slice(0, room).map((image) => uploadWorkflowInputAsset(selectedImageToFile(image))))
-      onFieldChange(fieldId, appendSnapRefSimplePictures(node, assets).value as WorkflowFieldDraftValue)
+      onFieldChange(fieldId, appendSnapRefSimplePictures(readSnapRefNode(fieldId), assets).value as WorkflowFieldDraftValue)
       if (room < images.length) showSnackbar({ message: t({ ko: 'SnapRef 자리가 모자라서 {count}장만 넣었어.', en: 'SnapRef had room for only {count}.' }, { count: room }), tone: 'info' })
+      return room > 0
     } catch (error) {
       showSnackbar({ message: getErrorMessage(error, t({ ko: '사진 업로드에 실패했어.', en: 'Failed to upload the picture.' })), tone: 'error' })
+      return false
     }
   }
   const missingRequiredFields = useMemo(
@@ -488,7 +503,12 @@ export function ComfyWorkflowControllerPanel({
         return typeof current === 'string' || Array.isArray(current) ? current : ''
       }}
       writeText={onFieldChange}
-      onLoadImages={(fieldId, images) => void loadImages(fieldId, images)}
+      onLoadImages={loadImages}
+      carrySurface={carrySurface}
+      readImage={(fieldId) => {
+        const current = workflowDraft[fieldId]
+        return isSelectedImageDraft(current) ? current : undefined
+      }}
       notice={(
         <>
           {notice}

@@ -5,7 +5,7 @@ export interface ImageViewModalAccessOptions {
   allowDetailNavigation?: boolean
   allowEditAction?: boolean
   allowGroupAssignAction?: boolean
-  /** Show "copy prompt" / "load these settings" for generation-history images. Off unless set. */
+  /** Show "copy prompt" / "load these settings". On for records with a history id unless set to false. */
   allowHistoryReuseActions?: boolean
   /** Show "move to Recycle Bin" (still admin-only). Off unless set, since not every source is the library. */
   allowDeleteAction?: boolean

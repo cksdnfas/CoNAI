@@ -92,8 +92,9 @@ export function useImageDetailChatPage(image: ImageRecord | undefined, presentat
   const allowAssign = permissions.canAssignGroups && (presentation === 'page' || access?.allowGroupAssignAction !== false)
   const allowDelete = permissions.canDeleteImages && (presentation === 'page' || access?.allowDeleteAction === true)
   const assignMutation = useImageGroupAssignMutation(image?.composite_hash ?? null)
-  const deletion = useImageDeletion(image, (hash) => { if (presentation === 'modal') modal?.removeImageFromView(hash); else onDeleted?.() })
-  const spriteAction = useImageSpriteMenuAction(image)
+  const deletion = useImageDeletion((hash) => { if (presentation === 'modal') modal?.removeImageFromView(hash); else onDeleted?.() })
+  // Plain `navigate`: useOpenPage would close a phone's chat in the middle of its reply.
+  const spriteAction = useImageSpriteMenuAction(navigate)(image)
   const deleteDescription = useChatMediaDeleteDescription(image?.composite_hash ? [image.composite_hash] : [], allowDelete && page?.enabled === true)
   const groupsQuery = useQuery({ queryKey: GROUPS_HIERARCHY_ALL_QUERY_KEY, queryFn: getGroupsHierarchyAll, enabled: Boolean(page?.enabled && allowAssign && image?.composite_hash), staleTime: 60_000 })
   const groups = (groupsQuery.data ?? []).slice(0, 200)
@@ -146,7 +147,7 @@ export function useImageDetailChatPage(image: ImageRecord | undefined, presentat
         if (result.errors?.length) throw new Error(result.errors.join(', '))
         return
       }
-      if (id === 'image_detail.delete') { await deletion.deleteImage(); return }
+      if (id === 'image_detail.delete') { await deletion.deleteImage(image.composite_hash!); return }
       if (id === 'image_detail.similar') {
         const basis = args.basis as VectorSimilarityBasis
         await queryClient.fetchQuery({ queryKey: ['image-similar-vector', image.composite_hash, basis, SIMILAR_ITEMS], queryFn: ({ signal }) => getVectorSimilarImages(image.composite_hash!, basis, SIMILAR_ITEMS, { signal }), staleTime: 5 * 60_000 })

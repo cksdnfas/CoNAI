@@ -1,6 +1,6 @@
 import { CONTENT_PERMISSIONS } from '@conai/shared'
-import { useEffect, useState } from 'react'
-import type { SystemFolderRootId } from '@conai/shared'
+import { useEffect, useEffectEvent, useState } from 'react'
+import type { StoredFileEntry, SystemFolderRootId } from '@conai/shared'
 import { useSearchParams } from 'react-router-dom'
 import { FolderKanban, Plus } from 'lucide-react'
 import { PageWithSidebar } from '@/components/common/page-with-sidebar'
@@ -9,8 +9,11 @@ import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { LoadingState } from '@/components/ui/loading-state'
 import { SidebarNav } from '@/components/ui/sidebar'
+import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useI18n } from '@/i18n'
+import { getStoredFile } from '@/lib/api-files'
+import { getErrorMessage } from '@/lib/error-message'
 import { FileBrowser } from './file-browser'
 import { StoreFolderSidebarGroup } from './store-folders'
 import { SystemFolderSidebarGroup, type SystemFolderLocation } from './system-folder-browser'
@@ -31,7 +34,7 @@ function WorkspaceLanding({ onProject, onCreate, onStore, onTrash, onSystem }: {
   return (
     <PageWithSidebar
       storageKey="files"
-      sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })}
+      sidebarLabel={t({ ko: '파일함', en: 'Files' })}
       sidebar={(
         <SidebarNav aria-label={t({ ko: '폴더', en: 'Folders' })}>
           <WorkspaceSidebarGroup activeId={null} onOpen={onProject} onCreate={onCreate} />
@@ -55,6 +58,7 @@ function WorkspaceLanding({ onProject, onCreate, onStore, onTrash, onSystem }: {
 
 export function FilesPage() {
   const { t } = useI18n()
+  const { showSnackbar } = useSnackbar()
   const [params, setParams] = useSearchParams()
   const auth = useAuthStatusQuery()
   const canCreateProject = auth.data?.permissionKeys?.includes(CONTENT_PERMISSIONS.edit) === true
@@ -66,10 +70,33 @@ export function FilesPage() {
     if (location.root === 'recycle-bin') { openTrash('system'); return }
     setParams(location.path ? { system: location.root, path: location.path } : { system: location.root })
   }
+  // `?file=`: its folder replaces it in the address, with the file's window open there once.
+  const fileId = params.get('file')
+  const [linkedFile, setLinkedFile] = useState<StoredFileEntry | null>(null)
+  const openLinked = useEffectEvent((entry: StoredFileEntry | null) => {
+    const folder = entry?.kind === 'folder' ? entry.id : entry?.parentId
+    setLinkedFile(entry?.kind === 'file' ? entry : null)
+    setParams(folder ? { folder } : {}, { replace: true })
+  })
+  const failLinked = useEffectEvent((error: unknown) => {
+    showSnackbar({ tone: 'error', message: getErrorMessage(error, t({ ko: '파일을 열지 못했어.', en: 'Could not open the file.' })) })
+    openLinked(null)
+  })
+  useEffect(() => {
+    if (!fileId) {
+      setLinkedFile(null)
+      return
+    }
+    let left = false
+    getStoredFile(fileId).then((entry) => { if (!left) openLinked(entry) }, (error: unknown) => { if (!left) failLinked(error) })
+    return () => { left = true }
+  }, [fileId])
   const createProject = canCreateProject ? () => setCreating(true) : undefined
   const projectDialog = (
     <WorkspaceProjectDialog open={creating} project={null} canEdit={canCreateProject} onClose={() => setCreating(false)} onSaved={(project) => { setCreating(false); openProject(project.id) }} />
   )
+
+  if (fileId) return <LoadingState />
 
   if (params.get('view') === 'trash' || params.get('system') === 'recycle-bin') {
     const tab: TrashTab = params.get('system') === 'recycle-bin' || params.get('tab') === 'system' ? 'system' : 'files'
@@ -129,6 +156,7 @@ export function FilesPage() {
         onNavigate={openStore}
         system={system}
         onSystemNavigate={openSystem}
+        initialPreview={linkedFile}
       />
       {projectDialog}
     </>

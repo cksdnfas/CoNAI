@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { isTypingTarget, openDialogCount } from '@/lib/keyboard-shortcut'
+import { isTypingTarget, openDialogs } from '@/lib/keyboard-shortcut'
 
 interface PointerPosition { x: number; y: number }
 interface MediaSize { width: number; height: number }
@@ -30,7 +30,7 @@ function getElementSize(element: Element): MediaSize {
 }
 
 /** Own zoom, rotation, pointer/pinch state, fitted sizing, and animation-frame cleanup. */
-export function useImageDetailMediaGestures({ isWheelZoomEnabled, renderUrl, isModal = false }: { isWheelZoomEnabled: boolean; renderUrl: string; isModal?: boolean }) {
+export function useImageDetailMediaGestures({ isWheelZoomEnabled, renderUrl }: { isWheelZoomEnabled: boolean; renderUrl: string }) {
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const pointersRef = useRef(new Map<number, PointerPosition>())
   const pinchStartDistanceRef = useRef<number | null>(null)
@@ -177,11 +177,12 @@ export function useImageDetailMediaGestures({ isWheelZoomEnabled, renderUrl, isM
   }, [isWheelZoomEnabled, zoomBy])
 
   useEffect(() => {
-    const expectedDialogs = isModal ? 1 : 0
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
       if (event.target instanceof Element && event.target.closest('[data-chat-dock]')) return
-      if (isTypingTarget(event) || openDialogCount() > expectedDialogs) return
+      // Under a dialog that does not hold this picture, the keys belong to the dialog.
+      const top = openDialogs().at(-1)
+      if (isTypingTarget(event) || (top && !top.contains(viewportRef.current))) return
 
       if (event.key === '+' || event.key === '=') {
         event.preventDefault()
@@ -199,7 +200,7 @@ export function useImageDetailMediaGestures({ isWheelZoomEnabled, renderUrl, isM
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isModal, resetView, rotateBy, zoomBy])
+  }, [resetView, rotateBy, zoomBy])
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return

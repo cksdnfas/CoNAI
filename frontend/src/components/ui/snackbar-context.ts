@@ -17,8 +17,8 @@ export interface ShowSnackbarOptions {
   /** Replace a visible card with this key, even when its message changes. */
   key?: string
   tone?: SnackbarTone
-  /** Defaults to 2.8s for info, 10s with an action; errors stay at least 8s. */
-  durationMs?: number
+  /** Defaults to 2.8s for info, 10s with an action; errors stay at least 8s. `null`: until it is closed or replaced (`key`). */
+  durationMs?: number | null
 }
 
 export interface SnackbarContextValue {

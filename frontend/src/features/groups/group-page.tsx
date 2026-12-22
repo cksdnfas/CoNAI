@@ -36,6 +36,7 @@ import { SelectionBarAction } from '@/components/common/selection-action-bar'
 import { ImageSelectionBar } from '@/features/images/components/image-selection-bar'
 import { ImageBatchResizeAction } from '@/features/images/components/image-batch-resize-action'
 import { useImageListColumnPreference } from '@/features/images/components/image-list/image-list-column-preferences'
+import { LibrarySelectionActions } from '@/features/item-tools/item-selection-actions'
 import { buildGroupCountMaps } from './group-count-utils'
 import { writeGroupImageDrag } from './group-image-drag'
 import { buildGroupPathItems, countAutoCollectConditions, groupSources, normalizeGroupSourceKey, type GroupEditorState } from './group-page-shared'
@@ -403,7 +404,7 @@ export function GroupPage() {
       sidebarWidth={248}
       toolbar={groupHeader}
       // Leave room under the list for the fixed selection bar while it is up.
-      contentClassName={cn((selectedGroupImageIds.length > 0 || (showManageView && managedGroupIds.length > 0)) && 'pb-24')}
+      contentClassName={cn((selectedGroupImageIds.length > 0 || (showManageView && managedGroupIds.length > 0)) && 'pb-(--selection-bar-room)')}
     >
         <section className="min-w-0 space-y-5">
           {visibleJob?.job ? <RuntimeJobProgress job={visibleJob.job} cancel={visibleJob.cancel} isCancelling={visibleJob.isCancelling} /> : null}
@@ -531,6 +532,11 @@ export function GroupPage() {
                 referenceSize={groupImages.find((image) => image.composite_hash === selectedGroupCompositeHashes[0]) ?? null}
               />
             ) : null}
+            <LibrarySelectionActions
+              images={groupImages.filter((image) => selectedGroupImageIdSet.has(String(image.composite_hash ?? image.id)))}
+              selectedCount={selectedGroupImageIds.length}
+              onDone={() => setSelectedGroupImageIds([])}
+            />
           </>
         }
         trailingActions={canDeleteImages ? (

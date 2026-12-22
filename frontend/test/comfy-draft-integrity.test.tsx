@@ -69,6 +69,27 @@ test('Comfy drafts remain account- and workflow-scoped across changes and unmoun
     mounted = false
   })
   assert.deepEqual(loadPersistedComfyWorkflowDraft('two', 2), {}, 'reset cannot resurrect a pending draft during unmount')
+
+  const picture = { fileName: 'cabin.png', dataUrl: 'data:image/png;base64,AA==' }
+  const pictureFields = [{ id: 'picture', type: 'image', default_value: '' }] as never
+  const open = async (owner: string) => {
+    if (mounted) await act(async () => root.unmount())
+    root = createRoot(document.getElementById('root')!)
+    mounted = true
+    await act(async () => render(owner, 3, pictureFields))
+    return state.workflowDraft.picture
+  }
+  await open('one')
+  await act(async () => state.setWorkflowDraft({ picture }))
+  assert.equal(await open('two'), '', 'a picture kept in memory is not shown to another account')
+  assert.deepEqual(await open('one'), picture, 'a picture in the form survives leaving the screen')
+  const placeForOne = state.setWorkflowDraft
+  await act(async () => render('two', 3, pictureFields))
+  await act(async () => placeForOne({ picture }))
+  assert.equal(state.workflowDraft.picture, '', 'a picture that finishes loading late does not land in another account')
+  await open('one')
+  await act(async () => assert.equal(await state.resetDraft(), true))
+  assert.equal(await open('one'), '', 'reset forgets the picture')
 })
 
 test('NAI and Codex drafts keep the last edit when the panel unmounts before the debounce', async (t) => {

@@ -84,6 +84,18 @@ async function removeDeletedImagesFromListCaches(queryClient: QueryClient, delet
   ])
 }
 
+/** Put new ratings (by hash) on the cached Home/Group tiles, so their blur or hiding follows without reloading the lists. */
+export async function refreshRatedImageListCaches(queryClient: QueryClient, ratings: Readonly<Record<string, number | null | undefined>>) {
+  if (!Object.keys(ratings).length) return
+  const isOld = (image: ImageRecord) => typeof image.composite_hash === 'string' && image.composite_hash in ratings && image.rating_score !== ratings[image.composite_hash]
+  for (const queryKey of GALLERY_LIST_QUERY_KEYS) {
+    queryClient.setQueriesData<InfiniteData<ImageListCachePage>>({ queryKey }, data => data?.pages?.some(page => page?.images?.some(isOld))
+      ? { ...data, pages: data.pages.map(page => page?.images?.some(isOld) ? { ...page, images: page.images.map(image => isOld(image) ? { ...image, rating_score: ratings[image.composite_hash as string] } : image) } : page) }
+      : data)
+  }
+  await refreshDependentQueries(queryClient, false)
+}
+
 /** Keep failed items selected and visible. An older server with a partial result cannot identify them reliably. */
 export async function removeBulkDeletedImagesFromListCaches(queryClient: QueryClient, hashes: readonly string[], result: {
   failed: number; failedHashes?: readonly string[]; recycleBinEntries: readonly string[]

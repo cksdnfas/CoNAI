@@ -38,7 +38,7 @@ export function ChatProfilePicker({ profiles, layout, disabled, onPick, onPickGr
   const healthOf = useChatHealth()
   const { canAttach, canBrowseLibrary } = useAttachAccess()
   const canBrowseFiles = canBrowseLibrary && onImportFiles !== undefined
-  /** The import window's 보관함 folder: the chat backups when there are any; undefined while closed. */
+  /** The import window's 파일함 folder: the chat backups when there are any; undefined while closed. */
   const [importAt, setImportAt] = useState<string | null | undefined>(undefined)
   const openImport = async () => {
     const root = canBrowseFiles ? await listStoredFiles(null).catch(() => null) : null

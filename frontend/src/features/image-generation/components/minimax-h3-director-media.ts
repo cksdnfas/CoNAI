@@ -40,6 +40,12 @@ export function fitsMiniMaxDirectorMedia(items: MiniMaxH3DirectorTimelineItem[])
   return image <= 9 && video <= 3 && audio <= 3 && image + video + audio <= 12
 }
 
+/** How many more videos or sounds fit, by the lane's own limit and the total one. */
+export function countMiniMaxDirectorFreePlaces(items: MiniMaxH3DirectorTimelineItem[], type: 'video' | 'audio') {
+  const added = Array.from({ length: MINIMAX_DIRECTOR_MEDIA_LIMITS[type] }, () => ({ type, enabled: true }) as MiniMaxH3DirectorTimelineItem)
+  return added.filter((_, index) => fitsMiniMaxDirectorMedia([...items, ...added.slice(0, index + 1)])).length
+}
+
 /** Move video streams atomically; never silently drop a requested audio stream. */
 export function retargetMiniMaxDirectorVideo(items: MiniMaxH3DirectorTimelineItem[], target: MiniMaxH3DirectorTimelineItem, mode: MiniMaxH3DirectorVideoMode) {
   const next = { ...target, media_mode: mode }

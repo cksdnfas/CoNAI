@@ -256,7 +256,7 @@ export function ChatContextInfo({ meta, previous, threadId, messageId, alternati
               ]} />
             <div className="ml-auto flex min-w-0 items-center gap-1">
               <span className="flex min-w-0 items-center gap-1 text-2xs tabular-nums text-muted-foreground"><span className="max-w-20 truncate" title={meta.model ?? undefined}>{meta.model ?? '—'}</span><span className="shrink-0">· {tokens} {t({ ko: '토큰', en: 'tokens' })}</span></span>
-              <IconButton size="icon-xs" variant="ghost" disabled={exportMutation.isPending} label={t({ ko: '파일 보관함에 저장', en: 'Save to file store' })} onClick={() => exportMutation.mutate()}><FolderDown /></IconButton>
+              <IconButton size="icon-xs" variant="ghost" disabled={exportMutation.isPending} label={t({ ko: '파일함에 저장', en: 'Save to file store' })} onClick={() => exportMutation.mutate()}><FolderDown /></IconButton>
             </div>
           </div>
           <div role="tabpanel" className="mt-3 max-h-[min(60vh,480px)] space-y-3 overflow-y-auto text-xs">

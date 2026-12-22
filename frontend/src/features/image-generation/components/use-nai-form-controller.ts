@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
-import { NAI_ENHANCE_DEFAULT_NOISE, NAI_ENHANCE_DEFAULT_STRENGTH, NAI_INFILL_DEFAULT_STRENGTH, type NaiCharacterReferenceType } from '@conai/shared'
+import { getNaiQualityTags, getNaiUcPresetText, NAI_ENHANCE_DEFAULT_NOISE, NAI_ENHANCE_DEFAULT_STRENGTH, NAI_INFILL_DEFAULT_STRENGTH, type NaiCharacterReferenceType } from '@conai/shared'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import { useI18n } from '@/i18n'
 import { resolveAccountDraftOwner } from '@/features/auth/auth-permissions'
@@ -21,6 +21,7 @@ import {
   shouldUseNaiCharacterPositions,
   supportsNaiCharacterPrompts,
   supportsNaiCharacterReferences,
+  supportsNaiVibes,
   type NAICharacterPromptDraft,
   type NAICharacterReferenceDraft,
   type NaiCharacterReferencePatch,
@@ -28,6 +29,7 @@ import {
   type NAIVibeDraft,
   type SelectedImageDraft,
 } from '../image-generation-shared'
+import { keepForm, readKeptForm } from '../generation-form-memory'
 import { loadPersistedNaiFormDraft, persistNaiFormDraft } from '../image-generation-drafts'
 
 /** Shared local form update path for user input and reviewed chat input; never submits a request. */
@@ -56,6 +58,17 @@ export function applyNaiFormPatch(current: NAIFormDraft, patch: Partial<NAIFormD
     nextForm.noise = patch.noise ?? String(NAI_ENHANCE_DEFAULT_NOISE)
   }
   return nextForm
+}
+
+/** Turn off a preset switch whose text the prompts already hold: the server would add it a second time. */
+export function dropDoubledNaiPresets(form: NAIFormDraft): NAIFormDraft {
+  const qualityTags = getNaiQualityTags(form.model)?.replace(/^,\s*/, '')
+  const ucText = getNaiUcPresetText(form.model, form.ucPreset)
+  return {
+    ...form,
+    qualityToggle: form.qualityToggle && !(qualityTags && form.prompt.includes(qualityTags)),
+    ucPreset: ucText && form.negativePrompt.includes(ucText) ? 'none' : form.ucPreset,
+  }
 }
 
 export function updateNaiVibeField(vibe: NAIVibeDraft, field: 'strength' | 'informationExtracted', value: string): NAIVibeDraft {
@@ -87,6 +100,27 @@ export function placeNaiCharacterReference(references: NAICharacterReferenceDraf
  */
 export type NaiCharacterReferencePlacement = { replaces: object | null; image: SelectedImageDraft; type?: NaiCharacterReferenceType }
 
+/** The picture inputs the form takes now: `vibe:` and `characterReference:` go by row index, or `new` for another row. */
+export function naiImageTargets(form: Pick<NAIFormDraft, 'model' | 'action' | 'vibes' | 'characterReferences'>) {
+  return [
+    'sourceImage',
+    'maskImage',
+    ...(supportsNaiVibes(form.model) ? ['vibe:new', ...form.vibes.map((_, index) => `vibe:${index}`)] : []),
+    ...(supportsNaiCharacterReferences(form.model, form.action) ? ['characterReference:new', ...form.characterReferences.map((_, index) => `characterReference:${index}`)] : []),
+  ]
+}
+
+/** Put a picture into one of `naiImageTargets`, or clear it when `image` is left out. */
+export function placeNaiImage(form: NAIFormDraft, target: string, image: SelectedImageDraft | undefined): NAIFormDraft {
+  if (target === 'sourceImage' || target === 'maskImage') return { ...form, [target]: image }
+  const [kind, index] = target.split(':')
+  if (index === 'new' && !image) throw new Error('추가할 이미지가 필요해.')
+  if (kind === 'vibe') {
+    return { ...form, vibes: index === 'new' ? [...form.vibes, { ...EMPTY_NAI_VIBE, image }] : form.vibes.map((vibe, row) => (row === Number(index) ? { ...vibe, image, encoded: '' } : vibe)) }
+  }
+  return { ...form, characterReferences: index === 'new' ? [...form.characterReferences, { ...EMPTY_NAI_CHARACTER_REFERENCE, image }] : form.characterReferences.map((reference, row) => (row === Number(index) ? { ...reference, image } : reference)) }
+}
+
 /** The row identity a reference-row choice remembers (see `NaiCharacterReferencePlacement`). */
 export const naiCharacterReferenceIdentity = (reference: NAICharacterReferenceDraft): object => reference.image ?? reference
 
@@ -109,7 +143,8 @@ export function useNaiFormController({
   const { t } = useI18n()
   const confirm = useConfirm()
   const draftStorageOwner = resolveAccountDraftOwner(useAuthStatusQuery().data)
-  const [persistedDraft] = useState(() => loadPersistedNaiFormDraft(draftStorageOwner))
+  const keptFormKey = `nai:${draftStorageOwner}`
+  const [persistedDraft] = useState(() => readKeptForm<ReturnType<typeof loadPersistedNaiFormDraft>>(keptFormKey) ?? loadPersistedNaiFormDraft(draftStorageOwner))
   const [selectedCharacterIndex, setSelectedCharacterIndex] = useState<number | null>(persistedDraft.selectedCharacterIndex)
   const [naiForm, setNaiForm] = useState<NAIFormDraft>(persistedDraft.form)
   const supportsCharacterPrompts = useMemo(() => supportsNaiCharacterPrompts(naiForm.model), [naiForm.model])
@@ -119,6 +154,7 @@ export function useNaiFormController({
 
   const persistedState = useMemo(() => ({ form: naiForm, selectedCharacterIndex }), [naiForm, selectedCharacterIndex])
   useDebouncedPersist(draftStorageOwner, persistedState, writeNaiFormDraft)
+  useEffect(() => keepForm(keptFormKey, persistedState), [keptFormKey, persistedState])
 
   useEffect(() => {
     if (naiForm.characterPositionAiChoice || canUseCharacterPositions) {

@@ -40,6 +40,10 @@ function rememberRecentGroup(groupId: number) {
 
 interface GroupAssignModalProps {
   open: boolean
+  /** Default 그룹에 추가. */
+  title?: string
+  /** Default names the chosen group: ‘{name}’에 추가. */
+  submitLabel?: string
   groups: GroupWithHierarchy[]
   selectedCount: number
   isSubmitting?: boolean
@@ -49,6 +53,8 @@ interface GroupAssignModalProps {
 
 export function GroupAssignModal({
   open,
+  title,
+  submitLabel,
   groups,
   selectedCount,
   isSubmitting = false,
@@ -124,7 +130,7 @@ export function GroupAssignModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={t({ ko: '그룹에 추가', en: 'Add to group' })}
+      title={title ?? t({ ko: '그룹에 추가', en: 'Add to group' })}
       description={t({ ko: '{count}장', en: '{count} images' }, { count: formatNumber(selectedCount) })}
       size="md"
     >
@@ -203,7 +209,7 @@ export function GroupAssignModal({
           ) : null}>
           <Button type="submit" size="sm" variant="default" className="max-w-56" disabled={busy || !selectedGroup}>
             {isSubmitting ? <LoaderCircle className="animate-spin" /> : null}
-            <span className="truncate">{selectedGroup ? t({ ko: '‘{name}’에 추가', en: 'Add to ‘{name}’' }, { name: selectedGroup.name }) : t({ ko: '추가', en: 'Add' })}</span>
+            <span className="truncate">{submitLabel ?? (selectedGroup ? t({ ko: '‘{name}’에 추가', en: 'Add to ‘{name}’' }, { name: selectedGroup.name }) : t({ ko: '추가', en: 'Add' }))}</span>
           </Button>
         </GroupModalFooter>
       </form>

@@ -452,7 +452,7 @@ export function WorkspaceBrowser({ projectId, dir, onNavigate, onProject, onCrea
 
   return (
     <>
-      <PageWithSidebar storageKey="files" sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })} sidebar={sidebar} toolbar={<PageToolbar sticky start={searchOpen ? searchField : <>{breadcrumbs}{entries.data ? <Text variant="caption" className="tabular-nums">{entries.data.nextOffset == null ? t({ ko: '{count}개', en: '{count}' }, { count: formatNumber(offset + entries.data.entries.length) }) : t({ ko: '{count}+개', en: '{count}+' }, { count: formatNumber(offset + entries.data.entries.length) })}</Text> : null}</>} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}>
+      <PageWithSidebar storageKey="files" sidebarLabel={t({ ko: '파일함', en: 'Files' })} sidebar={sidebar} toolbar={<PageToolbar sticky start={searchOpen ? searchField : <>{breadcrumbs}{entries.data ? <Text variant="caption" className="tabular-nums">{entries.data.nextOffset == null ? t({ ko: '{count}개', en: '{count}' }, { count: formatNumber(offset + entries.data.entries.length) }) : t({ ko: '{count}+개', en: '{count}+' }, { count: formatNumber(offset + entries.data.entries.length) })}</Text> : null}</>} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}>
         <FileListSurface
           drop={drop}
           dropId={dir}

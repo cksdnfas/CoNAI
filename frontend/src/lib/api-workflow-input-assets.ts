@@ -33,6 +33,23 @@ export async function uploadWorkflowInputAsset(file: File) {
   })
 }
 
+/**
+ * Copy a library item, a 파일함 file or an audio take into the workflow input store; the original stays where it is.
+ * Without a timeout, like an upload: a copy that lands after an abort would have no holder.
+ */
+export async function importWorkflowInputAsset(source: 'library' | 'files' | 'audio', id: string) {
+  return requestApiData<WorkflowInputAssetRef>('/api/workflow-input-assets/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source, id }),
+  }, { timeoutMs: 0 })
+}
+
+/** The name and type of a file, or of one already in the workflow input store. */
+export function workflowInputFileInfo(file: File | WorkflowInputAssetRef): Pick<File, 'name' | 'type'> {
+  return file instanceof File ? file : { name: file.fileName, type: file.mimeType ?? '' }
+}
+
 /** Build an authenticated media URL for image, video, or audio previews. */
 export function buildWorkflowInputAssetUrl(asset: WorkflowInputAssetRef) {
   const searchParams = new URLSearchParams()

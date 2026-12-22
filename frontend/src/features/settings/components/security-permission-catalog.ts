@@ -17,7 +17,7 @@ export interface PermissionLayout {
 const RIGHT_INFO: Partial<Record<string, TranslationInput>> = {
   'content.edit': { ko: '만들기·올리기·고치기·정리', en: 'Create, upload, change and organize' },
   'files.attach': { ko: '채팅·생성에 내 파일 올리기', en: 'Upload own files to chat and generation' },
-  'library.browse': { ko: '첨부 창에서 라이브러리·보관함 보기. 읽기도 있어야 해.', en: 'Browse the library and stored files in the attach window. Needs Read too.' },
+  'library.browse': { ko: '첨부 창에서 라이브러리·파일함 보기. 읽기도 있어야 해.', en: 'Browse the library and stored files in the attach window. Needs Read too.' },
 }
 
 /**

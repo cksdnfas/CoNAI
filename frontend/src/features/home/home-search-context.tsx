@@ -380,9 +380,14 @@ export function HomeSearchProvider({ children }: { children: ReactNode }) {
   return <HomeSearchContext.Provider value={value}>{children}</HomeSearchContext.Provider>
 }
 
+/** The home-search context, or null outside the app shell (the wallpaper chat panel). */
+export function useOptionalHomeSearch() {
+  return useContext(HomeSearchContext)
+}
+
 /** Read the shared home-search context used by the gallery header and drawer. */
 export function useHomeSearch() {
-  const context = useContext(HomeSearchContext)
+  const context = useOptionalHomeSearch()
   if (!context) {
     throw new Error('useHomeSearch must be used within HomeSearchProvider')
   }

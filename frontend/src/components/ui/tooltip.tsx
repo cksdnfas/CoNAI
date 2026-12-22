@@ -36,6 +36,8 @@ function TooltipContent({ className, sideOffset = 6, children, ...props }: React
   )
 }
 
+const surfaceOf = (node: Element) => node.closest('[role="menu"], [role="dialog"], [role="alertdialog"]')
+
 interface TipProps extends Pick<React.ComponentProps<typeof TooltipPrimitive.Content>, 'side' | 'align' | 'sideOffset'> {
   /** Tooltip text. Nothing (null/empty) renders the child alone. */
   content: React.ReactNode
@@ -60,6 +62,8 @@ function Tip({ content, children, side, align, sideOffset, delayDuration, classN
     <Tooltip delayDuration={delayDuration} open={open} onOpenChange={(next) => { if (next || !hold.active()) setOpen(next) }}>
       <TooltipTrigger
         asChild
+        // Focus handed back by a closing menu or dialog is no visit: a tooltip opening then would eat the next Escape.
+        onFocus={(event) => { if (!event.relatedTarget || surfaceOf(event.relatedTarget) !== surfaceOf(event.currentTarget)) event.preventDefault() }}
         onPointerDown={hold.down}
         onPointerMove={hold.move}
         onPointerUp={hold.up}

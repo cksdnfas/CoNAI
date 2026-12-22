@@ -1,17 +1,17 @@
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { ArrowLeft, ChevronLeft, ChevronRight, RefreshCcw, ScanSearch } from 'lucide-react'
-import { ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
+import { usePaletteItem } from '@/components/layout/command-palette-launcher'
+import { ActionMenuButton } from '@/components/ui/action-menu'
 import { IconButton } from '@/components/ui/icon-button'
+import { useItemMenu } from '@/features/item-tools/use-item-menu'
+import { useOpenPage } from '@/features/item-tools/use-open-page'
 import { useI18n } from '@/i18n'
 import type { ImageRecord } from '@/types/image'
 import type { ImageDetailSequence } from '../../use-image-detail-sequence'
 import { ImageDownloadTriggerButton } from '../image-download-trigger-button'
-import { useImageDeleteMenuAction } from './image-delete-action'
 import { ImageEditAction } from './image-edit-action'
 import { ImageGroupAssignAction } from './image-group-assign-action'
-import { useImageMetadataEditMenuAction } from './image-metadata-edit-action'
 import { ImagePluginActionButtons, useImagePluginActions } from './image-plugin-action'
-import { useImageSpriteMenuAction } from './image-sprite-action'
 
 interface ImageDetailActionsProps {
   downloadUrl?: string | null
@@ -34,28 +34,25 @@ interface ImageDetailActionsProps {
 
 /**
  * Top bar of the image page, same arrangement as the viewer: back · ‹ N / total › on the left, icon actions on the
- * right (group, editor, download, then ⋯ with metadata, similar scan, sprites and delete). Flat row with a hairline below.
+ * right (group, editor, download, then the shared ⋯ list with the similar scan). Flat row with a hairline below.
  */
 export function ImageDetailActions({ downloadUrl, image, editOpen, onEditOpenChange, isRefreshing, onBack, onRefresh, onDeleted, sequence, similarity, trailing }: ImageDetailActionsProps) {
   const { t, formatNumber } = useI18n()
   const positionLabel = sequence
     ? `${formatNumber(sequence.index + 1)} / ${formatNumber(Math.max(sequence.total ?? 0, sequence.loadedCount))}${sequence.total === null && sequence.hasMore ? '+' : ''}`
     : null
-  const metadataAction = useImageMetadataEditMenuAction(image)
-  const spriteAction = useImageSpriteMenuAction(image)
-  const deleteAction = useImageDeleteMenuAction(image, onDeleted)
-  const pluginActions = useImagePluginActions(image)
-  const moreEntries: ActionMenuEntry[] = [
-    metadataAction,
-    similarity?.available ? { key: 'similarity', icon: ScanSearch, label: t({ ko: '유사/중복 검사', en: 'Check similar/duplicates' }), onSelect: similarity.onRequest } : null,
-    spriteAction,
-    ...pluginActions.menu,
-    '-',
-    deleteAction,
-  ]
+  const itemMenu = useItemMenu({ onDeleted })
+  const pluginButtons = useImagePluginActions(useOpenPage())(image).buttons
+  const moreEntries = image ? itemMenu({ kind: 'image', image }, {
+    similarity: similarity?.available ? { key: 'similarity', icon: ScanSearch, label: t({ ko: '유사/중복 검사', en: 'Check similar/duplicates' }), onSelect: similarity.onRequest } : null,
+    access: { allowDeleteAction: true },
+    pluginButtonsShown: true,
+  }) : []
+  const barRef = useRef<HTMLDivElement | null>(null)
+  usePaletteItem(barRef, () => moreEntries)
 
   return (
-    <div className="flex min-h-14 flex-wrap items-center gap-x-1 gap-y-2 border-b border-line py-2">
+    <div ref={barRef} className="flex min-h-14 flex-wrap items-center gap-x-1 gap-y-2 border-b border-line py-2">
       <IconButton size="icon-sm" variant="ghost" onClick={onBack} label={t('images.components.detail.image.detail.actions.back.to.feed')}>
         <ArrowLeft className="size-4" />
       </IconButton>
@@ -81,7 +78,7 @@ export function ImageDetailActions({ downloadUrl, image, editOpen, onEditOpenCha
         <ImageGroupAssignAction image={image} variant="ghost" />
         <ImageEditAction image={image} variant="ghost" open={editOpen} onOpenChange={onEditOpenChange} />
         {downloadUrl ? <ImageDownloadTriggerButton image={image} variant="ghost" size="icon-sm" /> : null}
-        <ImagePluginActionButtons actions={pluginActions.buttons} variant="ghost" />
+        <ImagePluginActionButtons actions={pluginButtons} variant="ghost" />
         <ActionMenuButton entries={moreEntries} label={t({ ko: '더 보기', en: 'More' })} variant="ghost" size="icon-sm" />
         {trailing}
       </div>

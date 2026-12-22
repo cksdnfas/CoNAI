@@ -1,5 +1,6 @@
-import { CONTENT_PERMISSIONS } from '@conai/shared'
+import { CONTENT_PERMISSIONS, type PluginPage } from '@conai/shared'
 import { useCallback, useState } from 'react'
+import { useQueries } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ChevronRight, Files, History, Puzzle, ShieldCheck } from 'lucide-react'
 import { pluginPageIcon } from './plugin-page-icon'
@@ -17,6 +18,7 @@ import { Modal, ModalBody } from '@/components/ui/modal'
 import { RowGroup } from '@/components/ui/row-group'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useI18n } from '@/i18n'
+import { FILES_QUERY_KEY, getStoredFile } from '@/lib/api-files'
 import { usePluginList } from './use-plugin-list'
 import { PluginAppRequestList, usePendingAppRequests, usePluginAppRequests } from './plugin-app-requests'
 import { PluginManagement } from './plugin-management'
@@ -24,6 +26,7 @@ import { PluginReviewModal } from './plugin-review'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
 import { pageAction, pageFreeText, pageObject, pageText } from '@/features/codex-chat/page-action-helpers'
 import type { PluginManagementPage } from './plugin-authoring'
+import { pageTakesFiles } from './use-plugin-pages'
 
 const HISTORY_PAGE = 20
 
@@ -69,7 +72,12 @@ export function PluginsPage() {
   const fileCount = files ? files.split(',').filter(Boolean).length : 0
   const pageOpenBlocked = fileCount && !auth.data?.permissionKeys.includes(CONTENT_PERMISSIONS.read)
     ? t({ ko: '파일 조회 권한이 필요해', en: 'File access required' }) : null
-  const pages = enabled.flatMap(({ manifest }) => manifest.pages.filter((page) => page.menu !== false).map((page) => {
+  // The carried files' names decide which pages are offered. 20 is what one page opens; a file that is gone counts for nothing.
+  const lookups = useQueries({ queries: (pageOpenBlocked ? [] : [...new Set(files.split(',').filter(Boolean))].slice(0, 20)).map((id) => ({ queryKey: [...FILES_QUERY_KEY, 'entry', id], queryFn: () => getStoredFile(id), retry: false })) })
+  const namesPending = lookups.some((lookup) => lookup.isPending)
+  const names = lookups.flatMap((lookup) => lookup.data ? [lookup.data.name] : [])
+  const takes = names.length ? (page: PluginPage) => pageTakesFiles(page, names) : undefined
+  const pages = enabled.flatMap(({ manifest }) => manifest.pages.filter((page) => page.menu !== false && (!takes || takes(page))).map((page) => {
     // A page opened with files needs file access.
     return { manifest, page, blocked: pageOpenBlocked }
   }))
@@ -126,8 +134,8 @@ export function PluginsPage() {
           </RowGroup>
         ) : null}
 
-        {auth.data?.isAdmin ? <PluginManagement assistantPage={assistantPage} pageContext={{ search: contextParams.toString(), blocked: pageOpenBlocked }} /> : plugins.isPending ? <LoadingState /> : plugins.error ? <ErrorState error={plugins.error} onRetry={() => void plugins.refetch()} /> : pages.length === 0 ? (
-          <EmptyState icon={Puzzle} title={t({ ko: '쓸 수 있는 플러그인이 없어', en: 'No plugins available' })} />
+        {namesPending ? <LoadingState /> : auth.data?.isAdmin ? <PluginManagement assistantPage={assistantPage} pageContext={{ search: contextParams.toString(), blocked: pageOpenBlocked, takes }} /> : plugins.isPending ? <LoadingState /> : plugins.error ? <ErrorState error={plugins.error} onRetry={() => void plugins.refetch()} /> : pages.length === 0 ? (
+          <EmptyState icon={Puzzle} title={takes ? t({ ko: '이 파일을 여는 플러그인이 없어', en: 'No plugin opens this file' }) : t({ ko: '쓸 수 있는 플러그인이 없어', en: 'No plugins available' })} />
         ) : (
           <RowGroup heading={t({ ko: '도구', en: 'Tools' })} count={pages.length}>
             {pages.map(({ manifest, page, blocked }) => {

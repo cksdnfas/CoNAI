@@ -33,6 +33,17 @@ interface SelectionActionBarProps {
   className?: string
 }
 
+/** Tells what else floats at the bottom (snackbars, the column control) how much room the bar takes while it is up. */
+function reserveBarRoom(bar: HTMLDivElement) {
+  const { style } = document.documentElement
+  const observer = new ResizeObserver(() => style.setProperty('--selection-bar-height', `${bar.offsetHeight + 8}px`))
+  observer.observe(bar)
+  return () => {
+    observer.disconnect()
+    style.removeProperty('--selection-bar-height')
+  }
+}
+
 /** Render a shared bottom action bar for selection-based workflows. */
 export function SelectionActionBar({
   selectedCount,
@@ -69,6 +80,7 @@ export function SelectionActionBar({
     // --shell-bottom-inset also counts the shell's mini player, so the bar rests above it.
     <div className="pointer-events-none fixed left-0 right-[var(--chat-dock-width,0px)] bottom-[max(1.5rem,env(safe-area-inset-bottom),calc(var(--shell-bottom-inset)+1rem))] z-[calc(var(--z-index-header)+20)] flex justify-center px-4">
       <div
+        ref={reserveBarRoom}
         className={cn(
           'theme-floating-panel theme-selection-bar pointer-events-auto flex max-w-full flex-wrap items-center gap-3 text-sm text-foreground',
           className,

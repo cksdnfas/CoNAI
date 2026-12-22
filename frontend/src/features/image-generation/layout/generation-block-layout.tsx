@@ -22,6 +22,8 @@ export type GenerationLayoutBlockNodes = Partial<Record<GenerationLayoutBlock, R
 
 /** Blocks that size and scroll themselves; they fill the column height instead of joining the column's scroll. */
 const FILL_BLOCKS: ReadonlySet<GenerationLayoutBlock> = new Set(['result'])
+/** Blocks without inputs: a column of only these is not where the form starts. */
+const NO_INPUT_BLOCKS: ReadonlySet<GenerationLayoutBlock> = new Set(['result', 'recent', 'action'])
 
 type UpdatePreset = (update: (preset: GenerationLayoutPreset) => GenerationLayoutPreset) => void
 
@@ -58,9 +60,11 @@ export function StackedPluginBlocks({ surface, block }: { surface: GenerationLay
 }
 
 /** Wide generation page: the surface's current preset as columns, or the in-place editor while an admin arranges it. */
-export function GenerationBlockLayout({ surface, blocks, active = true, flow = 'fill', stickyClassName = 'top-[calc(var(--theme-shell-header-height)+1rem)]' }: {
+export function GenerationBlockLayout({ surface, blocks, leading, active = true, flow = 'fill', stickyClassName = 'top-[calc(var(--theme-shell-header-height)+1rem)]' }: {
   surface: GenerationLayoutSurface
   blocks: GenerationLayoutBlockNodes
+  /** Stays above the first column that holds inputs; not a block, so the editor leaves it out. */
+  leading?: ReactNode
   /** False while mounted but not on screen (an inactive tab). */
   active?: boolean
   flow?: GenerationBlockLayoutFlow
@@ -86,6 +90,7 @@ export function GenerationBlockLayout({ surface, blocks, active = true, flow = '
     const shown = preset.columns
       .map((column, index) => ({ column, weight: weights[index] }))
       .filter(({ column }) => column.blocks.some((block) => block !== 'recent' && !hidden.has(block) && blocks[block] != null))
+    const leadingIndex = shown.findIndex(({ column }) => column.blocks.some((block) => !NO_INPUT_BLOCKS.has(block) && !hidden.has(block) && blocks[block] != null))
     return (
       <div className={cn('flex gap-8', pageFlow ? 'items-start' : 'min-h-0 flex-1 items-stretch')}>
         {shown.map(({ column, weight }, index) => (
@@ -94,6 +99,7 @@ export function GenerationBlockLayout({ surface, blocks, active = true, flow = '
             className={cn('flex min-w-[240px] flex-col', pageFlow ? stickyClassName && cn('sticky', stickyClassName) : 'min-h-0')}
             style={{ flex: `${weight} 1 0%` }}
           >
+            {index === leadingIndex ? leading : null}
             <ViewColumn column={column} hidden={hidden} blocks={blocks} pageFlow={pageFlow} />
           </div>
         ))}

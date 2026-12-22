@@ -109,7 +109,7 @@ test('a node field shows only while the field it follows holds a listed value, u
   const imageApi = builtinModule('system.generate_image_api')
   const providerFields = ['크기', '품질', '배경', '형식', '비율', '해상도']
   assert.deepEqual(shown(await renderCard(moduleNode(imageApi)), providerFields), ['크기', '품질', '배경', '형식'], 'openai by default')
-  assert.deepEqual(shown(await renderCard(moduleNode(imageApi, { provider: 'gemini', size: '1024x1024' })), providerFields), ['비율', '해상도'])
+  assert.deepEqual(shown(await renderCard(moduleNode(imageApi, { provider: 'gemini', size: '1024x1024' })), providerFields), ['배경', '형식', '비율', '해상도'])
   assert.deepEqual(calls, [], 'a hidden field keeps its saved value')
   const linkedSize = await renderCard(moduleNode(imageApi, { provider: 'gemini' }, ['size']))
   assert.match(linkedSize.textContent ?? '', /크기/, 'a linked field is never hidden')

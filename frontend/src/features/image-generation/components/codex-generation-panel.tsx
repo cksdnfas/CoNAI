@@ -1,14 +1,14 @@
 import { CodexIcon } from '@/components/common/provider-icons'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import { createPortal } from 'react-dom'
-import { Fragment, useCallback, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUp, ArrowDown, BookmarkPlus, LogIn, RefreshCw, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { FieldInfo } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
-import { CODEX_REFERENCE_ROLES, codexReferenceSlots, codexAttachmentUsage, codexReferencePayload, canEnableCodexStrict, shouldConfirmCodexHistoryLoad, type CodexReferenceDraft } from '../codex-reference-draft'
+import { CODEX_REFERENCE_ROLES, codexReferenceSlots, codexAttachmentUsage, codexImageTargets, codexReferencePayload, canEnableCodexStrict, canPlaceCodexSource, placeCodexImage, placeCodexSource, shouldConfirmCodexHistoryLoad, type CodexReferenceDraft } from '../codex-reference-draft'
 import { IconButton } from '@/components/ui/icon-button'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useCodexChatPage } from './use-codex-chat-page'
@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils'
 import { useDebouncedPersist } from '@/lib/use-debounced-persist'
 import { getErrorMessage, type SelectedImageDraft } from '../image-generation-shared'
 import { CODEX_ASPECT_RATIO_OPTIONS, CODEX_RESOLUTION_OPTIONS, isSizedCodexAspectRatioOption, pickCodexAspectRatio, resolveCodexSize } from '../codex-size'
+import { keepForm, readKeptForm } from '../generation-form-memory'
 import { confirmHistorySettingsOverwrite, getHistorySettingsLoadedMessage } from '../history-settings-mapping'
 import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { ImageAttachmentPickerButton } from './image-attachment-picker'
@@ -47,6 +48,7 @@ import type { GenerationHistoryRecord } from '@/lib/api-image-generation-types'
 import { GenerationBlockLayout, StackedPluginBlocks } from '../layout/generation-block-layout'
 import { useGenerationLayoutSurface } from '../layout/generation-layout-context'
 import { stackedLayoutBlocks } from '../layout/generation-layout-ops'
+import { GenerationCarryStrip } from './generation-carry-strip'
 import { GenerationFileNameField } from './generation-file-name-field'
 import { LibraryLoadRow } from './library-load-row'
 import { appendPromptText } from './prompt-text-segment-helpers'
@@ -196,6 +198,12 @@ function buildCodexFormFromHistoryPayload(payload: Record<string, unknown>, curr
   }
 }
 
+/** Where a brought picture goes as a reference: the empty main slot first, then a new row; null at the attachment limit. */
+function nextCodexReferenceTarget(form: CodexFormDraft) {
+  if (!codexImageTargets(form).includes('reference:new')) return null
+  return form.imageMode === 'reference' && !form.referenceImage ? 'referenceImage' : 'reference:new'
+}
+
 /** Render the Codex image-generation controller with the same controller chrome used by other generation tabs. */
 export function CodexGenerationPanel({
   onHistoryRefresh,
@@ -212,7 +220,8 @@ export function CodexGenerationPanel({
   const authStatusQuery = useAuthStatusQuery()
   const canSaveChatPreset = authStatusQuery.data?.isAdmin === true
   const draftStorageOwner = resolveAccountDraftOwner(authStatusQuery.data)
-  const [codexForm, setCodexForm] = useState<CodexFormDraft>(() => loadPersistedCodexFormDraft(draftStorageOwner))
+  const keptFormKey = `codex:${draftStorageOwner}`
+  const [codexForm, setCodexForm] = useState<CodexFormDraft>(() => readKeptForm<CodexFormDraft>(keptFormKey) ?? loadPersistedCodexFormDraft(draftStorageOwner))
   const [isSubmitting, setIsSubmitting] = useState(false)
   const modelOptionsQuery = useQuery({ queryKey: ['codex-generation-models'], queryFn: getCodexGenerationModels, staleTime: 60_000, retry: false })
   const confirm = useConfirm()
@@ -237,6 +246,7 @@ export function CodexGenerationPanel({
   const refetchCodexStatus = codexStatusQuery.refetch
 
   useDebouncedPersist(draftStorageOwner, codexForm, persistCodexFormDraft)
+  useEffect(() => keepForm(keptFormKey, codexForm), [keptFormKey, codexForm])
 
   const operationLabel = useMemo(() => {
     if (codexForm.imageMode === 'edit' && codexForm.referenceImage && codexForm.maskImage) {
@@ -736,6 +746,38 @@ export function CodexGenerationPanel({
     ),
   }
 
+  const attachmentsFull = t({ ko: '첨부는 5장까지야', en: 'At most 5 attachments' })
+  const carryStrip = (
+    <GenerationCarryStrip
+      surface="codex"
+      slots={layoutPreset.hidden.includes('images') ? [] : [
+        {
+          id: 'source',
+          label: t({ ko: '원본', en: 'Source' }),
+          holds: codexForm.imageMode === 'edit' ? [codexForm.referenceImage] : [],
+          preserveOriginal: true,
+          disabledReason: canPlaceCodexSource(codexForm) ? undefined : attachmentsFull,
+          place: (image) => setCodexForm((current) => placeCodexSource(current, image)),
+        },
+        {
+          id: 'reference',
+          label: t({ ko: '참조', en: 'Reference' }),
+          holds: [codexForm.imageMode === 'reference' ? codexForm.referenceImage : undefined, ...codexForm.references.map((reference) => reference.image)],
+          disabledReason: nextCodexReferenceTarget(codexForm) ? undefined : attachmentsFull,
+          place: (image) => setCodexForm((current) => {
+            const target = nextCodexReferenceTarget(current)
+            return target ? placeCodexImage(current, target, image, t) : current
+          }),
+        },
+      ]}
+      text={layoutPreset.hidden.includes('prompt') ? undefined : {
+        positive: { value: codexForm.prompt, onChange: (value) => handleFieldChange('prompt', value as string) },
+        negative: { value: codexForm.negativePrompt, onChange: (value) => handleFieldChange('negativePrompt', value as string) },
+        inlineCharacters: true,
+      }}
+    />
+  )
+
   // Narrow screens stack the preset's visible editor blocks in column order; the generate bar keeps its own slot.
   const stackedEditorBlocks = stackedLayoutBlocks(layoutPreset)
     .map((block) => <Fragment key={block}>{block in editorBlocks ? editorBlocks[block as CodexEditorBlock] : <StackedPluginBlocks surface="codex" block={block} />}</Fragment>)
@@ -745,7 +787,7 @@ export function CodexGenerationPanel({
       <>
         <div className="flex min-h-0 flex-1 flex-col">
           {statusPortalTarget ? createPortal(toolbarStatusContent, statusPortalTarget) : null}
-          <GenerationBlockLayout surface="codex" blocks={{ ...editorBlocks, action: actionSection, result: blockLayout.result }} />
+          <GenerationBlockLayout surface="codex" leading={carryStrip} blocks={{ ...editorBlocks, action: actionSection, result: blockLayout.result }} />
         </div>
         <CodexDeviceLoginDialog open={isCodexLoginOpen} onClose={handleCloseCodexLogin} onSucceeded={handleRefreshStatus} authMethod={codexStatus?.authMode ?? null} apiKeyStored={codexStatus?.authMode === 'api_key'} />
       {chatPresetModal}
@@ -768,6 +810,7 @@ export function CodexGenerationPanel({
           'space-y-6',
           splitPaneScroll && 'ring-room-scroll min-h-0 flex-1 overflow-y-auto pr-2 pb-1',
         )}>
+        {carryStrip}
         {stackedEditorBlocks}
 
           {!useInlineActionBar && !useStickyActionBar ? actionSection : null}

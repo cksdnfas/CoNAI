@@ -214,7 +214,7 @@ export async function uploadWorkflowInputMedia(file: File, kind: 'video' | 'audi
   })
 }
 
-/** Sound files the audio library ingests: the 보관함 tab of a reference-sound picker offers only these. */
+/** Sound files the audio library ingests: the 파일함 tab of a reference-sound picker offers only these. */
 export const WORKFLOW_INPUT_AUDIO_EXTENSIONS = ['.wav', '.mp3', '.flac', '.ogg', '.opus', '.m4a', '.aac', '.weba'] as const
 
 /** Copy one shared file-store sound into the audio library ("워크플로 입력") for a node value or a run input. */

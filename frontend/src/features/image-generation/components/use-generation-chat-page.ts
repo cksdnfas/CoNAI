@@ -19,11 +19,10 @@ import {
   resolveNaiPromptPresets,
   resolveNaiSamplingSettings,
   supportsNaiTransparentBackground,
-  supportsNaiVibes,
   type NAIFormDraft,
   type NaiImageSize,
 } from '../image-generation-shared'
-import { appendNaiCharacterPrompt, applyNaiFormPatch, placeNaiCharacterReference, updateNaiVibeField } from './use-nai-form-controller'
+import { appendNaiCharacterPrompt, applyNaiFormPatch, naiImageTargets, placeNaiCharacterReference, placeNaiImage, updateNaiVibeField } from './use-nai-form-controller'
 import { buildNaiFormFromHistoryPayload } from '../history-settings-mapping'
 import { useChatCharacterSettingInsertion } from './use-chat-character-setting-insertion'
 import { useChatArtStyleInsertion } from './use-chat-art-style-insertion'
@@ -35,7 +34,7 @@ import { useGenerationChatRuns, type GenerationSubmitResult } from './use-genera
 import { useLosslessPngChatField } from './use-generation-image-save-options'
 import { IMAGE_GENERATION_TARGET_GROUP_KEY, useGenerationTargetGroupPath } from '@/features/groups/generation-target-group-store'
 import type { GenerationHistoryRecord } from '@/lib/api-image-generation-types'
-import { EMPTY_NAI_CHARACTER_REFERENCE, EMPTY_NAI_VIBE, supportsNaiCharacterPrompts, supportsNaiCharacterReferences } from '../image-generation-shared'
+import { supportsNaiCharacterPrompts, supportsNaiCharacterReferences } from '../image-generation-shared'
 
 /** Inputs a model with fixed settings (V5 Full Medium) decides itself; the page assistant may read but not change them. */
 const NAI_FIXED_MODEL_FIELDS = ['steps', 'sampler', 'negativePrompt', 'ucPreset'] as const
@@ -46,7 +45,7 @@ export function useNaiChatPage(form: NAIFormDraft, setForm: Dispatch<SetStateAct
   const { requestPath: targetGroup } = useGenerationTargetGroupPath(IMAGE_GENERATION_TARGET_GROUP_KEY)
   const v5 = isNaiV5Model(form.model)
   const supportsReferences = supportsNaiCharacterReferences(form.model, form.action)
-  const media = useChatPageMedia(['sourceImage', 'maskImage', ...(supportsNaiVibes(form.model) ? ['vibe:new', ...form.vibes.map((_, i) => `vibe:${i}`)] : []), ...(supportsReferences ? ['characterReference:new', ...form.characterReferences.map((_, i) => `characterReference:${i}`)] : [])])
+  const media = useChatPageMedia(naiImageTargets(form))
   // Fields show what the request uses: a model with fixed settings overrides steps, sampler and the negatives.
   const fixedSettings = getNaiFixedModelSettings(form.model)
   const fixedField = fixedSettings ? { editable: false as const, hint: NAI_FIXED_MODEL_FIELD_HINT } : {}
@@ -195,13 +194,7 @@ export function useNaiChatPage(form: NAIFormDraft, setForm: Dispatch<SetStateAct
       else if (id === 'media.attach' || id === 'media.clear') {
         const image = id === 'media.attach' ? await (await media.load(args)).toImage() : undefined
         assertCurrent()
-        const target = String(args.fieldId)
-        if (target === 'sourceImage' || target === 'maskImage') next[target] = image
-        else {
-          const [kind, index] = target.split(':')
-          if (kind === 'vibe') { if (index === 'new') { if (!image) throw new Error('추가할 이미지가 필요해.'); next.vibes.push({ ...EMPTY_NAI_VIBE, image }) } else next.vibes[Number(index)] = { ...next.vibes[Number(index)], image, encoded: '' } }
-          else if (kind === 'characterReference') { if (index === 'new') { if (!image) throw new Error('추가할 이미지가 필요해.'); next.characterReferences.push({ ...EMPTY_NAI_CHARACTER_REFERENCE, image }) } else next.characterReferences[Number(index)] = { ...next.characterReferences[Number(index)], image } }
-        }
+        return commit(placeNaiImage(form, String(args.fieldId), image))
       } else throw new Error('등록되지 않은 NovelAI 작업이야.')
       assertCurrent()
       return commit(next)

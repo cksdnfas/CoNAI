@@ -45,11 +45,14 @@ const getFolderParent = (folder: FolderOption) => folder.parent || null
 const getFolderLabel = (folder: FolderOption) => <span className="truncate">{folder.label}</span>
 
 /**
- * Choose the folder to move the selection into, from a tree. `rootLabel` is the top level (value ''). `folders` are the
- * valid destinations only: leave out the moved folders and everything inside them (their subtrees would be orphans).
+ * Choose the folder to move the selection into, from a tree (with `title` and `saveLabel`: the folder to save into).
+ * `rootLabel` is the top level (value ''). `folders` are the valid destinations only: leave out the moved folders and
+ * everything inside them (their subtrees would be orphans).
  */
-export function MoveDialog({ open, value, onChange, folders, rootLabel, onSubmit, onClose, busy = false }: {
+export function MoveDialog({ open, title, saveLabel, value, onChange, folders, rootLabel, onSubmit, onClose, busy = false }: {
   open: boolean
+  title?: string
+  saveLabel?: string
   value: string
   onChange: (value: string) => void
   folders: FolderOption[]
@@ -60,7 +63,7 @@ export function MoveDialog({ open, value, onChange, folders, rootLabel, onSubmit
 }) {
   const { t } = useI18n()
   return (
-    <Modal open={open} title={t({ ko: '폴더로 이동', en: 'Move to folder' })} onClose={() => { if (!busy) onClose() }} size="md">
+    <Modal open={open} title={title ?? t({ ko: '폴더로 이동', en: 'Move to folder' })} onClose={() => { if (!busy) onClose() }} size="md">
       <ModalBody>
         <div role="group" aria-label={t({ ko: '대상 폴더', en: 'Destination folder' })}>
           <HierarchyPicker
@@ -75,7 +78,7 @@ export function MoveDialog({ open, value, onChange, folders, rootLabel, onSubmit
           />
         </div>
       </ModalBody>
-      <EditorFooter onSave={onSubmit} saving={busy} saveLabel={t({ ko: '이동', en: 'Move' })} />
+      <EditorFooter onSave={onSubmit} saving={busy} saveLabel={saveLabel ?? t({ ko: '이동', en: 'Move' })} />
     </Modal>
   )
 }

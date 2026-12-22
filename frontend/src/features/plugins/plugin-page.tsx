@@ -43,8 +43,9 @@ function contentRevision(text: string) {
   for (let index = 0; index < text.length; index++) hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193)
   return (hash >>> 0).toString(16)
 }
-/** A library image's composite hash: 32 hex characters. */
+/** A library item's composite hash: 32 or 48 hex characters. */
 const LIBRARY_HASH_PATTERN = /^(?:[a-f0-9]{32}|[a-f0-9]{48})$/i
+const libraryHash = (value: string | null) => value && LIBRARY_HASH_PATTERN.test(value) ? value.toLowerCase() : ''
 const proposalRoute = (proposal: PluginProposal) => 'source' in proposal ? proposal.source === 'media' ? 'media-proposals' : 'workspace-proposals' : 'proposals'
 function appResultSummary(result: unknown) {
   return JSON.stringify(result, (_key, value: unknown) => {
@@ -82,15 +83,16 @@ function OpenPluginPage({ pluginId, pageId }: { pluginId: string; pageId: string
   const [params, setParams] = useSearchParams()
   const location = useLocation()
   const files = params.get('files') ?? ''
-  // The image detail view opens image-aware pages with ?image=<library hash>. It is taken out of the address and handed
-  // over once: a reload or the way back opens the page with its own draft, not with the image again.
-  const imageParam = params.get('image') ?? ''
-  const [launch, setLaunch] = useState({ hash: '', count: 0 })
+  // The detail view opens image- and video-aware pages with ?image= or ?video=<library hash>. It is taken out of the address
+  // and handed over once: a reload or the way back opens the page with its own draft, not with the item again.
+  const imageParam = params.get('image'), videoParam = params.get('video')
+  const [launch, setLaunch] = useState<{ item: PluginLaunch | null; count: number }>({ item: null, count: 0 })
   useEffect(() => {
-    if (!imageParam) return
-    setLaunch((previous) => ({ hash: LIBRARY_HASH_PATTERN.test(imageParam) ? imageParam.toLowerCase() : '', count: previous.count + 1 }))
-    setParams((previous) => { const next = new URLSearchParams(previous); next.delete('image'); return next }, { replace: true, state: location.state })
-  }, [imageParam, setParams, location.state])
+    if (!imageParam && !videoParam) return
+    const image = libraryHash(imageParam), video = libraryHash(videoParam)
+    setLaunch((previous) => ({ item: image ? { image: { compositeHash: image } } : video ? { video: { compositeHash: video } } : null, count: previous.count + 1 }))
+    setParams((previous) => { const next = new URLSearchParams(previous); next.delete('image'); next.delete('video'); return next }, { replace: true, state: location.state })
+  }, [imageParam, videoParam, setParams, location.state])
   const [hasDraft, setHasDraft] = useState(false)
   const [reload, setReload] = useState(0)
   const confirm = useConfirm()
@@ -100,6 +102,9 @@ function OpenPluginPage({ pluginId, pageId }: { pluginId: string; pageId: string
   const shared = location.pathname.startsWith('/public/ext/')
   const definition = shared && !plugin?.publicPages?.includes(pageId) ? undefined : plugin?.manifest
   const page = definition?.pages.find((item) => item.id === pageId)
+  // Without a file there is no frame to register the screen: the chat still reads that the page is open.
+  const waitsForFiles = page !== undefined && page.accepts.length > 0 && !files
+  useChatPageRegistration(waitsForFiles && definition ? { kind: 'extension', title: page.title, resourceId: definition.version, fields: [], data: { files: [] }, apply: () => {} } : null)
   const [picker, setPicker] = useState(false)
   const { canBrowseLibrary } = useAttachAccess()
   const { t } = useI18n()
@@ -108,14 +113,15 @@ function OpenPluginPage({ pluginId, pageId }: { pluginId: string; pageId: string
     setPicker(false)
   }
   const discardDraft = async () => !hasDraft || await confirm({ title: t({ ko: '지금 초안과 검토를 닫고 다시 열까?', en: 'Discard current drafts and reopen?' }) })
-  if (plugins.isPending || imageParam) return <LoadingState />
+  if (plugins.isPending || imageParam || videoParam) return <LoadingState />
   if (!page || !definition) return <ErrorState description={shared && plugin ? t({ ko: '공용으로 열린 페이지가 아니야.', en: 'This page is not shared.' }) : t({ ko: '플러그인이 없거나 꺼져 있어.', en: 'The plugin is unavailable or disabled.' })} />
   const reopen = async () => {
     if (!await discardDraft()) return
-    setLaunch((previous) => ({ ...previous, hash: '' }))
+    setLaunch((previous) => ({ ...previous, item: null }))
     setReload(value => value + 1)
   }
-  const opened = { onDirty: setHasDraft, pluginId, pageId, imageHash: page.opensImages ? launch.hash : '' }
+  const opens = launch.item && ('image' in launch.item ? page.opensImages : page.opensVideos)
+  const opened = { onDirty: setHasDraft, pluginId, pageId, launch: opens ? launch.item : null }
   // An "app" page draws its own title row; a page that declares file types keeps the host's row for the file picker.
   if (page.layout === 'app' && page.accepts.length === 0) return <PluginConnection key={`${launch.count}/${reload}`} {...opened} fileIds="" app={{ title: page.title, onReopen: () => void reopen() }} />
   // Only pages that declare the file types they open need a host file picker; other plugins manage their own inputs.
@@ -127,7 +133,7 @@ function OpenPluginPage({ pluginId, pageId }: { pluginId: string; pageId: string
       start={usesFiles ? <div className="flex min-w-0 flex-wrap items-center gap-1"><Button variant="field" size="field" onClick={() => setPicker(true)}><Files />{t({ ko: '파일 {count}개', en: '{count} files' }, { count: fileCount })}<ChevronDown /></Button></div> : undefined}
       actions={<IconButton variant="ghost" label={t({ ko: '다시 열기', en: 'Reopen' })} onClick={() => void reopen()}><RefreshCw /></IconButton>}
     />
-    {files || page.accepts.length === 0 ? <PluginConnection key={`${files}/${launch.count}/${reload}`} {...opened} fileIds={files} onReopen={() => void reopen()} /> : <EmptyState icon={Files} title={t({ ko: '열린 파일이 없어', en: 'No files open' })} action={canBrowseLibrary ? <IconButton label={t({ ko: '파일 고르기', en: 'Choose files' })} onClick={() => setPicker(true)}><Files /></IconButton> : undefined} />}
+    {!waitsForFiles ? <PluginConnection key={`${files}/${launch.count}/${reload}`} {...opened} fileIds={files} onReopen={() => void reopen()} /> : <EmptyState icon={Files} title={t({ ko: '열린 파일이 없어', en: 'No files open' })} action={canBrowseLibrary ? <IconButton label={t({ ko: '파일 고르기', en: 'Choose files' })} onClick={() => setPicker(true)}><Files /></IconButton> : undefined} />}
     {picker ? <AttachModal title={t({ ko: '플러그인에 연결할 파일', en: 'Files for this plugin' })} onClose={() => setPicker(false)} files={{ accept: page.accepts.length ? page.accepts : undefined, pickLabel: (count) => t({ ko: '{count}개 연결', en: 'Connect {count}' }, { count }), onPick: pick }} /> : null}
   </div>
 }
@@ -149,7 +155,7 @@ function AppFrame({ app, cover, children }: { app: PluginApp; cover: ReactNode; 
   </div>
 }
 
-export function PluginConnection({ pluginId, pageId, fileIds, imageHash = '', onDirty, embed, app, onReopen = app?.onReopen }: { pluginId: string; pageId: string; fileIds: string; imageHash?: string; onDirty: (value: boolean) => void; embed?: PluginEmbed; app?: PluginApp; onReopen?: () => void }) {
+export function PluginConnection({ pluginId, pageId, fileIds, launch = null, onDirty, embed, app, onReopen = app?.onReopen }: { pluginId: string; pageId: string; fileIds: string; launch?: PluginLaunch | null; onDirty: (value: boolean) => void; embed?: PluginEmbed; app?: PluginApp; onReopen?: () => void }) {
   const [instance, setInstance] = useState<PluginInstance | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -164,7 +170,7 @@ export function PluginConnection({ pluginId, pageId, fileIds, imageHash = '', on
     return () => { disposed = true; window.removeEventListener('pagehide', onHide); if (active) void closePlugin(active.id) }
   }, [pluginId, pageId, fileIds])
   if (app && (error || !instance)) return <AppFrame app={app} cover={error ? <ErrorState description={error} onRetry={app.onReopen} /> : <LoadingState />} />
-  return error ? <ErrorState description={error} /> : instance ? <PluginFrame instance={instance} onDirty={onDirty} embed={embed} app={app} onReopen={onReopen} launch={imageHash ? { image: { compositeHash: imageHash } } : null} /> : <LoadingState />
+  return error ? <ErrorState description={error} /> : instance ? <PluginFrame instance={instance} onDirty={onDirty} embed={embed} app={app} onReopen={onReopen} launch={launch} /> : <LoadingState />
 }
 
 function PluginFrame({ instance, onDirty, embed, app, onReopen, launch }: { instance: PluginInstance; onDirty: (value: boolean) => void; embed?: PluginEmbed; app?: PluginApp; onReopen?: () => void; launch: PluginLaunch | null }) {

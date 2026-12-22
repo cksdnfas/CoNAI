@@ -13,9 +13,11 @@ import {
   deleteWorkflowInputAsset,
   readableUploadName,
   uploadWorkflowInputAsset,
+  workflowInputFileInfo,
   WORKFLOW_INPUT_ASSET_REF_KIND,
   type WorkflowInputAssetRef,
 } from '@/lib/api-workflow-input-assets'
+import { WorkflowMediaPickModal } from './workflow-media-pick-modal'
 
 export type WorkflowMediaFieldKind = 'audio' | 'video'
 
@@ -27,7 +29,7 @@ export function isWorkflowInputAssetRefValue(value: unknown): value is WorkflowI
 }
 
 /** Whether the file can go into a field of this kind; a video file also serves as an audio source. */
-function acceptsFile(kind: WorkflowMediaFieldKind, file: File) {
+export function acceptsWorkflowMedia(kind: WorkflowMediaFieldKind, file: Pick<File, 'name' | 'type'>) {
   if (file.type.startsWith(`${kind}/`)) return true
   if (kind === 'audio' && file.type.startsWith('video/')) return true
   return !file.type && (kind === 'audio' ? /\.(aac|aiff?|flac|m4a|mp3|oga|ogg|opus|wav|weba|wma)$/i : /\.(avi|m4v|mkv|mov|mp4|mpe?g|webm|wmv)$/i).test(file.name)
@@ -42,24 +44,27 @@ type WorkflowMediaFieldInputProps = {
   onChange: (value: WorkflowInputAssetRef | '') => void
 }
 
-/** Audio/video marked field: upload one file into the workflow input store, preview it, replace or remove it. */
+/** Audio/video marked field: put one file into the workflow input store, preview it, replace or remove it. */
 export function WorkflowMediaFieldInput({ kind, value, label, invalid = false, errorMessageId, onChange }: WorkflowMediaFieldInputProps) {
   const { t } = useI18n()
   const { showSnackbar } = useSnackbar()
   const inputRef = useRef<HTMLInputElement | null>(null)
-  const { canAttach } = useAttachAccess()
+  const { canAttach, canBrowseLibrary, canPick } = useAttachAccess()
   const [isUploading, setIsUploading] = useState(false)
+  const [isPicking, setIsPicking] = useState(false)
   const kindLabel = kind === 'audio' ? t({ ko: '오디오', en: 'audio' }) : t({ ko: '비디오', en: 'video' })
 
-  const upload = async (file: File | null) => {
-    if (!file || isUploading || !canAttach) return
-    if (!acceptsFile(kind, file)) {
+  /** The person's own file is uploaded first; a picked one is already a copy in the store. */
+  const attach = async (file: File | WorkflowInputAssetRef | null) => {
+    if (!file || isUploading || (file instanceof File && !canAttach)) return
+    if (!acceptsWorkflowMedia(kind, workflowInputFileInfo(file))) {
+      if (!(file instanceof File)) void deleteWorkflowInputAsset(file.id).catch(() => undefined)
       showSnackbar({ message: t({ ko: '{kind} 파일만 넣을 수 있어.', en: 'Only {kind} files can be attached.' }, { kind: kindLabel }), tone: 'error' })
       return
     }
     setIsUploading(true)
     try {
-      const asset = await uploadWorkflowInputAsset(file)
+      const asset = file instanceof File ? await uploadWorkflowInputAsset(file) : file
       const previous = value
       onChange(asset)
       if (previous) {
@@ -81,30 +86,34 @@ export function WorkflowMediaFieldInput({ kind, value, label, invalid = false, e
   }
 
   const dropZone = useDropZoneState<HTMLButtonElement>({
-    onDropFiles: (files) => void upload(files.find((file) => acceptsFile(kind, file)) ?? files[0] ?? null),
+    onDropFiles: (files) => void attach(files.find((file) => acceptsWorkflowMedia(kind, file)) ?? files[0] ?? null),
   })
-  const fileInput = (
-    <input
-      ref={inputRef}
-      type="file"
-      accept={kind === 'audio' ? 'audio/*,video/*' : 'video/*'}
-      hidden
-      onChange={(event) => { void upload(event.target.files?.[0] ?? null); event.target.value = '' }}
-    />
+  const openPicker = () => { if (canBrowseLibrary) setIsPicking(true); else inputRef.current?.click() }
+  const picker = (
+    <>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={kind === 'audio' ? 'audio/*,video/*' : 'video/*'}
+        hidden
+        onChange={(event) => { void attach(event.target.files?.[0] ?? null); event.target.value = '' }}
+      />
+      {isPicking ? <WorkflowMediaPickModal kind={kind} title={label} onPick={([file]) => void attach(file)} onClose={() => setIsPicking(false)} /> : null}
+    </>
   )
   const Icon = isUploading ? LoaderCircle : kind === 'audio' ? AudioLines : Film
 
   if (!value) {
     return (
       <>
-        {fileInput}
+        {picker}
         <div aria-invalid={invalid || undefined} aria-describedby={errorMessageId} className={invalid ? 'rounded-sm ring-1 ring-destructive' : undefined}>
           <MediaFileDropSurface
             ariaLabel={t({ ko: '{label} 업로드', en: 'Upload {label}' }, { label })}
             active={dropZone.isDragActive}
-            disabled={isUploading || !canAttach}
+            disabled={isUploading || !canPick}
             contentClassName="min-h-24"
-            onClick={() => inputRef.current?.click()}
+            onClick={openPicker}
             onDrop={dropZone.handleDrop}
             onDragEnter={dropZone.handleDragEnter}
             onDragOver={dropZone.handleDragOver}
@@ -120,7 +129,7 @@ export function WorkflowMediaFieldInput({ kind, value, label, invalid = false, e
   const src = buildWorkflowInputAssetUrl(value)
   return (
     <div className="space-y-2">
-      {fileInput}
+      {picker}
       {kind === 'video' ? (
         <video src={src} controls preload="metadata" className="max-h-64 w-full rounded-sm bg-black" />
       ) : (
@@ -128,7 +137,7 @@ export function WorkflowMediaFieldInput({ kind, value, label, invalid = false, e
       )}
       <div className="flex min-w-0 items-center gap-1">
         <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">{readableUploadName(value.fileName)}</span>
-        <IconButton size="icon-sm" variant="ghost" disabled={isUploading || !canAttach} onClick={() => inputRef.current?.click()} label={t({ ko: '{kind} 바꾸기', en: 'Replace {kind}' }, { kind: kindLabel })}>
+        <IconButton size="icon-sm" variant="ghost" disabled={isUploading || !canPick} onClick={openPicker} label={t({ ko: '{kind} 바꾸기', en: 'Replace {kind}' }, { kind: kindLabel })}>
           {isUploading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
         </IconButton>
         <IconButton size="icon-sm" variant="ghost" disabled={isUploading} onClick={remove} label={t({ ko: '{kind} 빼기', en: 'Remove {kind}' }, { kind: kindLabel })}>

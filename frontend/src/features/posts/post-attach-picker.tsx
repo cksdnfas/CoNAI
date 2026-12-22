@@ -61,7 +61,7 @@ export function PostAttachPicker({ initialTab, onClose, onInsert }: { initialTab
   const tabs: Array<{ value: AttachTab; label: string; content: ReactNode }> = [
     ...(canBrowseLibrary ? [
       { value: 'media' as const, label: t({ ko: '라이브러리', en: 'Library' }), content: <AttachMediaTab selected={selected} setSelected={setSelected} /> },
-      { value: 'file' as const, label: t({ ko: '보관함', en: 'Files' }), content: <AttachFilesTab selected={selected} setSelected={setSelected} /> },
+      { value: 'file' as const, label: t({ ko: '파일함', en: 'Files' }), content: <AttachFilesTab selected={selected} setSelected={setSelected} /> },
       { value: 'audio' as const, label: t({ ko: '오디오', en: 'Audio' }), content: <AttachAudioTab selected={selected} setSelected={setSelected} /> },
     ] : []),
     { value: 'post', label: t({ ko: '게시물', en: 'Posts' }), content: <AttachPostsTab selected={selected} setSelected={setSelected} postStyle={postStyle} onPostStyleChange={setPostStyle} /> },

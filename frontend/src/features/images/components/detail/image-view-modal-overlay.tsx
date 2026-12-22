@@ -1,9 +1,11 @@
 import { createPortal } from 'react-dom'
-import { useEffect, useRef } from 'react'
+import { useEffect, type RefObject } from 'react'
 import { useI18n } from '@/i18n'
 import { ImageDetailView } from '@/features/images/image-detail-view'
 import { useChatDockedBesidePage } from '@/features/codex-chat/chat-reference'
-import { ImageViewModalActions } from './image-view-modal-actions'
+import { dialogTabStops, openDialogs } from '@/lib/keyboard-shortcut'
+import { stopAtPortalEdge } from '@/lib/portal-events'
+import { ImageViewModalActions, type ImageViewModalFile } from './image-view-modal-actions'
 import type { ImageRecord } from '@/types/image'
 import type { ImageViewModalAccessOptions, ImageViewSequenceTotal } from './image-view-modal-context'
 
@@ -18,6 +20,10 @@ interface ImageViewModalOverlayProps {
   canViewPrevious: boolean
   canViewNext: boolean
   accessOptions: ImageViewModalAccessOptions
+  /** Set for a 파일함 file, whose window draws the viewer itself. */
+  file?: ImageViewModalFile
+  /** Receives the dialog element: the owner's keys work only while it is the top-most dialog. */
+  dialogRef: RefObject<HTMLDivElement | null>
   onClose: () => void
   onViewPrevious: () => void
   onViewNext: () => void
@@ -35,28 +41,47 @@ export function ImageViewModalOverlay({
   canViewPrevious,
   canViewNext,
   accessOptions,
+  file,
+  dialogRef,
   onClose,
   onViewPrevious,
   onViewNext,
 }: ImageViewModalOverlayProps) {
   const { t } = useI18n()
-  const containerRef = useRef<HTMLDivElement | null>(null)
   // A docked chat panel stays usable beside the viewer: the viewer takes the page's side only.
   const besideChat = useChatDockedBesidePage()
 
   useEffect(() => {
-    const containerElement = containerRef.current
+    const containerElement = dialogRef.current
     if (!containerElement) {
       return
     }
 
     containerElement.focus({ preventScroll: true })
-  }, [compositeHash, openSessionId])
+  }, [compositeHash, dialogRef, openSessionId])
+
+  // Tab goes round in the viewer instead of on to the page hidden behind it; the chat docked beside it stays in reach.
+  useEffect(() => {
+    if (besideChat) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const dialog = dialogRef.current
+      if (event.key !== 'Tab' || event.defaultPrevented || !dialog || openDialogs().at(-1) !== dialog) return
+      const active = document.activeElement
+      if (active !== document.body && !dialog.contains(active)) return
+      const stops = dialogTabStops(dialog)
+      if (active !== document.body && active !== dialog && active !== (event.shiftKey ? stops[0] : stops.at(-1))) return
+      event.preventDefault()
+      const next = event.shiftKey ? stops.at(-1) : stops[0]
+      next?.focus()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [besideChat, dialogRef])
 
   return createPortal(
-    <div className="fixed inset-y-0 left-0 right-[var(--chat-dock-width,0px)] z-modal bg-black" onMouseDown={onClose}>
+    <div className="fixed inset-y-0 left-0 right-[var(--chat-dock-width,0px)] z-modal bg-black" onMouseDown={onClose} onClick={stopAtPortalEdge()} onDoubleClick={stopAtPortalEdge()} onContextMenu={stopAtPortalEdge()} onPointerDown={stopAtPortalEdge()}>
       <div
-        ref={containerRef}
+        ref={dialogRef}
         role="dialog"
         aria-modal={!besideChat}
         aria-label={t('images.components.detail.image.view.modal.overlay.view.image')}
@@ -69,6 +94,7 @@ export function ImageViewModalOverlay({
           presentation="modal"
           initialImage={initialImage}
           accessOptions={accessOptions}
+          onLeave={onClose}
           modalNavigation={{
             activeIndex,
             totalCount,
@@ -86,6 +112,7 @@ export function ImageViewModalOverlay({
               sequenceHasMore={sequenceHasMore}
               controls={controls}
               accessOptions={accessOptions}
+              file={file}
               onClose={onClose}
             />
           )}

@@ -7,9 +7,8 @@ import { Spinner } from '@/components/ui/loading-state'
 import { Tip } from '@/components/ui/tooltip'
 import { AttachModal } from '@/features/attach/attach-modal'
 import { useAttachAccess } from '@/features/attach/use-attach-access'
+import { FilePreview } from '@/features/files/file-preview'
 import { useI18n } from '@/i18n'
-import { storedFileDownloadUrl } from '@/lib/api-files'
-import { buildApiUrl } from '@/lib/api-url'
 import { formatFileSize } from '@/lib/format-size'
 import { isFromOwnDom } from '@/lib/portal-events'
 import type { CodexChatApi } from './codex-chat-context'
@@ -148,22 +147,23 @@ export function ChatDraftAttachments({ chat, canReadText, inlinesText = true }: 
   )
 }
 
+/** Files sent with a message; a press opens the file in its window. */
 export function ChatFileLinks({ files = [] }: { files?: StoredFileEntry[] }) {
   const { t } = useI18n()
+  const [preview, setPreview] = useState<StoredFileEntry | null>(null)
   if (!files.length) return null
   return (
     <div className="mt-1 flex flex-wrap justify-end gap-1">
       {files.map((file) => (
-        <Tip key={file.id} content={t({ ko: '{name} 다운로드', en: 'Download {name}' }, { name: file.name })}>
-          <Button asChild variant="subtle" size="sm">
-            <a href={file.chatAttachment ? buildApiUrl(`/api/codex-chat/attachments/${file.id}/download`) : storedFileDownloadUrl(file.id)} download>
-              <File className="size-3.5 shrink-0" />
-              <span className="max-w-56 truncate">{file.name}</span>
-              <span className="text-2xs text-muted-foreground">{formatFileSize(file.size)}</span>
-            </a>
+        <Tip key={file.id} content={t({ ko: '{name} 열기', en: 'Open {name}' }, { name: file.name })}>
+          <Button variant="subtle" size="sm" onClick={() => setPreview(file)}>
+            <File className="size-3.5 shrink-0" />
+            <span className="max-w-56 truncate">{file.name}</span>
+            <span className="text-2xs text-muted-foreground">{formatFileSize(file.size)}</span>
           </Button>
         </Tip>
       ))}
+      {preview ? <FilePreview entry={preview} onClose={() => setPreview(null)} onNavigate={setPreview} /> : null}
     </div>
   )
 }

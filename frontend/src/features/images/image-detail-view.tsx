@@ -8,15 +8,18 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { EmptyState } from '@/components/ui/empty-state'
 import { IconButton } from '@/components/ui/icon-button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useSnackbar } from '@/components/ui/snackbar-context'
 import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { getImage, getImageDetailQueryKey, getImageDuplicates, IMAGE_DETAIL_STALE_TIME_MS, getPromptSimilarImages, getSimilarImages } from '@/lib/api-images'
+import { ApiRequestError } from '@/lib/api-request'
 import { getRuntimeSimilaritySettings } from '@/lib/api-settings'
 import { getImageViewerSettings } from '@/lib/api-settings'
 import { getErrorMessage } from '@/lib/error-message'
 import { GenerationBlockLayout } from '@/features/image-generation/layout/generation-block-layout'
+import { useOpenPage } from '@/features/item-tools/use-open-page'
 import { useI18n } from '@/i18n'
-import { isTypingTarget, openDialogCount } from '@/lib/keyboard-shortcut'
+import { isTypingTarget, openDialogs } from '@/lib/keyboard-shortcut'
 import { useGlobalAppearanceSettingsQuery } from '@/lib/use-global-appearance-settings'
 import { useElementMinWidth, useMinWidth } from '@/lib/use-min-width'
 import { cn } from '@/lib/utils'
@@ -28,7 +31,7 @@ import { ImageDetailSimilaritySection } from './components/detail/image-detail-s
 import { ImageDetailVectorSimilaritySection } from './components/detail/image-detail-vector-similarity-section'
 import { SimilarImageScoreOverlay } from './components/detail/similarity-score-overlay'
 import { PromptRegionHighlightProvider } from './components/detail/prompt-region-highlight-provider'
-import { getImageListMediaKind } from './components/image-list/image-list-utils'
+import { getImageListItemId, getImageListMediaKind } from './components/image-list/image-list-utils'
 import {
   getDownloadName,
   getImageDetailDownloadUrl,
@@ -39,12 +42,16 @@ import {
 } from './components/detail/image-detail-utils'
 import { shouldAutoRunImageSimilarityChecks } from './components/detail/image-similarity-policy'
 import { RelatedImageGallerySection } from './components/detail/related-image-gallery-section'
+import { mediaTaggingKey } from './components/detail/use-media-tagging'
 import { useImageDetailChatPage } from './use-image-detail-chat-page'
 import type { ImageViewModalAccessOptions } from './components/detail/image-view-modal-context'
 
 const SIMILARITY_INSPECTION_STABLE_DELAY_MS = 350
 
 type ImageDetailImageAreaTab = 'current' | 'similar'
+
+/** What the gallery detail answers for a picture rated into a hidden tier. */
+const isRefused = (error: unknown) => error instanceof ApiRequestError && error.status === 403
 
 export interface ImageDetailViewHeaderControls {
   downloadName: string
@@ -54,6 +61,9 @@ export interface ImageDetailViewHeaderControls {
   onEditOpenChange: (open: boolean) => void
   isRefreshing: boolean
   refresh: () => void
+  /** The viewer's info column; `showAutoPrompt` opens it at the auto prompt section. */
+  infoOpen: boolean
+  showAutoPrompt: () => void
   /** Similar / duplicate scan trigger for the page top bar. */
   similarity: { available: boolean; active: boolean; onRequest: () => void }
 }
@@ -155,6 +165,8 @@ interface ImageDetailViewProps {
   stepNavigation?: Pick<ImageDetailViewModalNavigation, 'canViewPrevious' | 'canViewNext' | 'onViewPrevious' | 'onViewNext'>
   accessOptions?: ImageViewModalAccessOptions
   onDeleted?: () => void
+  /** Closes the viewer once a button of its info column has opened another page. */
+  onLeave?: () => void
 }
 
 /** Render the shared image detail body so page and modal presentations stay aligned. */
@@ -166,8 +178,10 @@ export function ImageDetailView(props: ImageDetailViewProps) {
   )
 }
 
-function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImage = null, renderHeader, modalNavigation, stepNavigation, accessOptions, onDeleted }: ImageDetailViewProps) {
+function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImage = null, renderHeader, modalNavigation, stepNavigation, accessOptions, onDeleted, onLeave }: ImageDetailViewProps) {
   const { t } = useI18n()
+  const { showSnackbar } = useSnackbar()
+  const openPage = useOpenPage(onLeave)
   const canUseSplitPaneScroll = useMinWidth(1280)
   // The modal may share the screen with the docked chat: its own width picks the layout, not the viewport's.
   const [modalShellElement, setModalShellElement] = useState<HTMLDivElement | null>(null)
@@ -221,12 +235,12 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
   )
 
   const cachedInitialImage = useMemo(() => {
-    if (initialImage?.composite_hash === compositeHash) {
+    if (initialImage && getImageListItemId(initialImage) === compositeHash) {
       return initialImage
     }
 
     const prefetchedImage = queryClient.getQueryData<ImageRecord>(imageDetailQueryKey)
-    if (prefetchedImage?.composite_hash === compositeHash) {
+    if (prefetchedImage && getImageListItemId(prefetchedImage) === compositeHash) {
       return prefetchedImage
     }
 
@@ -265,7 +279,7 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
       if (event.target instanceof Element && event.target.closest('[data-chat-dock]')) return
-      if (isTypingTarget(event) || openDialogCount() > 1) return
+      if (isTypingTarget(event) || !openDialogs().at(-1)?.contains(modalShellElement)) return
       if (event.code === 'KeyI') {
         event.preventDefault()
         setModalInfoViewerOpen((current) => !current)
@@ -273,7 +287,7 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [presentation, setModalInfoViewerOpen])
+  }, [modalShellElement, presentation, setModalInfoViewerOpen])
 
   useEffect(() => {
     return () => {
@@ -311,14 +325,24 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
     placeholderData: cachedInitialImage,
     staleTime: IMAGE_DETAIL_STALE_TIME_MS,
     // Recover missed completion events (including split API/worker runtimes) while this detail is open.
-    refetchInterval: (query) => query.state.data?.postprocess_status === 'pending' ? 5_000 : false,
+    refetchInterval: (query) => {
+      if (isRefused(query.state.error)) return false
+      if (query.state.data?.postprocess_status === 'pending') return 5_000
+      const isTagging = query.state.data?.tagging?.status === 'running' || queryClient.isMutating({ mutationKey: mediaTaggingKey(compositeHash) }) > 0
+      return isTagging ? 3_000 : false
+    },
   })
   const refetchImage = imageQuery.refetch
+  const isDetailLoaded = !imageQuery.isPlaceholderData
+  const isNowHidden = !detailUrl && imageQuery.isRefetchError && isRefused(imageQuery.error)
 
-  const image = canViewDetail ? imageQuery.data : undefined
+  // A 파일함 picture shows without its info, also when that fails to load.
+  const image = canViewDetail ? imageQuery.data ?? (initialImage?.stored_file_id ? initialImage : undefined) : undefined
+  // A failed refresh keeps the image that is already on screen.
+  const isLoadFailed = imageQuery.isLoadingError && !image
   useImageDetailChatPage(image, presentation, activeImageAreaTab, setActiveImageAreaTab, modalNavigation ?? stepNavigation, accessOptions, () => setEditOpen(true), onDeleted)
   const mediaKind = image ? getImageListMediaKind(image) : null
-  const canLoadRelatedImages = canViewImages && mediaKind === 'image'
+  const canLoadRelatedImages = canViewImages && mediaKind === 'image' && Boolean(image?.composite_hash)
   const isSecondaryContentReady = Boolean(image) && canLoadRelatedImages && isPrimaryMediaReady
   const canRunSimilarityInspection = isSimilarityInspectionRequested && Boolean(compositeHash) && isSecondaryContentReady
   const canRunStabilizedSimilarityInspection = canRunSimilarityInspection && stableSimilarityInspectionCompositeHash === compositeHash
@@ -544,8 +568,19 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
   }, [duplicateImageItemByHash])
 
   const refreshImage = useCallback(() => {
-    void refetchImage()
-  }, [refetchImage])
+    void refetchImage().then(({ isError, error }) => {
+      if (isError) showSnackbar({ message: getErrorMessage(error, t('images.image.detail.view.an.unknown.error.occurred')), tone: 'error' })
+    })
+  }, [refetchImage, showSnackbar, t])
+
+  const showAutoPrompt = useCallback(() => {
+    setModalInfoViewerOpen(true)
+    window.requestAnimationFrame(() => {
+      const section = modalShellElement?.querySelector('[data-auto-prompt]')
+      const pane = section?.closest('.image-detail-scroll-pane')
+      if (section && pane) pane.scrollBy({ top: section.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12 })
+    })
+  }, [modalShellElement, setModalInfoViewerOpen])
 
   const headerControls = useMemo<ImageDetailViewHeaderControls>(() => ({
     downloadName,
@@ -555,12 +590,14 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
     onEditOpenChange: setEditOpen,
     isRefreshing: imageQuery.isFetching,
     refresh: refreshImage,
+    infoOpen: isModalInfoViewerOpen,
+    showAutoPrompt,
     similarity: {
       available: canLoadRelatedImages,
       active: isSimilarityInspectionRequested,
       onRequest: handleRequestSimilarityInspection,
     },
-  }), [canLoadRelatedImages, downloadName, downloadUrl, editOpen, handleRequestSimilarityInspection, image, imageQuery.isFetching, isSimilarityInspectionRequested, refreshImage])
+  }), [canLoadRelatedImages, downloadName, downloadUrl, editOpen, handleRequestSimilarityInspection, image, imageQuery.isFetching, isModalInfoViewerOpen, isSimilarityInspectionRequested, refreshImage, showAutoPrompt])
 
   // The page's scan trigger sits in the top bar; bring the results into view once they render below the image.
   useEffect(() => {
@@ -664,6 +701,8 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
 
   if (presentation === 'modal') {
     const activeTabIsCurrent = activeImageAreaTab === 'current'
+    // A 파일함 list knows only the file itself: its picture shows at once, its info when it arrives.
+    const isInfoWaiting = !isDetailLoaded && Boolean(image?.stored_file_id)
     const modalInfoToggleLabel = isModalInfoViewerOpen
       ? t({ ko: '정보 뷰어 닫기', en: 'Close info viewer' })
       : t({ ko: '정보 뷰어 열기', en: 'Open info viewer' })
@@ -675,16 +714,18 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
             <div className="image-detail-modal-toolbar">
               <div className="image-detail-modal-toolbar-inner">
                 <div className="image-detail-modal-header-actions min-w-0 flex-1">{renderHeader ? renderHeader(headerControls) : null}</div>
-                <SegmentedControl
-                  value={activeImageAreaTab}
-                  items={[
-                    { value: 'current', label: t({ ko: '이미지', en: 'Image' }) },
-                    { value: 'similar', label: t({ ko: '유사', en: 'Similar' }), disabled: Boolean(image) && !canLoadRelatedImages },
-                  ]}
-                  onChange={handleSelectImageAreaTab}
-                  size="xs"
-                  className="image-detail-modal-image-tabs shrink-0 flex-nowrap whitespace-nowrap border-transparent bg-backdrop/50 text-white shadow-elevation-2 backdrop-blur-md"
-                />
+                {(image ?? initialImage)?.stored_file_id ? null : (
+                  <SegmentedControl
+                    value={activeImageAreaTab}
+                    items={[
+                      { value: 'current', label: t({ ko: '이미지', en: 'Image' }) },
+                      { value: 'similar', label: t({ ko: '유사', en: 'Similar' }), disabled: Boolean(image) && !canLoadRelatedImages },
+                    ]}
+                    onChange={handleSelectImageAreaTab}
+                    size="xs"
+                    className="image-detail-modal-image-tabs shrink-0 flex-nowrap whitespace-nowrap border-transparent bg-backdrop/50 text-white shadow-elevation-2 backdrop-blur-md"
+                  />
+                )}
               </div>
             </div>
 
@@ -708,7 +749,7 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
                 </div>
               ) : null}
 
-              {imageQuery.isError ? (
+              {isLoadFailed ? (
                 <div className="flex h-full w-full items-center justify-center p-6">
                   <Alert variant="destructive" className="max-w-xl">
                     <AlertTitle>{t('images.image.detail.view.images.details.failed.to.load')}</AlertTitle>
@@ -717,16 +758,16 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
                 </div>
               ) : null}
 
-              {!imageQuery.isLoading && !imageQuery.isError && image && activeTabIsCurrent ? (
+              {!imageQuery.isLoading && !isLoadFailed && image && activeTabIsCurrent ? (
                 <div className="relative h-full w-full bg-black">
                   <ImageDetailModalNavigationButtons navigation={modalNavigation} />
                   <div className="flex h-full w-full items-center justify-center bg-black">
-                    <ImageDetailMedia image={image as ImageRecord} renderUrl={renderUrl} isRefreshing={imageQuery.isFetching} defaultWheelZoomEnabled className="max-h-full max-w-full w-auto object-contain" onPrimaryLoad={handlePrimaryMediaReady} />
+                    <ImageDetailMedia image={image as ImageRecord} renderUrl={renderUrl} isRefreshing={imageQuery.isFetching && !image.stored_file_id} defaultWheelZoomEnabled className="max-h-full max-w-full w-auto object-contain" onPrimaryLoad={handlePrimaryMediaReady} videoTools={openPage} />
                   </div>
                 </div>
               ) : null}
 
-              {!imageQuery.isLoading && !imageQuery.isError && image && !activeTabIsCurrent ? (
+              {!imageQuery.isLoading && !isLoadFailed && image && !activeTabIsCurrent ? (
                 <div className="image-detail-modal-related-pane image-detail-scroll-pane">
                   {!canLoadRelatedImages ? (
                     <EmptyState size="compact" title={t({ ko: '유사 검사는 이미지 파일만 돼', en: 'Image files only' })} />
@@ -772,7 +813,7 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
             </button>
 
             <div className="image-detail-modal-info-content image-detail-scroll-pane @min-[920px]:px-6 @min-[920px]:pt-5">
-              {imageQuery.isLoading ? (
+              {imageQuery.isLoading || isInfoWaiting ? (
                 <div className="space-y-3">
                   <Skeleton radius="sm" className="h-6 w-2/3" />
                   <Skeleton radius="sm" className="h-4 w-full" />
@@ -781,7 +822,13 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
                 </div>
               ) : null}
 
-              {!imageQuery.isLoading && !imageQuery.isError && image ? <ImageDetailMetaCard image={image as ImageRecord} /> : null}
+              {imageQuery.isLoadingError && image ? (
+                <Alert variant="destructive">
+                  <AlertDescription>{getErrorMessage(imageQuery.error, t('images.image.detail.view.an.unknown.error.occurred'))}</AlertDescription>
+                </Alert>
+              ) : null}
+
+              {!imageQuery.isLoading && !isInfoWaiting && !imageQuery.isLoadingError && image ? <ImageDetailMetaCard image={image as ImageRecord} detailLoaded={isDetailLoaded} nowHidden={isNowHidden} onLeave={onLeave} /> : null}
             </div>
           </aside>
         </div>
@@ -812,14 +859,14 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
         </div>
       ) : null}
 
-      {imageQuery.isError ? (
+      {isLoadFailed ? (
         <Alert variant="destructive" className="mt-6">
           <AlertTitle>{t('images.image.detail.view.images.details.failed.to.load')}</AlertTitle>
           <AlertDescription>{getErrorMessage(imageQuery.error, t('images.image.detail.view.an.unknown.error.occurred'))}</AlertDescription>
         </Alert>
       ) : null}
 
-      {!imageQuery.isLoading && !imageQuery.isError && image && canUseSplitPaneScroll ? (
+      {!imageQuery.isLoading && !isLoadFailed && image && canUseSplitPaneScroll ? (
         // Wide: media, related images and the info column arranged by the shared layout presets.
         <GenerationBlockLayout
           surface="image-detail"
@@ -829,7 +876,7 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
             media: (
               <div className="py-6">
                 <div className={cn('flex items-center justify-center', stageHeightClassName)}>
-                  <ImageDetailMedia image={image as ImageRecord} renderUrl={renderUrl} isRefreshing={imageQuery.isFetching} onPrimaryLoad={handlePrimaryMediaReady} />
+                  <ImageDetailMedia image={image as ImageRecord} renderUrl={renderUrl} isRefreshing={imageQuery.isFetching} onPrimaryLoad={handlePrimaryMediaReady} videoTools={openPage} />
                 </div>
               </div>
             ),
@@ -840,22 +887,22 @@ function ImageDetailViewBody({ compositeHash, presentation = 'page', initialImag
             ) : null,
             meta: (
               <div className="py-6">
-                <ImageDetailMetaCard image={image as ImageRecord} />
+                <ImageDetailMetaCard image={image as ImageRecord} detailLoaded={isDetailLoaded} nowHidden={isNowHidden} />
               </div>
             ),
           }}
         />
       ) : null}
 
-      {!imageQuery.isLoading && !imageQuery.isError && image && !canUseSplitPaneScroll ? (
+      {!imageQuery.isLoading && !isLoadFailed && image && !canUseSplitPaneScroll ? (
         <div className="grid">
           <div className="min-w-0 space-y-10 py-6 xl:pr-6">
             <div className={cn('flex items-center justify-center', stageHeightClassName)}>
-              <ImageDetailMedia image={image as ImageRecord} renderUrl={renderUrl} isRefreshing={imageQuery.isFetching} onPrimaryLoad={handlePrimaryMediaReady} />
+              <ImageDetailMedia image={image as ImageRecord} renderUrl={renderUrl} isRefreshing={imageQuery.isFetching} onPrimaryLoad={handlePrimaryMediaReady} videoTools={openPage} />
             </div>
 
             <div className={metaColumnClassName}>
-              <ImageDetailMetaCard image={image as ImageRecord} />
+              <ImageDetailMetaCard image={image as ImageRecord} detailLoaded={isDetailLoaded} nowHidden={isNowHidden} />
             </div>
 
             {isSecondaryContentReady && isRelatedImageAreaActive ? (

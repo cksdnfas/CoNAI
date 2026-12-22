@@ -18,6 +18,8 @@ import { useI18n } from '@/i18n'
 import {
   deleteWorkflowInputAsset,
   uploadWorkflowInputAsset,
+  workflowInputFileInfo,
+  type WorkflowInputAssetRef,
 } from '@/lib/api-workflow-input-assets'
 import type { WorkflowNodeNumericBounds } from '@/lib/api-image-generation-types'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -60,12 +62,13 @@ import { MiniMaxH3DirectorResolutionPanel } from './minimax-h3-director-resoluti
 import { MiniMaxH3DirectorPackPanel } from './minimax-h3-director-pack-panel'
 import { MiniMaxH3DirectorRefModPanel } from './minimax-h3-director-refmod-panel'
 import {
-  fitsMiniMaxDirectorMedia, getMiniMaxDirectorFreeSlot, getMiniMaxDirectorMediaLane as getMediaLane,
+  countMiniMaxDirectorFreePlaces, fitsMiniMaxDirectorMedia, getMiniMaxDirectorFreeSlot, getMiniMaxDirectorMediaLane as getMediaLane,
   hasMiniMaxDirectorAudio, retargetMiniMaxDirectorVideo, sortMiniMaxDirectorMedia,
   type MiniMaxDirectorMediaLane as MediaLane,
 } from './minimax-h3-director-media'
 import { probeMediaDimensions, probeMediaDuration } from './minimax-h3-director-media-probe'
 import { applyMiniMaxH3DirectorModeTimeline, patchMiniMaxH3DirectorValue, readMiniMaxH3DirectorState } from './minimax-h3-director-node-state'
+import { WorkflowMediaPickModal } from './workflow-media-pick-modal'
 
 type MiniMaxH3DirectorDasiwaInputProps = {
   value: Record<string, unknown>
@@ -102,7 +105,9 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
   const [replacementItemId, setReplacementItemId] = useState<string | null>(null)
   // The in-app picker's target: a frame slot (or the next free place) for a new image, or the image to replace.
   const [imageBrowse, setImageBrowse] = useState<{ slot: number | null; itemId?: string } | null>(null)
-  const { canAttach, canPick } = useAttachAccess()
+  // The attach window's target: a new video or audio reference, or the one to replace.
+  const [mediaPick, setMediaPick] = useState<{ kind: 'video' | 'audio'; itemId?: string } | null>(null)
+  const { canAttach, canBrowseLibrary, canPick } = useAttachAccess()
   const canPickImages = allowBrowse ? canPick : canAttach
   const [sortingItemId, setSortingItemId] = useState<string | null>(null)
   const [selectedLane, setSelectedLane] = useState<MediaLane>('image')
@@ -146,8 +151,10 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
   ) => {
     try {
       onChange(patchMiniMaxH3DirectorValue(directorState, numericBounds, inputPatch, nextTimeline, nextAssets, nextBuilderState))
+      return true
     } catch (error) {
       setStatus(error instanceof Error ? error.message : String(error))
+      return false
     }
   }
 
@@ -261,7 +268,9 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
     return fitsMiniMaxDirectorMedia([...items, { type, enabled: true, media_mode: lane === 'audio' ? 'audio' : 'video' } as MiniMaxH3DirectorTimelineItem])
   }
 
-  const validateFileForLane = (file: File, lane: MediaLane) => {
+  const referenceLimitReached = t({ ko: 'REF2VA 참조 개수 제한에 도달했어.', en: 'The REF2VA reference limit has been reached.' })
+
+  const validateFileForLane = (file: Pick<File, 'name' | 'type'>, lane: MediaLane) => {
     const type = inferMiniMaxH3DirectorMediaType(file)
     const laneMatches = type === lane || (lane === 'audio' && type === 'video')
     if (!type || !laneMatches || (mode && mode !== 'REF2VA' && type !== 'image') || mode === 'T2VA') {
@@ -273,8 +282,10 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
     return type
   }
 
-  const handleFiles = async (files: File[], lane: MediaLane, requestedFrameSlot?: number | null) => {
-    if (files.length === 0 || isUploading) return
+  /** The person's own files are uploaded; a picked reference is already a copy in the input store. */
+  const handleFiles = async (files: Array<File | WorkflowInputAssetRef>, lane: MediaLane, requestedFrameSlot?: number | null) => {
+    const stored = files.filter(isWorkflowInputAssetRef)
+    if (files.length === 0 || isUploading) { cleanupAssets(stored); return }
 
     setIsUploading(true)
     let nextTimeline: MiniMaxH3DirectorTimeline = { ...timeline, items: [...timeline.items] }
@@ -283,26 +294,32 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
 
     try {
       for (const file of files) {
-        const type = validateFileForLane(file, lane)
+        const info = workflowInputFileInfo(file)
+        const type = validateFileForLane(info, lane)
         if (!type) continue
         if (!canAcceptFile(type, nextTimeline.items, lane)) {
           setStatus(mode && mode !== 'REF2VA'
             ? t({ ko: '선택한 모드의 프레임 슬롯이 이미 찼어.', en: 'The selected mode frame slots are already full.' })
-            : t({ ko: 'REF2VA 참조 개수 제한에 도달했어.', en: 'The REF2VA reference limit has been reached.' }))
+            : referenceLimitReached)
           continue
         }
 
+        const source = file instanceof File ? file : buildMiniMaxH3DirectorAssetUrl(file)
         const [sourceDuration, dimensions] = await Promise.all([
-          probeMediaDuration(file, type),
-          probeMediaDimensions(file, type),
+          probeMediaDuration(source, type),
+          probeMediaDimensions(source, type),
         ])
         if (type !== 'image' && (sourceDuration === null || sourceDuration < 2)) {
-          setStatus(t({ ko: '{name}: 영상·오디오는 최소 2초여야 해.', en: '{name}: Video and audio must be at least two seconds.' }, { name: file.name }))
+          setStatus(t({ ko: '{name}: 영상·오디오는 최소 2초여야 해.', en: '{name}: Video and audio must be at least two seconds.' }, { name: info.name }))
           continue
         }
 
-        setStatus(t({ ko: '{name} 업로드 중…', en: 'Uploading {name}…' }, { name: file.name }))
-        const asset = await uploadWorkflowInputAsset(file)
+        let asset = file
+        if (asset instanceof File) {
+          setStatus(t({ ko: '{name} 업로드 중…', en: 'Uploading {name}…' }, { name: info.name }))
+          asset = await uploadWorkflowInputAsset(asset)
+          stored.push(asset)
+        }
         const id = createMiniMaxH3DirectorItemId(type)
         const occupiedImageSlots = new Set(nextTimeline.items.filter((item) => item.enabled !== false && item.type === 'image').map((item) => item.slot))
         const availableFrameSlots = mode === 'L2VA' ? [1] : mode === 'I2VA' || mode === 'Image Inpaint' ? [0] : [0, 1]
@@ -315,7 +332,6 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
           ? requestedSlot ?? availableFrameSlots.find((candidate) => !occupiedImageSlots.has(candidate)) ?? null
           : getMiniMaxDirectorFreeSlot(nextTimeline.items, lane)
         if (slot === null) {
-          void deleteWorkflowInputAsset(asset.id).catch(() => undefined)
           setStatus(t({ ko: '선택한 레인에 빈 슬롯이 없어.', en: 'There is no free slot in the selected lane.' }))
           continue
         }
@@ -339,37 +355,45 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
         nextAssets[id] = asset
         hasChanges = true
         setStatus(sourceDuration !== null && sourceDuration > 15
-          ? t({ ko: '{name}을 추가하고 처음 15초로 잘랐어.', en: 'Added {name} and cropped it to the first 15 seconds.' }, { name: file.name })
-          : t({ ko: '{name}을 추가했어.', en: 'Added {name}.' }, { name: file.name }))
+          ? t({ ko: '{name}을 추가하고 처음 15초로 잘랐어.', en: 'Added {name} and cropped it to the first 15 seconds.' }, { name: info.name })
+          : t({ ko: '{name}을 추가했어.', en: 'Added {name}.' }, { name: info.name }))
       }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : t({ ko: '미디어 업로드에 실패했어.', en: 'Media upload failed.' }))
     } finally {
-      if (hasChanges) emit({}, nextTimeline, nextAssets)
+      const kept = new Set(hasChanges && emit({}, nextTimeline, nextAssets) ? Object.values(nextAssets) : [])
+      cleanupAssets(stored.filter((asset) => !kept.has(asset)))
       setIsUploading(false)
     }
   }
 
-  const replaceTimelineItem = async (itemId: string, file: File) => {
+  const replaceTimelineItem = async (itemId: string, file: File | WorkflowInputAssetRef) => {
     const currentItem = timeline.items.find((item) => item.id === itemId)
-    if (!currentItem || isUploading) return
+    let unused = file instanceof File ? [] : [file]
+    if (!currentItem || isUploading) { cleanupAssets(unused); return }
     const lane = getMediaLane(currentItem)
-    const type = validateFileForLane(file, lane)
-    if (!type) return
+    const info = workflowInputFileInfo(file)
+    const type = validateFileForLane(info, lane)
+    if (!type) { cleanupAssets(unused); return }
 
     setIsUploading(true)
     try {
+      const source = file instanceof File ? file : buildMiniMaxH3DirectorAssetUrl(file)
       const [sourceDuration, dimensions] = await Promise.all([
-        probeMediaDuration(file, type),
-        probeMediaDimensions(file, type),
+        probeMediaDuration(source, type),
+        probeMediaDimensions(source, type),
       ])
       if (type !== 'image' && (sourceDuration === null || sourceDuration < 2)) {
-        setStatus(t({ ko: '{name}: 영상·오디오는 최소 2초여야 해.', en: '{name}: Video and audio must be at least two seconds.' }, { name: file.name }))
+        setStatus(t({ ko: '{name}: 영상·오디오는 최소 2초여야 해.', en: '{name}: Video and audio must be at least two seconds.' }, { name: info.name }))
         return
       }
 
-      setStatus(t({ ko: '{name} 교체 업로드 중…', en: 'Uploading replacement {name}…' }, { name: file.name }))
-      const asset = await uploadWorkflowInputAsset(file)
+      let asset = file
+      if (asset instanceof File) {
+        setStatus(t({ ko: '{name} 교체 업로드 중…', en: 'Uploading replacement {name}…' }, { name: info.name }))
+        asset = await uploadWorkflowInputAsset(asset)
+        unused = [asset]
+      }
       const duration = sourceDuration === null ? 1 : Math.min(sourceDuration, 15)
       const stableItem = { ...currentItem }
       delete stableItem.source_duration
@@ -390,16 +414,18 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
         ...(type === 'audio' ? { trim_start: 0, trim_end: duration } : {}),
       }
       const previousAsset = assets[itemId]
-      emit({}, {
+      if (!emit({}, {
         ...timeline,
         items: timeline.items.map((item) => item.id === itemId ? nextItem : item),
-      }, { ...assets, [itemId]: asset })
+      }, { ...assets, [itemId]: asset })) return
+      unused = []
       setMenuItemId(null)
-      setStatus(t({ ko: '{name}(으)로 교체했어.', en: 'Replaced with {name}.' }, { name: file.name }))
+      setStatus(t({ ko: '{name}(으)로 교체했어.', en: 'Replaced with {name}.' }, { name: info.name }))
       if (previousAsset) cleanupAssets([previousAsset])
     } catch (error) {
       setStatus(error instanceof Error ? error.message : t({ ko: '미디어 교체에 실패했어.', en: 'Failed to replace media.' }))
     } finally {
+      cleanupAssets(unused)
       setIsUploading(false)
     }
   }
@@ -474,9 +500,19 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
     visualInputRef.current?.click()
   }
 
+  /** Videos and sounds come from the attach window; without the library it would offer the file dialog alone. */
+  const pickMedia = (kind: 'video' | 'audio') => {
+    if (countMiniMaxDirectorFreePlaces(timeline.items, kind) === 0) setStatus(referenceLimitReached)
+    else if (canBrowseLibrary) setMediaPick({ kind })
+    else (kind === 'video' ? videoInputRef : audioInputRef).current?.click()
+  }
+
   const requestReplacement = (itemId: string) => {
     setMenuItemId(null)
-    if (allowBrowse && timeline.items.find((item) => item.id === itemId)?.type === 'image') { setImageBrowse({ slot: null, itemId }); return }
+    const item = timeline.items.find((candidate) => candidate.id === itemId)
+    const lane = item && getMediaLane(item)
+    if (allowBrowse && lane === 'image') { setImageBrowse({ slot: null, itemId }); return }
+    if (canBrowseLibrary && (lane === 'video' || lane === 'audio')) { setMediaPick({ kind: lane, itemId }); return }
     if (!canAttach) return
     setReplacementItemId(itemId)
     window.setTimeout(() => replacementInputRef.current?.click(), 0)
@@ -708,6 +744,18 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
           }}
         />
       ) : null}
+      {mediaPick ? (
+        <WorkflowMediaPickModal
+          kind={mediaPick.kind}
+          title={mediaPick.itemId ? t({ ko: '미디어 교체', en: 'Replace media' }) : mediaPick.kind === 'video' ? t({ ko: '참조 영상 추가', en: 'Add reference video' }) : t({ ko: '참조 오디오 추가', en: 'Add reference audio' })}
+          maxCount={mediaPick.itemId ? 1 : countMiniMaxDirectorFreePlaces(timeline.items, mediaPick.kind)}
+          onPick={(picked) => {
+            if (mediaPick.itemId) void replaceTimelineItem(mediaPick.itemId, picked[0])
+            else void handleFiles(picked, mediaPick.kind)
+          }}
+          onClose={() => setMediaPick(null)}
+        />
+      ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -917,7 +965,7 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
             {renderLaneTitle(<Film className="h-4 w-4" />, t({ ko: '영상 참조', en: 'Video references' }))}
             <div className="flex items-center gap-1">
               {videoItems.length > 0 ? <IconButton size="icon-sm" variant="ghost" disabled={isUploading} onClick={() => clearLane('video')} label={t({ ko: '영상 모두 비우기', en: 'Clear all videos' })}><RotateCcw className="h-4 w-4" /></IconButton> : null}
-              <IconButton size="icon-sm" variant="secondary" disabled={isUploading || !canAttach} onClick={() => videoInputRef.current?.click()} label={t({ ko: '참조 영상 추가', en: 'Add reference video' })}><Plus className="h-4 w-4" /></IconButton>
+              <IconButton size="icon-sm" variant="secondary" disabled={isUploading || !canPick} onClick={() => pickMedia('video')} label={t({ ko: '참조 영상 추가', en: 'Add reference video' })}><Plus className="h-4 w-4" /></IconButton>
             </div>
             <input ref={videoInputRef} type="file" accept="video/*" multiple hidden onChange={(event) => { handleOwnFiles(Array.from(event.target.files ?? []), 'video'); event.target.value = '' }} />
           </div>
@@ -926,8 +974,8 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
             : renderDropZone(
                 t({ ko: '참조 영상 추가 (여기에 끌어다 놓아도 돼)', en: 'Add reference video (or drop it here)' }),
                 <Film className="h-4 w-4" />,
-                () => videoInputRef.current?.click(),
-                isUploading || !canAttach,
+                () => pickMedia('video'),
+                isUploading || !canPick,
               )}
         </div>
       ) : null}
@@ -944,7 +992,7 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
               </IconButton>
             ) : null}
             {isReferenceMediaMode ? (
-              <IconButton size="icon-sm" variant="secondary" disabled={isUploading || !canAttach} onClick={() => audioInputRef.current?.click()} label={t({ ko: '참조 오디오 추가', en: 'Add reference audio' })}>
+              <IconButton size="icon-sm" variant="secondary" disabled={isUploading || !canPick} onClick={() => pickMedia('audio')} label={t({ ko: '참조 오디오 추가', en: 'Add reference audio' })}>
                 <Plus className="h-4 w-4" />
               </IconButton>
             ) : null}
@@ -971,7 +1019,8 @@ export function MiniMaxH3DirectorDasiwaInput({ value, visibleFields, hiddenContr
         ) : renderDropZone(
           t({ ko: '참조 오디오 추가 (여기에 끌어다 놓아도 돼)', en: 'Add reference audio (or drop it here)' }),
           <Music2 className="h-4 w-4" />,
-          () => audioInputRef.current?.click(),
+          () => pickMedia('audio'),
+          isUploading || !canPick,
         )}
       </div>
       ) : null}

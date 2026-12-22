@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type SyntheticEvent as ReactSyntheticEvent } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode, type SyntheticEvent as ReactSyntheticEvent } from 'react'
 import { useI18n } from '@/i18n'
 import type { ImageRecord } from '@/types/image'
 import { getImagePreviewStateLabel, resolveImagePreviewState } from '@/features/images/components/image-preview-state'
@@ -21,6 +21,7 @@ import {
 } from './image-detail-pixel-preview-utils'
 import { ROTATION_STEP, ZOOM_STEP, useImageDetailMediaGestures } from './use-image-detail-media-gestures'
 import { useImageDetailMediaPreferences, useImageDetailRenderModePreference } from './use-image-detail-media-preferences'
+import { VideoEditTools } from './video-edit-tools'
 
 interface ImageDetailMediaProps {
   image: ImageRecord
@@ -29,10 +30,12 @@ interface ImageDetailMediaProps {
   onPrimaryLoad?: () => void
   isRefreshing?: boolean
   defaultWheelZoomEnabled?: boolean
+  /** Gives a video its edit tools (frame, trim, join); goes to the page of what they saved. */
+  videoTools?: (to: string) => void
 }
 
 /** Render the main detail media using the correct element for image, GIF, or video files. */
-export function ImageDetailMedia({ image, renderUrl, className, onPrimaryLoad, isRefreshing = false, defaultWheelZoomEnabled = false }: ImageDetailMediaProps) {
+export function ImageDetailMedia({ image, renderUrl, className, onPrimaryLoad, isRefreshing = false, defaultWheelZoomEnabled = false, videoTools }: ImageDetailMediaProps) {
   const { t } = useI18n()
   const { preferredRenderMode, updatePreferredRenderMode } = useImageDetailRenderModePreference()
   const mediaKind = getImageListMediaKind(image)
@@ -42,6 +45,11 @@ export function ImageDetailMedia({ image, renderUrl, className, onPrimaryLoad, i
     image,
     hasPreviewUrl: Boolean(effectiveRenderUrl),
   })
+  // Kept here, so the stage of a failed picture unmounts and the next picture's measures itself again.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  useEffect(() => {
+    setFailedUrl(null)
+  }, [effectiveRenderUrl])
 
   if (!effectiveRenderUrl) {
     return (
@@ -57,6 +65,11 @@ export function ImageDetailMedia({ image, renderUrl, className, onPrimaryLoad, i
     )
   }
 
+  if (failedUrl === effectiveRenderUrl) {
+    return <ImageDetailMediaFallback image={image} />
+  }
+
+  const handleRenderError = () => setFailedUrl(effectiveRenderUrl)
   const altText = image.composite_hash || String(image.id)
   const mediaClassName = className ?? 'max-h-[80vh] max-w-full w-auto object-contain'
 
@@ -66,7 +79,8 @@ export function ImageDetailMedia({ image, renderUrl, className, onPrimaryLoad, i
   }
 
   if (mediaKind === 'video') {
-    return <StableDetailVideo key={image.composite_hash || String(image.id)} renderUrl={effectiveRenderUrl} className={mediaClassName} isRefreshing={isRefreshing} />
+    // Library videos were read when they were added; a 파일함 file may be anything under a video's name.
+    return <StableDetailVideo key={image.composite_hash || String(image.id)} renderUrl={effectiveRenderUrl} className={mediaClassName} isRefreshing={isRefreshing} onError={image.stored_file_id ? handleRenderError : undefined} tools={videoTools ? (video) => <VideoEditTools image={image} video={video} openPage={videoTools} /> : undefined} />
   }
 
   return (
@@ -81,30 +95,33 @@ export function ImageDetailMedia({ image, renderUrl, className, onPrimaryLoad, i
       canUsePixelPreview
       defaultWheelZoomEnabled={defaultWheelZoomEnabled}
       onPrimaryLoad={onPrimaryLoad}
+      onRenderError={handleRenderError}
     />
   )
 }
 
 /** A metadata refresh may offer an optimized copy; keep this viewing session on its original source. */
-function StableDetailVideo({ renderUrl, className, isRefreshing }: { renderUrl: string; className: string; isRefreshing: boolean }) {
+function StableDetailVideo({ renderUrl, className, isRefreshing, onError, tools }: { renderUrl: string; className: string; isRefreshing: boolean; onError?: () => void; tools?: (video: HTMLVideoElement) => ReactNode }) {
   const { t } = useI18n()
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null)
   // Resolve the latest copy once when opening, then keep every range request on that copy.
   const [sessionUrl, setSessionUrl] = useState<string | null>(() => isRefreshing ? null : renderUrl)
   useEffect(() => {
     if (!sessionUrl && !isRefreshing) setSessionUrl(renderUrl)
   }, [isRefreshing, renderUrl, sessionUrl])
   if (!sessionUrl) return <ImagePreviewPlaceholder label={t({ ko: '영상 불러오는 중', en: 'Loading video' })} className={className} />
-  return <EnhancedVideoPlayer renderUrl={sessionUrl} className={className} loop autoPlay />
+  return <EnhancedVideoPlayer renderUrl={sessionUrl} className={className} loop autoPlay onError={onError} onVideoElement={setVideo}>{video ? tools?.(video) : null}</EnhancedVideoPlayer>
 }
 
 function ImageDetailMediaFallback({ image }: { image: ImageRecord }) {
+  const { t } = useI18n()
   const previewState = resolveImagePreviewState({
     image,
     hasPreviewUrl: Boolean(image.thumbnail_url || image.image_url),
     hasPreviewError: true,
   })
 
-  return <ImagePreviewPlaceholder label={getImagePreviewStateLabel(previewState)} className="min-h-[20rem] rounded-sm border border-dashed border-border/70 bg-surface-low text-sm text-muted-foreground" />
+  return <ImagePreviewPlaceholder label={image.stored_file_id ? t({ ko: '미리 볼 수 없는 파일이야', en: 'No preview for this file' }) : getImagePreviewStateLabel(previewState)} className="min-h-[20rem] rounded-sm border border-dashed border-border/70 bg-surface-low text-sm text-muted-foreground" />
 }
 
 function InteractiveImageDetailMedia({
@@ -118,6 +135,7 @@ function InteractiveImageDetailMedia({
   canUsePixelPreview,
   defaultWheelZoomEnabled,
   onPrimaryLoad,
+  onRenderError,
 }: {
   image: ImageRecord
   renderUrl: string
@@ -129,14 +147,11 @@ function InteractiveImageDetailMedia({
   canUsePixelPreview: boolean
   defaultWheelZoomEnabled: boolean
   onPrimaryLoad?: () => void
+  onRenderError: () => void
 }) {
   const { t } = useI18n()
-  const [hasRenderError, setHasRenderError] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-
-  useEffect(() => {
-    setHasRenderError(false)
-  }, [renderUrl])
+  const handleRenderError = useEffectEvent(onRenderError)
 
   const {
     isControlsCollapsed,
@@ -173,7 +188,7 @@ function InteractiveImageDetailMedia({
     transformSummary,
     viewportRef,
     zoomBy,
-  } = useImageDetailMediaGestures({ isWheelZoomEnabled, renderUrl, isModal: defaultWheelZoomEnabled })
+  } = useImageDetailMediaGestures({ isWheelZoomEnabled, renderUrl })
   const [isPixelPreviewReady, setIsPixelPreviewReady] = useState(false)
   const pixelPreviewProfile = useMemo(() => getPixelPreviewProfile(pixelPreviewMode, pixelPreviewSettings), [pixelPreviewMode, pixelPreviewSettings])
   const activePixelPreviewSettings = pixelPreviewProfile ?? pixelPreviewSettings
@@ -191,7 +206,7 @@ function InteractiveImageDetailMedia({
           const canvas = canvasRef.current
           const context = canvas?.getContext('2d')
           if (!canvas || !context) {
-            setHasRenderError(true)
+            handleRenderError()
             return
           }
           // CSS scales the bounded bitmap to the original image's fitted frame.
@@ -205,7 +220,7 @@ function InteractiveImageDetailMedia({
         }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setHasRenderError(true)
+        if (!controller.signal.aborted) handleRenderError()
       })
     return () => controller.abort()
   }, [onPrimaryLoad, pixelPreviewProfile, renderUrl, shouldRenderPixelPreview])
@@ -214,10 +229,6 @@ function InteractiveImageDetailMedia({
     recordNaturalMediaSize(event.currentTarget)
     onPrimaryLoad?.()
   }, [onPrimaryLoad, recordNaturalMediaSize])
-
-  if (hasRenderError) {
-    return <ImageDetailMediaFallback image={image} />
-  }
 
   return (
     <div className="relative isolate flex h-full w-full items-center justify-center overflow-hidden">
@@ -281,7 +292,7 @@ function InteractiveImageDetailMedia({
             applyingLabel={t({ ko: '적용 중', en: 'Applying' })}
             overlay={<PromptRegionOverlay image={image} />}
             onPrimaryImageLoad={handlePrimaryImageLoad}
-            onRenderError={() => setHasRenderError(true)}
+            onRenderError={onRenderError}
           />
         </div>
       </div>

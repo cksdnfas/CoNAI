@@ -164,6 +164,9 @@ export async function getImage(compositeHash: string, init?: RequestInit, source
   return response.data
 }
 
+/** Extract the tags of a library item; answers when the run ends (the first one may download a model). */
+export const tagLibraryImage = (compositeHash: string) => requestApiData<Pick<ImageRecord, 'composite_hash' | 'auto_tags' | 'rating_score'>>(`/api/images/${compositeHash}/tag`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'missing' }) }, { timeoutMs: 300_000 })
+
 function metadataRewriteHeaders(response: Response) {
   return {
     rewriteState: (response.headers.get('X-CoNAI-Metadata-Rewrite') as RewriteMetadataDownloadResult['rewriteState'] | null) ?? 'unknown',

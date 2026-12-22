@@ -1,5 +1,5 @@
 import { memo, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode, useContext, useEffect, useState } from 'react'
-import { ActionContextMenu, ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
+import { ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
 import { HistoryAudioResult, HistorySoundBar } from '@/features/audio/history-audio-result'
 import { ImagePreviewMedia } from '@/features/images/components/image-preview-media'
 import { ImagePreviewPlaceholder } from '@/features/images/components/image-preview-placeholder'
@@ -33,8 +33,8 @@ interface ImageListItemProps {
   onToggleSelect?: (image: ImageRecord, itemId: string, modifiers?: ImageListActivateModifiers) => void
   renderOverlay?: ReactNode
   renderPersistentOverlay?: ReactNode
-  /** Tile action menu: mouse right-click at the pointer, a ⋯ button on touch. */
-  menuEntries?: ActionMenuEntry[]
+  /** Set on touch only: the action menu behind the tile's ⋯ button. */
+  getTouchMenu?: (image: ImageRecord) => ActionMenuEntry[]
   showDefaultQuickActions?: boolean
   interactive?: boolean
   blurPreview?: boolean
@@ -68,7 +68,7 @@ const ImageListItemComponent = memo(function ImageListItemComponent({
   onToggleSelect,
   renderOverlay,
   renderPersistentOverlay,
-  menuEntries,
+  getTouchMenu,
   showDefaultQuickActions = true,
   interactive = true,
   blurPreview = false,
@@ -183,11 +183,11 @@ const ImageListItemComponent = memo(function ImageListItemComponent({
     <div
       className={cn(
         'absolute right-2 top-2 z-30 flex items-center gap-2 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100',
-        menuEntries?.length && 'pointer-coarse:hidden',
+        getTouchMenu && 'hidden',
       )}
       onMouseDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
-      // Portals a quick action opens (the image editor) bubble here through React; keep them off the tile menu.
+      // Portals a quick action opens (the image editor) bubble here through React; keep them off the list's menu.
       onPointerDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.stopPropagation()}
     >
@@ -198,16 +198,16 @@ const ImageListItemComponent = memo(function ImageListItemComponent({
   ) : renderOverlay ? <div className="absolute right-2 top-2 z-30">{renderOverlay}</div> : null
 
   // Touch has no hover or right-click, and its long-press selects: the tile menu sits on a ⋯ button there.
-  const touchMenu = menuEntries?.length && !selectionMode ? (
+  const touchMenu = getTouchMenu && !selectionMode ? (
     <div
-      className="absolute right-2 top-2 z-30 hidden pointer-coarse:block"
+      className="absolute right-2 top-2 z-30"
       data-no-select-drag="true"
       onMouseDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.stopPropagation()}
     >
-      <ActionMenuButton entries={menuEntries} label={t({ ko: '작업', en: 'Actions' })} variant="overlay" size="icon-sm" motion="pop" />
+      <ActionMenuButton entries={() => getTouchMenu(image)} label={t({ ko: '작업', en: 'Actions' })} variant="overlay" size="icon-sm" />
     </div>
   ) : null
 
@@ -254,8 +254,7 @@ const ImageListItemComponent = memo(function ImageListItemComponent({
       <div className="image-list-selection-frame pointer-events-none absolute inset-0 z-20 rounded-(--theme-image-tile-radius)" />
     </div>
   )
-  const menuTile = menuEntries ? <ActionContextMenu entries={menuEntries} mouseOnly motion="pop">{tile}</ActionContextMenu> : tile
-  return chatActions ? <ChatThumbOverlay actions={renderOverlay} actionsClassName="z-30">{menuTile}</ChatThumbOverlay> : menuTile
+  return chatActions ? <ChatThumbOverlay actions={renderOverlay} actionsClassName="z-30">{tile}</ChatThumbOverlay> : tile
 })
 
 ImageListItemComponent.displayName = 'ImageListItem'

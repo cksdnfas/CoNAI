@@ -13,8 +13,10 @@ import { GenerationNarrowSplit, type GenerationNarrowView } from './components/g
 import { usePhoneToolsInMenu } from './components/generation-phone-menu'
 import { GENERATION_TOOLBAR_STATUS_SLOT_ID } from './components/generation-toolbar-status'
 import { useGenerationHistoryFeed } from './components/use-generation-history-feed'
+import { resolveAccountDraftOwner } from '@/features/auth/auth-permissions'
+import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useChatPage } from '@/features/codex-chat/chat-page-context'
-import { usePendingHistorySettingsLoad } from './history-settings-load-store'
+import { useGenerationCarry, usePendingHistorySettingsLoad } from './history-settings-load-store'
 import { GenerationLayoutControls } from './layout/generation-layout-controls'
 import { GenerationLayoutProvider, useGenerationLayout } from './layout/generation-layout-context'
 import { GenerationLayoutListEditor } from './layout/generation-layout-list-editor'
@@ -26,6 +28,7 @@ import {
   getImageGenerationTabs,
   parseImageGenerationTab,
   parseImageGenerationWorkflowId,
+  rememberGenerationTab,
   type ImageGenerationTab,
 } from './image-generation-tabs'
 
@@ -179,6 +182,19 @@ function ImageGenerationPageContent() {
     }
     setNarrowView('edit')
   }, [activeTab, pendingHistorySettingsLoad, selectedComfyWorkflowId, setSearchParams])
+
+  // "생성에 쓰기": 들고 온 그림은 마지막으로 보던 엔진 탭의 편집 칸 맨 위에 놓인다.
+  useEffect(() => {
+    if (isProviderTab) {
+      rememberGenerationTab(activeTab, selectedComfyWorkflowId)
+    }
+  }, [activeTab, isProviderTab, selectedComfyWorkflowId])
+  const carryNonce = useGenerationCarry(resolveAccountDraftOwner(useAuthStatusQuery().data))?.nonce
+  useEffect(() => {
+    if (carryNonce !== undefined) {
+      setNarrowView('edit')
+    }
+  }, [carryNonce])
 
   // 생성 요청이 큐에 들어가면 좁은 화면은 결과 보기로 넘겨 진행 상황을 바로 보여 준다.
   // 결과/기록 중 보고 있던 쪽은 그대로 둔다(기록을 보던 사람을 결과로 끌어가지 않는다).

@@ -93,7 +93,7 @@ const HEADER_NAVIGATION_LABELS: Record<HeaderNavigationItemKey, TranslationDicti
   sprite: { ko: '스프라이트', en: 'Sprites' },
   chat: { ko: '채팅', en: 'Chat' },
   upload: { ko: '업로드', en: 'Upload' },
-  files: { ko: '파일 보관함', en: 'Files' },
+  files: { ko: '파일함', en: 'Files' },
   wallpaper: { ko: '월페이퍼', en: 'Wallpaper' },
   settings: { ko: '설정', en: 'Settings' },
   search: { ko: '검색', en: 'Search' },

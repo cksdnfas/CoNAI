@@ -1,9 +1,9 @@
-import { CONTENT_PERMISSIONS } from '@conai/shared'
+import { CONTENT_PERMISSIONS, isViewerMediaName } from '@conai/shared'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useNavigate } from 'react-router-dom'
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AudioLines, ClipboardPaste, Download, FilePlus, Folder, FolderOpen, FolderUp, FolderInput, FolderPlus, LayoutGrid, List, Pencil, Puzzle, RefreshCw, Reply, Scissors, Search, Trash2, Upload } from 'lucide-react'
+import { AudioLines, ClipboardPaste, Download, FilePlus, Folder, FolderOpen, FolderUp, FolderInput, FolderPlus, LayoutGrid, List, Pencil, Puzzle, RefreshCw, Reply, Scissors, Search, Tags, Trash2, Upload } from 'lucide-react'
 import type { FileSearchStatus, StoredFileEntry, StoredFileSearchHit } from '@conai/shared'
 import { PageWithSidebar } from '@/components/common/page-with-sidebar'
 import { PageToolbar } from '@/components/common/page-toolbar'
@@ -13,7 +13,7 @@ import { SelectionActionBar, SelectionBarAction } from '@/components/common/sele
 import { ListPager } from '@/components/common/list-pager'
 import { PathBreadcrumbs } from '@/components/common/path-breadcrumbs'
 import { MoveDialog, NameDialog } from '@/components/common/entry-dialogs'
-import { ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
+import { ActionMenuButton, type ActionMenuEntries, type ActionMenuEntry } from '@/components/ui/action-menu'
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -27,11 +27,13 @@ import { Text } from '@/components/ui/text'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { SendToAudioDialog, useCanSendToAudio } from '@/features/audio/send-to-audio-dialog'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
-import { useChatDockedBesidePage } from '@/features/codex-chat/chat-reference'
-import { useCodexChatReference } from '@/features/codex-chat/codex-chat-context'
+import { useChatReferenceEntry } from '@/features/codex-chat/chat-reference'
 import { pageAction, pageArray, pageChoice, pageObject, pageText } from '@/features/codex-chat/page-action-helpers'
 import { useChatPageDataPermissions } from '@/features/codex-chat/use-chat-page-permissions'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
+import { FileSelectionActions } from '@/features/item-tools/item-selection-actions'
+import { useStartMediaTagJob } from '@/features/item-tools/media-tag-job'
+import { useItemMenu, type ItemMenuSlots } from '@/features/item-tools/use-item-menu'
 import { useI18n } from '@/i18n'
 import { triggerBrowserDownload } from '@/lib/api-client'
 import { FILES_QUERY_KEY, MAX_TEXT_DOCUMENT_BYTES, TEXT_FILE_PATTERN, createStoredFolder, deleteStoredFiles, getStoredFileNeighbors, listStoredFileRevisions, listStoredFiles, moveStoredFiles, renameStoredFile, restoreStoredFileRevision, searchStoredFiles, retryStoredFileIndex, storedFileDownloadUrl, storedFileRevisionsQueryKey, storedFileThumbnailUrl, uploadStoredFiles } from '@/lib/api-files'
@@ -105,7 +107,7 @@ function SearchSummary({ count, truncated, search }: { count: number; truncated:
   )
 }
 
-/** The file store as a picker (the attach window's 보관함 tab). */
+/** The file store as a picker (the attach window's 파일함 tab). */
 export interface FileBrowserPicker {
   /** The chosen entries (folders too with `pickFolders`). The choice survives moving between folders. */
   onPick: (files: StoredFileEntry[]) => void
@@ -124,7 +126,7 @@ export interface FileBrowserPicker {
 }
 
 /** Shared file store, also used as a file/folder picker. */
-export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolders = false, accept, refuse, refuseReason, picked, system = null, onSystemNavigate, workspaces, onOpenTrash }: Partial<FileBrowserPicker> & {
+export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolders = false, accept, refuse, refuseReason, picked, system = null, onSystemNavigate, workspaces, onOpenTrash, initialPreview = null }: Partial<FileBrowserPicker> & {
   /** The files page: project workspaces as the first sidebar group. */
   workspaces?: { onOpen: (id: string) => void; onCreate?: () => void }
   /** The files page: unified Recycle Bin sidebar entry. */
@@ -135,6 +137,8 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   system?: SystemFolderLocation | null
   /** With it, administrators get the "서버 폴더" sidebar group. */
   onSystemNavigate?: (location: SystemFolderLocation) => void
+  /** A file of this folder whose window is open from the start (a `?file=` link). */
+  initialPreview?: StoredFileEntry | null
 }) {
   const { t, formatDateTime, formatNumber } = useI18n()
   const navigateToExtension = useNavigate()
@@ -170,7 +174,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const [moveTarget, setMoveTarget] = useState('')
   /** What the move dialog moves when it is not the selection (the previewed file, which may not be listed). */
   const [moveIds, setMoveIds] = useState<string[] | null>(null)
-  const [preview, setPreview] = useState<StoredFileEntry | null>(null)
+  const [preview, setPreview] = useState(initialPreview)
   /** The document editor: `entry` null writes a new document in this folder. */
   const [editor, setEditor] = useState<{ entry: StoredFileEntry | null } | null>(null)
   const [audioSend, setAudioSend] = useState<StoredFileEntry[] | null>(null)
@@ -237,11 +241,11 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const selectable = isPicker ? entries.filter(pickable) : entries
   const checked = isPicker ? chosen.map((entry) => entry.id) : selected
   const audioSelection = selection.length > 0 && selection.every((entry) => entry.kind === 'file' && mediaKind(entry) === 'audio')
-  // "채팅에 참조": files go on the docked chat's next message, the same reference as the paperclip's 보관함 tab.
-  const chatDocked = useChatDockedBesidePage()
-  const chatReference = useCodexChatReference()
-  const chatRef = !isPicker && chatDocked ? chatReference : null
   const selectedFiles = selection.filter((entry) => entry.kind === 'file')
+  // "채팅에 참조": files go on the chat's next message, the same reference as the paperclip's 파일함 tab.
+  const selectionReference = useChatReferenceEntry()({ kind: 'files', entries: selectedFiles }, () => setSelected([]))
+  const itemMenu = useItemMenu()
+  const startTagJob = useStartMediaTagJob()
   // A name edited in place needs its item on this page; once it is gone (another page, a delete, a search) the draft goes too.
   const renamingEntry = nameDialog?.inline && !searching ? entries.find((entry) => entry.id === nameDialog.id) : undefined
   if (nameDialog?.inline && renamingEntry === undefined) setNameDialog(null)
@@ -290,19 +294,19 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const writerName = (source: { via?: string; profileName?: string } | null) => (source ? [source.via, source.profileName].filter(Boolean).join(' · ') : null)
 
   useChatPageRegistration(chatPage ? {
-    kind: 'files', title: t({ ko: '파일 보관함', en: 'File store' }), resourceId: `shared:${parentId ?? 'root'}`, localRevision: JSON.stringify([selected, preview?.id, nameDialog, moveOpen, searchOpen, searchInput, searchScope, sortOrder]),
+    kind: 'files', title: t({ ko: '파일함', en: 'File store' }), resourceId: `shared:${parentId ?? 'root'}`, localRevision: JSON.stringify([selected, preview?.id, nameDialog, moveOpen, searchOpen, searchInput, searchScope, sortOrder]),
     reviewRevision: JSON.stringify([selected, preview?.id, nameDialog]),
     fields: [
       { id: 'viewMode', label: t({ ko: '목록 표시', en: 'List view' }), type: 'select', value: viewMode, options: ['grid', 'list'], viewOnly: true },
       { id: 'sort', label: t({ ko: '목록 정렬 (기준:방향, 폴더가 먼저)', en: 'List order (key:direction, folders first)' }), type: 'select', value: `${sortOrder.sort}:${sortOrder.direction}`, options: sortKeys.flatMap((key) => [`${key}:asc`, `${key}:desc`]), viewOnly: true },
       { id: 'search', label: t({ ko: '파일 검색어 (이름·내용, 빈 값은 검색 닫기)', en: 'File search (name or text; empty closes search)' }), type: 'text', value: searchOpen ? searchInput : '' },
-      ...(searching && parentId !== null ? [{ id: 'searchScope', label: t({ ko: '검색 범위 (all 전체 보관함, folder 현재 폴더 아래)', en: 'Search scope (all: whole store, folder: below the open folder)' }), type: 'select' as const, value: searchScope, options: ['all', 'folder'] }] : []),
+      ...(searching && parentId !== null ? [{ id: 'searchScope', label: t({ ko: '검색 범위 (all 파일함 전체, folder 현재 폴더 아래)', en: 'Search scope (all: whole store, folder: below the open folder)' }), type: 'select' as const, value: searchScope, options: ['all', 'folder'] }] : []),
       ...(nameDialog ? [{ id: 'name', label: t({ ko: '폴더·파일 이름 입력', en: 'Folder or file name draft' }), type: 'text' as const, value: nameDialog.name }] : []),
       ...(moveOpen ? [{ id: 'moveTarget', label: t({ ko: '이동할 폴더 (빈 값은 최상위)', en: 'Destination folder (empty means root)' }), type: 'select' as const, value: moveTarget, options: ['', ...folders.filter((entry) => !selected.includes(entry.folder.id)).map((entry) => entry.folder.id)].slice(0, 100) }] : []),
     ],
     data: {
       files: entries.slice(0, 512).map((entry) => ({ id: entry.id, name: entry.name, kind: entry.kind, mimeType: entry.mimeType, bytes: entry.size })), selected: selection.map((entry) => ({ id: entry.id, name: entry.name })), total: searching ? entries.length : query.data?.total ?? 0, offset: searching ? 0 : offset,
-      ...(preview ? { previewing: preview.id } : {}),
+      ...(preview ? { previewing: { id: preview.id, name: preview.name, mimeType: preview.mimeType } } : {}),
       // Names and writers of the previewed file's versions only: their text stays out (open the document to read it).
       ...(versions.length ? { previewVersions: versions.slice(0, 30).map((version) => ({ id: version.id, at: version.replacedAt, by: writerName(version.replacedBy) })) } : {}),
     },
@@ -342,11 +346,11 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
         return
       }
       const entry = entries.find((item) => item.id === String(args.id))
-      if (!entry) throw new Error('보관함에 없는 파일이야.')
+      if (!entry) throw new Error('파일함에 없는 파일이야.')
       if (id === 'files.preview') setPreview(entry)
       else if (id === 'files.rename') setNameDialog({ id: entry.id, name: entry.name })
       else if (id === 'files.edit_document' && editableDocuments.includes(entry)) { setPreview(null); setEditor({ entry }) }
-      else throw new Error('보관함에 없는 작업이야.')
+      else throw new Error('파일함에 없는 작업이야.')
     },
   } : null)
 
@@ -408,15 +412,15 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
     const hasFolder = ids.some((id) => byId.get(id)?.kind === 'folder' || folderById.has(id))
     const description = protectedDelete === true
       ? (hasFolder
-        ? t({ ko: '선택한 폴더와 안의 하위 항목을 휴지통으로 보내고 나중에 복원할 수 있어. 채팅·게시물 등에서 쓰는 파일이 들어 있으면 이동되지 않아.', en: 'Move selected folders and everything inside them to the recycle bin where they can be restored. Nothing moves if any file is used in chats, posts, or saved assets.' })
-        : t({ ko: '선택한 항목을 휴지통으로 보내고 나중에 복원할 수 있어. 채팅·게시물 등에서 쓰는 파일은 이동되지 않아.', en: 'Move selected items to the recycle bin where they can be restored. Files used in chats, posts, or saved assets cannot be deleted.' }))
+        ? t({ ko: '선택한 폴더와 안의 하위 항목을 휴지통으로 보내고 나중에 복원할 수 있어. 채팅·프로필·게시물 등에서 쓰는 항목이나 로어북이 들어 있으면 이동되지 않아.', en: 'Move selected folders and everything inside them to the recycle bin where they can be restored. Nothing moves if anything inside is used by a chat, profile or post, or is a lorebook.' })
+        : t({ ko: '선택한 항목을 휴지통으로 보내고 나중에 복원할 수 있어. 채팅·프로필·게시물 등에서 쓰는 파일은 이동되지 않아.', en: 'Move selected items to the recycle bin where they can be restored. Files used in chats, profiles, posts, or saved assets cannot be deleted.' }))
       : protectedDelete === false
         ? (hasFolder
-          ? t({ ko: '선택한 폴더와 안의 하위 폴더·파일까지 영구 삭제해. 채팅·게시물 등에서 쓰는 파일이 들어 있으면 삭제되지 않아. 삭제한 항목은 되돌릴 수 없어.', en: 'Permanently delete selected folders and all subfolders and files inside them. Nothing is deleted if any file is used in chats, posts, or saved assets. This cannot be undone.' })
-          : t({ ko: '선택한 항목과 원본 파일을 영구 삭제해. 채팅·게시물 등에서 쓰는 파일은 삭제되지 않아. 삭제한 항목은 되돌릴 수 없어.', en: 'Permanently delete selected items and original files. Files used in chats, posts, or saved assets cannot be deleted. This cannot be undone.' }))
+          ? t({ ko: '선택한 폴더와 안의 하위 폴더·파일까지 영구 삭제해. 채팅·프로필·게시물 등에서 쓰는 항목이나 로어북이 들어 있으면 삭제되지 않아. 삭제한 항목은 되돌릴 수 없어.', en: 'Permanently delete selected folders and all subfolders and files inside them. Nothing is deleted if anything inside is used by a chat, profile or post, or is a lorebook. This cannot be undone.' })
+          : t({ ko: '선택한 항목과 원본 파일을 영구 삭제해. 채팅·프로필·게시물 등에서 쓰는 파일은 삭제되지 않아. 삭제한 항목은 되돌릴 수 없어.', en: 'Permanently delete selected items and original files. Files used in chats, profiles, posts, or saved assets cannot be deleted. This cannot be undone.' }))
         : (hasFolder
-          ? t({ ko: '선택한 폴더와 안의 하위 항목을 삭제해. 보호 설정에 따라 휴지통으로 가거나 영구 삭제될 수 있고, 채팅·게시물 등에서 쓰는 파일이 들어 있으면 삭제되지 않아.', en: 'Delete selected folders and everything inside them. Items move to the recycle bin or are deleted permanently depending on the protection setting; files used in chats, posts, or saved assets block deletion.' })
-          : t({ ko: '선택한 항목을 삭제해. 보호 설정에 따라 휴지통으로 가거나 영구 삭제될 수 있고, 채팅·게시물 등에서 쓰는 파일은 삭제되지 않아.', en: 'Delete selected items. Items move to the recycle bin or are deleted permanently depending on the protection setting; files used in chats, posts, or saved assets cannot be deleted.' }))
+          ? t({ ko: '선택한 폴더와 안의 하위 항목을 삭제해. 보호 설정에 따라 휴지통으로 가거나 영구 삭제될 수 있고, 채팅·프로필·게시물 등에서 쓰는 항목이나 로어북이 들어 있으면 삭제되지 않아.', en: 'Delete selected folders and everything inside them. Items move to the recycle bin or are deleted permanently depending on the protection setting; nothing is deleted if anything inside is used by a chat, profile or post, or is a lorebook.' })
+          : t({ ko: '선택한 항목을 삭제해. 보호 설정에 따라 휴지통으로 가거나 영구 삭제될 수 있고, 채팅·프로필·게시물 등에서 쓰는 파일은 삭제되지 않아.', en: 'Delete selected items. Items move to the recycle bin or are deleted permanently depending on the protection setting; files used in chats, profiles, posts, or saved assets cannot be deleted.' }))
     const confirmed = await confirm({
       title: protectedDelete === true ? t({ ko: '선택한 항목을 휴지통으로 보낼까?', en: 'Move selected items to the recycle bin?' }) : t({ ko: '선택한 항목을 삭제할까?', en: 'Delete selected items?' }),
       description,
@@ -435,44 +439,46 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   }
   const showInFolder = (entry: StoredFileEntry): ActionMenuEntry => ({ key: 'show-in-folder', label: t({ ko: '폴더에서 보기', en: 'Show in folder' }), icon: FolderOpen, onSelect: () => { setPreview(null); navigate(entry.parentId) } })
   const sendToAudio = (entry: StoredFileEntry): ActionMenuEntry => entry.kind === 'file' && canSendAudio && mediaKind(entry) === 'audio' && { key: 'audio', label: t({ ko: '오디오로 보내기', en: 'Send to Audio' }), icon: AudioLines, onSelect: () => setAudioSend([entry]) }
-  const chatReferenceEntry = (entry: StoredFileEntry): ActionMenuEntry => entry.kind === 'file' && chatRef !== null && (chatRef.draftAttachments.some((file) => file.id === entry.id)
-    ? { key: 'chat-reference', label: t({ ko: '채팅 참조 빼기', en: 'Remove chat reference' }), icon: Reply, onSelect: () => chatRef.removeAttachment(entry.id) }
-    : { key: 'chat-reference', label: t({ ko: '채팅에 참조', en: 'Reference in chat' }), icon: Reply, onSelect: () => chatRef.addAttachments([entry]) })
   /** A search hit whose text was not fully extracted can be extracted again. */
   const retryable = (entry: StoredFileEntry) => ['partial', 'empty', 'error'].includes(hitById.get(entry.id)?.extractionState ?? '')
   /**
-   * One row's actions, for its ⋯ button and its right-click / long-press menu. A search hit has no cut (a paste is
-   * judged against the open folder, not the hit's) and renames in the dialog (the hit list has no in-place editor).
+   * What the list adds to one row's shared menu (its ⋯ button and its right-click / long-press). A search hit has no cut
+   * (a paste is judged against the open folder, not the hit's) and renames in the dialog (the hit list has no in-place
+   * editor).
    */
-  const rowEntries = (entry: StoredFileEntry): ActionMenuEntry[] => [
-    searching && showInFolder(entry),
-    sendToAudio(entry),
-    entry.kind === 'file' && { key: 'download', label: t({ ko: '다운로드', en: 'Download' }), icon: Download, onSelect: () => download(entry) },
-    chatReferenceEntry(entry),
-    retryable(entry) && { key: 'reindex', label: t({ ko: '다시 추출', en: 'Retry extraction' }), icon: RefreshCw, disabled: retryExtraction.isPending, onSelect: () => retryExtraction.mutate(entry.id) },
-    '-',
-    canOrganize && !searching && { key: 'cut', label: t({ ko: '잘라내기', en: 'Cut' }), icon: Scissors, disabled: busy, onSelect: () => cutSelection(selected.includes(entry.id) ? selected : [entry.id]) },
-    canOrganize && { key: 'rename', label: t({ ko: '이름 변경', en: 'Rename' }), icon: Pencil, disabled: busy, onSelect: () => setNameDialog({ id: entry.id, name: entry.name, inline: !searching }) },
-    canOrganize && { key: 'move', label: t({ ko: '이동', en: 'Move' }), icon: FolderInput, disabled: busy, onSelect: () => { setSelected([entry.id]); setMoveTarget(entry.parentId ?? ''); setMoveOpen(true) } },
-    '-',
-    canDelete && { key: 'delete', label: t({ ko: '삭제', en: 'Delete' }), icon: Trash2, destructive: true, disabled: busy, onSelect: () => void remove([entry.id]) },
-  ]
+  const rowSlots = (entry: StoredFileEntry): ItemMenuSlots => ({
+    top: [
+      searching && showInFolder(entry),
+      sendToAudio(entry),
+      entry.kind === 'file' && { key: 'download', label: t({ ko: '다운로드', en: 'Download' }), icon: Download, onSelect: () => download(entry) },
+    ],
+    tag: canOrganize && entry.kind === 'file' && isViewerMediaName(entry.name) && { key: 'tag', label: t({ ko: '태그 추출', en: 'Extract tags' }), icon: Tags, onSelect: () => void startTagJob({ fileIds: [entry.id] }) },
+    organize: [
+      retryable(entry) && { key: 'reindex', label: t({ ko: '다시 추출', en: 'Retry extraction' }), icon: RefreshCw, disabled: retryExtraction.isPending, onSelect: () => retryExtraction.mutate(entry.id) },
+      canOrganize && !searching && { key: 'cut', label: t({ ko: '잘라내기', en: 'Cut' }), icon: Scissors, disabled: busy, onSelect: () => cutSelection(selected.includes(entry.id) ? selected : [entry.id]) },
+      canOrganize && { key: 'rename', label: t({ ko: '이름 변경', en: 'Rename' }), icon: Pencil, disabled: busy, onSelect: () => setNameDialog({ id: entry.id, name: entry.name, inline: !searching }) },
+      canOrganize && { key: 'move', label: t({ ko: '이동', en: 'Move' }), icon: FolderInput, disabled: busy, onSelect: () => { setSelected([entry.id]); setMoveTarget(entry.parentId ?? ''); setMoveOpen(true) } },
+    ],
+    remove: canDelete && { key: 'delete', label: t({ ko: '삭제', en: 'Delete' }), icon: Trash2, destructive: true, disabled: busy, onSelect: () => void remove([entry.id]) },
+  })
+  /** Built when the row's menu opens; a file can always be downloaded, a folder may have nothing to offer. */
+  const rowMenu = (entry: StoredFileEntry): ActionMenuEntries => entry.kind === 'folder' && !searching && !canOrganize && !canDelete
+    ? []
+    : () => itemMenu({ kind: 'file', entry }, rowSlots(entry))
   /** The previewed file deleted: the next file of its folder takes its place (or the one before); the last one closes. */
   const removePreview = async (entry: StoredFileEntry) => {
-    const around = await getStoredFileNeighbors(entry.id, order).catch(() => null)
+    const around = await getStoredFileNeighbors(entry, order).catch(() => null)
     if (await remove([entry.id])) setPreview((current) => (current?.id === entry.id ? around?.next ?? around?.previous ?? null : current))
   }
-  /** The preview's ⋯ menu, on the previewed file itself (it need not be on the listed page). */
-  const previewMenu = (entry: StoredFileEntry): ActionMenuEntry[] => [
-    (searching || entry.parentId !== parentId) && showInFolder(entry),
-    sendToAudio(entry),
-    chatReferenceEntry(entry),
-    '-',
-    canOrganize && { key: 'rename', label: t({ ko: '이름 변경', en: 'Rename' }), icon: Pencil, disabled: busy, onSelect: () => setNameDialog({ id: entry.id, name: entry.name }) },
-    canOrganize && { key: 'move', label: t({ ko: '이동', en: 'Move' }), icon: FolderInput, disabled: busy, onSelect: () => { setMoveIds([entry.id]); setMoveTarget(entry.parentId ?? ''); setMoveOpen(true) } },
-    '-',
-    canDelete && { key: 'delete', label: t({ ko: '삭제', en: 'Delete' }), icon: Trash2, destructive: true, disabled: busy, onSelect: () => void removePreview(entry) },
-  ]
+  /** What the preview adds to the shared menu, on the previewed file itself (it need not be on the listed page). */
+  const previewSlots = (entry: StoredFileEntry): ItemMenuSlots => ({
+    top: [(searching || entry.parentId !== parentId) && showInFolder(entry), sendToAudio(entry)],
+    organize: [
+      canOrganize && { key: 'rename', label: t({ ko: '이름 변경', en: 'Rename' }), icon: Pencil, disabled: busy, onSelect: () => setNameDialog({ id: entry.id, name: entry.name }) },
+      canOrganize && { key: 'move', label: t({ ko: '이동', en: 'Move' }), icon: FolderInput, disabled: busy, onSelect: () => { setMoveIds([entry.id]); setMoveTarget(entry.parentId ?? ''); setMoveOpen(true) } },
+    ],
+    remove: canDelete && { key: 'delete', label: t({ ko: '삭제', en: 'Delete' }), icon: Trash2, destructive: true, disabled: busy, onSelect: () => void removePreview(entry) },
+  })
   /** A sidebar folder's actions (null: the top row): the list's dialogs and confirmation, for that folder. */
   const folderMenu = (folder: StoredFileEntry | null): ActionMenuEntry[] => [
     canOrganize && { key: 'new-folder', label: t({ ko: '새 폴더', en: 'New folder' }), icon: FolderPlus, disabled: busy, onSelect: () => setNameDialog({ name: '', parent: folder?.id ?? null }) },
@@ -611,7 +617,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
         selected={selected}
         onToggle={toggle}
         onSelectAll={selectAll}
-        menu={(item) => rowEntries(byId.get(item.id)!)}
+        menu={(item) => rowMenu(byId.get(item.id)!)}
         formatSize={formatFileSize}
         onSelect={setSelected}
         cutIds={cut?.ids}
@@ -629,7 +635,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
                 onChange={(value) => setSearchScope(value === 'folder' ? 'folder' : 'all')}
                 ariaLabel={t({ ko: '검색 범위', en: 'Search scope' })}
                 items={[
-                  { value: 'all', label: t({ ko: '전체 보관함', en: 'Whole store' }) },
+                  { value: 'all', label: t({ ko: '파일함 전체', en: 'Whole store' }) },
                   { value: 'folder', label: t({ ko: '현재 폴더', en: 'This folder' }) },
                 ]}
               />
@@ -657,7 +663,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
         onToggle={toggle}
         onSelectAll={selectAll}
         canSelect={(item) => !isPicker || pickable(byId.get(item.id)!)}
-        menu={isPicker ? undefined : (item) => rowEntries(byId.get(item.id)!)}
+        menu={isPicker ? undefined : (item) => rowMenu(byId.get(item.id)!)}
         formatSize={formatFileSize}
         onSelect={isPicker ? undefined : setSelected}
         sort={sortOrder}
@@ -749,7 +755,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
       ) : (
         <PageWithSidebar
           storageKey="files"
-          sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })}
+          sidebarLabel={t({ ko: '파일함', en: 'Files' })}
           sidebar={sidebar}
           toolbar={<PageToolbar sticky start={canSearch && searchOpen ? searchField : <>{breadcrumbs}{query.data ? <Text variant="caption" className="tabular-nums">{t({ ko: '{count}개', en: '{count}' }, { count: formatNumber(query.data.total) })}</Text> : null}</>} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}
         >
@@ -762,10 +768,11 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
           selectedCount={selected.length}
           onClear={() => setSelected([])}
           responsiveActions
-          actions={canOrganize || canDelete || (canSendAudio && audioSelection) || (chatRef && selectedFiles.length > 0) ? (
+          actions={canOrganize || canDelete || (canSendAudio && audioSelection) || selectionReference ? (
             <>
-              {chatRef && selectedFiles.length > 0 ? <SelectionBarAction icon={Reply} label={t({ ko: '채팅에 참조', en: 'Reference in chat' })} onClick={() => { chatRef.addAttachments(selectedFiles); setSelected([]) }} /> : null}
+              {selectionReference ? <SelectionBarAction icon={Reply} label={selectionReference.label} onClick={selectionReference.onSelect} /> : null}
               {canSendAudio && audioSelection ? <SelectionBarAction icon={AudioLines} label={t({ ko: '오디오로 보내기', en: 'Send to Audio' })} disabled={busy} onClick={() => setAudioSend(selection)} /> : null}
+              <FileSelectionActions files={selectedFiles} selectedCount={selected.length} disabled={busy} onDone={() => setSelected([])} />
               {canOrganize ? <SelectionBarAction icon={Pencil} label={t({ ko: '이름 변경', en: 'Rename' })} disabled={selection.length !== 1 || busy} onClick={() => setNameDialog({ id: selection[0].id, name: selection[0].name, inline: !searching })} /> : null}
               {canOrganize ? <SelectionBarAction icon={FolderInput} label={t({ ko: '이동', en: 'Move' })} disabled={busy} onClick={() => { setMoveTarget(searching ? selection[0]?.parentId ?? '' : parentId ?? ''); setMoveOpen(true) }} /> : null}
               {canDelete ? <SelectionBarAction icon={Trash2} label={t({ ko: '삭제', en: 'Delete' })} variant="destructive" disabled={busy} onClick={() => void remove()} /> : null}
@@ -796,7 +803,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
       />
 
       <SendToAudioDialog files={audioSend} onClose={() => setAudioSend(null)} />
-      {preview ? <FilePreview entry={preview} order={order} menu={previewMenu(preview)} onClose={() => setPreview(null)} onNavigate={setPreview} onEdit={canUpload ? (entry) => { setPreview(null); setEditor({ entry }) } : undefined} /> : null}
+      {preview ? <FilePreview entry={preview} order={order} menu={previewSlots} onClose={() => setPreview(null)} onNavigate={setPreview} onEdit={canUpload ? (entry) => { setPreview(null); setEditor({ entry }) } : undefined} /> : null}
       {editor ? (
         <FileTextEditor
           key={editor.entry?.id ?? 'new'}

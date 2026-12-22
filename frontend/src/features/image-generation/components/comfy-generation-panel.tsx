@@ -42,6 +42,7 @@ import { ComfyModuleSaveModal } from './comfy-module-save-modal'
 import { ComfyServerRegistrationModal } from './comfy-server-registration-modal'
 import { ComfyWorkflowControllerPanel } from './comfy-workflow-controller-panel'
 import { ComfyWorkflowPicker } from './comfy-workflow-picker'
+import { GenerationCarryStrip } from './generation-carry-strip'
 
 const ComfyWorkflowAuthoringModalLazy = lazy(() => import('./comfy-workflow-authoring-modal').then((module) => ({ default: module.ComfyWorkflowAuthoringModal })))
 import { GenerationBlockLayout } from '../layout/generation-block-layout'
@@ -475,6 +476,7 @@ export function ComfyGenerationPanel({
           </Alert>
         ) : null}
 
+        {selectedWorkflowId === null ? <GenerationCarryStrip surface="comfy-home" /> : null}
         {selectedWorkflowId === null ? (
           <ComfyHomeLayout
             columns={homeBlockLayout}
@@ -521,6 +523,7 @@ export function ComfyGenerationPanel({
             serverTests={comfyServerTests}
             selectedTarget={selectedTarget}
             workflowDraft={workflowDraft}
+            carrySurface={workflowDraftOwnerId === selectedWorkflow.id ? `comfy:${selectedWorkflow.id}` : undefined}
             queueRegistrationCount={queueRegistrationCount}
             isGenerating={isComfyGenerating}
             loraOptions={loraOptions}

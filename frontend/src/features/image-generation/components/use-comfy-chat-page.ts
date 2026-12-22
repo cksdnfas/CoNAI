@@ -9,11 +9,12 @@ import { IMAGE_GENERATION_TARGET_GROUP_KEY, useGenerationTargetGroupPath } from 
 import { useQuery } from '@tanstack/react-query'
 import type { WorkflowMarkedField, WorkflowResultViewMode } from '@/lib/api-image-generation-types'
 import { comfyRefModLibraryQueryKey, getComfyRefModLibrary } from '@/lib/api-image-generation-workflows'
-import { uploadWorkflowInputAsset, deleteWorkflowInputAsset, readableUploadName } from '@/lib/api-workflow-input-assets'
+import { uploadWorkflowInputAsset, deleteWorkflowInputAsset, importWorkflowInputAsset, readableUploadName, workflowInputFileInfo } from '@/lib/api-workflow-input-assets'
 import { getImageDraftRevision, type WorkflowFieldDraftValue } from '../image-generation-shared'
 import { applyComfyChatNode, comfyNodeChatData, COMFY_NODE_PATCH_SCHEMA } from './comfy-chat-node'
-import { normalizeMiniMaxH3DirectorNodeValue, getMiniMaxH3DirectorAssets, isMiniMaxH3DirectorInputLink } from './minimax-h3-director-dasiwa-utils'
+import { normalizeMiniMaxH3DirectorNodeValue, getMiniMaxH3DirectorAssets, isMiniMaxH3DirectorInputLink, isWorkflowInputAssetRef } from './minimax-h3-director-dasiwa-utils'
 import { applyMiniMaxDirectorChatMedia } from './comfy-chat-director-media'
+import { acceptsWorkflowMedia } from './workflow-media-field-input'
 import { getSnapRefSimpleAssets, readSnapRefSimpleSlots, writeSnapRefSimpleSlots } from './snapref-simple-utils'
 import { useChatPresetInsertion } from './use-chat-preset-insertion'
 import { useChatCharacterSettingInsertion } from './use-chat-character-setting-insertion'
@@ -54,7 +55,7 @@ export function useComfyChatPage(workflow: { id: number; name: string; assistant
   const active = workflow?.id === ownerId
   const safe = active ? marked.filter((field) => !protectedField(field)) : []
   const nodeFields = safe.filter((field) => field.type === 'node' && ['minimax_h3_director_dasiwa', 'power_lora_loader_rgthree', SNAPREF_SIMPLE_NODE_EDITOR].includes(field.node_editor ?? ''))
-  const mediaFields = safe.filter((field) => field.type === 'image' || field.node_editor === SNAPREF_SIMPLE_NODE_EDITOR || (field.node_editor === 'minimax_h3_director_dasiwa' && (field.node_visible_fields ?? ['timeline_data']).includes('timeline_data') && !isMiniMaxH3DirectorInputLink(normalizeMiniMaxH3DirectorNodeValue(draft[field.id]).timeline_data)))
+  const mediaFields = safe.filter((field) => field.type === 'image' || field.type === 'audio' || field.type === 'video' || field.node_editor === SNAPREF_SIMPLE_NODE_EDITOR || (field.node_editor === 'minimax_h3_director_dasiwa' && (field.node_visible_fields ?? ['timeline_data']).includes('timeline_data') && !isMiniMaxH3DirectorInputLink(normalizeMiniMaxH3DirectorNodeValue(draft[field.id]).timeline_data)))
   const media = useChatPageMedia(mediaFields.map((field) => field.id))
   const promptTargets = safe.filter((field) => field.type === 'text' || field.type === 'textarea').map((field) => field.id)
   const presets = useChatPresetInsertion(promptTargets)
@@ -92,7 +93,7 @@ export function useComfyChatPage(workflow: { id: number; name: string; assistant
   useChatPageRegistration(options.enabled !== false ? {
     kind: 'comfyui', title: workflow ? t({ ko: 'ComfyUI · {name}', en: 'ComfyUI · {name}' }, { name: workflow.name }).slice(0, 160) : 'ComfyUI', resourceId: workflow ? String(workflow.id) : 'comfy-picker', fields: [...fields, ...lossless.fields], localRevision: JSON.stringify([getImageDraftRevision(draft), marked, workflow?.assistant_revision]),
     data: { recentRuns: runs.recentRuns, generating: runs.generating, workflows: workflowChoices.map((item) => ({ id: item.id, name: item.name })), seedFields: seedFields.map((field) => field.id), nodes: chatNodes, media: media.candidates, presets: presets.candidates,
-      options: { ...Object.fromEntries(safe.filter((field) => field.options?.length).map((field) => [field.id, field.options!.slice(0, 512)])), loras: (options.loraOptions ?? []).slice(0, 512) }, selected: { workflowId: workflow?.id ?? 0, ...(options.route !== undefined ? { route: options.route, targetGroup: workflow?.result_view_mode === 'artifact_explorer' ? '' : targetGroup ?? '' } : {}), name: workflow?.name ?? '', queueCount: options.queueCount, inputs: safe.filter((field) => field.type !== 'image' && field.type !== 'node').slice(0, 20).map((field) => ({ id: field.id, label: pageFreeText(field.label), value: pageFreeText(String(draft[field.id] ?? '').slice(0, 240)) })), nodes: chatNodes.slice(0, 10).map(nodeRunSummary), images: mediaFields.map((field) => ({ fieldId: field.id, label: field.label, name: mediaName(draft[field.id]) })) } },
+      options: { ...Object.fromEntries(safe.filter((field) => field.options?.length).map((field) => [field.id, field.options!.slice(0, 512)])), loras: (options.loraOptions ?? []).slice(0, 512) }, selected: { workflowId: workflow?.id ?? 0, ...(options.route !== undefined ? { route: options.route, targetGroup: workflow?.result_view_mode === 'artifact_explorer' ? '' : targetGroup ?? '' } : {}), name: workflow?.name ?? '', queueCount: options.queueCount, inputs: safe.filter((field) => !mediaFields.includes(field) && field.type !== 'node').slice(0, 20).map((field) => ({ id: field.id, label: pageFreeText(field.label), value: pageFreeText(String(draft[field.id] ?? '').slice(0, 240)) })), nodes: chatNodes.slice(0, 10).map(nodeRunSummary), images: mediaFields.map((field) => ({ fieldId: field.id, label: field.label, name: mediaName(draft[field.id]) })) } },
     actions: [...(workflow && active ? runs.actions : []), ...media.actions, ...presets.actions, ...characterSettingActions, ...artStyleActions,
       ...(nodeFields.length ? [pageAction('comfy.node', t({ ko: 'H3·LoRA·SnapRef 노드 입력', en: 'Edit H3, LoRA or SnapRef inputs' }), t({ ko: 'nodes에 나온 노드별 schema에 맞춰 patch를 입력해. 타임라인은 기존 미디어 ID만 편집하고 새 미디어는 media.attach로 등록해. SnapRef 사진도 media.attach(slot 1–8)로 넣고, patch는 모드·충실도·어댑터와 사진별 강도·제거만 바꿔.', en: 'Match patch to the node-specific schema in nodes. Edit existing timeline media IDs; attach new media with media.attach. SnapRef pictures also go in with media.attach (slot 1–8); its patch changes mode, fidelity, adapter and each picture\'s strength or removal.' }), pageObject({ fieldId: pageChoice(nodeFields.map((field) => field.id)), patch: COMFY_NODE_PATCH_SCHEMA }, ['fieldId', 'patch']))] : []),
       ...(options.onSelect && workflowChoices.length ? [pageAction('comfy.select', t({ ko: '워크플로 선택', en: 'Select workflow' }), t({ ko: '등록된 워크플로를 선택해. 선택한 화면이 바로 돌아오니 이어서 입력을 채워.', en: 'Select a registered workflow; the new screen comes back so you can fill its inputs next.' }), pageObject({ id: pageChoice(workflowChoices.map((item) => item.id)) }, ['id']))] : []),
@@ -151,19 +152,28 @@ export function useComfyChatPage(workflow: { id: number; name: string; assistant
       const field = safe.find((item) => item.id === args.fieldId)
       if (!field) throw new Error('입력 필드가 바뀌었어.')
       const next = { ...draft }
-      // Like the editor's remove and replace, SnapRef pictures CoNAI stored that a committed change drops are marked for deletion.
+      // Like the editor's remove and replace, SnapRef pictures, videos and sounds CoNAI stored that a committed change drops are marked for deletion.
       const commitField = (value: typeof next) => {
         const undo = commit(value)
-        if (field.node_editor === SNAPREF_SIMPLE_NODE_EDITOR) {
-          const snapRefAssets = (node: unknown) => getSnapRefSimpleAssets(node && typeof node === 'object' && !Array.isArray(node) ? node as Record<string, unknown> : {})
-          const kept = new Set(snapRefAssets(value[field.id]).map((asset) => asset.id))
-          for (const asset of snapRefAssets(draft[field.id])) if (!kept.has(asset.id)) void deleteWorkflowInputAsset(asset.id).catch(() => undefined)
+        if (field.node_editor === SNAPREF_SIMPLE_NODE_EDITOR || field.type === 'audio' || field.type === 'video') {
+          const storedAssets = (input: unknown) => isWorkflowInputAssetRef(input) ? [input] : getSnapRefSimpleAssets(input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : {})
+          const kept = new Set(storedAssets(value[field.id]).map((asset) => asset.id))
+          for (const asset of storedAssets(draft[field.id])) if (!kept.has(asset.id)) void deleteWorkflowInputAsset(asset.id).catch(() => undefined)
         }
         return undo
       }
       if (id === 'comfy.node') next[field.id] = applyComfyChatNode(field, draft[field.id], args.patch, options.loraOptions)
       else if (id === 'preset.insert') { const before = draft[field.id]; next[field.id] = presets.value(args, Array.isArray(before) ? before.join('\n\n') : String(before ?? '')) }
       else if (field.type === 'image') { next[field.id] = id === 'media.clear' ? '' : await (await media.load(args)).toImage(); assertCurrent() }
+      else if ((field.type === 'audio' || field.type === 'video') && id === 'media.clear') next[field.id] = ''
+      else if ((field.type === 'audio' || field.type === 'video') && id === 'media.attach') {
+        const asset = await importWorkflowInputAsset(args.source === 'file' ? 'files' : 'library', String(args.id))
+        try {
+          assertCurrent()
+          if (!acceptsWorkflowMedia(field.type, workflowInputFileInfo(asset))) throw new Error(field.type === 'audio' ? '이 입력에는 소리나 영상만 넣을 수 있어.' : '이 입력에는 영상만 넣을 수 있어.')
+          return commitField({ ...next, [field.id]: asset })
+        } catch (error) { void deleteWorkflowInputAsset(asset.id).catch(() => undefined); throw error }
+      }
       else if (field.node_editor === SNAPREF_SIMPLE_NODE_EDITOR) {
         const node = draft[field.id] && typeof draft[field.id] === 'object' && !Array.isArray(draft[field.id]) ? draft[field.id] as Record<string, unknown> : {}
         const slots = readSnapRefSimpleSlots(node)

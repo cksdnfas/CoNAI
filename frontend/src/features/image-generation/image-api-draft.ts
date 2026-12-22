@@ -359,3 +359,33 @@ export function imageApiReferenceCapacity(form: Pick<ImageApiFormDraft, 'provide
   }
   return IMAGE_API_MAX_REFERENCES[form.provider]
 }
+
+/** The picture slots that can take an image now. */
+export function imageApiImageTargets(form: ImageApiFormDraft) {
+  return [
+    ...(form.provider === 'gemini' && resolveGeminiDraftOptions(form).requiresBaseMask ? ['base_image', 'mask'] : []),
+    ...(form.references.length < imageApiReferenceCapacity(form) ? ['reference:new'] : []),
+    ...form.references.map((_, index) => `reference:${index}`),
+  ]
+}
+
+/** Fill one picture slot, or clear it without an image; throws when the slot or the reference limit refuses it. */
+export function placeImageApiImage(form: ImageApiFormDraft, target: string, image: SelectedImageDraft | undefined, t: (text: { ko: string; en: string }, params?: Record<string, number>) => string): ImageApiFormDraft {
+  const next = { ...form, references: [...form.references] }
+  if (target === 'base_image') {
+    next.geminiBaseImage = image
+    if (!image) next.geminiMaskImage = undefined
+  } else if (target === 'mask') {
+    next.geminiMaskImage = image
+  } else if (target === 'reference:new') {
+    if (!image) throw new Error(t({ ko: '참조로 넣을 이미지가 없어.', en: 'No image to add as a reference.' }))
+    next.references.push(image)
+  } else {
+    const index = Number(target.split(':')[1])
+    if (!(index in next.references)) throw new Error(t({ ko: '참조 칸을 찾지 못했어.', en: 'Reference slot not found' }))
+    if (image) next.references[index] = image
+    else next.references.splice(index, 1)
+  }
+  if (next.references.length > imageApiReferenceCapacity(next)) throw new Error(t({ ko: '참조 이미지는 {count}장까지야.', en: 'At most {count} reference images.' }, { count: imageApiReferenceCapacity(next) }))
+  return next
+}

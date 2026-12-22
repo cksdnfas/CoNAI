@@ -35,7 +35,7 @@ export function HeaderAccountMenu({ foldedSearch = false, foldedChat = false }: 
   const location = useLocation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { showSnackbar } = useSnackbar()
+  const { showSnackbar, closeSnackbar } = useSnackbar()
   const { t } = useI18n()
   const authStatusQuery = useAuthStatusQuery()
   const searchToggle = useHomeSearchToggle()
@@ -81,6 +81,7 @@ export function HeaderAccountMenu({ foldedSearch = false, foldedChat = false }: 
       })
       await queryClient.invalidateQueries({ queryKey: AUTH_STATUS_QUERY_KEY })
       closeMenu()
+      closeSnackbar()
       showSnackbar({ message: t('headerAccountMenu.signedOut'), tone: 'info' })
       navigate('/login', { replace: true })
     },

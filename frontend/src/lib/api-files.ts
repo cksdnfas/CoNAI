@@ -1,4 +1,6 @@
-import type { FileStoreDeleteResult, FileStoreListOrder, FileStoreListing, FileStoreSortDirection, FileStoreTrashBatchResult, FileStoreTrashListing, FileWriteSource, StoredAudioListing, StoredAudioMount, StoredAudioTrackSortKey, StoredFileEntry, StoredFileRevision, StoredFileSearchResult, StoredFileText } from '@conai/shared'
+import type { FileStoreDeleteResult, FileStoreListOrder, FileStoreListing, FileStoreSortDirection, FileStoreTrashBatchResult, FileStoreTrashListing, FileToLibraryResult, FileWriteSource, LibraryToFileResult, StoredAudioListing, StoredAudioMount, StoredAudioTrackSortKey, StoredFileEntry, StoredFileRevision, StoredFileSearchResult, StoredFileText } from '@conai/shared'
+import { isViewerMediaName } from '@conai/shared'
+import type { ImageRecord } from '@/types/image'
 import { requestApiData } from './api-request'
 import { buildApiUrl } from './api-url'
 import { UPLOAD_LIMITS } from './upload-limits'
@@ -20,13 +22,23 @@ export const listStoredFiles = (parentId: string | null, offset = 0, signal?: Ab
 export const searchStoredFiles = (query: string, signal?: AbortSignal, { limit, folderId }: { limit?: number; folderId?: string | null } = {}) =>
   requestApiData<StoredFileSearchResult>(`/api/files/search?q=${encodeURIComponent(query)}${limit ? `&limit=${limit}` : ''}${folderId ? `&folderId=${encodeURIComponent(folderId)}` : ''}`, { signal })
 export const listStoredFolders = (signal?: AbortSignal) => requestApiData<StoredFileEntry[]>(`/api/files/folders`, { signal })
-export const storedFileDownloadUrl = (id: string) => buildApiUrl(`/api/files/${encodeURIComponent(id)}/download`)
-export const storedFileViewUrl = (id: string) => buildApiUrl(`/api/files/${encodeURIComponent(id)}/view`)
-/** The files before and after `id` in its folder listed in `order` (pass the listing's order; default name, ascending). */
-export const getStoredFileNeighbors = (id: string, order: FileStoreListOrder = {}) => requestApiData<{ previous: StoredFileEntry | null; next: StoredFileEntry | null }>(`/api/files/${encodeURIComponent(id)}/neighbors${listOrderQuery(order).replace('&', '?')}`)
+/** A file by its id, or its entry where it may be a private chat attachment: /api/files answers 404 for those, even to their owner. */
+export type StoredFileRef = string | Pick<StoredFileEntry, 'id' | 'chatAttachment'>
+export const storedFileBase = (file: StoredFileRef) => typeof file !== 'string' && file.chatAttachment
+  ? `/api/codex-chat/attachments/${encodeURIComponent(file.id)}`
+  : `/api/files/${encodeURIComponent(typeof file === 'string' ? file : file.id)}`
+export const storedFileDownloadUrl = (file: StoredFileRef) => buildApiUrl(`${storedFileBase(file)}/download`)
+export const storedFileViewUrl = (file: StoredFileRef) => buildApiUrl(`${storedFileBase(file)}/view`)
+/**
+ * The files before and after `entry` in its folder listed in `order` (pass the listing's order; default name, ascending),
+ * among the files of the same window: viewer pictures and videos, or everything else.
+ */
+export const getStoredFileNeighbors = ({ id, name }: Pick<StoredFileEntry, 'id' | 'name'>, order: FileStoreListOrder = {}) => requestApiData<{ previous: StoredFileEntry | null; next: StoredFileEntry | null }>(`/api/files/${encodeURIComponent(id)}/neighbors?kind=${isViewerMediaName(name) ? 'viewer' : 'document'}${listOrderQuery(order)}`)
+/** Extract the tags of a stored picture or video; answers when the run ends (the first one may download a model). */
+export const tagStoredFile = (file: StoredFileRef) => requestApiData<ImageRecord>(`${storedFileBase(file)}/tag`, { method: 'POST', headers, body: JSON.stringify({ mode: 'missing' }) }, { timeoutMs: 300_000 })
 /** Small WebP preview of image and video files. */
 export const storedFileThumbnailUrl = (id: string) => buildApiUrl(`/api/files/${encodeURIComponent(id)}/thumbnail`)
-export const readStoredFileText = (id: string, offset = 0, revision?: string, signal?: AbortSignal) => requestApiData<StoredFileText>(`/api/files/${encodeURIComponent(id)}/text?offset=${offset}${revision ? `&revision=${encodeURIComponent(revision)}` : ''}`, { signal })
+export const readStoredFileText = (file: StoredFileRef, offset = 0, revision?: string, signal?: AbortSignal) => requestApiData<StoredFileText>(`${storedFileBase(file)}/text?offset=${offset}${revision ? `&revision=${encodeURIComponent(revision)}` : ''}`, { signal })
 export const createStoredFolder = (parentId: string | null, name: string) => requestApiData<StoredFileEntry>(`/api/files/folders`, { method: 'POST', headers, body: JSON.stringify({ parentId, name }) })
 export const renameStoredFile = (id: string, name: string) => requestApiData<StoredFileEntry>(`/api/files/${encodeURIComponent(id)}`, { method: 'PATCH', headers, body: JSON.stringify({ name }) })
 export const moveStoredFiles = (ids: string[], parentId: string | null) => requestApiData<void>(`/api/files/move`, { method: 'POST', headers, body: JSON.stringify({ ids, parentId }) })
@@ -56,6 +68,12 @@ export const readStoredFileRevision = (id: string, revisionId: string) => reques
 /** Put an earlier version back; the current text is kept as a version too. */
 export const restoreStoredFileRevision = (id: string, revisionId: string) => requestApiData<StoredFileEntry>(`/api/files/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revisionId)}/restore`, { method: 'POST', headers, body: '{}' })
 export const getStoredFile = (id: string) => requestApiData<StoredFileEntry>(`/api/files/${encodeURIComponent(id)}`)
+/** Save the picture or video to the library, or find the copy it holds; answers when done (a tag run on the file is waited for). */
+export const saveStoredFileToLibrary = (id: string) => requestApiData<FileToLibraryResult>(`/api/files/${encodeURIComponent(id)}/to-library`, { method: 'POST' }, { timeoutMs: 300_000 })
+/** Copy a library item into a folder under a free name, or find the copy the folder holds. */
+export const saveLibraryImageToFiles = (compositeHash: string, parentId: string | null) => requestApiData<LibraryToFileResult>(`/api/files/from-library`, { method: 'POST', headers, body: JSON.stringify({ compositeHash, parentId }) }, { timeoutMs: 300_000 })
+/** Copy the account's own chat attachment into a folder of the shared file box (null: the top level); a taken name gets a number. */
+export const storeChatAttachment = (id: string, parentId: string | null) => requestApiData<StoredFileEntry>(`${storedFileBase({ id, chatAttachment: true })}/store`, { method: 'POST', headers, body: JSON.stringify({ parentId }) }, { timeoutMs: 300_000 })
 export const deleteStoredFiles = (ids: string[]) => requestApiData<FileStoreDeleteResult>(`/api/files/delete`, { method: 'POST', headers, body: JSON.stringify({ ids }) })
 
 export const FILE_TRASH_PAGE_SIZE = 100
@@ -88,7 +106,7 @@ export function isRestrictedFileName(name: string) {
  * `relativePaths` (a folder upload): one `a/b/name.ext` per file, in the same order, relative to `parentId` (what
  * `File.webkitRelativePath` holds); the server creates the missing folders. Larger trees go in 20-file batches.
  */
-export async function uploadStoredFiles(parentId: string | null, files: File[], options: { allowAnyType?: boolean; chatThreadId?: number; relativePaths?: string[]; onConflict?: 'fail' | 'skip' } = {}) {
+export async function uploadStoredFiles(parentId: string | null, files: File[], options: { allowAnyType?: boolean; chatThreadId?: number; relativePaths?: string[]; onConflict?: 'fail' | 'skip' | 'rename' } = {}) {
   if (files.length === 0 || files.length > UPLOAD_LIMITS.maxFilesPerRequest) throw new Error('한 번에 1~20개 파일을 업로드할 수 있어. / Upload 1–20 files at a time.')
   if (options.relativePaths && options.relativePaths.length !== files.length) throw new Error('파일마다 경로가 하나씩 필요해. / Each file needs one relative path.')
   if (options.relativePaths && options.chatThreadId !== undefined) throw new Error('채팅 첨부로는 폴더를 올릴 수 없어. / Folders cannot be chat attachments.')
@@ -101,7 +119,7 @@ export async function uploadStoredFiles(parentId: string | null, files: File[], 
   const body = new FormData()
   if (options.relativePaths) body.append('paths', JSON.stringify(options.relativePaths))
   for (const file of files) body.append('files', file)
-  // `skip`: files whose name is taken by a file are left out; the result lists only the created ones.
+  // `skip`: files whose name is taken by a file are left out; the result lists only the created ones. `rename`: they get a free name.
   return requestApiData<StoredFileEntry[]>(options.chatThreadId !== undefined ? `/api/codex-chat/attachments/upload?threadId=${options.chatThreadId}` : `/api/files/upload?parentId=${parentId ?? ''}${options.onConflict ? `&onConflict=${options.onConflict}` : ''}`, { method: 'POST', body })
 }
 

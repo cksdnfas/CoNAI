@@ -53,6 +53,8 @@ import { ResolutionPicker, type DimensionBounds } from './resolution-picker'
 
 /** The NAI form sections as separately placeable blocks. */
 export type NaiEditorBlockNodes = Record<'filename' | 'prompt' | 'characters' | 'settings' | 'images' | 'references' | 'vibes', ReactNode>
+/** The collapsible picture sections; the panel holds their open state, so a picture placed from outside is visible. */
+export type NaiImageSection = 'images' | 'references' | 'vibes'
 
 type NaiOptionChange = (patch: Partial<Pick<NAIFormDraft, 'qualityToggle' | 'ucPreset' | 'enhance'>>) => void
 
@@ -107,6 +109,8 @@ export function NaiGenerationEditorSections({
   showActionSection,
   renderBlocks,
   fileNameField,
+  openSections,
+  onOpenSectionChange,
 }: {
   naiForm: NAIFormDraft
   setNaiForm: Dispatch<SetStateAction<NAIFormDraft>>
@@ -163,6 +167,8 @@ export function NaiGenerationEditorSections({
   renderBlocks?: (blocks: NaiEditorBlockNodes) => ReactNode
   /** The layout's file name field: the load buttons share its line (the `filename` block); without it they top the prompt. */
   fileNameField?: ReactNode
+  openSections: Record<NaiImageSection, boolean>
+  onOpenSectionChange: (section: NaiImageSection, open: boolean) => void
 }) {
   const { t } = useI18n()
   const hasCharacters = naiForm.characters.length > 0
@@ -385,7 +391,7 @@ export function NaiGenerationEditorSections({
   )
 
   const images = naiForm.action !== 'generate' ? (
-      <Section variant="settings" heading={t({ ko: '이미지', en: 'Images' })} collapsible defaultOpen={false} className="@container">
+      <Section variant="settings" heading={t({ ko: '이미지', en: 'Images' })} collapsible open={openSections.images} onOpenChange={(open) => onOpenSectionChange('images', open)} className="@container">
         <div className="space-y-4">
           <Field label={t({ ko: '원본 이미지', en: 'Source Image' })}>
             <div className="space-y-3">
@@ -477,7 +483,8 @@ export function NaiGenerationEditorSections({
 
   const references = (
     <NaiCharacterReferencesEditor
-      defaultOpen={supportsCharacterReference}
+      open={openSections.references}
+      onOpenChange={(open) => onOpenSectionChange('references', open)}
       supportsCharacterReference={supportsCharacterReference}
       model={naiForm.model}
       references={naiForm.characterReferences}
@@ -502,6 +509,8 @@ export function NaiGenerationEditorSections({
     <NaiVibesEditor
       vibes={naiForm.vibes}
       supportsVibes={supportsNaiVibes(naiForm.model)}
+      open={openSections.vibes}
+      onOpenChange={(open) => onOpenSectionChange('vibes', open)}
       encodesOnSubmit
       onAddImage={handleAddVibe}
       onRemove={handleRemoveVibe}

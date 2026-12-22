@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom'
 import { AudioLines, CircleAlert, Download, ExternalLink, LoaderCircle, Music, Pause, Play } from 'lucide-react'
 import type { ChatToolCall } from '@conai/shared'
 import { CompactPager } from '@/components/common/list-pager'
+import { ActionMenuButton } from '@/components/ui/action-menu'
 import { Button } from '@/components/ui/button'
 import { DisclosureButton } from '@/components/ui/disclosure-button'
 import { IconButton } from '@/components/ui/icon-button'
@@ -20,6 +21,7 @@ import { audioTakePath } from './audio-library-location'
 import { formatSeconds, ReviewPill } from './audio-candidate-list'
 import { audioPlayer, useAudioPlayerFor } from './audio-player'
 import { WaveformThumb } from './audio-waveform'
+import { useAudioTakeActions } from './use-audio-take-actions'
 
 /** Tool calls of the audio workspace (orders, takes): everything they make or fail is a sound, never an image. */
 export function isAudioWorkspaceCall(call: ChatToolCall) {
@@ -145,16 +147,17 @@ export function ChatAudioFileRow({ file }: { file: StoredFileEntry }) {
   )
 }
 
-/** One sound candidate: play in place, waveform, seed (or name), length, review state; `openInAudio` links to this take. */
+/** One sound candidate: play in place, waveform, seed (or name), length, review state, ⋯; `openInAudio` links to this take. */
 export function ChatAudioCandidateRow({ candidate, openInAudio = false }: { candidate: AudioCandidate; openInAudio?: boolean }) {
   const { t } = useI18n()
   const navigate = useNavigate()
+  const takeActions = useAudioTakeActions()
   const player = useAudioPlayerFor(candidate.id)
   const active = player.key === candidate.id
   const playing = active && player.playing
   const seed = candidate.provenance?.seed
   return (
-    <div className={cn('grid items-center gap-x-3 py-1.5 pl-2', openInAudio ? 'grid-cols-[2rem_minmax(0,1fr)_auto_auto_auto] pr-1.5' : 'grid-cols-[2rem_minmax(0,1fr)_auto_auto] pr-3')}>
+    <div className={cn('grid items-center gap-x-1.5 py-1.5 pr-1.5 pl-2 sm:gap-x-3', openInAudio ? 'grid-cols-[2rem_minmax(0,1fr)_auto_auto_auto_auto]' : 'grid-cols-[2rem_minmax(0,1fr)_auto_auto_auto]')}>
       <IconButton variant={playing ? 'secondary' : 'ghost'} size="icon-sm" label={playing ? t({ ko: '정지', en: 'Pause' }) : t({ ko: '재생', en: 'Play' })} onClick={() => audioPlayer.toggle(candidate.id)}>
         {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
       </IconButton>
@@ -172,7 +175,9 @@ export function ChatAudioCandidateRow({ candidate, openInAudio = false }: { cand
       </div>
       <span className="font-mono text-2xs text-muted-foreground">{formatSeconds(candidate.file.duration)}</span>
       <ReviewPill review={candidate.review} />
-      {openInAudio ? <IconButton variant="ghost" size="icon-xs" label={t({ ko: '오디오 탭에서 열기', en: 'Open in Audio' })} onClick={() => navigate(audioTakePath(candidate.group_id, candidate.id))}><ExternalLink /></IconButton> : null}
+      {/* Placed from the end: a take without a review pill leaves its column empty. */}
+      {openInAudio ? <IconButton variant="ghost" size="icon-xs" className="-col-start-3" label={t({ ko: '오디오 탭에서 열기', en: 'Open in Audio' })} onClick={() => navigate(audioTakePath(candidate.group_id, candidate.id))}><ExternalLink /></IconButton> : null}
+      <ActionMenuButton entries={takeActions(candidate)} label={t({ ko: '더 보기', en: 'More' })} size="icon-xs" className="-col-start-2" />
     </div>
   )
 }

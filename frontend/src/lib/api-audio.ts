@@ -1,3 +1,4 @@
+import type { StoredFileEntry } from '@conai/shared'
 import { requestApiData, type ApiEnvelope } from './api-request'
 import { buildApiUrl } from './api-url'
 import type { WorkflowMarkedField } from './api-image-generation-types'
@@ -280,6 +281,8 @@ export const listAudioCandidates = (groupId: string, options: { review?: AudioRe
 }
 export const getAudioCandidate = (id: string) => requestApiData<AudioCandidate>(`/api/audio/candidates/${enc(id)}`)
 export const audioCandidateFileUrl = (id: string, download = false) => buildApiUrl(`/api/audio/candidates/${enc(id)}/file${download ? '?download=1' : ''}`)
+/** Copy the take into a folder of the shared file box (null: the top level); a taken name gets a number. */
+export const storeAudioCandidate = (id: string, parentId: string | null) => requestApiData<StoredFileEntry>(`/api/audio/candidates/${enc(id)}/store`, body({ parentId }), { timeoutMs: 120_000 })
 export const setAudioReview = (id: string, input: { review?: AudioReview; notes?: string; expected_review?: AudioReview }) => requestApiData<AudioCandidate>(`/api/audio/candidates/${enc(id)}/review`, body(input, 'PATCH'))
 export const moveAudioCandidates = (ids: string[], groupId: string) => requestApiData<unknown>('/api/audio/candidates/move', body({ ids, groupId }))
 export const audioDeletionPlan = (groupId: string, scope: 'all' | 'unselected', candidateId?: string) =>
@@ -401,8 +404,8 @@ export async function startAudioExport(scope: { groupId: string } | { projectId:
   return { kind: 'file', blob: await response.blob(), fileName }
 }
 
-/** Fetch a URL that answers with an attachment and hand it to the browser as a download. */
-export async function downloadAttachment(url: string, fallbackName: string) {
+/** Fetch a URL as a file under the name the server gives it. */
+export async function fetchNamedFile(url: string, fallbackName: string): Promise<File> {
   const response = await fetch(url, { credentials: 'include' })
   if (!response.ok) {
     const payload = await response.json().catch(() => null) as { error?: string } | null
@@ -410,7 +413,14 @@ export async function downloadAttachment(url: string, fallbackName: string) {
   }
   const disposition = response.headers.get('content-disposition') ?? ''
   const fileName = decodeURIComponent(/filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1] ?? fallbackName)
-  saveBlob(await response.blob(), fileName)
+  const blob = await response.blob()
+  return new File([blob], fileName, { type: blob.type })
+}
+
+/** Fetch a URL that answers with an attachment and hand it to the browser as a download. */
+export async function downloadAttachment(url: string, fallbackName: string) {
+  const file = await fetchNamedFile(url, fallbackName)
+  saveBlob(file, file.name)
 }
 
 export function saveBlob(blob: Blob, fileName: string) {

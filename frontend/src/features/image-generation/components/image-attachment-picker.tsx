@@ -13,10 +13,12 @@ import { useSnackbar } from '@/components/ui/snackbar-context'
 import { AttachModal, type AttachExtraTab } from '@/features/attach/attach-modal'
 import { useAttachAccess } from '@/features/attach/use-attach-access'
 import { InlineMediaPreview } from '@/features/images/components/inline-media-preview'
+import { getDownloadName } from '@/features/images/components/detail/image-detail-utils'
 import { ImageList } from '@/features/images/components/image-list/image-list'
 import { getImageListDisplayName, getImageListItemId, getImageListPreviewUrl } from '@/features/images/components/image-list/image-list-utils'
 import { useI18n } from '@/i18n'
 import { useDropZoneState } from '@/features/upload/use-drop-zone-state'
+import { storedFileViewUrl } from '@/lib/api-files'
 import { listGenerationSaveImages } from '@/lib/api-image-generation-history'
 import type { SaveBrowserImageRecord } from '@/lib/api-image-generation-types'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
@@ -61,7 +63,7 @@ type ImageAttachmentPickerButtonProps = {
   hideTrigger?: boolean
   /** Extra first tab (the screen's saved assets); the caller closes the picker when it handles a pick. */
   savedSource?: { label: string; content: ReactNode }
-  /** With `onSelectMultiple`: how many images one pick may add (uploads and library); 1 keeps single picks. */
+  /** With `onSelectMultiple`: how many images one pick may add (uploads, library and stored files); 1 keeps single picks. */
   maxCount?: number
   /** Several images picked at once, each converted as a single pick would be (no save dialog). */
   onSelectMultiple?: (images: SelectedImageDraft[]) => void
@@ -88,6 +90,10 @@ type ImageAttachmentBrowserSectionProps = {
   renderSelectedAction?: (image: ImageRecord) => ReactNode
 }
 
+/** Stored pictures an input takes unconverted; one that converts what is picked takes the others too. */
+const STORED_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp']
+const CONVERTIBLE_STORED_IMAGE_EXTENSIONS = [...STORED_IMAGE_EXTENSIONS, '.gif', '.avif']
+
 /** Convert one save-browser item into the shared image-list record shape. */
 function toSaveBrowserImageRecord(item: SaveBrowserImageRecord): ImageRecord {
   return {
@@ -102,8 +108,8 @@ function toSaveBrowserImageRecord(item: SaveBrowserImageRecord): ImageRecord {
   }
 }
 
-/** Where a save-folder image can be read from. */
-function saveImageSources(image: ImageRecord) {
+/** Where a record's own addresses can be read from: its file, then its thumbnail. */
+function recordImageSources(image: ImageRecord) {
   return [...new Set([image.image_url, getImageListPreviewUrl(image)].filter((value): value is string => Boolean(value)))]
 }
 
@@ -160,6 +166,25 @@ async function buildAttachmentDraft(fileName: string, input: ImageSaveOutputInpu
 export async function loadLibraryImageDraft(hash: string, fileName: string, { saveSettings = DEFAULT_IMAGE_SAVE_SETTINGS, preserveOriginal = false }: { saveSettings?: ImageSaveSettings; preserveOriginal?: boolean } = {}) {
   const { blob, index } = await fetchFirstImageBlob(libraryImageSources(hash))
   return buildAttachmentDraft(fileName, { source: blob, sourceMimeType: blob.type || undefined }, { hash, original: index === 0 }, saveSettings, preserveOriginal)
+}
+
+/**
+ * A picture in view (library, 파일함, chat, generation history) as an attachment, without the attach window or the save
+ * dialog; fails when neither its file nor its thumbnail loads.
+ */
+export async function loadImageRecordDraft(image: ImageRecord, { saveSettings = DEFAULT_IMAGE_SAVE_SETTINGS, preserveOriginal = false }: { saveSettings?: ImageSaveSettings; preserveOriginal?: boolean }): Promise<SelectedImageDraft> {
+  const hash = image.composite_hash
+  // A scoped record (chat, history) is read at its own addresses: its viewer may have no gallery access.
+  const sources = hash && !image.detail_url ? libraryImageSources(hash) : recordImageSources(image)
+  const { blob, index } = await fetchFirstImageBlob(sources)
+  const input = { source: blob, sourceMimeType: blob.type || image.mime_type || undefined }
+  const library = hash ? { hash, original: index === 0 } : undefined
+  const fileName = getDownloadName(image.original_file_path, hash)
+  if ((preserveOriginal || !saveSettings.applyToGenerationAttachments) && !['image/png', 'image/jpeg', 'image/webp'].includes(blob.type)) {
+    // The services take these three only (a stored AVIF): same pixels as PNG.
+    return buildAttachmentDraft(fileName, input, library, { ...DEFAULT_IMAGE_SAVE_SETTINGS, defaultFormat: 'png', resizeEnabled: false }, false)
+  }
+  return buildAttachmentDraft(fileName, input, library, saveSettings, preserveOriginal)
 }
 
 /** Render one compact empty state using shared alert styling. */
@@ -233,8 +258,8 @@ export function selectedImageToFile(image: SelectedImageDraft) {
 }
 
 /**
- * One image for an input (or up to `maxCount` with `onSelectMultiple`): the attach window (첨부 · 라이브러리 · Save · 캐릭터 ·
- * 스타일) behind a button, or with `uploadOnly` a drop area that only takes the person's own file.
+ * One image for an input (or up to `maxCount` with `onSelectMultiple`): the attach window (첨부 · 라이브러리 · 파일함 · Save ·
+ * 캐릭터 · 스타일) behind a button, or with `uploadOnly` a drop area that only takes the person's own file.
  */
 export function ImageAttachmentPickerButton({
   label,
@@ -316,6 +341,7 @@ export function ImageAttachmentPickerButton({
   const saveImageRecords = useMemo(() => (saveImagesQuery.data?.pages ?? []).flatMap((page) => page.items.map(toSaveBrowserImageRecord)), [saveImagesQuery.data])
 
   const effectiveImageSaveSettings = appSettingsQuery.data?.imageSave ?? DEFAULT_IMAGE_SAVE_SETTINGS
+  const converts = !preserveOriginal && effectiveImageSaveSettings.applyToGenerationAttachments
 
   useEffect(() => {
     if (!pendingImageSave) {
@@ -327,7 +353,6 @@ export function ImageAttachmentPickerButton({
 
   /** One picked source as the caller gets it: unchanged, or converted by the save settings; null when the save dialog takes it over. */
   const prepareSelectedImage = async (fileName: string, input: ImageSaveOutputInput, library: LibraryImageSource | undefined, allowDialog: boolean): Promise<SelectedImageDraft | null> => {
-    const converts = !preserveOriginal && effectiveImageSaveSettings.applyToGenerationAttachments
     if (converts && effectiveImageSaveSettings.alwaysShowDialog && allowDialog) {
       const sourceInfo = await loadImageSaveSourceInfo(input)
       setIsOpen(false)
@@ -429,7 +454,7 @@ export function ImageAttachmentPickerButton({
     await handleImportUploadFile(file)
   }
 
-  /** Import one library or save-folder image and convert it back into the inline draft shape. */
+  /** Import one library, stored or save-folder image and convert it back into the inline draft shape. */
   const handleImportExistingImage = async (image: { name: string; mimeType?: string | null; sources: string[]; libraryHash?: string }) => {
     const sourceCandidates = image.sources
     if (sourceCandidates.length === 0) {
@@ -571,7 +596,7 @@ export function ImageAttachmentPickerButton({
                 onMouseDown={(event) => event.stopPropagation()}
                 onClick={(event) => {
                   event.stopPropagation()
-                  void handleImportExistingImage({ name: getImageListDisplayName(image), mimeType: image.mime_type, sources: saveImageSources(image) })
+                  void handleImportExistingImage({ name: getImageListDisplayName(image), mimeType: image.mime_type, sources: recordImageSources(image) })
                 }}
                 disabled={isImporting}
                 aria-label={t({ ko: '이미지 선택', en: 'Select image' })}
@@ -617,6 +642,26 @@ export function ImageAttachmentPickerButton({
               void importMany(images.map((image) => async () => {
                 const { blob, index } = await fetchFirstImageBlob(libraryImageSources(image.compositeHash))
                 return prepareSelectedImage(image.name, { source: blob, sourceMimeType: blob.type || image.mimeType || undefined }, { hash: image.compositeHash, original: index === 0 }, false)
+              }))
+            },
+          }}
+          files={{
+            accept: converts ? CONVERTIBLE_STORED_IMAGE_EXTENSIONS : STORED_IMAGE_EXTENSIONS,
+            pickLabel: () => t({ ko: '불러오기', en: 'Load' }),
+            onPick: (entries) => {
+              const limit = multiple ? maxCount : 1
+              if (entries.length > limit) {
+                showSnackbar({ message: t({ ko: '이미지는 {count}장까지 고를 수 있어.', en: 'Choose up to {count} image(s).' }, { count: limit }), tone: 'error' })
+                return
+              }
+              if (!multiple) {
+                const [entry] = entries
+                void handleImportExistingImage({ name: entry.name, sources: [storedFileViewUrl(entry.id)] })
+                return
+              }
+              void importMany(entries.map((entry) => async () => {
+                const { blob } = await fetchFirstImageBlob([storedFileViewUrl(entry.id)])
+                return prepareSelectedImage(entry.name, { source: blob, sourceMimeType: blob.type || undefined }, undefined, false)
               }))
             },
           }}

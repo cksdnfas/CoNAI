@@ -1,15 +1,20 @@
 import { useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ClipboardCopy, Loader2, SlidersHorizontal } from 'lucide-react'
+import { useLocation } from 'react-router-dom'
 import type { ActionMenuAction } from '@/components/ui/action-menu'
 import { IconButton } from '@/components/ui/icon-button'
 import { useSnackbar } from '@/components/ui/snackbar-context'
-import { useImageViewModal } from '@/features/images/components/detail/image-view-modal-context'
+import { hasAuthPermission } from '@/features/auth/auth-permissions'
+import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
+import { useOpenPage, useShowPage } from '@/features/item-tools/use-open-page'
 import { useI18n } from '@/i18n'
 import { getGenerationHistoryRequest } from '@/lib/api-image-generation-history'
+import { getImage, getImageDetailQueryKey, IMAGE_DETAIL_STALE_TIME_MS } from '@/lib/api-images'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { getErrorMessage } from '@/lib/error-message'
 import { requestHistorySettingsLoad } from '../history-settings-load-store'
+import { canLoadHistorySettings } from './generation-history-panel-helpers'
 
 type GenerationHistoryReuseActionsProps = {
   historyId: number | null
@@ -62,8 +67,8 @@ export function GenerationHistoryCardReuseActions({ historyId, reuse, allowLoadS
   )
 }
 
-/** The same two actions as ⋯ menu entries (image modal header); both null without a history record, `load` null when not allowed. */
-export function useGenerationHistoryReuseMenuActions(historyId: number | null, allowLoadSettings = true) {
+/** The two actions for one record; both null without a history record, `load` null when not allowed. */
+function useGenerationHistoryReuseMenuActions(historyId: number | null, allowLoadSettings = true) {
   const { busy, getMenuActions } = useGenerationHistoryReuse()
   const busyAction = busy?.action ?? null
   if (historyId === null) {
@@ -74,13 +79,31 @@ export function useGenerationHistoryReuseMenuActions(historyId: number | null, a
 
 export type GenerationHistoryReuse = ReturnType<typeof useGenerationHistoryReuse>
 
-/** Copy-prompt / load-settings for any history record of a list; one action runs at a time. */
+/**
+ * Copy-prompt / load-settings for any history record of a list; one action runs at a time. Loading from another page
+ * opens the generation page. A library picture whose record is not known yet goes by its hash and is looked up on the press.
+ */
 export function useGenerationHistoryReuse() {
   const { t } = useI18n()
   const { showSnackbar } = useSnackbar()
   const queryClient = useQueryClient()
-  const imageViewModal = useImageViewModal()
-  const [busy, setBusy] = useState<{ action: 'copy' | 'load'; historyId: number } | null>(null)
+  const openPage = useOpenPage()
+  const showPage = useShowPage()
+  const { pathname } = useLocation()
+  const canOpenGeneration = hasAuthPermission(useAuthStatusQuery().data?.permissionKeys, 'page.generation.view')
+  const [busy, setBusy] = useState<{ action: 'copy' | 'load'; historyId: number | string } | null>(null)
+
+  const findRecordId = async (source: number | string, forSettings = false) => {
+    if (typeof source === 'number') return source
+    const image = await queryClient.fetchQuery({
+      queryKey: getImageDetailQueryKey(source),
+      queryFn: () => getImage(source),
+      staleTime: IMAGE_DETAIL_STALE_TIME_MS,
+    })
+    if (typeof image.generation_history_id !== 'number') throw new Error(t({ ko: '이 항목은 생성 기록이 없어.', en: 'This item has no generation record.' }))
+    if (forSettings && !canLoadHistorySettings(image)) throw new Error(t({ ko: '모듈 그래프로 만든 결과라 불러올 설정이 없어.', en: 'Made by a module graph, so there are no settings to load.' }))
+    return image.generation_history_id
+  }
 
   const loadSnapshot = (id: number) => queryClient.fetchQuery({
     queryKey: ['generation-history-request', id],
@@ -88,14 +111,14 @@ export function useGenerationHistoryReuse() {
     staleTime: 60_000,
   })
 
-  const handleCopyPrompt = async (id: number) => {
+  const handleCopyPrompt = async (source: number | string) => {
     if (busy) {
       return
     }
 
     try {
-      setBusy({ action: 'copy', historyId: id })
-      const snapshot = await loadSnapshot(id)
+      setBusy({ action: 'copy', historyId: source })
+      const snapshot = await loadSnapshot(await findRecordId(source))
       // 실제로 생성에 쓰인(와일드카드가 풀린) 결과 메타데이터 프롬프트를 우선하고, 없으면 제출한 요청 프롬프트를 쓴다.
       const prompt = snapshot.result_prompt ?? readPayloadText(snapshot.request_payload, 'prompt')
       if (!prompt) {
@@ -120,13 +143,14 @@ export function useGenerationHistoryReuse() {
     }
   }
 
-  const handleLoadSettings = async (id: number) => {
+  const handleLoadSettings = async (source: number | string) => {
     if (busy) {
       return
     }
 
     try {
-      setBusy({ action: 'load', historyId: id })
+      setBusy({ action: 'load', historyId: source })
+      const id = await findRecordId(source, true)
       const snapshot = await loadSnapshot(id)
       if (snapshot.payload_status !== 'available' || !snapshot.request_payload) {
         showSnackbar({
@@ -151,7 +175,8 @@ export function useGenerationHistoryReuse() {
           ? { ...snapshot.request_payload, prompt: snapshot.result_prompt, negative_prompt: snapshot.result_negative_prompt ?? '' }
           : snapshot.request_payload,
       })
-      imageViewModal?.closeImageView()
+      if (pathname === '/generation') showPage()
+      else openPage('/generation')
     } catch (error) {
       showSnackbar({ message: getErrorMessage(error, t({ ko: '기록 설정을 불러오지 못했어.', en: 'Failed to load the record settings.' })), tone: 'error' })
     } finally {
@@ -159,7 +184,7 @@ export function useGenerationHistoryReuse() {
     }
   }
 
-  const getMenuActions = (historyId: number, allowLoadSettings = true) => {
+  const getMenuActions = (historyId: number | string, allowLoadSettings = true) => {
     const copy: ActionMenuAction & { label: string } = {
       key: 'copy-prompt',
       icon: ClipboardCopy,
@@ -174,7 +199,7 @@ export function useGenerationHistoryReuse() {
       disabled: busy !== null,
       onSelect: () => void handleLoadSettings(historyId),
     }
-    return { copy, load: allowLoadSettings ? load : null }
+    return { copy, load: allowLoadSettings && canOpenGeneration ? load : null }
   }
 
   return { busy, getMenuActions }

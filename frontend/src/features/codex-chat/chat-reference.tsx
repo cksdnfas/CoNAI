@@ -4,15 +4,19 @@ import { createContext, useCallback, useEffect, useRef, useState, type MouseEven
 import { useQuery } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
 import { ImageIcon, Play, Reply } from 'lucide-react'
+import type { StoredFileEntry } from '@conai/shared'
 import { useMediaHoverPreview } from '@/components/common/media-hover-preview'
+import type { ActionMenuAction } from '@/components/ui/action-menu'
 import { IconButton } from '@/components/ui/icon-button'
+import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useImageViewModal } from '@/features/images/components/detail/image-view-modal-context'
+import { useOpenPage } from '@/features/item-tools/use-open-page'
 import { useI18n } from '@/i18n'
 import { buildApiUrl } from '@/lib/api-url'
 import { getCodexChatThreadMedia, type ChatMediaAttachment, type CodexChatMediaItem } from '@/lib/api-codex-chat'
 import { useMinWidth } from '@/lib/use-min-width'
 import { cn } from '@/lib/utils'
-import { CHAT_DOCK_MIN_WIDTH_PX, CODEX_CHAT_ROUTE, codexChatMediaQueryKey, useCodexChatReference } from './codex-chat-context'
+import { CHAT_DOCK_MIN_WIDTH_PX, CODEX_CHAT_ROUTE, codexChatMediaQueryKey, useCodexChatReference, type ChatPostReference } from './codex-chat-context'
 
 /**
  * "참조": attach a library image seen in the chat to the next message (it goes along as an app-media attachment, the
@@ -60,6 +64,74 @@ export function useChatDockedBesidePage() {
   const { pathname } = useLocation()
   const wide = useMinWidth(CHAT_DOCK_MIN_WIDTH_PX)
   return panelOpen && wide && pathname !== CODEX_CHAT_ROUTE
+}
+
+export type ChatReferenceTarget =
+  | { kind: 'files'; entries: StoredFileEntry[] }
+  /** `delivered`: see useChatReference. */
+  | { kind: 'media'; items: ChatMediaAttachment[]; delivered?: boolean }
+  | { kind: 'post'; item: ChatPostReference }
+
+/**
+ * "채팅에 참조" outside the chat, as a menu entry: puts the target on the next message (a chip over the composer), or
+ * takes it off again. A closed chat opens beside a wide page; on a phone, where it would cover the page, a message
+ * offers it instead. The target goes to the returned function, so a list calls the hook once; null when it does not apply.
+ * `onAccepted` runs unless the attachment limit refused the target.
+ */
+export function useChatReferenceEntry(onLeave?: () => void): (target: ChatReferenceTarget, onAccepted?: () => void) => (ActionMenuAction & { label: string }) | null {
+  const { t } = useI18n()
+  const { showSnackbar } = useSnackbar()
+  const { canViewImages } = useImagePermissions()
+  const { pathname } = useLocation()
+  const chat = useCodexChatReference()
+  const docked = useChatDockedBesidePage()
+  const wide = useMinWidth(CHAT_DOCK_MIN_WIDTH_PX)
+  const openPage = useOpenPage(onLeave)
+
+  return (target, onAccepted) => {
+    if (!chat?.canUse) return null
+    if (target.kind === 'media' && ((!canViewImages && !target.delivered) || target.items.length === 0)) return null
+    if (target.kind === 'files' && target.entries.length === 0) return null
+    const active = target.kind === 'files'
+      ? target.entries.every((entry) => chat.draftAttachments.some((file) => file.id === entry.id))
+      : target.kind === 'media'
+        ? target.items.every(({ compositeHash }) => chat.draftMediaAttachments.some((item) => item.compositeHash === compositeHash))
+        : chat.draftPostRefs.some((item) => item.postId === target.item.postId && item.commentId === target.item.commentId)
+    /** False when the attachment limit refused it; the provider already said why. */
+    const toggle = () => {
+      if (target.kind === 'media' && !active) return chat.addMediaAttachments(target.items)
+      if (target.kind === 'files' && !active) return chat.addAttachments(target.entries)
+      if (target.kind === 'media') target.items.forEach(chat.toggleMediaAttachment)
+      else if (target.kind === 'files') target.entries.forEach((entry) => chat.removeAttachment(entry.id))
+      else chat.togglePostReference(target.item)
+      return true
+    }
+    return {
+      key: 'chat-reference',
+      icon: Reply,
+      label: active ? t({ ko: '채팅 참조 빼기', en: 'Remove chat reference' }) : t({ ko: '채팅에 참조', en: 'Reference in chat' }),
+      onSelect: () => {
+        if (!toggle()) return
+        onAccepted?.()
+        if (active || docked) return
+        // The chat is on screen already, or is the phone panel right under the image viewer.
+        const chatIsHere = pathname === CODEX_CHAT_ROUTE || pathname === '/wallpaper/runtime' || chat.panelOpen
+        if (wide && !chatIsHere) {
+          chat.setListOpen(false)
+          chat.openPanel()
+          return
+        }
+        showSnackbar({
+          message: t({ ko: '채팅에 참조했어', en: 'Referenced in chat' }),
+          action: chatIsHere ? undefined : {
+            label: t({ ko: '채팅 열기', en: 'Open chat' }),
+            // Not the panel: on a phone it would open under the image viewer.
+            onClick: () => { chat.setListOpen(false); openPage(CODEX_CHAT_ROUTE) },
+          },
+        })
+      },
+    }
+  }
 }
 
 /** "참조" for images outside the chat (library tiles, the image viewer): only while the docked chat is beside them. */

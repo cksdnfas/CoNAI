@@ -17,7 +17,7 @@ interface SnackbarItem {
   secondaryAction?: SnackbarAction
   key?: string
   tone: SnackbarTone
-  durationMs: number
+  durationMs: number | null
   nonce: number
   repeatCount: number
 }
@@ -37,9 +37,10 @@ export function SnackbarProvider({ children }: PropsWithChildren) {
   const showSnackbar = useCallback(({ message, content, action, secondaryAction, key, tone = 'info', durationMs }: ShowSnackbarOptions) => {
     const hasAction = Boolean(action ?? secondaryAction)
     const defaultDuration = hasAction ? ACTION_DURATION_MS : INFO_DURATION_MS
-    const resolvedDurationMs = tone === 'error'
+    const timedDurationMs = tone === 'error'
       ? Math.max(durationMs ?? (hasAction ? ACTION_DURATION_MS : MIN_ERROR_DURATION_MS), MIN_ERROR_DURATION_MS)
       : durationMs ?? defaultDuration
+    const resolvedDurationMs = durationMs === null ? null : timedDurationMs
 
     setItems((current) => {
       const newest = current[current.length - 1]
@@ -55,7 +56,10 @@ export function SnackbarProvider({ children }: PropsWithChildren) {
 
       nextIdRef.current += 1
       const nextItem: SnackbarItem = { id: nextIdRef.current, message, content, action, secondaryAction, key, tone, durationMs: resolvedDurationMs, nonce: 0, repeatCount: 1 }
-      return [...current, nextItem].slice(-MAX_VISIBLE_SNACKBARS)
+      const next = [...current, nextItem]
+      // Ordinary notices must not push out a card that waits for its result.
+      const overflow = next.filter((item) => item.durationMs !== null).slice(0, -MAX_VISIBLE_SNACKBARS)
+      return next.filter((item) => !overflow.includes(item))
     })
   }, [])
 
@@ -70,8 +74,8 @@ export function SnackbarProvider({ children }: PropsWithChildren) {
   return (
     <SnackbarContext.Provider value={value}>
       {children}
-      {/* Bottom-right stack of the page side, clear of a docked chat panel and a page's own bottom bar: newest card sits at the bottom, closest to the corner. */}
-      <div className="pointer-events-none fixed left-0 right-[var(--chat-dock-width,0px)] bottom-[calc(var(--shell-float-bottom)+var(--page-bottom-bar,0px))] z-toast flex flex-col items-end gap-2 p-4 sm:p-6">
+      {/* Bottom-right stack of the page side, clear of a docked chat panel, the selection bar and a page's own bottom bar: newest card sits at the bottom, closest to the corner. */}
+      <div className="pointer-events-none fixed left-0 right-[var(--chat-dock-width,0px)] bottom-[calc(var(--shell-float-bottom)+var(--selection-bar-height,0px)+var(--page-bottom-bar,0px))] z-toast flex flex-col items-end gap-2 p-4 sm:p-6">
         {items.map((item) => (
           <SnackbarStackItem key={item.id} item={item} onDismiss={dismissSnackbar} />
         ))}

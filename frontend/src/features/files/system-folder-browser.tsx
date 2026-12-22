@@ -398,7 +398,7 @@ export function SystemFolderBrowser({ location, onNavigate, sidebar }: {
     <>
       <PageWithSidebar
         storageKey="files"
-        sidebarLabel={t({ ko: '파일 보관함', en: 'Files' })}
+        sidebarLabel={t({ ko: '파일함', en: 'Files' })}
         sidebar={sidebar}
         toolbar={<PageToolbar sticky start={<>{breadcrumbs}{query.data ? <Text variant="caption" className="tabular-nums">{t({ ko: '{count}개', en: '{count}' }, { count: formatNumber(query.data.total) })}</Text> : null}</>} actions={actions} pageTitle={t('pageAccessCatalog.files')} />}
       >

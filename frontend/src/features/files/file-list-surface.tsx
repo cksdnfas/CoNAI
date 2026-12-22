@@ -139,7 +139,7 @@ export function FileListSurface({ children, drop, dropId, dropLabel, selection }
         {...drop.getTargetAttributes(dropId)}
         onPointerDown={keepItemLongPress}
         onClick={clearOnEmptySpace}
-        className={cn('relative space-y-3 outline-none', enabled ? 'min-h-[calc(var(--shell-content-height)-3.5rem-var(--theme-shell-main-padding-bottom))]' : 'min-h-72')}
+        className={cn('relative space-y-3 outline-none', enabled ? 'min-h-[calc(var(--shell-content-height)-3.5rem-var(--theme-shell-main-padding-bottom))] pb-(--selection-bar-height)' : 'min-h-72')}
       >
         {drop.targetId === dropId ? (
           // Only files from the computer get here: a move onto the folder it is already in is refused.

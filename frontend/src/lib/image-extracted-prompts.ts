@@ -122,15 +122,15 @@ function getNormalizedComparableText(value?: string | null) {
   return getTrimmedText(value)?.replace(/\s+/g, ' ') ?? null
 }
 
-function getRawPositivePrompt(raw?: ImageAiRawNaiParameters | null) {
+export function getRawPositivePrompt(raw?: ImageAiRawNaiParameters | null) {
   return getTrimmedText(raw?.v4_prompt?.caption?.base_caption ?? raw?.prompt)
 }
 
-function getRawNegativePrompt(raw?: ImageAiRawNaiParameters | null) {
+export function getRawNegativePrompt(raw?: ImageAiRawNaiParameters | null) {
   return getTrimmedText(raw?.v4_negative_prompt?.caption?.base_caption ?? raw?.uc)
 }
 
-function getRawCharacterPrompts(raw?: ImageAiRawNaiParameters | null) {
+export function getRawCharacterPrompts(raw?: ImageAiRawNaiParameters | null) {
   const captions = raw?.v4_prompt?.caption?.char_captions
   if (!Array.isArray(captions)) {
     return []

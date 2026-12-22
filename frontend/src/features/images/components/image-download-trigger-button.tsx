@@ -66,7 +66,8 @@ export function ImageDownloadTriggerButton({
   const [isDownloading, setIsDownloading] = useState(false)
   const containerRef = useRef<HTMLSpanElement | null>(null)
   const compositeHash = typeof image?.composite_hash === 'string' && image.composite_hash.length > 0 ? image.composite_hash : null
-  const generationHistoryId = typeof image?.generation_history_id === 'number' ? image.generation_history_id : null
+  // A library detail names its generation record too, but downloads from the library.
+  const generationHistoryId = image?.detail_url && typeof image.generation_history_id === 'number' ? image.generation_history_id : null
   const mediaKind = image ? getImageListMediaKind(image) : null
   const isVideo = mediaKind === 'video'
   const filteredDownloadMode = image && mediaKind === 'image' && hasActivePixelPreviewDownloadOption() ? getVisibleDownloadMode(image) : null

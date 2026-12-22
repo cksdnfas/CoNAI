@@ -13,7 +13,7 @@ import { audioPlayer, useAudioPlayerFor } from './audio-player'
 import { WaveformThumb } from './audio-waveform'
 
 /** Whether the viewer can open the audio workspace (where a run's sounds are reviewed). */
-function useCanOpenAudioTab() {
+export function useCanOpenAudioTab() {
   const auth = useAuthStatusQuery().data
   return !!auth?.authenticated && (auth.hasCredentials === false || hasAuthPermission(auth.permissionKeys, CONTENT_PERMISSIONS.read))
 }

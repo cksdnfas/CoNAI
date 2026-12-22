@@ -108,7 +108,7 @@ export function ReviewPill({ review }: { review: AudioReview }) {
 const ROW_GRID = 'grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-x-3 @xl:grid-cols-[2rem_minmax(0,1fr)_3.5rem_4.5rem_auto] @3xl:grid-cols-[2rem_10rem_minmax(0,1fr)_3.5rem_4.5rem_auto]'
 const CHECK_ROW_GRID = 'grid grid-cols-[1.25rem_2rem_minmax(0,1fr)_auto] items-center gap-x-3 @xl:grid-cols-[1.25rem_2rem_minmax(0,1fr)_3.5rem_4.5rem_auto] @3xl:grid-cols-[1.25rem_2rem_10rem_minmax(0,1fr)_3.5rem_4.5rem_auto]'
 
-export function AudioCandidateRow({ row, compact = false, selected, canEdit, onSelect, onPlay, onReview, onDownload, checked, onCheck, moveTargets, onMove, dragIds }: {
+export function AudioCandidateRow({ row, compact = false, selected, canEdit, onSelect, onPlay, onReview, onDownload, more, checked, onCheck, moveTargets, onMove, dragIds }: {
   row: AudioListRow
   compact?: boolean
   selected: boolean
@@ -117,6 +117,8 @@ export function AudioCandidateRow({ row, compact = false, selected, canEdit, onS
   onPlay: () => void
   onReview: (review: AudioReview) => void
   onDownload: () => void
+  /** Entries after the row's own in its ⋯ and right-click menus; asked for when a menu opens. */
+  more?: () => ActionMenuEntry[]
   /** With onCheck the row gets a checkbox (받은 파일 sorting). */
   checked?: boolean
   onCheck?: (checked: boolean) => void
@@ -138,7 +140,7 @@ export function AudioCandidateRow({ row, compact = false, selected, canEdit, onS
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView({ block: 'nearest' })
   }, [selected])
-  const entries: ActionMenuEntry[] = [
+  const entries = (): ActionMenuEntry[] => [
     canEdit && !onMove && {
       key: 'reject',
       icon: CirclePause,
@@ -146,6 +148,8 @@ export function AudioCandidateRow({ row, compact = false, selected, canEdit, onS
       onSelect: () => onReview(candidate.review === 'rejected' ? 'pending' : 'rejected'),
     },
     { key: 'export', icon: Download, label: t({ ko: '내보내기', en: 'Export' }), onSelect: onDownload },
+    '-',
+    ...(more?.() ?? []),
   ]
 
   return (

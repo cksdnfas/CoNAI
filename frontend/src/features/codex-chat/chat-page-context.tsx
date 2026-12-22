@@ -3,7 +3,7 @@ import { type PageSettingsScopeId } from '@conai/shared'
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Monitor } from 'lucide-react'
-import { CHAT_PAGE_ACTION_SCOPES, CONTENT_PERMISSIONS, chatPageActionRequirement, hasContentRight, chatAutoApprovable, chatPageActionAllowed, normalizeChatPageValue, chatPageActionLeavesScreen, chatPageActionTier, chatPagePatch, chatPagePermission, chatPageTarget, validateChatPageArguments, type ChatPageCommandEvent, normalizeChatPageSnapshot, requireChatPageTarget, requireChatPageActionState, type ChatPageAction, type ChatPageData, type ChatPageField, type ChatPageSnapshot, type ChatPageValue, type ChatProposal, type ChatWorkflowSnapshot } from '@conai/shared'
+import { CHAT_PAGE_ACTION_SCOPES, CONTENT_PERMISSIONS, chatPageActionRequirement, hasContentRight, chatAutoApprovable, chatPageActionAllowed, normalizeChatPageValue, chatPageActionLeavesScreen, chatPageActionTier, chatPagePatch, chatPagePermission, chatPageTarget, validateChatPageArguments, type ChatPageCommandEvent, normalizeChatPageSnapshot, pluginPageRoute, requireChatPageTarget, requireChatPageActionState, type ChatPageAction, type ChatPageData, type ChatPageField, type ChatPageSnapshot, type ChatPageValue, type ChatProposal, type ChatWorkflowSnapshot } from '@conai/shared'
 import { Tip } from '@/components/ui/tooltip'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
@@ -90,6 +90,8 @@ async function settledSnapshot(read: () => ChatPageSnapshot | undefined, kind: C
 
 /** The app-wide navigation entry registers below every page editor and is merged into whichever editor is active. */
 const NAVIGATION_PRIORITY = -100
+/** `page.send_item` (features/item-tools) registers below that and is merged in the same way. */
+export const SEND_ITEM_PRIORITY = NAVIGATION_PRIORITY - 1
 /** Pages whose views live in one query parameter; navigation offers each view as its own destination. */
 const PAGE_VIEWS: Record<string, { param: string; values: readonly string[] }> = {
   '/settings': { param: 'section', values: SETTINGS_TAB_ITEMS.map((item) => item.value) },
@@ -178,8 +180,9 @@ export function ChatPageProvider({ children }: PropsWithChildren) {
   const primaryEditor = editors.filter((item) => item.path === location.pathname).sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))[0] ?? null
   const workflowBrowser = editors.find((item) => item.path === location.pathname && item.kind === 'workflow_runner' && item.resourceId === 'workflow-browser')
   const navigation = editors.find((item) => item.path === location.pathname && item.kind === 'page' && item.priority === NAVIGATION_PRIORITY)
+  const sendItem = editors.find((item) => item.path === location.pathname && item.priority === SEND_ITEM_PRIORITY)
   const activeEditor = useMemo(() => {
-    if (primaryEditor?.kind !== 'workflow_runner' || primaryEditor.resourceId === 'workflow-browser' || !workflowBrowser) return withNavigation(primaryEditor, navigation)
+    if (primaryEditor?.kind !== 'workflow_runner' || primaryEditor.resourceId === 'workflow-browser' || !workflowBrowser) return withNavigation(withNavigation(primaryEditor, navigation), sendItem)
     // The run screen's own operations (workflow.run) stay with it; the browser's (workflow.select) go to the browser.
     const browserActions = new Set((workflowBrowser.actions ?? []).map((action) => action.id))
     const runner = primaryEditor.applyAction
@@ -187,7 +190,7 @@ export function ChatPageProvider({ children }: PropsWithChildren) {
       if (browserActions.has(id) || !runner) return workflowBrowser.applyAction?.(id, args, assertCurrent, nativeRevision, signal)
       return runner(id, args, assertCurrent, nativeRevision, signal)
     } }, navigation)
-  }, [primaryEditor, workflowBrowser, navigation])
+  }, [primaryEditor, workflowBrowser, navigation, sendItem])
   const [commandWatchers, setCommandWatchers] = useState(0)
   const watchCommandActions = useCallback(() => {
     setCommandWatchers((count) => count + 1)
@@ -195,7 +198,7 @@ export function ChatPageProvider({ children }: PropsWithChildren) {
   }, [])
   const commandActions = useMemo(() => commandWatchers ? (activeEditor?.actions ?? []).filter((action) => isCommandAction(action, location.pathname, auth)) : NO_ACTIONS, [commandWatchers, activeEditor, location.pathname, auth])
   const fallbackTitle = t({
-    ko: ({ '/': '이미지 라이브러리', '/access': '접근 가능한 페이지', '/chat': '채팅', '/chat/profiles': '채팅 · 프로필', '/chat/resources': '채팅 · 자원', '/chat/routines': '채팅 · 루틴', '/chat/mine': '채팅 · 내 설정', '/generation': '이미지 생성', '/prompts': '프롬프트', '/groups': '그룹', '/characters': '캐릭터 라이브러리', '/wildcards': '와일드카드', '/files': '파일 보관함', '/upload': '업로드', '/settings': '설정', '/wallpaper': '배경화면', '/wallpaper/runtime': '배경화면 실행' } as Record<string, string>)[location.pathname] ?? (location.pathname.startsWith('/groups/') ? '그룹 상세' : '이미지 상세'),
+    ko: ({ '/': '이미지 라이브러리', '/access': '접근 가능한 페이지', '/chat': '채팅', '/chat/profiles': '채팅 · 프로필', '/chat/resources': '채팅 · 자원', '/chat/routines': '채팅 · 루틴', '/chat/mine': '채팅 · 내 설정', '/generation': '이미지 생성', '/prompts': '프롬프트', '/groups': '그룹', '/characters': '캐릭터 라이브러리', '/wildcards': '와일드카드', '/files': '파일함', '/upload': '업로드', '/settings': '설정', '/wallpaper': '배경화면', '/wallpaper/runtime': '배경화면 실행' } as Record<string, string>)[location.pathname] ?? (location.pathname.startsWith('/groups/') ? '그룹 상세' : '이미지 상세'),
     en: ({ '/': 'Image library', '/access': 'Available pages', '/chat': 'Chat', '/chat/profiles': 'Chat · Profiles', '/chat/resources': 'Chat · Resources', '/chat/routines': 'Chat · Routines', '/chat/mine': 'Chat · My settings', '/generation': 'Image generation', '/prompts': 'Prompts', '/groups': 'Groups', '/characters': 'Character library', '/wildcards': 'Wildcards', '/files': 'File store', '/upload': 'Upload', '/settings': 'Settings', '/wallpaper': 'Wallpaper', '/wallpaper/runtime': 'Wallpaper runtime' } as Record<string, string>)[location.pathname] ?? (location.pathname.startsWith('/groups/') ? 'Group detail' : 'Image detail'),
   })
   const title = activeEditor?.title ?? fallbackTitle
@@ -388,10 +391,15 @@ export function ChatPageProvider({ children }: PropsWithChildren) {
       setDriving(true)
     }
     if (handledCommands.current.size > 200) handledCommands.current = new Set([...handledCommands.current].slice(-100))
-    const read = () => current.current.snapshot ? normalizeChatPageSnapshot(current.current.snapshot) : undefined
+    // A plugin page registers once its frame is up; until then its path has no screen to read, only one to wait for.
+    const read = () => {
+      const live = current.current.snapshot
+      return live && (live.kind === 'extension') === (pluginPageRoute(live.path) !== null) ? normalizeChatPageSnapshot(live) : undefined
+    }
     // The server stops waiting at expiresAt, so the answer has to arrive by then. It travels the way the claim did, so
     // settling ends that claim's measured round trip before the window closes.
     let answerBy = event.expiresAt
+    let settled = false
     try {
       if (event.requiresClaim) {
         const sent = Date.now()
@@ -448,13 +456,14 @@ export function ChatPageProvider({ children }: PropsWithChildren) {
         } })
       }
       const page = await settledSnapshot(read, event.type, answerBy)
+      settled = true
       if (!page || page.connectionId !== event.connectionId) throw new Error('페이지 연결이 해제됐어.')
       await answerChatPageCommand(event.commandId, { ok: true, page })
     } catch (error) {
       // A refused or failed operation also reports the screen it left (an extension may record why on it), so the
       // chat sees what changed without reading the page again. A stopped or expired command has no one waiting.
       const reported = (event.type === 'action' || event.type === 'fields') && !cancelledCommands.current.has(event.commandId) && event.expiresAt >= Date.now() && connectionRef.current === event.connectionId
-        ? await settledSnapshot(read, event.type, answerBy).catch(() => undefined) : undefined
+        ? await settledSnapshot(read, settled ? 'capture' : event.type, answerBy).catch(() => undefined) : undefined
       const page = reported?.connectionId === event.connectionId ? reported : undefined
       await answerChatPageCommand(event.commandId, { ok: false, error: error instanceof Error ? error.message : '페이지 작업이 실패했어.', ...(page ? { page } : {}) }).catch(() => undefined)
     } finally {

@@ -304,8 +304,8 @@ function Modal({ open, title, description, status, actions, headerContent, leadi
         }}
       >
         <DialogPrimitive.Portal>
-          {/* Events still bubble up the React tree from here: clicks stop at this edge, and `nokey` keeps a modal opened inside a graph node from steering that node with its keys. */}
-          <div data-slot="modal" data-side-panel={sidePanelInset ? 'true' : undefined} className={cn('nokey fixed inset-0 z-modal flex bg-backdrop', placement === 'right' ? 'items-stretch justify-end' : 'justify-center sm:items-center sm:p-4 md:p-6', placement !== 'right' && (sheet ? 'items-end' : 'items-stretch'), sidePanelInset && 'lg:right-(--modal-side-inset)')} style={sidePanelInset ? { '--modal-side-inset': sidePanelInset } as CSSProperties : undefined} onMouseDown={requestClose} onClick={stopAtPortalEdge()} onDoubleClick={stopAtPortalEdge()} onContextMenu={stopAtPortalEdge()}>
+          {/* Events still bubble up the React tree from here: clicks and presses (a row's long-press menu) stop at this edge, and `nokey` keeps a modal opened inside a graph node from steering that node with its keys. */}
+          <div data-slot="modal" data-side-panel={sidePanelInset ? 'true' : undefined} className={cn('nokey fixed inset-0 z-modal flex bg-backdrop', placement === 'right' ? 'items-stretch justify-end' : 'justify-center sm:items-center sm:p-4 md:p-6', placement !== 'right' && (sheet ? 'items-end' : 'items-stretch'), sidePanelInset && 'lg:right-(--modal-side-inset)')} style={sidePanelInset ? { '--modal-side-inset': sidePanelInset } as CSSProperties : undefined} onMouseDown={requestClose} onClick={stopAtPortalEdge()} onDoubleClick={stopAtPortalEdge()} onContextMenu={stopAtPortalEdge()} onPointerDown={stopAtPortalEdge()}>
             <DialogPrimitive.Content
               ref={contentRef}
               aria-modal={!sidePanelInset}

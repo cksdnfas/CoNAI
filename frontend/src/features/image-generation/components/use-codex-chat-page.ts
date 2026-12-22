@@ -13,7 +13,7 @@ import type { GenerationHistoryRecord } from '@/lib/api-image-generation-types'
 import { useI18n } from '@/i18n'
 import type { CodexFormDraft } from './codex-generation-panel'
 import { getImageDraftRevision } from '../image-generation-shared'
-import { CODEX_REFERENCE_ROLES, applyCodexDraftPatch, canEnableCodexStrict, codexReferenceCapacity } from '../codex-reference-draft'
+import { CODEX_REFERENCE_ROLES, applyCodexDraftPatch, canEnableCodexStrict, codexImageTargets, codexReferenceCapacity, placeCodexImage } from '../codex-reference-draft'
 import type { ChatPageField } from '@conai/shared'
 
 export function useCodexChatPage(form: CodexFormDraft, setForm: Dispatch<SetStateAction<CodexFormDraft>>, models: Array<{ id: string }>, records: GenerationHistoryRecord[], generate: () => Promise<boolean>, size: string | undefined, samples: number, historyForm: (payload: Record<string, unknown>) => CodexFormDraft) {
@@ -21,7 +21,7 @@ export function useCodexChatPage(form: CodexFormDraft, setForm: Dispatch<SetStat
   const runs = useGenerationChatRuns('codex.generate', 'codex', records, generate)
   const { requestPath: targetGroup } = useGenerationTargetGroupPath(IMAGE_GENERATION_TARGET_GROUP_KEY)
   const capacity = codexReferenceCapacity(form)
-  const media = useChatPageMedia(['referenceImage', 'maskImage', ...(form.references.length < capacity ? ['reference:new'] : []), ...form.references.map((_, index) => `reference:${index}`)])
+  const media = useChatPageMedia(codexImageTargets(form))
   const presets = useChatPresetInsertion(['prompt', 'negativePrompt'])
   const characterSettings = useChatCharacterSettingInsertion()
   // In edit mode the image slot is the source to edit, so a setting's reference goes in only as a reference.
@@ -57,14 +57,14 @@ export function useCodexChatPage(form: CodexFormDraft, setForm: Dispatch<SetStat
     applyAction: async (id, args, assertCurrent) => {
       if (id === 'generation.history_load') return commit(historyForm(await runs.loadHistory(args, assertCurrent)))
       if (await runs.apply(id, args, assertCurrent)) return
-      const next = { ...form, references: form.references.map((reference) => ({ ...reference })) }
+      let next = { ...form }
       const target = String(args.fieldId)
       if (id === 'preset.insert') next[target as 'prompt' | 'negativePrompt'] = presets.value(args, form[target as 'prompt' | 'negativePrompt'])
       else if (id === 'character_setting.insert') {
         const loaded = await characterSettings.load(args, characterSettings.referenceMode(args.includeReference, characterReference))
         assertCurrent()
         next.prompt = characterSettings.text(args, form.prompt, loaded.appearance)
-        if (loaded.reference) { next.referenceImage = loaded.reference; next.maskImage = undefined }
+        if (loaded.reference) next = placeCodexImage(next, 'referenceImage', loaded.reference, t)
       }
       else if (id === 'art_style.insert') {
         const loaded = await artStyles.load(args)
@@ -73,28 +73,15 @@ export function useCodexChatPage(form: CodexFormDraft, setForm: Dispatch<SetStat
         next.negativePrompt = artStyles.append(form.negativePrompt, loaded.negative)
         if (loaded.references[0]) {
           if (!styleImage) throw new Error(t({ ko: '편집 모드에선 스타일 이미지를 참조로 넣을 수 없어.', en: 'Style images go in only in reference image mode.' }))
-          next.referenceImage = loaded.references[0]
-          next.maskImage = undefined
+          next = placeCodexImage(next, 'referenceImage', loaded.references[0], t)
         }
       }
       else if (id === 'media.clear' || id === 'media.attach') {
         const image = id === 'media.attach' ? await (await media.load(args)).toImage() : undefined
         assertCurrent()
-        if (target === 'referenceImage') { next.referenceImage = image; next.maskImage = undefined }
-        else if (target === 'maskImage') {
-          if (image && (!next.referenceImage || next.imageMode !== 'edit')) throw new Error(t({ ko: '마스크를 쓰려면 편집 원본이 필요해.', en: 'A mask requires an edit source' }))
-          next.maskImage = image
-        } else if (target === 'reference:new') {
-          if (!image || next.references.length >= codexReferenceCapacity(next)) throw new Error(t({ ko: '참조를 추가할 수 없어. 이미지와 첨부 개수 제한을 확인해줘.', en: 'Cannot add reference: check the image and attachment limit' }))
-          next.references.push({ role: 'reference', label: '', image })
-        } else {
-          const index = Number(target.split(':')[1])
-          if (!next.references[index]) throw new Error(t({ ko: '참조 칸을 찾지 못했어.', en: 'Reference slot not found' }))
-          next.references[index].image = image
-        }
+        next = placeCodexImage(next, target, image, t)
       }
       else throw new Error(t({ ko: '등록되지 않은 Codex 입력 작업이야.', en: 'This Codex input action is not registered.' }))
-      if (next.references.length > codexReferenceCapacity(next)) throw new Error(t({ ko: '원본이나 마스크를 추가하기 전에 참조를 하나 지워줘.', en: 'Remove a reference before adding another source or mask' }))
       assertCurrent()
       return commit(next)
     },

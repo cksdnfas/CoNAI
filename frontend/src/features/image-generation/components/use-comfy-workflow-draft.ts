@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import { useI18n } from '@/i18n'
 import type { WorkflowMarkedField } from '@/lib/api-image-generation-types'
@@ -6,13 +6,32 @@ import {
   buildWorkflowDraft,
   clearPersistedComfyWorkflowDraft,
   deleteComfyWorkflowDraftInputAssets,
+  isSelectedImageDraft,
   loadPersistedComfyWorkflowDraft,
   persistComfyWorkflowDraft,
 } from '../image-generation-drafts'
+import { keepForm, readKeptForm } from '../generation-form-memory'
 import { hasWorkflowDraftDifference } from '../history-settings-mapping'
 import type { WorkflowFieldDraftValue } from '../image-generation-shared'
 
 type DraftIdentity = { owner: string; workflowId: number }
+
+const keptFormKey = (owner: string, workflowId: number) => `comfy:${owner}:${workflowId}`
+
+/** Only the pictures are kept: a form without one takes no place, so looking through workflows drops no other form's pictures. */
+function keepPictures(owner: string, workflowId: number, draft: Record<string, WorkflowFieldDraftValue>) {
+  const pictures = Object.entries(draft).filter(([, value]) => isSelectedImageDraft(value))
+  keepForm(keptFormKey(owner, workflowId), pictures.length > 0 ? Object.fromEntries(pictures) : undefined)
+}
+
+/** The pictures this form held earlier in this browser tab, for the fields that still take one; the stored draft leaves them out. */
+function readKeptPictures(owner: string, workflowId: number, fields: WorkflowMarkedField[]) {
+  const kept = readKeptForm<Record<string, WorkflowFieldDraftValue>>(keptFormKey(owner, workflowId)) ?? {}
+  return Object.fromEntries(fields.flatMap((field) => {
+    const value = kept[field.id]
+    return field.type === 'image' && isSelectedImageDraft(value) ? [[field.id, value]] : []
+  }))
+}
 
 /** Shared account-scoped draft, delayed persistence and explicit reset for private and public workflows. */
 export function useComfyWorkflowDraft(owner: string, workflow: { id: number; name?: string | null } | null, fields: WorkflowMarkedField[]) {
@@ -33,7 +52,7 @@ export function useComfyWorkflowDraft(owner: string, workflow: { id: number; nam
       return
     }
     const sameDraft = loaded.current?.owner === owner && loaded.current.workflowId === workflowId
-    const restored = { ...buildWorkflowDraft(fields), ...loadPersistedComfyWorkflowDraft(owner, workflowId, fields) }
+    const restored = { ...buildWorkflowDraft(fields), ...loadPersistedComfyWorkflowDraft(owner, workflowId, fields), ...readKeptPictures(owner, workflowId, fields) }
     const validIds = new Set(fields.map((field) => field.id))
     setDraft((current) => sameDraft
       ? { ...restored, ...Object.fromEntries(Object.entries(current).filter(([id]) => validIds.has(id))) }
@@ -46,6 +65,7 @@ export function useComfyWorkflowDraft(owner: string, workflow: { id: number; nam
   const draftOwnerId = identity?.owner === owner && identity.workflowId === workflowId ? identity.workflowId : null
   useEffect(() => {
     if (draftOwnerId === null) return
+    keepPictures(owner, draftOwnerId, draft)
     pending.current = { owner, workflowId: draftOwnerId, draft }
     const timer = window.setTimeout(() => {
       persistComfyWorkflowDraft(owner, draftOwnerId, draft)
@@ -65,6 +85,11 @@ export function useComfyWorkflowDraft(owner: string, workflow: { id: number; nam
       pending.current = null
     }
   }, [draftOwnerId, owner])
+
+  // A picture that finishes loading after another workflow or account opened must not land in that one.
+  const setWorkflowDraft: typeof setDraft = useCallback((next) => {
+    if (loaded.current?.owner === owner && loaded.current.workflowId === workflowId) setDraft(next)
+  }, [owner, workflowId])
 
   const discardPending = () => {
     if (persistTimer.current !== null) window.clearTimeout(persistTimer.current)
@@ -99,9 +124,10 @@ export function useComfyWorkflowDraft(owner: string, workflow: { id: number; nam
     void deleteComfyWorkflowDraftInputAssets(draft)
     discardPending()
     clearPersistedComfyWorkflowDraft(owner, workflow.id)
+    keepPictures(owner, workflow.id, baseDraft)
     setDraft(baseDraft)
     return true
   }
 
-  return { workflowDraft: draft, setWorkflowDraft: setDraft, workflowDraftOwnerId: draftOwnerId, persistDraft, resetDraft }
+  return { workflowDraft: draft, setWorkflowDraft, workflowDraftOwnerId: draftOwnerId, persistDraft, resetDraft }
 }

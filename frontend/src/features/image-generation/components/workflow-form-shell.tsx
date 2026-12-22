@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import type { WorkflowFieldRole } from '@conai/shared'
 import { createPortal } from 'react-dom'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -10,6 +11,7 @@ import { useGenerationLayoutSurface } from '../layout/generation-layout-context'
 import { stackedLayoutBlocks } from '../layout/generation-layout-ops'
 import type { CharacterSettingLoadTarget } from './character-setting-load-button'
 import { GenerateActionDock } from './generate-action-bar'
+import { GenerationCarryStrip } from './generation-carry-strip'
 import { usePortalTargetById } from './generation-toolbar-status'
 import { LibraryLoadRow } from './library-load-row'
 import { appendPromptText } from './prompt-text-segment-helpers'
@@ -21,13 +23,18 @@ type WorkflowFormShellProps = {
   header: ReactNode
   /** The `filename` block (the stored name of results); omitted where results keep their own names. */
   fileNameField?: ReactNode
-  /** Fields that take a loaded character's or style's text. */
-  textTargets: CharacterSettingLoadTarget[]
+  /** Fields that take a loaded character's or style's text, with the role their author gave them. */
+  textTargets: Array<CharacterSettingLoadTarget & { role?: WorkflowFieldRole; isLong?: boolean }>
   /** Fields that take its images; a `multiple` one takes several. */
-  imageTargets: CharacterSettingLoadTarget[]
+  imageTargets: Array<CharacterSettingLoadTarget & { disabledReason?: string }>
   readText: (fieldId: string) => WorkflowFormText
   writeText: (fieldId: string, value: WorkflowFormText) => void
-  onLoadImages: (fieldId: string, images: SelectedImageDraft[]) => void
+  /** Resolves to false when nothing was placed. */
+  onLoadImages: (fieldId: string, images: SelectedImageDraft[]) => void | Promise<boolean>
+  /** Names this form for the picture brought by 생성에 쓰기; without it (public pages, module graph) there is no strip. */
+  carrySurface?: string
+  /** The picture an image field holds now, to tick it on that strip. */
+  readImage?: (fieldId: string) => SelectedImageDraft | undefined
   /** Messages above the readiness alert. */
   notice?: ReactNode
   /** Why Generate is blocked or needs attention; empty hides the alert. */
@@ -51,6 +58,8 @@ export function WorkflowFormShell({
   readText,
   writeText,
   onLoadImages,
+  carrySurface,
+  readImage,
   notice,
   readinessIssues,
   onRevealFieldIssues,
@@ -66,8 +75,10 @@ export function WorkflowFormShell({
   // Narrow screens follow the preset's order of the name row and the fields; the generate bar keeps its own slot.
   const { preset: layoutPreset } = useGenerationLayoutSurface('comfy')
 
-  // "스타일 불러오기" uses the same fields as "캐릭터 불러오기"; a field named like a negative prompt starts as the negative target and last as a positive one.
-  const negativeLike = (target: CharacterSettingLoadTarget) => /negative|부정|네거티브/i.test(`${target.id} ${target.label}`)
+  // "스타일 불러오기" uses the same fields as "캐릭터 불러오기"; a negative prompt, by its role or else its name, starts as the negative target and last as a positive one.
+  const negativeLike = (target: WorkflowFormShellProps['textTargets'][number]) => (
+    target.role ? target.role === 'negative' : /negative|부정|네거티브/i.test(`${target.id} ${target.label}`)
+  )
   const stylePositiveTargets = [...textTargets.filter((target) => !negativeLike(target)), ...textTargets.filter(negativeLike)]
 
   // The load buttons share the file name's line; without a shown file name (hidden, public page) they top the fields.
@@ -97,6 +108,29 @@ export function WorkflowFormShell({
     />
   )
   const fileNameRow = fileNameShown ? loadRow(fileNameField) : null
+
+  const carryText = (target: CharacterSettingLoadTarget) => ({ value: readText(target.id), onChange: (value: WorkflowFormText) => writeText(target.id, value) })
+  // The brought prompt goes by role, as in the chat presets (backend comfyAssetFields); without one, to the likeliest field that has no other role.
+  const carryTargets = textTargets.filter((target) => !target.role && !negativeLike(target))
+  const carryPositive = textTargets.find((target) => target.role === 'positive')
+    ?? carryTargets.find((target) => /positive|prompt|프롬프트|긍정/i.test(`${target.id} ${target.label}`))
+    ?? carryTargets.find((target) => target.isLong)
+    ?? carryTargets[0]
+  const carryNegative = textTargets.find((target) => target.role === 'negative') ?? textTargets.find(negativeLike)
+  const carryStrip = carrySurface ? (
+    <GenerationCarryStrip
+      surface={carrySurface}
+      slots={imageTargets.map((target) => ({
+        id: target.id,
+        label: target.label,
+        // A `multiple` field (SnapRef) keeps an upload, not the picture itself.
+        holds: target.multiple ? undefined : [readImage?.(target.id)],
+        disabledReason: target.disabledReason,
+        place: (image) => onLoadImages(target.id, [image]),
+      }))}
+      text={carryPositive ? { positive: carryText(carryPositive), negative: carryNegative ? carryText(carryNegative) : undefined, inlineCharacters: true } : undefined}
+    />
+  ) : null
 
   const fieldsContent = (
     <div className="space-y-6">
@@ -137,12 +171,13 @@ export function WorkflowFormShell({
 
   if (blockLayout) {
     return (
-      <GenerationBlockLayout surface="comfy" blocks={{ filename: fileNameRow, workflow: header, fields: fieldsContent, action: actionBar('inline'), result: blockLayout.result }} />
+      <GenerationBlockLayout surface="comfy" leading={carryStrip} blocks={{ filename: fileNameRow, workflow: header, fields: fieldsContent, action: actionBar('inline'), result: blockLayout.result }} />
     )
   }
 
   return (
     <section className={cn(splitPaneScroll ? 'flex min-h-0 flex-1 flex-col gap-6' : 'space-y-6')}>
+      {carryStrip}
       {workflowAfterFields ? null : (
         <div className="shrink-0 space-y-3">
           {fileNameAt === 'header' ? fileNameRow : null}

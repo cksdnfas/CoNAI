@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { ImageOff } from 'lucide-react'
 import { BottomDrawerNotice } from '@/components/ui/bottom-drawer-sheet'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -8,6 +8,7 @@ import { ImageList } from '@/features/images/components/image-list/image-list'
 import { ImageListColumnFloatingControl } from '@/features/images/components/image-list/image-list-column-floating-control'
 import { ImageListFeedFooter } from '@/features/images/components/image-list/image-list-feed-footer'
 import { useImageFeedSafety } from '@/features/images/components/image-list/use-image-feed-safety'
+import { useTileMenu } from '@/features/item-tools/use-tile-menu'
 import type { GroupRecord } from '@/types/group'
 import type { ImageRecord } from '@/types/image'
 import type { ImageViewModalAccessOptions, ImageViewSequenceTotal } from '@/features/images/components/detail/image-view-modal-context'
@@ -42,7 +43,7 @@ interface GroupImageSectionProps {
   toolbarActions?: ReactNode
   selectable?: boolean
   selectedIds?: string[]
-  onSelectedIdsChange?: (selectedIds: string[]) => void
+  onSelectedIdsChange?: Dispatch<SetStateAction<string[]>>
   /** Ids of the loaded images the list actually shows (rating-hidden ones excluded), for "select all loaded". */
   onVisibleItemIdsChange?: (itemIds: string[]) => void
   renderItemOverlay?: (image: ImageRecord) => ReactNode
@@ -120,6 +121,10 @@ export function GroupImageSection({
   useEffect(() => {
     onVisibleItemIdsChange?.(visibleGroupImages.map((image) => String(image.composite_hash ?? image.id)))
   }, [onVisibleItemIdsChange, visibleGroupImages])
+
+  const getItemMenu = useTileMenu(GROUP_VIEWER_ACCESS_OPTIONS, (hash) => {
+    onSelectedIdsChange?.((current) => current.filter((id) => id !== hash))
+  })
 
   const feedProgress = getGroupImageFeedProgressSummary({
     loadedCount: groupImages.length,
@@ -212,6 +217,7 @@ export function GroupImageSection({
             selectionAreaClass={presentation === 'drawer' ? 'image-list-selection-area-hidden' : 'image-list-selection-area'}
             renderItemOverlay={renderItemOverlay}
             renderItemPersistentOverlay={renderItemPersistentOverlay}
+            getItemMenu={getItemMenu}
             shouldBlurItemPreview={shouldBlurItemPreview}
             sequenceTotal={sequenceTotal}
             modalAccessOptions={GROUP_VIEWER_ACCESS_OPTIONS}

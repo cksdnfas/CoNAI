@@ -27,7 +27,7 @@ interface ImageListMasonryProps {
   onEndReached?: () => void
   renderItemOverlay?: (image: ImageRecord) => ReactNode
   renderItemPersistentOverlay?: (image: ImageRecord) => ReactNode
-  getItemMenu?: (image: ImageRecord) => ActionMenuEntry[]
+  getTouchMenu?: (image: ImageRecord) => ActionMenuEntry[]
   showDefaultQuickActions?: boolean
   interactive?: boolean
   shouldBlurItemPreview?: (image: ImageRecord) => boolean
@@ -59,7 +59,7 @@ export function ImageListMasonry({
   onEndReached,
   renderItemOverlay,
   renderItemPersistentOverlay,
-  getItemMenu,
+  getTouchMenu,
   showDefaultQuickActions,
   interactive,
   shouldBlurItemPreview,
@@ -169,7 +169,7 @@ export function ImageListMasonry({
             onToggleSelect={onToggleSelect}
             renderOverlay={renderItemOverlay?.(image)}
             renderPersistentOverlay={renderItemPersistentOverlay?.(image)}
-            menuEntries={getItemMenu?.(image)}
+            getTouchMenu={getTouchMenu}
             showDefaultQuickActions={showDefaultQuickActions}
             interactive={interactive}
             blurPreview={shouldBlurItemPreview?.(image) ?? false}

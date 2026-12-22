@@ -28,6 +28,9 @@ type NaiVibesEditorProps = {
   supportsVibes?: boolean
   /** Section starts collapsed on the generation page; inline editors (module graph) open it. */
   defaultOpen?: boolean
+  /** Controlled open state, for a page that also adds rows from outside. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   description?: ReactNode
   /**
    * True when a vibe with an image but no encoding gets encoded on submit (generation page).
@@ -60,6 +63,8 @@ export function NaiVibesEditor({
   vibes,
   supportsVibes = true,
   defaultOpen = false,
+  open,
+  onOpenChange,
   description,
   encodesOnSubmit = false,
   encodingIndexes,
@@ -73,7 +78,12 @@ export function NaiVibesEditor({
 }: NaiVibesEditorProps) {
   const { t } = useI18n()
   const { canPick } = useAttachAccess()
-  const [isOpen, setIsOpen] = useState(defaultOpen)
+  const [ownOpen, setOwnOpen] = useState(defaultOpen)
+  const isOpen = open ?? ownOpen
+  const setIsOpen = (next: boolean) => {
+    setOwnOpen(next)
+    onOpenChange?.(next)
+  }
   const [picker, setPicker] = useState<PickerState>(null)
   const { assets, emptyMessage, onSelect, ...browserProps } = library
 

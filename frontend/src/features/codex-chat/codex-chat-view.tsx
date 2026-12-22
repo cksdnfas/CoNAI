@@ -674,7 +674,7 @@ function CodexChatViewContent({ chat, layout, onClose, onExpand, onCollapse }: C
   // a merge with duplicates goes through the merge dialog (D) and is retried with its decisions (and the backup).
   const [deleteTarget, setDeleteTarget] = useState<{ threadId: number; book: OwnedChatLorebook | null } | null>(null)
   const [deleteMerge, setDeleteMerge] = useState<{ threadId: number; targetId: number; preview: LoreMergePreview; backupDate?: string } | null>(null)
-  const backedUpMessage = (date: string) => t({ ko: '백업하고 지웠어 · 파일 보관함/{folder}/{date}', en: 'Backed up and deleted · Files/{folder}/{date}' }, { folder: CHAT_BACKUP_FOLDER, date })
+  const backedUpMessage = (date: string) => t({ ko: '백업하고 지웠어 · 파일함/{folder}/{date}', en: 'Backed up and deleted · Files/{folder}/{date}' }, { folder: CHAT_BACKUP_FOLDER, date })
   const afterDelete = async (threadId: number, backupDate?: string) => {
     setDeleteTarget(null)
     setDeleteMerge(null)
@@ -712,7 +712,7 @@ function CodexChatViewContent({ chat, layout, onClose, onExpand, onCollapse }: C
     const parts = [t({ ko: '{count}개 {verb}', en: '{count} {verb}' }, { count: done.length, verb })]
     if (skipped) parts.push(t({ ko: '답변 중 {count}개 건너뜀', en: '{count} replying, skipped' }, { count: skipped }))
     if (failed.length) parts.push(t({ ko: '{count}개 실패: {reason}', en: '{count} failed: {reason}' }, { count: failed.length, reason: failed[0].reason ?? '' }))
-    if (backupDate && done.length) parts.push(`${t({ ko: '파일 보관함', en: 'Files' })}/${CHAT_BACKUP_FOLDER}/${backupDate}`)
+    if (backupDate && done.length) parts.push(`${t({ ko: '파일함', en: 'Files' })}/${CHAT_BACKUP_FOLDER}/${backupDate}`)
     showSnackbar({ message: parts.join(' · '), tone: failed.length ? 'error' : undefined })
     return failed.length === 0
   }, (error) => {

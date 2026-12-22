@@ -1,21 +1,26 @@
-import { CONTENT_PERMISSIONS } from '@conai/shared'
-import { lazy, Suspense, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { CONTENT_PERMISSIONS, isViewerMediaName } from '@conai/shared'
+import { lazy, Suspense, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Code, Download, File, History, SquarePen, WrapText } from 'lucide-react'
+import { useLocation } from 'react-router-dom'
 import type { FileStoreListOrder, StoredFileEntry } from '@conai/shared'
-import { ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
+import { usePaletteItem } from '@/components/layout/command-palette-launcher'
+import { ActionMenuButton } from '@/components/ui/action-menu'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { IconButton } from '@/components/ui/icon-button'
 import { LoadingState } from '@/components/ui/loading-state'
 import { Modal, ModalBody, ModalFooter } from '@/components/ui/modal'
+import { useOverlayBackClose } from '@/components/ui/use-overlay-back-close'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { ImagePermissionNotice } from '@/features/images/components/image-permission-notice'
+import { useItemMenu, type ItemMenuSlots } from '@/features/item-tools/use-item-menu'
 import { useI18n } from '@/i18n'
 import { FILES_QUERY_KEY, MAX_TEXT_DOCUMENT_BYTES, TEXT_FILE_PATTERN, getStoredFileNeighbors, readStoredFileText, storedFileDownloadUrl, storedFileViewUrl } from '@/lib/api-files'
 import { formatFileSize } from '@/lib/format-size'
 import { ApiRequestError } from '@/lib/api-request'
+import { FileMediaViewer } from './file-media-viewer'
 import { FileRevisionsPanel } from './file-revisions'
 import { FileMediaPreview, FilePreviewNavigation, filePreviewKind, readFilePreviewMime } from './file-preview-shared'
 
@@ -43,27 +48,47 @@ function tableRows(text: string, delimiter: string, complete: boolean) {
 }
 
 /**
- * `onEdit`: offered
+ * Pictures and videos open in the gallery's viewer, everything else in a window. `onEdit`: offered
  * for text files small enough for the editor. Text files also show their earlier versions; `history` opens on them.
- * `menu`: the file's own actions, behind ⋯ in the header.
+ * `menu`: what the screen adds to the file's shared ⋯ list. A chat attachment stands alone: no neighbours, no versions,
+ * and the account that attached it sees it without the read right.
  */
-export function FilePreview({ entry, onClose, onNavigate, onEdit, history: openHistory = false, order, menu }: { entry: StoredFileEntry; onClose: () => void; onNavigate: (entry: StoredFileEntry) => void; onEdit?: (entry: StoredFileEntry) => void; history?: boolean; /** The list's order, so previous / next follow it. */ order?: FileStoreListOrder; menu?: ActionMenuEntry[] }) {
+export function FilePreview({ entry, onClose, onNavigate, onEdit, history: openHistory = false, order, menu }: { entry: StoredFileEntry; onClose: () => void; onNavigate: (entry: StoredFileEntry) => void; onEdit?: (entry: StoredFileEntry) => void; history?: boolean; /** The list's order, so previous / next follow it. */ order?: FileStoreListOrder; menu?: (entry: StoredFileEntry) => ItemMenuSlots }) {
   const { t } = useI18n()
   const auth = useAuthStatusQuery()
   const { canViewImages } = useImagePermissions()
   const [deniedEntryId, setDeniedEntryId] = useState<string | null>(null)
   const [history, setHistory] = useState(openHistory)
-  const versioned = TEXT_FILE_PATTERN.test(entry.name) && entry.size <= MAX_TEXT_DOCUMENT_BYTES
+  const canViewMedia = canViewImages || entry.chatAttachment === true
+  const versioned = !entry.chatAttachment && TEXT_FILE_PATTERN.test(entry.name) && entry.size <= MAX_TEXT_DOCUMENT_BYTES
   const canWrite = auth.data?.permissionKeys?.includes(CONTENT_PERMISSIONS.edit) === true
   const accountKey = `${auth.data?.accountId ?? (auth.data?.hasCredentials ? 'anonymous' : 'bootstrap')}`
-  const neighbors = useQuery({ queryKey: [...FILES_QUERY_KEY, accountKey, 'neighbors', entry.id, order?.sort, order?.direction], queryFn: () => getStoredFileNeighbors(entry.id, order) })
-  const hasMenu = menu?.some((item) => item && item !== '-') === true
-  return <Modal open title={entry.name} onClose={onClose} size="xl" sidePanelInset="var(--chat-dock-width, 0px)" actions={hasMenu ? <ActionMenuButton size="icon-sm" entries={menu!} label={t({ ko: '더 보기', en: 'More' })} /> : undefined} headerContent={<div className="flex items-center gap-1">
-    <FilePreviewNavigation previous={neighbors.data?.previous} next={neighbors.data?.next} onNavigate={onNavigate} />
+  const isViewerMedia = isViewerMediaName(entry.name)
+  const neighbors = useQuery({ queryKey: [...FILES_QUERY_KEY, accountKey, 'neighbors', entry.id, isViewerMedia, order?.sort, order?.direction], queryFn: () => getStoredFileNeighbors(entry, order), placeholderData: keepPreviousData, enabled: !entry.chatAttachment })
+  // The previous file's neighbors only keep the viewer's ‹ › in place until this file's arrive.
+  const around = neighbors.isPlaceholderData ? undefined : neighbors.data
+  // One for both windows, so turning from one into the other (a rename) keeps the history entry.
+  useOverlayBackClose({ open: true, onClose })
+  // Opened from the docked chat or a post, it would stay over the page that comes next.
+  const { pathname } = useLocation()
+  const [openedAt] = useState(pathname)
+  const closeOnPageChange = useEffectEvent(onClose)
+  useEffect(() => { if (pathname !== openedAt) closeOnPageChange() }, [openedAt, pathname])
+  const itemMenu = useItemMenu({ onLeave: onClose })
+  const moreEntries = () => itemMenu({ kind: 'file', entry }, menu?.(entry))
+  const headerRef = useRef<HTMLDivElement | null>(null)
+  usePaletteItem(headerRef, moreEntries)
+  if (isViewerMedia && canViewMedia) {
+    return <Suspense fallback={null}>
+      <FileMediaViewer entry={entry} canViewPrevious={Boolean(neighbors.data?.previous)} canViewNext={Boolean(neighbors.data?.next)} onStep={(direction) => { const target = around?.[direction]; if (target) onNavigate(target) }} onClose={onClose} menu={menu} />
+    </Suspense>
+  }
+  return <Modal open title={entry.name} onClose={onClose} closeOnBack={false} size="xl" sidePanelInset="var(--chat-dock-width, 0px)" actions={<ActionMenuButton size="icon-sm" entries={moreEntries()} label={t({ ko: '더 보기', en: 'More' })} />} headerContent={<div ref={headerRef} className="flex items-center gap-1">
+    {entry.chatAttachment ? null : <FilePreviewNavigation previous={around?.previous} next={around?.next} onNavigate={onNavigate} />}
     <span className="flex-1 text-xs text-muted-foreground">{formatFileSize(entry.size)}</span>
-    <IconButton variant="ghost" size="icon-sm" active={versioned && history} disabled={!versioned} label={versioned ? t({ ko: '버전 기록', en: 'Version history' }) : t({ ko: '이 파일은 버전 기록을 지원하지 않아', en: 'Version history is unavailable for this file' })} onClick={() => setHistory(!history)}><History /></IconButton>
+    {entry.chatAttachment ? null : <IconButton variant="ghost" size="icon-sm" active={versioned && history} disabled={!versioned} label={versioned ? t({ ko: '버전 기록', en: 'Version history' }) : t({ ko: '이 파일은 버전 기록을 지원하지 않아', en: 'Version history is unavailable for this file' })} onClick={() => setHistory(!history)}><History /></IconButton>}
     {onEdit ? <IconButton variant="ghost" size="icon-sm" disabled={!versioned} label={versioned ? t({ ko: '편집', en: 'Edit' }) : t({ ko: '편집할 수 있는 크기의 텍스트 파일만 열 수 있어', en: 'Only text files within the editor size limit can be edited' })} onClick={() => onEdit(entry)}><SquarePen /></IconButton> : null}
-    {deniedEntryId !== entry.id && (canViewImages || (!entry.mimeType?.startsWith('image/') && !entry.mimeType?.startsWith('video/'))) ? <IconButton asChild variant="ghost" size="icon-sm" label={t({ ko: '다운로드', en: 'Download' })}><a href={storedFileDownloadUrl(entry.id)} download><Download /></a></IconButton> : null}
+    {deniedEntryId !== entry.id && (canViewMedia || (!entry.mimeType?.startsWith('image/') && !entry.mimeType?.startsWith('video/'))) ? <IconButton asChild variant="ghost" size="icon-sm" label={t({ ko: '다운로드', en: 'Download' })}><a href={storedFileDownloadUrl(entry)} download><Download /></a></IconButton> : null}
   </div>}>{history && versioned
     ? <ModalBody><FileRevisionsPanel key={entry.id} entry={entry} canRestore={canWrite} onRestored={(saved) => { setHistory(false); onNavigate(saved) }} /></ModalBody>
     : <FilePreviewContent key={`${entry.id}:${entry.updatedAt}`} entry={entry} accountKey={accountKey} onPermissionResult={(denied) => setDeniedEntryId(denied ? entry.id : null)} />}</Modal>
@@ -71,6 +96,7 @@ export function FilePreview({ entry, onClose, onNavigate, onEdit, history: openH
 
 function FilePreviewContent({ entry, accountKey, onPermissionResult }: { entry: StoredFileEntry; accountKey: string; onPermissionResult: (denied: boolean) => void }) {
   const { canViewImages } = useImagePermissions()
+  const canViewMedia = canViewImages || entry.chatAttachment === true
   const { t } = useI18n()
   const [offset, setOffset] = useState(0)
   const [firstLine, setFirstLine] = useState(1)
@@ -79,12 +105,12 @@ function FilePreviewContent({ entry, accountKey, onPermissionResult }: { entry: 
   const [wrap, setWrap] = useState(true)
   const [raw, setRaw] = useState(false)
   const extension = entry.name.split('.').at(-1)?.toLowerCase() ?? ''
-  const url = storedFileViewUrl(entry.id)
+  const url = storedFileViewUrl(entry)
   const [mediaFailed, setMediaFailed] = useState(false)
   // The server determines the actual safe MIME; uploaded MIME and renames are not trusted.
   const mime = useQuery({ queryKey: [...FILES_QUERY_KEY, accountKey, 'view-type', entry.id, entry.updatedAt, canViewImages], queryFn: () => readFilePreviewMime(url, onPermissionResult), retry: false })
   const kind = filePreviewKind(mime.data)
-  const query = useQuery({ queryKey: [...FILES_QUERY_KEY, accountKey, 'text', entry.id, entry.updatedAt, readSession, revision ?? null, offset], queryFn: ({ signal }) => readStoredFileText(entry.id, offset, revision, signal), retry: false, enabled: kind === 'text' })
+  const query = useQuery({ queryKey: [...FILES_QUERY_KEY, accountKey, 'text', entry.id, entry.updatedAt, readSession, revision ?? null, offset], queryFn: ({ signal }) => readStoredFileText(entry, offset, revision, signal), retry: false, enabled: kind === 'text' })
   const restartRead = () => { setOffset(0); setFirstLine(1); setRevision(undefined); setReadSession((current) => current + 1) }
   const text = useMemo(() => {
     const source = query.data?.text ?? ''
@@ -98,7 +124,7 @@ function FilePreviewContent({ entry, accountKey, onPermissionResult }: { entry: 
   const rows = useMemo(() => tabular ? tableRows(text, extension === 'tsv' ? '\t' : ',', query.data?.nextOffset === null) : [], [extension, tabular, text, query.data?.nextOffset])
   const unavailable = <EmptyState icon={File} title={t({ ko: '미리 볼 수 없는 파일이야', en: 'No preview for this file' })} />
   let content
-  if (mime.error?.message === 'Image permission required' || (!canViewImages && (kind === 'image' || kind === 'video'))) content = <ImagePermissionNotice />
+  if (mime.error?.message === 'Image permission required' || (!canViewMedia && (kind === 'image' || kind === 'video'))) content = <ImagePermissionNotice />
   else if (mime.isPending) content = <LoadingState />
   else if (mime.isError || mediaFailed || kind === null) content = unavailable
   else if (kind !== 'text') content = <FileMediaPreview kind={kind} url={url} name={entry.name} onError={() => setMediaFailed(true)} />

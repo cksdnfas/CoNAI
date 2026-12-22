@@ -176,15 +176,17 @@ export interface CodexChatApi {
   draftMediaAttachments: ChatMediaAttachment[]
   setMediaAttachments: (items: ChatMediaAttachment[]) => boolean
   removeMediaAttachment: (hash: string) => void
-  /** "참조" on an image in the transcript: attach it to the next message, or detach it when it already is. */
-  toggleMediaAttachment: (item: ChatMediaAttachment) => void
+  /** "참조" on an image: attach it to the next message, or detach it when it already is. False when the limit refused it. */
+  toggleMediaAttachment: (item: ChatMediaAttachment) => boolean
   /** Posts and comments referenced from the board (참조), sent as link lines with the next message. */
   draftPostRefs: ChatPostReference[]
   togglePostReference: (item: ChatPostReference) => void
   attachmentsUploading: boolean
-  addAttachments: (files: StoredFileEntry[]) => void
+  /** False when the limit refused them (the person was told). */
+  addAttachments: (files: StoredFileEntry[]) => boolean
   removeAttachment: (id: string) => void
-  uploadAttachments: (files: File[]) => Promise<void>
+  /** Upload files as private attachments of the open chat; resolves with those now on its next message. */
+  uploadAttachments: (files: File[]) => Promise<StoredFileEntry[]>
   /** Send `draft` to `threadId` and stream the reply. */
   send: (threadId: number, text?: string) => Promise<void>
   regenerate: (threadId: number, messageId: number) => Promise<boolean>
@@ -206,14 +208,20 @@ export const CodexChatContext = createContext<CodexChatApi | null>(null)
  * re-render on every composer keystroke (the full API changes with `draft`).
  */
 export type CodexChatReferenceApi = {
+  canUse: boolean
   /** Chat is usable and its side panel is open (see `useChatDockedBesidePage` for "docked beside this page"). */
   panelOpen: boolean
+  openPanel: () => void
+  closePanel: () => Promise<boolean>
+  setListOpen: (open: boolean) => void
   draftMediaAttachments: ChatMediaAttachment[]
-  toggleMediaAttachment: (item: ChatMediaAttachment) => void
+  /** False when the limit refused them (the person was told). */
+  addMediaAttachments: (items: ChatMediaAttachment[]) => boolean
+  toggleMediaAttachment: (item: ChatMediaAttachment) => boolean
   draftPostRefs: ChatPostReference[]
   togglePostReference: (item: ChatPostReference) => void
   draftAttachments: StoredFileEntry[]
-  addAttachments: (files: StoredFileEntry[]) => void
+  addAttachments: (files: StoredFileEntry[]) => boolean
   removeAttachment: (id: string) => void
   focusMessage: (messageId: number) => void
 }

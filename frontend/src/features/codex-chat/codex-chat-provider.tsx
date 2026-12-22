@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useI18n } from '@/i18n'
 import { CHAT_AUTO_APPROVE_TAB, chatAutoApproveOn } from './chat-auto-approve'
-import { CHAT_APPEARANCE_QUERY_KEY, CHAT_FLAGS_QUERY_KEY, createCodexChatThread, type CodexChatThread, getCodexChatStatus, getCodexChatThread, previewChatGreeting, interruptCodexChatThread, pickSnapshot, choiceSnapshot, readThreadFlagIds, streamCodexChatMessage, streamChatContinue, streamChatRewrite, toolDirectiveRequest, TOOL_DIRECTIVE_UNAVAILABLE, type ChatComposerTools, type ChatFlag, type ChatMediaAttachment, type CodexChatMessage, type CodexChatStreamEvent, type CodexChatThreadDetail } from '@/lib/api-codex-chat'
+import { CHAT_APPEARANCE_QUERY_KEY, CHAT_FLAGS_QUERY_KEY, createCodexChatThread, type CodexChatThread, getCodexChatStatus, getCodexChatThread, previewChatGreeting, interruptCodexChatThread, listCodexChatThreads, pickSnapshot, choiceSnapshot, readThreadFlagIds, streamCodexChatMessage, streamChatContinue, streamChatRewrite, toolDirectiveRequest, TOOL_DIRECTIVE_UNAVAILABLE, type ChatComposerTools, type ChatFlag, type ChatMediaAttachment, type CodexChatMessage, type CodexChatStreamEvent, type CodexChatThreadDetail } from '@/lib/api-codex-chat'
 import { ApiRequestError } from '@/lib/api-request'
 import { getErrorMessage } from '@/lib/error-message'
 import { CHAT_HEALTH_QUERY_KEY, CHAT_MESSAGE_PAGE_SIZE, CHAT_PROFILES_QUERY_KEY, CHAT_STATUS_QUERY_KEY, threadLorebooksQueryKey, type ChatProfileSummary } from '@/lib/api-codex-chat'
@@ -275,10 +275,11 @@ export function CodexChatProvider({ children }: PropsWithChildren) {
     const next = [...new Map([...attachmentsRef.current, ...files].map((file) => [file.id, file])).values()]
     if (next.length + mediaAttachmentsRef.current.length > 20) {
       showSnackbar({ tone: 'error', message: t({ ko: '첨부파일은 최대 20개까지 가능해.', en: 'Attach up to 20 files.' }) })
-      return
+      return false
     }
     attachmentsRef.current = next
     setDraftAttachments(next)
+    return true
   }, [showSnackbar, t])
   const removeAttachment = useCallback((id: string) => {
     attachmentsRef.current = attachmentsRef.current.filter((file) => file.id !== id)
@@ -294,44 +295,51 @@ export function CodexChatProvider({ children }: PropsWithChildren) {
     setDraftMediaAttachments(next)
     return true
   }, [showSnackbar, t])
+  const addMediaAttachments = useCallback((items: ChatMediaAttachment[]) => setMediaAttachments([...mediaAttachmentsRef.current, ...items]), [setMediaAttachments])
   const removeMediaAttachment = useCallback((hash: string) => {
     mediaAttachmentsRef.current = mediaAttachmentsRef.current.filter((item) => item.compositeHash !== hash)
     setDraftMediaAttachments(mediaAttachmentsRef.current)
   }, [])
   const toggleMediaAttachment = useCallback((item: ChatMediaAttachment) => {
-    if (mediaAttachmentsRef.current.some((existing) => existing.compositeHash === item.compositeHash)) removeMediaAttachment(item.compositeHash)
-    else setMediaAttachments([...mediaAttachmentsRef.current, item])
+    if (!mediaAttachmentsRef.current.some((existing) => existing.compositeHash === item.compositeHash)) return setMediaAttachments([...mediaAttachmentsRef.current, item])
+    removeMediaAttachment(item.compositeHash)
+    return true
   }, [removeMediaAttachment, setMediaAttachments])
   const togglePostReference = useCallback((item: ChatPostReference) => {
     const current = postRefsRef.current
     postRefsRef.current = current.some((existing) => samePostRef(existing, item)) ? current.filter((existing) => !samePostRef(existing, item)) : [...current, item].slice(-10)
     setDraftPostRefs(postRefsRef.current)
   }, [])
-  const uploadAttachments = useCallback(async (files: File[]) => {
-    if (!files.length || uploadBusyRef.current) return
+  const uploadAttachments = useCallback(async (files: File[]): Promise<StoredFileEntry[]> => {
+    if (!files.length || uploadBusyRef.current) return []
     if (attachmentsRef.current.length + mediaAttachmentsRef.current.length + files.length > 20) {
       showSnackbar({ tone: 'error', message: t({ ko: '첨부파일은 최대 20개까지 가능해.', en: 'Attach up to 20 files.' }) })
-      return
+      return []
     }
-    const startedIn = resolveThread(selectedRef.current)
-    if (startedIn === null) return
     uploadBusyRef.current = true
     setAttachmentsUploading(true)
     try {
+      // A page can hand a file over before the chat was ever opened: the latest chat is known only from the list.
+      if (selectedRef.current === undefined) await queryClient.ensureQueryData({ queryKey: CODEX_CHAT_THREADS_QUERY_KEY, queryFn: listCodexChatThreads })
+      const startedIn = resolveThread(selectedRef.current)
+      if (startedIn === null) {
+        showSnackbar({ tone: 'error', message: t({ ko: '채팅을 먼저 골라줘.', en: 'Open a chat first.' }) })
+        return []
+      }
       const entries = await uploadStoredFiles(null, files, { chatThreadId: startedIn })
       // Another chat opened meanwhile: the files wait in the chat they were picked for.
-      if (resolveThread(selectedRef.current) === startedIn) addAttachments(entries)
-      else if (startedIn !== null) {
-        const stash = stashRef.current.get(startedIn) ?? { attachments: [], media: [], posts: [], reply: null, picks: [] }
-        stashRef.current.set(startedIn, { ...stash, attachments: [...new Map([...stash.attachments, ...entries].map((file) => [file.id, file])).values()] })
-      }
+      if (resolveThread(selectedRef.current) === startedIn) return addAttachments(entries) ? entries : []
+      const stash = stashRef.current.get(startedIn) ?? { attachments: [], media: [], posts: [], reply: null, picks: [] }
+      stashRef.current.set(startedIn, { ...stash, attachments: [...new Map([...stash.attachments, ...entries].map((file) => [file.id, file])).values()] })
+      return []
     } catch (error) {
       showSnackbar({ tone: 'error', message: getErrorMessage(error, t({ ko: '업로드 실패', en: 'Upload failed' })) })
+      return []
     } finally {
       uploadBusyRef.current = false
       setAttachmentsUploading(false)
     }
-  }, [addAttachments, resolveThread, showSnackbar, t])
+  }, [addAttachments, queryClient, resolveThread, showSnackbar, t])
 
   const statusQuery = useQuery({ queryKey: CHAT_STATUS_QUERY_KEY, queryFn: getCodexChatStatus, staleTime: 60_000, retry: false })
   // The server lets every signed-in account chat; the chat screens (page, panel, launcher) follow the chat page.
@@ -853,7 +861,7 @@ export function CodexChatProvider({ children }: PropsWithChildren) {
   }), [draftReply, setDraftReply, canUse, clearMessageFocus, closePanel, registerPanelCloseGuard, setDraft, keepDrafts, focusMessage, isPanelOpen, isStartingChat, currentLiveTurn, currentDrafts, messageFocus, openPanel, toolSelections, setToolPick, setToolKeep, picks, togglePick, removePick, choice, toggleChoice, clearChoice, answerForm, selectThread, settleSelection, selectedThreadId, listOpen, showList, send, regenerate, continueReply, editMessage, pendingChat, prepareChat, selectPendingGreeting, togglePendingFlag, sendPending, stop, view, draftAttachments, draftMediaAttachments, setMediaAttachments, removeMediaAttachment, toggleMediaAttachment, draftPostRefs, togglePostReference, attachmentsUploading, addAttachments, removeAttachment, uploadAttachments])
 
   const referencePanelOpen = canUse && isPanelOpen
-  const referenceApi = useMemo<CodexChatReferenceApi>(() => ({ panelOpen: referencePanelOpen, draftMediaAttachments, toggleMediaAttachment, draftPostRefs, togglePostReference, draftAttachments, addAttachments, removeAttachment, focusMessage }), [referencePanelOpen, draftMediaAttachments, toggleMediaAttachment, draftPostRefs, togglePostReference, draftAttachments, addAttachments, removeAttachment, focusMessage])
+  const referenceApi = useMemo<CodexChatReferenceApi>(() => ({ canUse, panelOpen: referencePanelOpen, openPanel, closePanel, setListOpen: showList, draftMediaAttachments, addMediaAttachments, toggleMediaAttachment, draftPostRefs, togglePostReference, draftAttachments, addAttachments, removeAttachment, focusMessage }), [canUse, referencePanelOpen, openPanel, closePanel, showList, draftMediaAttachments, addMediaAttachments, toggleMediaAttachment, draftPostRefs, togglePostReference, draftAttachments, addAttachments, removeAttachment, focusMessage])
 
   return (
     <CodexChatContext.Provider value={api}>

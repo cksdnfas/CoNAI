@@ -1,23 +1,32 @@
+import { useRef } from 'react'
+import type { StoredFileEntry } from '@conai/shared'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
-import { useLocation, useNavigate } from 'react-router-dom'
-import { Download, ExternalLink, RefreshCcw, X } from 'lucide-react'
-import { ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
+import { useLocation } from 'react-router-dom'
+import { Download, ExternalLink, RefreshCcw, Tags, X } from 'lucide-react'
+import { usePaletteItem } from '@/components/layout/command-palette-launcher'
+import { ActionMenuButton } from '@/components/ui/action-menu'
 import { IconButton } from '@/components/ui/icon-button'
 import { useI18n } from '@/i18n'
 import { formatCountDisplay } from '@/lib/count-display'
 import { type ImageDetailViewHeaderControls } from '@/features/images/image-detail-view'
 import { prepareImageSourceState } from '@/features/images/image-source-navigation'
-import { canLoadHistorySettings } from '@/features/image-generation/components/generation-history-panel-helpers'
-import { useGenerationHistoryReuseMenuActions } from '@/features/image-generation/components/generation-history-reuse-actions'
 import { isChatResultImage } from '@/features/codex-chat/chat-image-record'
-import { ChatDockReferenceButton } from '@/features/codex-chat/chat-reference'
-import { useImageDeleteMenuAction } from './image-delete-action'
+import { ChatDockReferenceButton, useChatDockedBesidePage } from '@/features/codex-chat/chat-reference'
+import { useItemMenu, type ItemMenuSlots } from '@/features/item-tools/use-item-menu'
+import { useOpenPage } from '@/features/item-tools/use-open-page'
+import { storedFileDownloadUrl } from '@/lib/api-files'
 import { ImageEditAction } from './image-edit-action'
 import { ImageGroupAssignAction } from './image-group-assign-action'
-import { useImageMetadataEditMenuAction } from './image-metadata-edit-action'
 import { ImagePluginActionButtons, useImagePluginActions } from './image-plugin-action'
 import { ImageDownloadTriggerButton } from '../image-download-trigger-button'
 import { useImageViewModal, type ImageViewModalAccessOptions, type ImageViewSequenceTotal } from './image-view-modal-context'
+import { useMediaTagging } from './use-media-tagging'
+
+/** A 파일함 file in the viewer; `menu` gives what its screen adds to the ⋯ list, for the file as it is named now. */
+export interface ImageViewModalFile {
+  entry: StoredFileEntry
+  menu?: (entry: StoredFileEntry) => ItemMenuSlots
+}
 
 interface ImageViewModalActionsProps {
   compositeHash: string
@@ -28,6 +37,7 @@ interface ImageViewModalActionsProps {
   sequenceHasMore?: boolean
   controls: ImageDetailViewHeaderControls
   accessOptions?: ImageViewModalAccessOptions
+  file?: ImageViewModalFile
   onClose: () => void
 }
 
@@ -40,11 +50,12 @@ export function ImageViewModalActions({
   sequenceHasMore = false,
   controls,
   accessOptions,
+  file,
   onClose,
 }: ImageViewModalActionsProps) {
   const permissions = useImagePermissions()
-  const navigate = useNavigate()
   const location = useLocation()
+  const openPage = useOpenPage(onClose)
   const { t, formatNumber } = useI18n()
   const imageViewModal = useImageViewModal()
   const showCounter = activeIndex >= 0 && (
@@ -65,15 +76,8 @@ export function ImageViewModalActions({
   const allowDetailNavigation = permissions.canOpenDetailPage && accessOptions?.allowDetailNavigation !== false
   const allowEditAction = accessOptions?.allowEditAction !== false
   const allowGroupAssignAction = permissions.canAssignGroups && accessOptions?.allowGroupAssignAction !== false
-  const allowDeleteAction = permissions.canDeleteImages && accessOptions?.allowDeleteAction === true
-  const historyReuseId = accessOptions?.allowHistoryReuseActions === true && typeof controls.image?.generation_history_id === 'number'
-    ? controls.image.generation_history_id
-    : null
 
-  const openDetailPage = () => {
-    navigate(`/images/${compositeHash}`, { state: prepareImageSourceState(location) })
-    onClose()
-  }
+  const openDetailPage = () => openPage(`/images/${compositeHash}`, { state: prepareImageSourceState(location) })
 
   // The toolbar floats over the photo stage, so its buttons use the on-image `overlay` variant instead of a surface tone.
 
@@ -97,38 +101,56 @@ export function ImageViewModalActions({
     </>
   )
 
-  const historyReuse = useGenerationHistoryReuseMenuActions(historyReuseId, canLoadHistorySettings(controls.image))
-  const metadataEditAction = useImageMetadataEditMenuAction(controls.image)
-  const pluginActions = useImagePluginActions(controls.image, onClose)
-  const deleteAction = useImageDeleteMenuAction(
-    controls.image,
-    (deletedCompositeHash) => (imageViewModal ? imageViewModal.removeImageFromView(deletedCompositeHash) : onClose()),
-  )
+  const docked = useChatDockedBesidePage()
+  const pluginButtons = useImagePluginActions(openPage)(controls.image).buttons
+  const itemMenu = useItemMenu({
+    onLeave: onClose,
+    onDeleted: (deletedCompositeHash) => (imageViewModal ? imageViewModal.removeImageFromView(deletedCompositeHash) : onClose()),
+  })
+
+  const tagging = useMediaTagging(controls.image)
+  // The open info column has the button itself.
+  const tag = !controls.infoOpen && tagging.canTag && (Boolean(file) || allowEditAction) && {
+    key: 'tag',
+    label: t({ ko: '태그 추출', en: 'Extract tags' }),
+    icon: Tags,
+    onSelect: () => {
+      controls.showAutoPrompt()
+      if (controls.image?.tagging?.status !== 'running') tagging.start()
+    },
+  }
 
   const groupAssignButton = allowGroupAssignAction ? <ImageGroupAssignAction image={controls.image} variant="overlay" /> : null
   const editButton = allowEditAction && permissions.canEditImages ? <ImageEditAction image={controls.image} variant="overlay" open={controls.editOpen} onOpenChange={controls.onEditOpenChange} /> : null
-  const downloadButton = controls.downloadUrl ? <ImageDownloadTriggerButton image={controls.image} variant="overlay" /> : <IconButton size="icon-sm" variant="overlay" disabled label={t({ ko: '다운로드할 파일이 없어', en: 'No file is available to download' })}><Download /></IconButton>
+  const downloadButton = file ? (
+    <IconButton asChild size="icon-sm" variant="overlay" label={t({ ko: '다운로드', en: 'Download' })}>
+      <a href={storedFileDownloadUrl(file.entry)} download><Download /></a>
+    </IconButton>
+  ) : controls.downloadUrl ? <ImageDownloadTriggerButton image={controls.image} variant="overlay" /> : <IconButton size="icon-sm" variant="overlay" disabled label={t({ ko: '다운로드할 파일이 없어', en: 'No file is available to download' })}><Download /></IconButton>
+  // The loaded detail knows a rename made elsewhere before the listing does.
+  const entry = file && { ...file.entry, name: controls.downloadName }
   // Secondary actions share one ⋯ menu so the toolbar over the photo stays short.
-  const moreEntries: ActionMenuEntry[] = [
-    allowEditAction && permissions.canEditMetadata ? metadataEditAction : null,
-    historyReuse.copy,
-    historyReuse.load,
-    ...pluginActions.menu,
-    '-',
-    allowDeleteAction ? deleteAction : null,
-  ]
+  const moreEntries = entry
+    ? itemMenu({ kind: 'file', entry, image: controls.image }, { ...file.menu?.(entry), tag })
+    : controls.image
+      ? itemMenu({ kind: 'image', image: controls.image }, { tag, access: accessOptions, referenceShown: docked, pluginButtonsShown: true })
+      : []
+  const toolbarRef = useRef<HTMLDivElement | null>(null)
+  usePaletteItem(toolbarRef, () => moreEntries)
 
   return (
-    <div className="image-detail-modal-toolbar-actions -m-1 flex w-[calc(100%+0.5rem)] min-w-0 flex-nowrap items-center justify-between gap-2 scroll-x p-1" onMouseDown={(event) => event.stopPropagation()}>
+    <div ref={toolbarRef} className="image-detail-modal-toolbar-actions -m-1 flex w-[calc(100%+0.5rem)] min-w-0 flex-nowrap items-center justify-between gap-2 scroll-x p-1" onMouseDown={(event) => event.stopPropagation()}>
       <div className="flex shrink-0 items-center gap-2">
         {navigationButtons}
       </div>
+      {/* The open info column starts with the name. */}
+      {file && !controls.infoOpen ? <div className="min-w-0 flex-1 truncate text-sm text-white/90" title={controls.downloadName}>{controls.downloadName}</div> : null}
       <div className="flex shrink-0 items-center gap-2">
-        <ChatDockReferenceButton compositeHash={compositeHash} mimeType={controls.image?.mime_type ?? null} delivered={isChatResultImage(controls.image)} />
+        {file ? null : <ChatDockReferenceButton compositeHash={compositeHash} mimeType={controls.image?.mime_type ?? null} delivered={isChatResultImage(controls.image)} />}
         {groupAssignButton}
         {editButton}
         {downloadButton}
-        <ImagePluginActionButtons actions={pluginActions.buttons} variant="overlay" />
+        <ImagePluginActionButtons actions={pluginButtons} variant="overlay" />
         <ActionMenuButton entries={moreEntries} label={t({ ko: '더 보기', en: 'More' })} variant="overlay" size="icon-sm" />
       </div>
     </div>

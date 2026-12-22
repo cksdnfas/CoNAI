@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { GenerationServiceType } from '@/lib/api-image-generation-types'
+import type { ImageRecord } from '@/types/image'
+import type { SelectedImageDraft } from './image-generation-shared'
 
 /** One "load these settings" request raised from the generation history, waiting for its provider form. */
 export type HistorySettingsLoadRequest = {
@@ -52,4 +54,79 @@ export function consumeHistorySettingsLoad(nonce: number) {
 /** Read the pending history settings load request, if any. */
 export function usePendingHistorySettingsLoad() {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+export type GenerationCarryText = 'prompt' | 'tags'
+
+/** The picture brought to the generation page (생성에 쓰기): the forms' strip offers it until it is put away. */
+export type GenerationCarry = {
+  /** New on every carry. */
+  nonce: number
+  /** The account that brought it (resolveAccountDraftOwner). */
+  owner: string
+  image: ImageRecord
+  /** Text to write on arrival, asked by the icon of a prompt or tag heading. */
+  pending: GenerationCarryText | null
+  /** `${surface}:${slot}` already filled, where the form itself cannot show it: texts, settings, uploaded pictures. */
+  done: readonly string[]
+  /** The loaded picture, as is and converted by the save settings; a form that holds one shows its slot ticked. */
+  drafts: { original?: SelectedImageDraft; converted?: SelectedImageDraft }
+}
+
+let carry: GenerationCarry | null = null
+
+function getCarrySnapshot() {
+  return carry
+}
+
+/** What the picture shows: a stored file keeps its id when its content is replaced, but its address carries the time of the change. */
+export const carryIdentity = (image: ImageRecord) => image.stored_file_id ? `${image.stored_file_id} ${image.image_url}` : image.composite_hash ?? String(image.id)
+
+function updateCarry(nonce: number, patch: Partial<GenerationCarry>) {
+  if (carry?.nonce !== nonce) {
+    return
+  }
+
+  carry = { ...carry, ...patch }
+  emit()
+}
+
+/** Hold a picture for the generation forms. The same picture again keeps what was already placed. */
+export function carryToGeneration(owner: string, image: ImageRecord, pending: GenerationCarryText | null = null) {
+  const same = carry?.owner === owner && carryIdentity(carry.image) === carryIdentity(image) ? carry : null
+  carry = { nonce: nextNonce, owner, image, pending, done: same?.done ?? [], drafts: same?.drafts ?? {} }
+  nextNonce += 1
+  emit()
+}
+
+/** The text asked for on arrival; cleared at once, so it is written a single time. */
+export function takeCarryPending(nonce: number) {
+  const pending = carry?.nonce === nonce ? carry.pending : null
+  if (pending) {
+    updateCarry(nonce, { pending: null })
+  }
+  return pending
+}
+
+export function markCarryDone(nonce: number, key: string) {
+  if (carry && !carry.done.includes(key)) {
+    updateCarry(nonce, { done: [...carry.done, key] })
+  }
+}
+
+export function keepCarryDraft(nonce: number, kind: 'original' | 'converted', draft: SelectedImageDraft) {
+  if (carry) {
+    updateCarry(nonce, { drafts: { ...carry.drafts, [kind]: draft } })
+  }
+}
+
+export function dropGenerationCarry() {
+  carry = null
+  emit()
+}
+
+/** Read the held picture; null for another account than the one that brought it. */
+export function useGenerationCarry(owner: string) {
+  const held = useSyncExternalStore(subscribe, getCarrySnapshot, getCarrySnapshot)
+  return held?.owner === owner ? held : null
 }

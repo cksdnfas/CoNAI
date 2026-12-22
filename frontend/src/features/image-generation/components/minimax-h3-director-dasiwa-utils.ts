@@ -859,7 +859,7 @@ export function validateMiniMaxH3DirectorNodeValue(value: unknown, options: Mini
 }
 
 /** Infer the Director reference type from browser MIME metadata and filename. */
-export function inferMiniMaxH3DirectorMediaType(file: File): MiniMaxH3DirectorMediaType | null {
+export function inferMiniMaxH3DirectorMediaType(file: Pick<File, 'name' | 'type'>): MiniMaxH3DirectorMediaType | null {
   if (file.type.startsWith('image/')) return 'image'
   if (file.type.startsWith('video/')) return 'video'
   if (file.type.startsWith('audio/')) return 'audio'

@@ -1,31 +1,19 @@
 import { useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { PostAuthor, PostMentionableProfile, PostSourceChat } from '@conai/shared'
-import { AtSign, History, MessageSquare, Reply } from 'lucide-react'
+import { AtSign, History, MessageSquare } from 'lucide-react'
 import type { ActionMenuEntry } from '@/components/ui/action-menu'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { useChatDockedBesidePage } from '@/features/codex-chat/chat-reference'
-import { useCodexChat, useCodexChatReference } from '@/features/codex-chat/codex-chat-context'
+import { useChatReferenceEntry } from '@/features/codex-chat/chat-reference'
+import { useCodexChat } from '@/features/codex-chat/codex-chat-context'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { BotBadge, PostAuthorAvatar } from './post-author'
 
-/**
- * "채팅에 참조" on a post or comment, as a menu entry: puts it on the docked chat's next message (a chip over the
- * composer), or takes it off again. Only while the chat is docked beside the board, like 참조 on library images.
- */
+/** "채팅에 참조" on a post or comment, as a menu entry (see useChatReferenceEntry). */
 export function usePostReferenceEntry({ postId, commentId = null, label }: { postId: number; commentId?: number | null; label: string }): ActionMenuEntry {
-  const { t } = useI18n()
-  const docked = useChatDockedBesidePage()
-  const chat = useCodexChatReference()
-  if (!docked || !chat) return null
-  const active = chat.draftPostRefs.some((item) => item.postId === postId && item.commentId === commentId)
-  return {
-    key: 'reference', icon: Reply,
-    label: active ? t({ ko: '채팅 참조 빼기', en: 'Remove chat reference' }) : t({ ko: '채팅에 참조', en: 'Reference in chat' }),
-    onSelect: () => chat.togglePostReference({ postId, commentId, label }),
-  }
+  return useChatReferenceEntry()({ kind: 'post', item: { postId, commentId, label } })
 }
 
 /**

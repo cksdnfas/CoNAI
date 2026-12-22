@@ -1,7 +1,8 @@
-import { lazy, useEffect } from 'react'
+import { lazy, useEffect, useRef } from 'react'
 import { ChevronLeft, ChevronRight, File, FileText, Film, Folder, Image as ImageIcon, Music } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { useI18n } from '@/i18n'
+import { openDialogs } from '@/lib/keyboard-shortcut'
 import { cn } from '@/lib/utils'
 
 const FilePdfPreview = lazy(() => import('./file-pdf-preview'))
@@ -54,9 +55,12 @@ export function FileMediaPreview({ kind, url, name, onError }: { kind: FilePrevi
 
 export function FilePreviewNavigation<T>({ previous, next, onNavigate }: { previous: T | null | undefined; next: T | null | undefined; onNavigate: (entry: T) => void }) {
   const { t } = useI18n()
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
   useEffect(() => {
     const move = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      // A picture or a dialog opened over this window takes the arrows.
+      if (!openDialogs().at(-1)?.contains(buttonRef.current)) return
       if (event.target instanceof Element && event.target.closest('input, textarea, select, video, audio, [contenteditable=true]')) return
       const target = event.key === 'ArrowLeft' ? previous : event.key === 'ArrowRight' ? next : null
       if (target) { event.preventDefault(); onNavigate(target) }
@@ -65,7 +69,7 @@ export function FilePreviewNavigation<T>({ previous, next, onNavigate }: { previ
     return () => document.removeEventListener('keydown', move)
   }, [previous, next, onNavigate])
   return <>
-    <IconButton size="icon-sm" variant="ghost" label={t({ ko: '이전 파일', en: 'Previous file' })} disabled={!previous} onClick={() => { if (previous) onNavigate(previous) }}><ChevronLeft /></IconButton>
+    <IconButton ref={buttonRef} size="icon-sm" variant="ghost" label={t({ ko: '이전 파일', en: 'Previous file' })} disabled={!previous} onClick={() => { if (previous) onNavigate(previous) }}><ChevronLeft /></IconButton>
     <IconButton size="icon-sm" variant="ghost" label={t({ ko: '다음 파일', en: 'Next file' })} disabled={!next} onClick={() => { if (next) onNavigate(next) }}><ChevronRight /></IconButton>
   </>
 }

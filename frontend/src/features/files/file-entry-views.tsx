@@ -2,7 +2,7 @@ import { useRef, type DragEvent, type MouseEvent, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp } from 'lucide-react'
 import type { FileStoreSortKey } from '@conai/shared'
 import { MediaCard } from '@/components/common/media-card'
-import { ActionContextMenu, ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
+import { ActionContextMenu, ActionMenuButton, type ActionMenuEntries } from '@/components/ui/action-menu'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { DataCheckTd, DataCheckTh, DataTable, DataTd, DataTh, DataTr } from '@/components/ui/data-table'
@@ -56,7 +56,7 @@ export type EntryViewProps = {
    */
   onSelect?: (ids: string[]) => void
   /** Row actions for its ⋯ button and right-click / long-press menu; none in pickers. */
-  menu?: (item: EntryItem) => ActionMenuEntry[]
+  menu?: (item: EntryItem) => ActionMenuEntries
   formatSize: (bytes: number) => string
   /** Drag items onto folders (and elsewhere: `onDragStart` sets the payload). */
   draggable?: boolean

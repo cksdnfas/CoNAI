@@ -11,6 +11,8 @@ import { ImageListColumnFloatingControl } from '@/features/images/components/ima
 import { ImageList } from '@/features/images/components/image-list/image-list'
 import { useImageFeedSafety } from '@/features/images/components/image-list/use-image-feed-safety'
 import { useImageListColumnPreference } from '@/features/images/components/image-list/image-list-column-preferences'
+import type { ImageViewModalAccessOptions } from '@/features/images/components/detail/image-view-modal-context'
+import { useTileMenu } from '@/features/item-tools/use-tile-menu'
 import type { ImageRecord } from '@/types/image'
 import { getRuntimeGenerationHistorySettings } from '@/lib/api-settings'
 import type { GenerationServiceType } from '@/lib/api-image-generation-types'
@@ -176,18 +178,20 @@ export function GenerationHistoryPanelView({ feed, serviceType, workflowId, publ
   }, [historyRecordMap, visibleHistoryRecordIds])
 
   const getHistoryItemId = useCallback((image: ImageRecord) => String(image.id), [])
-  // Copy prompt / load settings straight from a card: hover buttons and right-click on desktop, a ⋯ menu on touch.
+  // Copy prompt / load settings straight from a card: hover buttons on desktop; the card's menu has them too.
   const historyReuse = useGenerationHistoryReuse()
   const renderHistoryReuseActions = (image: ImageRecord) => (
     typeof image.generation_history_id === 'number'
       ? <GenerationHistoryCardReuseActions historyId={image.generation_history_id} reuse={historyReuse} allowLoadSettings={canLoadHistorySettings(image)} />
       : null
   )
-  const getHistoryItemMenu = (image: ImageRecord) => {
-    if (typeof image.generation_history_id !== 'number') return []
-    const { load, copy } = historyReuse.getMenuActions(image.generation_history_id, canLoadHistorySettings(image))
-    return [load, copy]
+  const viewerAccess: ImageViewModalAccessOptions = {
+    allowDetailNavigation: false,
+    allowEditAction: !isPublicView,
+    allowGroupAssignAction: !isPublicView,
+    allowHistoryReuseActions: !isPublicView,
   }
+  const getHistoryItemMenu = useTileMenu(viewerAccess)
   const handleClearSelectedHistory = useCallback(() => {
     setSelectedHistoryIds([])
   }, [])
@@ -220,7 +224,7 @@ export function GenerationHistoryPanelView({ feed, serviceType, workflowId, publ
   if (!feed.canViewResults) return <ImagePermissionNotice />
 
   return (
-    <section className={cn(splitPaneScroll ? 'flex min-h-0 flex-1 flex-col gap-4 ring-room-clip' : 'space-y-4')}>
+    <section className={cn(splitPaneScroll ? 'flex min-h-0 flex-1 flex-col gap-4 ring-room-clip' : 'space-y-4 pb-(--selection-bar-height)')}>
       <GenerationHistoryHeader
         onBack={onBack}
         leading={headerLeading}
@@ -267,15 +271,11 @@ export function GenerationHistoryPanelView({ feed, serviceType, workflowId, publ
                 getItemHref={getHistoryImageHref}
                 getItemId={getHistoryItemId}
                 selectable
-                modalAccessOptions={{
-                  allowDetailNavigation: false,
-                  allowEditAction: !isPublicView,
-                  allowGroupAssignAction: !isPublicView,
-                  allowHistoryReuseActions: !isPublicView,
-                }}
+                modalAccessOptions={viewerAccess}
                 // In selection mode the list shows overlays outside the hover row, where a click would also toggle the card.
                 renderItemOverlay={isPublicView || selectedHistoryIds.length > 0 ? undefined : renderHistoryReuseActions}
                 getItemMenu={isPublicView ? undefined : getHistoryItemMenu}
+                touchMenuButton
                 selectedIds={selectedHistoryIds}
                 onSelectedIdsChange={setSelectedHistoryIds}
                 minColumnWidth={220}

@@ -24,7 +24,7 @@ interface ImageListGridProps {
   onEndReached?: () => void
   renderItemOverlay?: (image: ImageRecord) => ReactNode
   renderItemPersistentOverlay?: (image: ImageRecord) => ReactNode
-  getItemMenu?: (image: ImageRecord) => ActionMenuEntry[]
+  getTouchMenu?: (image: ImageRecord) => ActionMenuEntry[]
   showDefaultQuickActions?: boolean
   interactive?: boolean
   shouldBlurItemPreview?: (image: ImageRecord) => boolean
@@ -42,7 +42,7 @@ interface ImageListGridContext {
   onToggleSelect?: ImageListToggleSelectHandler
   renderItemOverlay?: (image: ImageRecord) => ReactNode
   renderItemPersistentOverlay?: (image: ImageRecord) => ReactNode
-  getItemMenu?: (image: ImageRecord) => ActionMenuEntry[]
+  getTouchMenu?: (image: ImageRecord) => ActionMenuEntry[]
   showDefaultQuickActions?: boolean
   interactive?: boolean
   shouldBlurItemPreview?: (image: ImageRecord) => boolean
@@ -73,7 +73,7 @@ const ImageGridItemContent: GridItemContent<ImageRecord, ImageListGridContext> =
       onToggleSelect={context.onToggleSelect}
       renderOverlay={context.renderItemOverlay?.(image)}
       renderPersistentOverlay={context.renderItemPersistentOverlay?.(image)}
-      menuEntries={context.getItemMenu?.(image)}
+      getTouchMenu={context.getTouchMenu}
       showDefaultQuickActions={context.showDefaultQuickActions}
       interactive={context.interactive}
       blurPreview={context.shouldBlurItemPreview?.(image) ?? false}
@@ -102,7 +102,7 @@ export function ImageListGrid({
   onEndReached,
   renderItemOverlay,
   renderItemPersistentOverlay,
-  getItemMenu,
+  getTouchMenu,
   showDefaultQuickActions,
   interactive,
   shouldBlurItemPreview,
@@ -127,7 +127,7 @@ export function ImageListGrid({
     onToggleSelect,
     renderItemOverlay,
     renderItemPersistentOverlay,
-    getItemMenu,
+    getTouchMenu,
     showDefaultQuickActions,
     interactive,
     shouldBlurItemPreview,
@@ -143,7 +143,7 @@ export function ImageListGrid({
     onToggleSelect,
     renderItemOverlay,
     renderItemPersistentOverlay,
-    getItemMenu,
+    getTouchMenu,
     showDefaultQuickActions,
     interactive,
     shouldBlurItemPreview,

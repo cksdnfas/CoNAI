@@ -1,10 +1,12 @@
-import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { ActionContextMenu } from '@/components/ui/action-menu'
 import { cn } from '@/lib/utils'
 import { DEFAULT_APPEARANCE_SETTINGS } from '@/lib/appearance'
 import { useGlobalAppearanceSettingsQuery } from '@/lib/use-global-appearance-settings'
 import { hasOpenDialog, isTypingTarget } from '@/lib/keyboard-shortcut'
+import { useIsCoarsePointer } from '@/lib/use-is-coarse-pointer'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useImageViewModal, type ImageViewSequenceTotal } from '@/features/images/components/detail/image-view-modal-context'
 import { prepareImageSourceState } from '@/features/images/image-source-navigation'
@@ -62,6 +64,7 @@ export function ImageList({
   renderItemOverlay,
   renderItemPersistentOverlay,
   getItemMenu,
+  touchMenuButton = false,
   showDefaultQuickActions = true,
   shouldBlurItemPreview,
   onPreviewIntent,
@@ -355,7 +358,15 @@ export function ImageList({
     void onLoadMore()
   }, [activationMode, activeModalIndexInList, hasMore, imageViewModal?.activeCompositeHash, isLoadingMore, itemCompositeHashes.length, onLoadMore])
 
-  return (
+  const isCoarsePointer = useIsCoarsePointer()
+  const getTouchMenu = touchMenuButton && isCoarsePointer ? getItemMenu : undefined
+  const getPressedMenu = (event: MouseEvent<HTMLElement>) => {
+    const tile = (event.target as Element).closest<HTMLElement>('.image-list-selectable')
+    const index = itemIdIndex.get(tile?.dataset.imageId ?? '')
+    return getItemMenu && index !== undefined ? getItemMenu(items[index]) : null
+  }
+
+  const list = (
     <div
       ref={setContainerElement}
       className={cn(
@@ -394,7 +405,7 @@ export function ImageList({
               onEndReached={handleEndReached}
               renderItemOverlay={renderItemOverlay}
               renderItemPersistentOverlay={renderItemPersistentOverlay}
-              getItemMenu={getItemMenu}
+              getTouchMenu={getTouchMenu}
               showDefaultQuickActions={showDefaultQuickActions}
               interactive={activationMode !== 'none' || selectionMode}
               shouldBlurItemPreview={shouldBlurItemPreview}
@@ -421,7 +432,7 @@ export function ImageList({
               onEndReached={handleEndReached}
               renderItemOverlay={renderItemOverlay}
               renderItemPersistentOverlay={renderItemPersistentOverlay}
-              getItemMenu={getItemMenu}
+              getTouchMenu={getTouchMenu}
               showDefaultQuickActions={showDefaultQuickActions}
               interactive={activationMode !== 'none' || selectionMode}
               shouldBlurItemPreview={shouldBlurItemPreview}
@@ -435,4 +446,7 @@ export function ImageList({
       {scrollMode === 'window' ? <div ref={loadMoreSentinelRef} className="h-px w-full" aria-hidden="true" /> : null}
     </div>
   )
+
+  // One menu for the list: a menu per tile would cost every tile a menu root and its entries while scrolling.
+  return getItemMenu ? <ActionContextMenu mouseOnly entries={getPressedMenu}>{list}</ActionContextMenu> : list
 }

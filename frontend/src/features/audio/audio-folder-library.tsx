@@ -28,8 +28,7 @@ import { useAudioPlayerFor, useAudioPlayerKey } from '@/features/audio/audio-pla
 import { SendToAudioDialog, useCanSendToAudio } from '@/features/audio/send-to-audio-dialog'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
-import { useChatDockedBesidePage } from '@/features/codex-chat/chat-reference'
-import { useCodexChatReference } from '@/features/codex-chat/codex-chat-context'
+import { useChatReferenceEntry } from '@/features/codex-chat/chat-reference'
 import { pageAction, pageArray, pageChoice, pageObject, pageText } from '@/features/codex-chat/page-action-helpers'
 import { useChatPageDataPermissions } from '@/features/codex-chat/use-chat-page-permissions'
 import { useI18n } from '@/i18n'
@@ -172,9 +171,7 @@ export function AudioFolderLibrary() {
   const canUploadAny = auth.data?.isAdmin === true || auth.data?.hasCredentials === false
   const accountKey = auth.data?.accountId ?? (auth.data?.hasCredentials ? 'anonymous' : 'bootstrap')
   const canSendAudio = useCanSendToAudio()
-  const chatDocked = useChatDockedBesidePage()
-  const chatReference = useCodexChatReference()
-  const chatRef = chatDocked ? chatReference : null
+  const reference = useChatReferenceEntry()
   const chatPage = useChatPageDataPermissions().canReadFiles
   const mountsKey = [...FILES_QUERY_KEY, accountKey, 'audio', 'mounts'] as const
   const mountQuery = useQuery({ queryKey: mountsKey, queryFn: ({ signal }) => listAudioMounts(signal), enabled: canViewFiles })
@@ -359,12 +356,11 @@ export function AudioFolderLibrary() {
     { key: 'open', label: t({ ko: '열기', en: 'Open' }), icon: FolderOpen, onSelect: () => onNavigate(folder.id) },
     onStore ? { key: 'open-store', label: t({ ko: '파일함에서 열기', en: 'Open in Files' }), icon: FolderOpen, onSelect: () => onStore(folder.id) } : null,
   ]
+  const selectionReference = reference({ kind: 'files', entries: selected.map(trackEntry) })
   const trackMenu = (track: StoredAudioTrack): ActionMenuEntry[] => [
     canSendAudio && { key: 'audio', label: t({ ko: '오디오 작업실로 보내기', en: 'Send to Audio' }), icon: AudioLines, onSelect: () => setAudioSend([track]) },
     { key: 'download', label: t({ ko: '다운로드', en: 'Download' }), icon: Download, onSelect: () => triggerBrowserDownload(storedFileDownloadUrl(track.id), track.name) },
-    chatRef && (chatRef.draftAttachments.some((file) => file.id === track.id)
-      ? { key: 'chat-reference', label: t({ ko: '채팅 참조 빼기', en: 'Remove chat reference' }), icon: Reply, onSelect: () => chatRef.removeAttachment(track.id) }
-      : { key: 'chat-reference', label: t({ ko: '채팅에 참조', en: 'Reference in chat' }), icon: Reply, onSelect: () => chatRef.addAttachments([trackEntry(track)]) }),
+    reference({ kind: 'files', entries: [trackEntry(track)] }),
     '-',
     canOrganize && { key: 'rename', label: t({ ko: '이름 변경', en: 'Rename' }), icon: Pencil, disabled: working, onSelect: () => setNameDraft({ id: track.id, name: track.name }) },
     canOrganize && { key: 'move', label: t({ ko: '이동', en: 'Move' }), icon: FolderInput, disabled: working, onSelect: () => openMove([track]) },
@@ -689,7 +685,7 @@ export function AudioFolderLibrary() {
         actions={(
           <>
             {canSendAudio ? <SelectionBarAction icon={AudioLines} label={t({ ko: '오디오 작업실로 보내기', en: 'Send to Audio' })} disabled={working} onClick={() => setAudioSend(selected)} /> : null}
-            {chatRef ? <SelectionBarAction icon={Reply} label={t({ ko: '채팅에 참조', en: 'Reference in chat' })} onClick={() => { chatRef.addAttachments(selected.map(trackEntry)); setSelected([]) }} /> : null}
+            {selectionReference ? <SelectionBarAction icon={Reply} label={selectionReference.label} onClick={() => { selectionReference.onSelect(); setSelected([]) }} /> : null}
             {canOrganize ? <SelectionBarAction icon={FolderInput} label={t({ ko: '이동', en: 'Move' })} disabled={working} onClick={() => openMove(selected)} /> : null}
             {canDelete ? <SelectionBarAction icon={Trash2} label={t({ ko: '삭제', en: 'Delete' })} variant="destructive" disabled={working} onClick={() => void remove(selected.map((track) => track.id))} /> : null}
           </>

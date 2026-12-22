@@ -33,6 +33,47 @@ export function codexReferenceCapacity(form: Pick<CodexFormDraft, 'referenceImag
   return 5 - Number(Boolean(form.referenceImage)) - Number(Boolean(form.maskImage))
 }
 
+/** The picture slots that can take an image now. */
+export function codexImageTargets(form: CodexFormDraft) {
+  return ['referenceImage', 'maskImage', ...(form.references.length < codexReferenceCapacity(form) ? ['reference:new'] : []), ...form.references.map((_, index) => `reference:${index}`)]
+}
+
+/** Fill one picture slot, or clear it without an image; throws when the slot or the attachment limit refuses it. */
+export function placeCodexImage(form: CodexFormDraft, target: string, image: SelectedImageDraft | undefined, t: (text: { ko: string; en: string }) => string): CodexFormDraft {
+  const next = { ...form, references: form.references.map((reference) => ({ ...reference })) }
+  if (target === 'referenceImage') { next.referenceImage = image; next.maskImage = undefined }
+  else if (target === 'maskImage') {
+    if (image && (!next.referenceImage || next.imageMode !== 'edit')) throw new Error(t({ ko: '마스크를 쓰려면 편집 원본이 필요해.', en: 'A mask requires an edit source' }))
+    next.maskImage = image
+  } else if (target === 'reference:new') {
+    if (!image || next.references.length >= codexReferenceCapacity(next)) throw new Error(t({ ko: '참조를 추가할 수 없어. 이미지와 첨부 개수 제한을 확인해줘.', en: 'Cannot add reference: check the image and attachment limit' }))
+    next.references.push({ role: 'reference', label: '', image })
+  } else {
+    const index = Number(target.split(':')[1])
+    if (!next.references[index]) throw new Error(t({ ko: '참조 칸을 찾지 못했어.', en: 'Reference slot not found' }))
+    next.references[index].image = image
+  }
+  if (next.references.length > codexReferenceCapacity(next)) throw new Error(t({ ko: '원본이나 마스크를 추가하기 전에 참조를 하나 지워줘.', en: 'Remove a reference before adding another source or mask' }))
+  return next
+}
+
+/** The references once a new source takes the main slot: a main reference already there moves to the front of the list. */
+function codexReferencesBesideSource(form: CodexFormDraft): CodexReferenceDraft[] {
+  return form.imageMode === 'reference' && form.referenceImage
+    ? [{ role: 'reference', label: '', image: form.referenceImage }, ...form.references]
+    : form.references
+}
+
+export function canPlaceCodexSource(form: CodexFormDraft) {
+  return codexReferencesBesideSource(form).length < 5
+}
+
+/** Edit `image`: the mask of the former source goes. Unchanged over the attachment limit. */
+export function placeCodexSource(form: CodexFormDraft, image: SelectedImageDraft): CodexFormDraft {
+  if (!canPlaceCodexSource(form)) return form
+  return { ...form, imageMode: 'edit', referenceImage: image, maskImage: undefined, strictPreservation: false, references: codexReferencesBesideSource(form) }
+}
+
 export function canEnableCodexStrict(form: Pick<CodexFormDraft, 'imageMode' | 'referenceImage' | 'maskImage'>) {
   return form.imageMode === 'edit' && Boolean(form.referenceImage && form.maskImage)
 }

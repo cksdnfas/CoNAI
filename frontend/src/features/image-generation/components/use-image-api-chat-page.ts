@@ -22,8 +22,10 @@ import { getImageDraftRevision } from '../image-generation-shared'
 import {
   IMAGE_API_COUNT_MAX,
   OPENAI_IMAGE_RATIO_OPTIONS,
+  imageApiImageTargets,
   imageApiReferenceCapacity,
   normalizeImageApiForm,
+  placeImageApiImage,
   resolveGeminiDraftOptions,
   resolveImageApiDraftSize,
   type ImageApiFormDraft,
@@ -42,12 +44,7 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
   const openai = form.provider === 'openai'
   const gemini = openai ? null : resolveGeminiDraftOptions(form)
   const capacity = imageApiReferenceCapacity(form)
-  const mediaTargets = [
-    ...(gemini?.requiresBaseMask ? ['base_image', 'mask'] : []),
-    ...(form.references.length < capacity ? ['reference:new'] : []),
-    ...form.references.map((_, index) => `reference:${index}`),
-  ]
-  const media = useChatPageMedia(mediaTargets)
+  const media = useChatPageMedia(imageApiImageTargets(form))
   const presets = useChatPresetInsertion(['prompt'])
   const characterSettings = useChatCharacterSettingInsertion()
   const artStyles = useChatArtStyleInsertion()
@@ -109,38 +106,24 @@ export function useImageApiChatPage(form: ImageApiFormDraft, setForm: Dispatch<S
     applyAction: async (id, args, assertCurrent) => {
       if (id === 'generation.history_load') return commit(historyForm(await runs.loadHistory(args, assertCurrent)))
       if (await runs.apply(id, args, assertCurrent)) return
-      const next = { ...form, references: [...form.references] }
+      let next = { ...form }
       const target = String(args.fieldId)
       if (id === 'preset.insert') next.prompt = presets.value(args, form.prompt)
       else if (id === 'character_setting.insert') {
         const loaded = await characterSettings.load(args, characterSettings.referenceMode(args.includeReference, characterSettings.canReference))
         assertCurrent()
         next.prompt = characterSettings.text(args, form.prompt, loaded.appearance)
-        if (loaded.reference) next.references.push(loaded.reference)
+        if (loaded.reference) next = placeImageApiImage(next, 'reference:new', loaded.reference, t)
       } else if (id === 'art_style.insert') {
         const loaded = await artStyles.load(args)
         assertCurrent()
         next.prompt = artStyles.append(form.prompt, loaded.positive)
-        next.references.push(...loaded.references)
+        for (const reference of loaded.references) next = placeImageApiImage(next, 'reference:new', reference, t)
       } else if (id === 'media.clear' || id === 'media.attach') {
         const image = id === 'media.attach' ? await (await media.load(args)).toImage() : undefined
         assertCurrent()
-        if (target === 'base_image') {
-          next.geminiBaseImage = image
-          if (!image) next.geminiMaskImage = undefined
-        } else if (target === 'mask') {
-          next.geminiMaskImage = image
-        } else if (target === 'reference:new') {
-          if (!image) throw new Error(t({ ko: '참조로 넣을 이미지가 없어.', en: 'No image to add as a reference.' }))
-          next.references.push(image)
-        } else {
-          const index = Number(target.split(':')[1])
-          if (!(index in next.references)) throw new Error(t({ ko: '참조 칸을 찾지 못했어.', en: 'Reference slot not found' }))
-          if (image) next.references[index] = image
-          else next.references.splice(index, 1)
-        }
+        next = placeImageApiImage(next, target, image, t)
       } else throw new Error(t({ ko: '등록되지 않은 이미지 API 입력 작업이야.', en: 'This image API input action is not registered.' }))
-      if (next.references.length > imageApiReferenceCapacity(next)) throw new Error(t({ ko: '참조 이미지는 {count}장까지야.', en: 'At most {count} reference images.' }, { count: imageApiReferenceCapacity(next) }))
       assertCurrent()
       return commit(next)
     },

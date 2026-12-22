@@ -2,7 +2,7 @@ import 'plyr/dist/plyr.css'
 import './image-detail-media.css'
 
 import type Plyr from 'plyr'
-import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 
 function destroyPlyrSafely(player: Plyr | null) {
@@ -55,7 +55,16 @@ interface EnhancedVideoPlayerProps {
   loop?: boolean
   autoPlay?: boolean
   preload?: 'none' | 'metadata' | 'auto'
+  /** The browser could not load or play the video. */
+  onError?: () => void
+  /** The video element once its length and size are known; null when it goes. */
+  onVideoElement?: (element: HTMLVideoElement | null) => void
+  /** Tools for the video: under it where the parent has room there, else over it, above Plyr's bar. */
+  children?: ReactNode
 }
+
+/** Two rows of icon buttons and the gap above them. */
+const TOOLS_ROOM = 88
 
 type MediaSize = {
   width: number
@@ -82,6 +91,9 @@ export function EnhancedVideoPlayer({
   loop = false,
   autoPlay = false,
   preload = 'metadata',
+  onError,
+  onVideoElement,
+  children,
 }: EnhancedVideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mediaMountRef = useRef<HTMLDivElement | null>(null)
@@ -119,6 +131,9 @@ export function EnhancedVideoPlayer({
     return () => observer.disconnect()
   }, [updateAvailableSize])
 
+  const handleError = useEffectEvent(() => onError?.())
+  const handleVideoElement = useEffectEvent((element: HTMLVideoElement | null) => onVideoElement?.(element))
+
   useEffect(() => {
     const mountElement = mediaMountRef.current
     if (!mountElement) {
@@ -151,9 +166,11 @@ export function EnhancedVideoPlayer({
         setNaturalSize({ width: videoElement.videoWidth, height: videoElement.videoHeight })
         updateAvailableSize()
       }
+      handleVideoElement(videoElement)
     }
 
     videoElement.addEventListener('loadedmetadata', handleLoadedMetadata)
+    videoElement.addEventListener('error', () => { if (!disposed) handleError() })
     mountElement.appendChild(videoElement)
 
     const setup = async () => {
@@ -200,6 +217,7 @@ export function EnhancedVideoPlayer({
     return () => {
       disposed = true
       videoElement.removeEventListener('loadedmetadata', handleLoadedMetadata)
+      handleVideoElement(null)
       videoElement.pause()
       const activePlayer = playerRef.current
       playerRef.current = null
@@ -212,11 +230,12 @@ export function EnhancedVideoPlayer({
   const fittedStyle: CSSProperties = fittedSize
     ? { width: fittedSize.width, height: fittedSize.height }
     : {}
+  const hasRoomBelow = availableSize && fittedSize ? (availableSize.height - fittedSize.height) / 2 >= TOOLS_ROOM : false
 
   return (
     <div
       ref={containerRef}
-      className={cn('conai-video-player relative w-full overflow-hidden rounded-sm bg-black', className)}
+      className={cn('conai-video-player relative w-full rounded-sm bg-black', className)}
       style={{
         ...fittedStyle,
         ['--plyr-color-main' as string]: 'var(--primary)',
@@ -237,7 +256,8 @@ export function EnhancedVideoPlayer({
       }}
     >
       {!renderUrl ? <div className="absolute inset-0 z-10 animate-pulse bg-surface-lowest" aria-hidden="true" /> : null}
-      <div ref={mediaMountRef} className="conai-video-player__mount h-full w-full" />
+      <div ref={mediaMountRef} className="conai-video-player__mount h-full w-full overflow-hidden rounded-sm" />
+      {children ? <div className={cn('pointer-events-none absolute inset-x-3 z-30 flex', hasRoomBelow ? 'top-full mt-2' : 'bottom-18')}>{children}</div> : null}
     </div>
   )
 }

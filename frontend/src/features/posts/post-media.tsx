@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import type { PostMediaRef } from '@conai/shared'
+import type { PostMediaRef, StoredFileEntry } from '@conai/shared'
 import { Download, ExternalLink, File as FileIcon, FileText, ImageOff, Lock, Music, Pause, Play } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { Badge } from '@/components/ui/badge'
@@ -10,6 +10,7 @@ import { useImageViewModal } from '@/features/images/components/detail/image-vie
 import { WaveformThumb } from '@/features/audio/audio-waveform'
 import { audioPlayer, useAudioPlayer, useAudioPlayerFor } from '@/features/audio/audio-player'
 import { formatTrackTime } from '@/features/files/audio-library-player-bar'
+import { FilePreview } from '@/features/files/file-preview'
 import { useI18n } from '@/i18n'
 import { getAudioCandidate } from '@/lib/api-audio'
 import { getGroup, getGroupImages } from '@/lib/api-groups'
@@ -274,17 +275,20 @@ export function GroupEmbed({ groupId, caption }: { groupId: number; caption?: st
   )
 }
 
-/** A file from the writer's file store, served through the post. */
+/** A file from the writer's file store, served through the post; its name opens the file's window. */
 export function FileEmbed({ fileId, caption }: { fileId: string; caption?: string }) {
   const { t } = useI18n()
   const { postId, knowledgeContentVersion } = useContext(PostMediaContext)
   const { canViewImages } = usePostPermissions()
+  const [preview, setPreview] = useState<StoredFileEntry | null>(null)
   const query = useQuery({ queryKey: ['post-file', postId, knowledgeContentVersion ?? 'current', fileId], queryFn: () => getPostFile(postId as number, fileId, knowledgeContentVersion), enabled: postId !== null, staleTime: 5 * 60_000, retry: false })
   if (postId === null) return <MediaPlaceholder icon={<FileIcon className="size-4" />} label={t({ ko: '저장하면 파일이 보여', en: 'The file shows once saved' })} className="my-3 min-h-14 py-3" />
   if (query.isError) return <MediaPlaceholder icon={<FileIcon className="size-4" />} label={t({ ko: '지워졌거나 볼 수 없는 파일이야', en: 'File removed or unavailable' })} className="my-3 min-h-14 py-3" />
   const entry = query.data
   if (entry && INLINE_AUDIO_FILE.test(entry.name)) return <FileAudioEmbed postId={postId} fileId={fileId} entry={entry} caption={caption} knowledgeContentVersion={knowledgeContentVersion} />
   const media = entry?.mimeType?.startsWith('image/') || entry?.mimeType?.startsWith('video/')
+  // The window shows the file as it is now, so an earlier knowledge version keeps its own link.
+  const canPreview = canViewImages && knowledgeContentVersion === undefined
   return (
     <div className="my-3 flex items-center gap-3 border-y border-line py-2.5">
       {media && canViewImages && entry ? (
@@ -293,7 +297,12 @@ export function FileEmbed({ fileId, caption }: { fileId: string; caption?: strin
         <span className="flex size-12 shrink-0 items-center justify-center rounded-sm bg-surface-low text-muted-foreground"><FileIcon className="size-5" /></span>
       )}
       <div className="flex min-w-0 flex-1 flex-col">
-        <a href={postFileUrl(postId, fileId, 'view', knowledgeContentVersion)} target="_blank" rel="noreferrer noopener" className="truncate text-sm font-medium hover:underline">{caption || entry?.name || fileId}</a>
+        <a href={postFileUrl(postId, fileId, 'view', knowledgeContentVersion)} target="_blank" rel="noreferrer noopener" className="truncate text-sm font-medium hover:underline" onClick={(event) => {
+          // Ctrl, ⌘ and Shift keep the browser's new tab.
+          if (!canPreview || !entry || event.ctrlKey || event.metaKey || event.shiftKey) return
+          event.preventDefault()
+          setPreview(entry)
+        }}>{caption || entry?.name || fileId}</a>
         <span className="text-xs text-muted-foreground">{entry ? formatFileSize(entry.size) : ''}</span>
       </div>
       <IconButton asChild variant="ghost" size="icon-sm" label={t({ ko: '새 탭에서 열기', en: 'Open in new tab' })}>
@@ -302,6 +311,7 @@ export function FileEmbed({ fileId, caption }: { fileId: string; caption?: strin
       <IconButton asChild variant="ghost" size="icon-sm" label={t({ ko: '다운로드', en: 'Download' })}>
         <a href={postFileUrl(postId, fileId, 'download', knowledgeContentVersion)} download><Download /></a>
       </IconButton>
+      {preview ? <FilePreview entry={preview} onClose={() => setPreview(null)} onNavigate={setPreview} /> : null}
     </div>
   )
 }

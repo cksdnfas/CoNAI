@@ -21,6 +21,8 @@ import { ImageList } from '@/features/images/components/image-list/image-list'
 import { ImageListFeedFooter } from '@/features/images/components/image-list/image-list-feed-footer'
 import { ImageListColumnFloatingControl } from '@/features/images/components/image-list/image-list-column-floating-control'
 import { useImageListColumnPreference } from '@/features/images/components/image-list/image-list-column-preferences'
+import { LibrarySelectionActions } from '@/features/item-tools/item-selection-actions'
+import { useTileMenu } from '@/features/item-tools/use-tile-menu'
 import { SelectionBarAction } from '@/components/common/selection-action-bar'
 import { SearchChipStrip } from '@/features/search/components/search-chip-strip'
 import { SEARCH_TAB_SCOPES, SEARCH_TAB_SCOPES_WITH_MEANING, SEARCH_TEXT_INPUT_SCOPES } from '@/features/search/search-constants'
@@ -45,7 +47,7 @@ import { HOME_HIDDEN_GROUPS_LIMIT } from './home-hidden-groups'
 /** Viewer deletion still requires the account's image-delete permission. Module constant keeps ImageList memoized. */
 const HOME_VIEWER_ACCESS_OPTIONS: ImageViewModalAccessOptions = { allowDeleteAction: true }
 // Signed-out visitors only look: no delete, group assignment or editing from the viewer.
-const ANONYMOUS_VIEWER_ACCESS_OPTIONS: ImageViewModalAccessOptions = { allowGroupAssignAction: false, allowEditAction: false }
+const ANONYMOUS_VIEWER_ACCESS_OPTIONS: ImageViewModalAccessOptions = { allowGroupAssignAction: false, allowEditAction: false, allowHistoryReuseActions: false }
 
 /** Keep item href identity stable so memoized image cells skip keystroke re-renders. */
 function getHomeImageHref(image: ImageRecord) {
@@ -117,6 +119,8 @@ export function HomePage() {
 
   const isAuthStatusUnavailable = authStatusQuery.isError && !canViewHome
   const { canViewImages: canOpenImages, canCreateImageCopies } = useImagePermissions()
+  // A picture deleted from its menu must not stay counted in the selection.
+  const getItemMenu = useTileMenu(HOME_VIEWER_ACCESS_OPTIONS, (hash) => setSelectedIds((current) => current.filter((id) => id !== hash)))
   const firstSelectedImage = selectedCompositeHashes.length > 0
     ? visibleImages.find((image) => image.composite_hash === selectedCompositeHashes[0]) ?? null
     : null
@@ -251,7 +255,7 @@ export function HomePage() {
 
   return (
     // Leave room under the list for the fixed selection bar while it is up.
-    <div className={cn('space-y-4', selectedIds.length > 0 && 'pb-24')}>
+    <div className={cn('space-y-4', selectedIds.length > 0 && 'pb-(--selection-bar-room)')}>
       <PageToolbar
         title={t('pageAccessCatalog.home')}
         start={hasFeedData ? (
@@ -365,6 +369,7 @@ export function HomePage() {
             shouldBlurItemPreview={shouldBlurItemPreview}
             sequenceTotal={feedSequenceTotal}
             modalAccessOptions={isAnonymousSession ? ANONYMOUS_VIEWER_ACCESS_OPTIONS : HOME_VIEWER_ACCESS_OPTIONS}
+            getItemMenu={isAnonymousSession ? undefined : getItemMenu}
           />
 
           <ImageListFeedFooter
@@ -396,6 +401,11 @@ export function HomePage() {
                 {canCreateImageCopies ? (
                   <ImageBatchResizeAction compositeHashes={selectedCompositeHashes} referenceSize={firstSelectedImage} />
                 ) : null}
+                <LibrarySelectionActions
+                  images={visibleImages.filter((image) => selectedImageIdSet.has(getHomeImageSelectionId(image)))}
+                  selectedCount={selectedIds.length}
+                  onDone={() => setSelectedIds([])}
+                />
               </>
             ) : null}
             trailingActions={canDeleteImages ? (

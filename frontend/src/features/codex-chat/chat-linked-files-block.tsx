@@ -64,7 +64,7 @@ export function LinkedFilesBlock({ threadId, group = false }: { threadId: number
         <span className="text-sm">{t({ ko: '연결 파일', en: 'Linked files' })}</span>
         <div className="flex items-center gap-0.5">
           {canBrowseLibrary ? <IconButton variant="ghost" size="icon-sm" disabled={mutation.isPending || own.length >= MAX_LINKS} onClick={() => setPicking(true)} label={t({ ko: '폴더·파일 연결', en: 'Link a folder or file' })}><FolderPlus /></IconButton> : null}
-          <IconButton variant="ghost" size="icon-sm" onClick={() => navigate('/files')} label={t({ ko: '파일 보관함 열기', en: 'Open the file store' })}><FolderOpen /></IconButton>
+          <IconButton variant="ghost" size="icon-sm" onClick={() => navigate('/files')} label={t({ ko: '파일함 열기', en: 'Open the file store' })}><FolderOpen /></IconButton>
         </div>
       </div>
       {views.length > 0 ? (
@@ -86,7 +86,7 @@ export function LinkedFilesBlock({ threadId, group = false }: { threadId: number
                           {view.write ? t({ ko: '읽기 전용으로', en: 'Make read-only' }) : t({ ko: '쓰기 허용', en: 'Allow writing' })}
                         </DropdownMenuItem>
                       )}
-                      {view.missing ? null : <DropdownMenuItem onSelect={() => openInStore(view)}>{t({ ko: '보관함에서 열기', en: 'Open in the file store' })}</DropdownMenuItem>}
+                      {view.missing ? null : <DropdownMenuItem onSelect={() => openInStore(view)}>{t({ ko: '파일함에서 열기', en: 'Open in the file store' })}</DropdownMenuItem>}
                       {view.missing ? null : <DropdownMenuSeparator />}
                       <DropdownMenuItem disabled={mutation.isPending} onSelect={() => mutation.mutate(links.filter((link) => link.id !== view.id))}>{t({ ko: '연결 해제', en: 'Unlink' })}</DropdownMenuItem>
                     </DropdownMenuContent>

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import type { Location } from 'react-router-dom'
+import { useLocation, useNavigate, type Location } from 'react-router-dom'
 import type { PostCategory, PostCommentMode, PostDetail, PostStatus } from '@conai/shared'
 import { CHAT_PAGE_LIMITS, POST_LIMITS } from '@conai/shared'
 import { AudioLines, FolderTree, Image as ImageIcon, Link as LinkIcon, Paperclip } from 'lucide-react'
@@ -209,6 +209,17 @@ export function PostEditor({ post, categories, defaultCategoryId, onSaved, onCan
     setTab(tab === 'write' ? 'write' : 'source')
   }
 
+  // What another page handed over (useAddToPost). Router state survives a reload, so it is cleared once taken.
+  const location = useLocation()
+  const navigate = useNavigate()
+  const attached = (location.state as { attach?: string[] } | null)?.attach
+  useEffect(() => {
+    if (!attached?.length) return
+    insert(attached)
+    void navigate(`${location.pathname}${location.search}`, { replace: true, state: null })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one insert per hand-over; the rest is read as it is then
+  }, [attached])
+
   // The connected chat (page assistant) drafts into these fields; saving stays a card the person applies.
   const categoryLabels = useMemo(() => {
     const byId = new Map(categories.map((category) => [category.id, category]))
@@ -347,7 +358,7 @@ export function PostEditor({ post, categories, defaultCategoryId, onSaved, onCan
             {canBrowseLibrary ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '이미지·영상 넣기', en: 'Insert images or videos' })} onClick={() => setPicker('media')}><ImageIcon /></IconButton> : null}
             {canBrowseLibrary ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '오디오 넣기', en: 'Insert audio' })} onClick={() => setPicker('audio')}><AudioLines /></IconButton> : null}
             {canBrowseLibrary ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '그룹 넣기', en: 'Insert group' })} onClick={() => setPicker('media')}><FolderTree /></IconButton> : null}
-            {canBrowseLibrary ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '보관함 파일 넣기', en: 'Insert file' })} onClick={() => setPicker('file')}><Paperclip /></IconButton> : null}
+            {canBrowseLibrary ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '파일함 파일 넣기', en: 'Insert file' })} onClick={() => setPicker('file')}><Paperclip /></IconButton> : null}
           </div>
         </div>
         {tab === 'write' ? (

@@ -79,7 +79,7 @@ export function isInsideFolders(byId: ReadonlyMap<string, StoredFileEntry>, fold
 export function StoreFolderSidebarGroup({ activeId, onOpen, labelled = true, dropTarget, getFolderMenu }: {
   activeId: string | null | undefined
   onOpen: (id: string | null) => void
-  /** With the 보관함 caption (the files page, beside other groups). */
+  /** With the 파일함 caption (the files page, beside other groups). */
   labelled?: boolean
   /** The browser's drop hook (its container sits around this group): the top row and every folder take drops. */
   dropTarget?: DropTarget
@@ -91,7 +91,7 @@ export function StoreFolderSidebarGroup({ activeId, onOpen, labelled = true, dro
   const expandedIds = openFolders.useValue()
   return (
     <>
-      {labelled ? <SidebarGroupLabel>{t({ ko: '보관함', en: 'File store' })}</SidebarGroupLabel> : null}
+      {labelled ? <SidebarGroupLabel>{t({ ko: '파일함', en: 'File store' })}</SidebarGroupLabel> : null}
       <ActionContextMenu entries={getFolderMenu?.(null) ?? []}>
         <SidebarItem icon={Folder} depth={hierarchyReservesToggleColumn(entries, getFolderId, getFolderParentId) ? 1 : 0} label={t({ ko: '공용 파일', en: 'Shared files' })} active={activeId === null} onClick={() => onOpen(null)} {...dropTarget?.getTargetAttributes(TOP_DROP_ID)} />
       </ActionContextMenu>

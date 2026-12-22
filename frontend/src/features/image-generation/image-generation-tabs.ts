@@ -58,3 +58,27 @@ export function parseImageGenerationWorkflowId(value?: string | null): number | 
   const parsed = Number(value)
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
 }
+
+const LAST_TAB_STORAGE_KEY = 'conai:image-generation:last-tab'
+
+/** Remember the engine tab on screen (and its ComfyUI workflow), so a picture brought later opens it again. */
+export function rememberGenerationTab(tab: ImageGenerationTab, workflowId: number | null) {
+  try {
+    window.localStorage.setItem(LAST_TAB_STORAGE_KEY, `tab=${tab}${workflowId === null ? '' : `&${IMAGE_GENERATION_WORKFLOW_PARAM}=${workflowId}`}`)
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+/** The generation page on the last engine tab, NAI when none is remembered. */
+export function lastGenerationPath() {
+  let saved = new URLSearchParams()
+  try {
+    saved = new URLSearchParams(window.localStorage.getItem(LAST_TAB_STORAGE_KEY) ?? '')
+  } catch {
+    // Ignore storage read errors.
+  }
+  const tab = parseImageGenerationTab(saved.get('tab'))
+  const workflowId = tab === 'comfyui' ? parseImageGenerationWorkflowId(saved.get(IMAGE_GENERATION_WORKFLOW_PARAM)) : null
+  return `/generation?tab=${tab}${workflowId === null ? '' : `&${IMAGE_GENERATION_WORKFLOW_PARAM}=${workflowId}`}`
+}

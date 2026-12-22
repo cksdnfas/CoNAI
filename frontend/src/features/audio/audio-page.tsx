@@ -106,6 +106,7 @@ import { AudioTransport } from './audio-transport'
 import { AudioWorkDialog, AudioExportPreviewDialog } from './audio-work-dialogs'
 import { AudioWorkList, SavedWorkViews, WorkNavigation, WorkViewControls, workLabels } from './audio-work-list'
 import { initialWorkView, lastAudioPosition, readAudioProject, rememberAudioPosition, rememberAudioProject, workKeys, workFilters, type WorkView } from './audio-workspace-memory'
+import { useAudioTakeActions } from './use-audio-take-actions'
 import { AUDIO_WORK_LIMIT, useAudioWork } from './use-audio-work'
 
 /** Longer id lists are passed as text (checked on apply): listing every id in the schema fills the page view. */
@@ -177,6 +178,7 @@ function AudioPageContent() {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const { showSnackbar } = useSnackbar()
+  const takeActions = useAudioTakeActions()
   const confirm = useConfirm()
   const isDesktop = useDesktopPageLayout()
   const permissions = useAudioPermissions()
@@ -1241,6 +1243,7 @@ function AudioPageContent() {
           onPlay={() => { setSelectedId(row.candidate.id); play(row.candidate) }}
           onReview={(next) => void review(row.candidate, next)}
           onDownload={() => void downloadAttachment(audioCandidateExportUrl(row.candidate.id), row.candidate.name).catch(fail)}
+          more={() => takeActions(row.candidate)}
           checked={checked.has(row.candidate.id)}
           onCheck={inbox && permissions.canEdit ? (value) => setChecked((current) => {
             const next = new Set(current)

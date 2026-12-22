@@ -1,3 +1,5 @@
+import type { MediaTaggingState } from '@conai/shared'
+
 export interface ImageAiPromptMetadata {
   prompt?: string | null
   negative_prompt?: string | null
@@ -7,6 +9,7 @@ export interface ImageAiPromptMetadata {
 
 export interface ImageAiRawNaiCharacterCaption {
   char_caption?: string | null
+  centers?: Array<{ x?: number | null; y?: number | null }> | null
 }
 
 export interface ImageAiRawNaiPromptCaption {
@@ -16,6 +19,7 @@ export interface ImageAiRawNaiPromptCaption {
 
 export interface ImageAiRawNaiPromptPayload {
   caption?: ImageAiRawNaiPromptCaption | null
+  use_coords?: boolean | null
 }
 
 export interface ImageAiRawNaiParameters {
@@ -23,6 +27,15 @@ export interface ImageAiRawNaiParameters {
   uc?: string | null
   v4_prompt?: ImageAiRawNaiPromptPayload | null
   v4_negative_prompt?: ImageAiRawNaiPromptPayload | null
+  width?: number | null
+  height?: number | null
+  steps?: number | null
+  scale?: number | null
+  seed?: number | null
+  sampler?: string | null
+  noise_schedule?: string | null
+  variety_plus?: boolean | null
+  skip_cfg_above_sigma?: number | null
 }
 
 export interface ImageAiGenerationParams {
@@ -85,11 +98,16 @@ export interface ImageRecord {
   id: number | string
   file_id?: number | null
   composite_hash?: string | null
+  /** Set on a 파일함 file shown in the viewer; such a record has no composite_hash and its path is the file-box path. */
+  stored_file_id?: string | null
+  /** The visible library copy of a stored file, when one is known. */
+  library_hash?: string | null
   original_file_path?: string | null
   thumbnail_url?: string | null
   image_url?: string | null
   detail_url?: string | null
   detail_scope_key?: string | null
+  /** Null on a library detail: no generation record this account may open. Library lists leave it out. */
   generation_history_id?: number | null
   /** Module-graph run behind a generation history result: its request is a graph run, not a provider form to load. */
   graph_execution_id?: number | null
@@ -116,6 +134,7 @@ export interface ImageRecord {
   preview_status?: ImagePreviewStatus
   ai_metadata?: ImageAiMetadata | null
   auto_tags?: ImageAutoTags | null
+  tagging?: MediaTaggingState | null
   groups?: ImageGroupMembership[] | null
   /** Sounds of the run behind this tile (generation history): instead of a picture when there is none, else beside it. */
   audio?: ImageRecordAudio[] | null

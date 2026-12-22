@@ -38,7 +38,7 @@ import { createPluginDraft, downloadPluginPackage, PLUGIN_DRAFTS_QUERY_KEY } fro
 import { createRandomUuid } from '@/lib/random-uuid'
 
 /** Settings › 플러그인 관리 and the 플러그인 page: install a package, switch plugins on and off, see what each may do, remove one. */
-export function PluginManagement({ assistantPage, pageContext }: { assistantPage?: PluginManagementPage; pageContext?: { search: string; blocked: string | null } } = {}) {
+export function PluginManagement({ assistantPage, pageContext }: { assistantPage?: PluginManagementPage; pageContext?: { search: string; blocked: string | null; takes?: (page: PluginPage) => boolean } } = {}) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const [, setParams] = useSearchParams()
@@ -57,6 +57,9 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
   const [error, setError] = useState('')
   const [detail, setDetail] = useState<string | null>(null)
   const opened = plugins.data?.find((plugin) => plugin.manifest.id === detail) ?? null
+  // With files carried, only the plugins that can open them.
+  const takes = pageContext?.takes
+  const listed = takes ? plugins.data?.filter(({ enabled, manifest }) => enabled && manifest.pages.some((page) => takes(page))) : plugins.data
   // The snackbar is also seen from the details dialog and from the end of the list; the assistant reads `error`.
   const fail = (reason: unknown, fallback = t({ ko: '플러그인 작업에 실패했어.', en: 'Plugin operation failed.' })) => {
     const message = getErrorMessage(reason, fallback)
@@ -256,8 +259,8 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
     </label>
   ) : null
   const groups = [
-    { key: 'official', heading: t({ ko: '공식', en: 'Official' }), plugins: (plugins.data ?? []).filter((plugin) => plugin.bundled) },
-    { key: 'installed', heading: t({ ko: '내가 설치한 플러그인', en: 'Installed by me' }), plugins: removable },
+    { key: 'official', heading: t({ ko: '공식', en: 'Official' }), plugins: (listed ?? []).filter((plugin) => plugin.bundled) },
+    { key: 'installed', heading: t({ ko: '내가 설치한 플러그인', en: 'Installed by me' }), plugins: (listed ?? []).filter((plugin) => !plugin.bundled) },
   ]
   const staleShareTip = t({ ko: '업데이트로 기능 목록이 바뀌어서 공용 사용자에게 멈췄어. 다시 공용으로 열어줘', en: 'An update changed what the shared page uses, so it lends nothing. Share it again' })
   return (
@@ -287,7 +290,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
         </RowGroup>
       ) : null}
       {plugins.error ? <ErrorState size="compact" title={t({ ko: '플러그인 목록을 읽지 못했어', en: 'Could not load the plugin list' })} error={plugins.error} onRetry={() => void plugins.refetch()} /> : null}
-      {plugins.data?.length === 0 ? <EmptyState icon={Puzzle} title={t({ ko: '아직 설치한 플러그인이 없어', en: 'No plugins installed yet' })} /> : null}
+      {listed?.length === 0 ? <EmptyState icon={Puzzle} title={takes ? t({ ko: '이 파일을 여는 플러그인이 없어', en: 'No plugin opens this file' }) : t({ ko: '아직 설치한 플러그인이 없어', en: 'No plugins installed yet' })} /> : null}
       {groups.map((group) => group.plugins.length ? (
         <RowGroup key={group.key} heading={group.heading} count={group.plugins.length}>
           {group.plugins.map((plugin) => {
@@ -312,7 +315,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
                 )}
                 trailing={(
                   <span className="flex items-center gap-3 pointer-coarse:gap-1">
-                    {plugin.enabled && switching[manifest.id] !== false ? <OpenPluginButton pages={manifest.pages.filter((page) => page.menu !== false)} blocked={pageContext?.blocked} onOpen={(pageId) => openPage(manifest.id, pageId)} /> : null}
+                    {plugin.enabled && switching[manifest.id] !== false ? <OpenPluginButton pages={manifest.pages.filter((page) => page.menu !== false && (!takes || takes(page)))} blocked={pageContext?.blocked} onOpen={(pageId) => openPage(manifest.id, pageId)} /> : null}
                     {enableSwitch(plugin)}
                   </span>
                 )}
@@ -368,7 +371,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
                               <Switch size="sm" checked={!!opened.publicPages?.includes(page.id)} disabled={busy} aria-label={t({ ko: '{name} 공용 페이지', en: 'Share {name}' }, { name: page.title })} onCheckedChange={(value) => void setPagePublic(opened, page, value)} />
                             </label>
                           ) : null}
-                          <OpenPluginButton pages={[page]} disabled={!opened.enabled} blocked={pageContext?.blocked} onOpen={(pageId) => openPage(opened.manifest.id, pageId)} />
+                          <OpenPluginButton pages={[page]} disabled={!opened.enabled || (!!takes && !takes(page))} blocked={pageContext?.blocked} onOpen={(pageId) => openPage(opened.manifest.id, pageId)} />
                         </>
                       )}
                     />

@@ -28,7 +28,8 @@ import { readBlobAsDataUrl } from '@/lib/file-data-url'
 import { cn } from '@/lib/utils'
 import { useDebouncedPersist } from '@/lib/use-debounced-persist'
 import { buildSelectedImageDraftFromDataUrl } from '../image-generation-drafts'
-import { getErrorMessage } from '../image-generation-shared'
+import { keepForm, readKeptForm } from '../generation-form-memory'
+import { getErrorMessage, type SelectedImageDraft } from '../image-generation-shared'
 import {
   DEFAULT_IMAGE_API_FORM,
   IMAGE_API_COUNT_MAX,
@@ -36,12 +37,14 @@ import {
   imageApiBaseImageSource,
   imageApiBaseImageStub,
   imageApiFormFromPayload,
+  imageApiImageTargets,
   imageApiPresetOptions,
   imageApiReferenceCapacity,
   imageApiReferenceSources,
   imageApiReferenceStubs,
   isOpenAiDraftSizeValid,
   normalizeImageApiForm,
+  placeImageApiImage,
   readImageApiBaseImageStub,
   readImageApiReferenceStubs,
   resolveGeminiDraftOptions,
@@ -55,6 +58,7 @@ import { stackedLayoutBlocks } from '../layout/generation-layout-ops'
 import { CodexModelSelect } from './codex-model-select'
 import { GenerateActionBar, GenerateActionBarIconButton, GenerateActionDock } from './generate-action-bar'
 import { refreshGenerationQueueViews } from './generation-queue-actions'
+import { GenerationCarryStrip } from './generation-carry-strip'
 import { GenerationFileNameField } from './generation-file-name-field'
 import { GenerationToolbarStatus, usePortalTargetById } from './generation-toolbar-status'
 import { useToolbarStatusTarget } from './generation-phone-menu'
@@ -131,13 +135,18 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
   const { canEditImages } = useImagePermissions()
   const isAdmin = authStatusQuery.data?.isAdmin === true
   const draftOwner = resolveAccountDraftOwner(authStatusQuery.data)
-  const [savedDraft] = useState(() => loadDraft(draftOwner))
+  const keptFormKey = `image-api:${draftOwner}`
+  const [savedDraft] = useState(() => {
+    const kept = readKeptForm<ImageApiFormDraft>(keptFormKey)
+    return kept ? { ...EMPTY_SAVED_DRAFT, form: kept } : loadDraft(draftOwner)
+  })
   const [form, setForm] = useState<ImageApiFormDraft>(savedDraft.form)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [keyModalOpen, setKeyModalOpen] = useState(false)
   const [isChatPresetModalOpen, setIsChatPresetModalOpen] = useState(false)
   const [isMaskEditorOpen, setIsMaskEditorOpen] = useState(false)
   useDebouncedPersist(draftOwner, form, persistDraft)
+  useEffect(() => keepForm(keptFormKey, form), [keptFormKey, form])
   const { options: imageSaveOptions } = useGenerationImageSaveOptions()
   const { requestPath: targetGroupPath } = useGenerationTargetGroupPath(IMAGE_GENERATION_TARGET_GROUP_KEY)
   const provider = form.provider
@@ -525,6 +534,40 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
     ),
   }
 
+  const placeCarried = (target: string, image: SelectedImageDraft) => setForm((current) => {
+    // The slot may be gone by the time the picture has loaded.
+    if (!imageApiImageTargets(current).includes(target)) return current
+    const next = placeImageApiImage(current, target, image, t)
+    // A mask drawn on the former source does not fit the new one.
+    return target === 'base_image' ? { ...next, geminiMaskImage: undefined } : next
+  })
+  const carryStrip = (
+    <GenerationCarryStrip
+      surface="image-api"
+      slots={layoutPreset.hidden.includes('images') ? [] : [
+        ...(isMaskEdit ? [{
+          id: 'base_image',
+          label: t({ ko: '원본', en: 'Base image' }),
+          holds: [form.geminiBaseImage],
+          preserveOriginal: true,
+          place: (image: SelectedImageDraft) => placeCarried('base_image', image),
+        }] : []),
+        {
+          id: 'reference',
+          label: t({ ko: '참조', en: 'Reference' }),
+          holds: form.references,
+          preserveOriginal: preserveReferencePixels,
+          disabledReason: form.references.length < capacity ? undefined : t({ ko: '참조 이미지는 {count}장까지야', en: 'At most {count} reference images' }, { count: capacity }),
+          place: (image: SelectedImageDraft) => placeCarried('reference:new', image),
+        },
+      ]}
+      text={isUpscale || layoutPreset.hidden.includes('prompt') ? undefined : {
+        positive: { value: form.prompt, onChange: (value) => patch({ prompt: value as string }) },
+        inlineCharacters: true,
+      }}
+    />
+  )
+
   const keyModal = (
     <>
       <ImageApiKeyModal provider={provider} configured={configured} open={keyModalOpen} onClose={() => setKeyModalOpen(false)} onChanged={refreshKeyState} />
@@ -551,7 +594,7 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
       <>
         <div className="flex min-h-0 flex-1 flex-col">
           {statusPortalTarget ? createPortal(toolbarStatus, statusPortalTarget) : null}
-          <GenerationBlockLayout surface="image-api" blocks={{ ...editorBlocks, action: actionBar('inline'), result: blockLayout.result }} />
+          <GenerationBlockLayout surface="image-api" leading={carryStrip} blocks={{ ...editorBlocks, action: actionBar('inline'), result: blockLayout.result }} />
         </div>
         {keyModal}
       </>
@@ -567,6 +610,7 @@ export function ImageApiGenerationPanel({ onHistoryRefresh, historyRecords, spli
       <div className={cn(splitPaneScroll ? 'flex min-h-0 flex-1 flex-col gap-6' : 'space-y-6')}>
         {statusPortalTargetId ? (statusPortalTarget ? createPortal(toolbarStatus, statusPortalTarget) : null) : <div className="shrink-0">{toolbarStatus}</div>}
         <div className={cn('space-y-6', splitPaneScroll && 'ring-room-scroll min-h-0 flex-1 overflow-y-auto pr-2 pb-1')}>
+          {carryStrip}
           {stackedEditorBlocks}
           {!splitPaneScroll && !useStickyActionBar ? actionBar('inline') : null}
           {useStickyActionBar && compactActionBarPortalTarget ? createPortal(actionBar('sticky'), compactActionBarPortalTarget) : null}

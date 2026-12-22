@@ -70,7 +70,7 @@ export function PostKnowledgePermanentDeleteDialog({ post, onClose, onDeleted }:
     <ModalBody>
       <p className="text-sm font-semibold">{post.title}</p>
       {data ? <p className="text-xs text-muted-foreground">{t({ ko: '문서 #{id} · 내용 {version}판', en: 'Document #{id} · content version {version}' }, { id: data.postId, version: data.contentVersion })}</p> : null}
-      <p className="text-sm text-muted-foreground">{t({ ko: '아래 내용과 이력은 복원할 수 없게 삭제돼. 파일 보관함의 실제 파일은 남아.', en: 'The content and records below will be deleted permanently. Physical files in the file store will remain.' })}</p>
+      <p className="text-sm text-muted-foreground">{t({ ko: '아래 내용과 이력은 복원할 수 없게 삭제돼. 파일함의 실제 파일은 남아.', en: 'The content and records below will be deleted permanently. Physical files in the file store will remain.' })}</p>
       {preview.isPending ? <LoadingState /> : preview.isError ? <ErrorState error={preview.error} onRetry={() => void preview.refetch()} /> : data ? <>
         <Section heading={t({ ko: '삭제되는 자료', en: 'Records to delete' })}>
           <DataTable head={<><DataTh scope="col">{t({ ko: '자료', en: 'Record' })}</DataTh><DataTh scope="col" numeric>{t({ ko: '개수', en: 'Count' })}</DataTh></>}>{Object.entries(data.counts).map(([key, count]) => <DataTr key={key}><DataTh scope="row">{t(countLabels[key as keyof typeof countLabels])}</DataTh><DataTd numeric>{count}</DataTd></DataTr>)}</DataTable>

@@ -44,7 +44,7 @@ export const authResources = {
     "pageAccessCatalog.wallpaper": "월페이퍼",
     "pageAccessCatalog.wallpaperRuntime": "월페이퍼 런타임",
     "pageAccessCatalog.upload": "업로드",
-    "pageAccessCatalog.files": "파일 보관함",
+    "pageAccessCatalog.files": "파일함",
     "pageAccessCatalog.extensions": "플러그인",
     "pageAccessCatalog.settings": "설정",
   },

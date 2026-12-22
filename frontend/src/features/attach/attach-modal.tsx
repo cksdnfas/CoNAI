@@ -43,7 +43,7 @@ export interface AttachLibrarySource {
   onPick: (items: MediaLibrarySelection[]) => void
 }
 
-/** The 보관함 tab: stored files (and folders with `pickFolders`). */
+/** The 파일함 tab: stored files (and folders with `pickFolders`). */
 export type AttachFilesSource = Omit<FileBrowserPicker, 'picked'> & {
   /** The folder it opens in (null: the top). */
   initialParentId?: string | null
@@ -59,7 +59,7 @@ export interface AttachExtraTab {
 }
 
 /**
- * The app's one attach window: 첨부 (own files) · 라이브러리 · 보관함, and a screen's own tabs. A tab the account may not
+ * The app's one attach window: 첨부 (own files) · 라이브러리 · 파일함, and a screen's own tabs. A tab the account may not
  * use is left out, and a single tab shows no tab bar.
  */
 export function AttachModal({ title, upload, library, files, extraTabs = [], initialTab, busy = false, footer, onTabChange, onClose }: {
@@ -84,7 +84,7 @@ export function AttachModal({ title, upload, library, files, extraTabs = [], ini
     ...extra(true),
     ...(upload && canAttach ? [{ value: 'upload', label: t({ ko: '첨부', en: 'Upload' }) }] : []),
     ...(library && canBrowseLibrary ? [{ value: 'library', label: t({ ko: '라이브러리', en: 'Library' }) }] : []),
-    ...(files && canBrowseLibrary ? [{ value: 'files', label: t({ ko: '보관함', en: 'Files' }) }] : []),
+    ...(files && canBrowseLibrary ? [{ value: 'files', label: t({ ko: '파일함', en: 'Files' }) }] : []),
     ...extra(false),
   ]
   const [chosenTab, setChosenTab] = useState(initialTab)
@@ -136,7 +136,7 @@ export function AttachModal({ title, upload, library, files, extraTabs = [], ini
             <IconButton variant="ghost" disabled={!media.size || busy} label={t({ ko: '선택 해제', en: 'Clear selection' })} onClick={() => setMedia(new Map())}><X /></IconButton>
           </EditorFooter>
         </>
-        : tab === 'files' && files ? <FileBrowser parentId={folderId} onNavigate={setFolderId} picked={picked} onPick={files.onPick} pickFolders={files.pickFolders} pickLabel={files.pickLabel} accept={files.accept} refuse={files.refuse} refuseReason={files.refuseReason} />
+        : tab === 'files' && files ? <FileBrowser parentId={folderId} onNavigate={setFolderId} picked={picked} onPick={(entries) => { if (!busy) files.onPick(entries) }} pickFolders={files.pickFolders} pickLabel={files.pickLabel} accept={files.accept} refuse={files.refuse} refuseReason={files.refuseReason} />
         : extraTabs.find((item) => item.value === tab)?.content}
       {footer}
     </Modal>

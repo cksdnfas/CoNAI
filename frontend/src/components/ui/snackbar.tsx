@@ -13,7 +13,8 @@ interface SnackbarProps {
   secondaryAction?: SnackbarAction
   tone?: 'info' | 'error'
   onClose: () => void
-  durationMs?: number
+  /** `null` keeps the card until it is closed. */
+  durationMs?: number | null
   /** Changes whenever the same message is re-announced so the auto-close timer restarts. */
   nonce?: number
   /** How many times this exact message arrived in a row. */
@@ -39,7 +40,7 @@ export function Snackbar({ message, content, action, secondaryAction, tone = 'in
   const [isPaused, setIsPaused] = useState(false)
 
   useEffect(() => {
-    if (isPaused) return
+    if (isPaused || durationMs === null) return
 
     const timeoutId = window.setTimeout(() => {
       onClose()

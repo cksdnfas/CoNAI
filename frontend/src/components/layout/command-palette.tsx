@@ -1,6 +1,7 @@
 import { useEffect, useId, useState, type KeyboardEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Search, Settings2, Zap, type LucideIcon } from 'lucide-react'
+import { Search, Settings2, Zap } from 'lucide-react'
+import type { ActionMenuAction, ActionMenuEntry } from '@/components/ui/action-menu'
 import { EmptyState } from '@/components/ui/empty-state'
 import { searchSettingsRows, settingRowHref } from '@conai/shared'
 import { SearchField } from '@/components/common/search-field'
@@ -17,7 +18,7 @@ import { authCatalog } from '@/i18n/resources/auth'
 import { useI18n } from '@/i18n'
 import { isAppNavLinkActive } from './app-navigation'
 
-type PaletteItem = { id: string; label: string; terms: string[]; icon: LucideIcon; current?: boolean; run: () => void }
+type PaletteItem = { id: string; label: string; terms: string[]; icon: NonNullable<ActionMenuAction['icon']>; current?: boolean; run: () => void }
 type PaletteGroup = { id: string; heading: string; items: PaletteItem[] }
 
 /** Higher is better, -1 when the query's letters do not appear in order. A contiguous hit near the start ranks first. */
@@ -45,21 +46,30 @@ function filterItems(items: PaletteItem[], query: string) {
     .map((entry) => entry.item)
 }
 
+/** The palette steps the history back as it closes. A page opened before that step is cancelled by it. */
+function historySteppedBack() {
+  return new Promise<void>((resolve) => {
+    window.addEventListener('popstate', () => resolve(), { once: true })
+    window.setTimeout(resolve, 100)
+  })
+}
+
 /**
- * Ctrl/⌘+K palette: open a page the account may view, or run one of the current screen's registered `view` operations
- * (the same page actions the assistant uses, through the same checks). Saves never run from here.
+ * Ctrl/⌘+K palette: use the open item (`itemEntries`, the ⋯ list it shows), open a page the account may view, or run
+ * one of the current screen's registered `view` operations (the same page actions the assistant uses, through the same
+ * checks). The screen's saves never run from here.
  */
-export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function CommandPalette({ open, itemEntries, onClose }: { open: boolean; itemEntries: ActionMenuEntry[]; onClose: () => void }) {
   const { t } = useI18n()
   return (
     <Modal open={open} onClose={onClose} title={t({ ko: '빠른 실행', en: 'Command palette' })} size="md" height="medium">
-      <CommandPaletteBody onClose={onClose} />
+      <CommandPaletteBody itemEntries={itemEntries} onClose={onClose} />
     </Modal>
   )
 }
 
 /** Mounted only while the dialog is open, so every open starts with an empty query. */
-function CommandPaletteBody({ onClose }: { onClose: () => void }) {
+function CommandPaletteBody({ itemEntries, onClose }: { itemEntries: ActionMenuEntry[]; onClose: () => void }) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const location = useLocation()
@@ -82,11 +92,15 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
   const run = (action: () => void | Promise<void>) => {
     const release = watchCommandActions?.()
     onClose()
-    Promise.resolve().then(action).catch((error: unknown) => {
+    historySteppedBack().then(action).catch((error: unknown) => {
       showSnackbar({ message: error instanceof Error ? error.message : t({ ko: '작업을 실행하지 못했어.', en: 'Could not run the operation.' }), tone: 'error' })
     }).finally(release)
   }
 
+  // Search needs text, so an entry labelled with an element stays in the ⋯ menu only.
+  const openItemItems: PaletteItem[] = itemEntries.flatMap((entry) => entry && entry !== '-' && !entry.disabled && typeof entry.label === 'string'
+    ? [{ id: `item:${entry.key}`, label: entry.label, terms: [entry.label], icon: entry.icon ?? Zap, run: () => run(entry.onSelect) }]
+    : [])
   const actionItems: PaletteItem[] = (page?.commandActions ?? []).map((action) => ({
     id: `action:${action.id}`,
     label: action.label,
@@ -95,7 +109,8 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
     run: () => run(() => runCommandAction?.(action.id)),
   }))
   const pageItems: PaletteItem[] = [
-    ...listAccessiblePageAccessItems(permissionKeys).map((item) => {
+    // Over an open item the page underneath is left out: going there changes no address, so the item would stay open.
+    ...listAccessiblePageAccessItems(permissionKeys).filter(({ path }) => !itemEntries.length || path !== location.pathname).map((item) => {
       const labels = authCatalog[item.labelKey] ?? {}
       return {
         id: `page:${item.path}`,
@@ -118,6 +133,7 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
   ]
   const normalizedQuery = query.trim().toLowerCase()
   const groups: PaletteGroup[] = [
+    { id: 'item', heading: t({ ko: '이 항목', en: 'This item' }), items: filterItems(openItemItems, normalizedQuery) },
     { id: 'actions', heading: t({ ko: '이 화면', en: 'This screen' }), items: filterItems(actionItems, normalizedQuery) },
     { id: 'settings', heading: t({ ko: '설정', en: 'Settings' }), items: normalizedQuery ? searchSettingsRows(normalizedQuery, auth ?? {}).map((row) => ({
       id: `setting:${row.id}`, label: `${t(row.label)} · ${t(SETTINGS_TAB_LABELS[row.section as SettingsTab])}`, terms: [], icon: Settings2, run: () => run(() => navigate(settingRowHref(row))),

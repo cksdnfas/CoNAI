@@ -3,13 +3,15 @@ import { useQuery } from '@tanstack/react-query'
 import { AudioLines, ChevronLeft, ChevronRight, History, ImageIcon, Info, Maximize2 } from 'lucide-react'
 import { useHorizontalDragScroll } from '@/components/common/use-horizontal-drag-scroll'
 import { MediaCard } from '@/components/common/media-card'
+import { ActionMenuButton } from '@/components/ui/action-menu'
 import { Badge } from '@/components/ui/badge'
 import { EmptyState } from '@/components/ui/empty-state'
 import { IconButton } from '@/components/ui/icon-button'
 import { LoadingState } from '@/components/ui/loading-state'
 import { Progress } from '@/components/ui/progress'
 import { Tip } from '@/components/ui/tooltip'
-import { DownloadSoundButton, HistoryAudioResult, HistorySoundBar, OpenSoundsInAudioTab } from '@/features/audio/history-audio-result'
+import { DownloadSoundButton, HistoryAudioResult, HistorySoundBar, OpenSoundsInAudioTab, useCanOpenAudioTab } from '@/features/audio/history-audio-result'
+import { useAudioTakeActions } from '@/features/audio/use-audio-take-actions'
 import { ImageDeleteAction } from '@/features/images/components/detail/image-delete-action'
 import { ImageGroupAssignAction } from '@/features/images/components/detail/image-group-assign-action'
 import { useImageViewModal } from '@/features/images/components/detail/image-view-modal-context'
@@ -21,7 +23,7 @@ import { getImage, getImageDetailQueryKey } from '@/lib/api-images'
 import type { GenerationQueueJobRecord } from '@/lib/api-image-generation-types'
 import { cn } from '@/lib/utils'
 import { useNow } from '@/lib/use-now'
-import type { ImageRecord } from '@/types/image'
+import type { ImageRecord, ImageRecordAudio } from '@/types/image'
 import { canLoadHistorySettings } from './generation-history-panel-helpers'
 import { GenerationHistoryReuseActions } from './generation-history-reuse-actions'
 import {
@@ -108,6 +110,14 @@ function StageProgress({ progress: { title, detail, percent, count }, inline = f
       <Progress size="sm" value={percent} aria-label={title ?? undefined} />
     </div>
   )
+}
+
+/** The audio workspace's ⋯ entries for the sound the download beside it takes. */
+function StageSoundMore({ sound }: { sound: ImageRecordAudio }) {
+  const { t } = useI18n()
+  const canOpen = useCanOpenAudioTab()
+  const takeActions = useAudioTakeActions()
+  return canOpen ? <ActionMenuButton variant="secondary" entries={takeActions(sound)} label={t({ ko: '더 보기', en: 'More' })} /> : null
 }
 
 /** Info icon whose tooltip lists the selected result's tool, model, size, format and sampling settings, read from its image metadata. */
@@ -257,6 +267,7 @@ export function GenerationResultStage({
       {allowReuse && historyId !== null ? <GenerationHistoryReuseActions key={historyId} historyId={historyId} allowLoadSettings={canLoadHistorySettings(selected)} /> : null}
       <DownloadSoundButton sound={sounds[0]} />
       <OpenSoundsInAudioTab sounds={sounds} />
+      <StageSoundMore key={sounds[0].id} sound={sounds[0]} />
     </div>
   ) : selected ? (
     <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">

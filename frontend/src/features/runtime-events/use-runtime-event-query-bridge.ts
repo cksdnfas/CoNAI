@@ -421,6 +421,8 @@ export function useRuntimeEventQueryBridge() {
         if (action === 'delete' && playing && Array.isArray(ids) && ids.includes(playing.id)) audioQueue.stop()
         // Audio indexing and mounts touch only the audio listings, not every file-store view.
         scheduleInvalidate([action === 'audio' ? FILE_STORE_AUDIO_REFRESH : FILES_QUERY_KEY[0]], 400)
+        // An open picture or video shows its file's new name, folder and content.
+        if (Array.isArray(ids)) void queryClient.invalidateQueries({ queryKey: ['image-detail'], refetchType: 'active', predicate: ({ queryKey }) => ids.includes(queryKey[1]) })
         return
       }
       case 'characters.changed': {

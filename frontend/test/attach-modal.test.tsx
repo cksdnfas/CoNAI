@@ -51,7 +51,7 @@ test('the attach window shows only the tabs the account may use', async (t) => {
   assert.ok(dropZone(), 'the library tab it was asked to open is not there, so it opens on the upload')
 
   await show(['files.attach', 'library.browse', 'content.read'])
-  assert.deepEqual(tabs(), ['첨부', '라이브러리', '보관함'])
+  assert.deepEqual(tabs(), ['첨부', '라이브러리', '파일함'])
   assert.ok(dropZone())
 
   await show(['files.attach', 'library.browse'])
@@ -59,7 +59,7 @@ test('the attach window shows only the tabs the account may use', async (t) => {
 
   const saved = { value: 'saved', label: '저장됨', content: 'saved list', leading: true }
   await show(['library.browse', 'content.read'], { extraTabs: [saved] })
-  assert.deepEqual(tabs(), ['저장됨', '라이브러리', '보관함'])
+  assert.deepEqual(tabs(), ['저장됨', '라이브러리', '파일함'])
   assert.equal(dropZone(), null)
 
   await show([])

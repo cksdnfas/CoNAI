@@ -32,6 +32,9 @@ type NaiCharacterReferencesEditorProps = {
   supportsCharacterReference?: boolean
   model?: string
   defaultOpen?: boolean
+  /** Controlled open state, for a page that also adds rows from outside. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   description?: ReactNode
   /** Append one new reference row from a picked image. */
   onAddImage: (image: SelectedImageDraft) => void
@@ -51,6 +54,8 @@ export function NaiCharacterReferencesEditor({
   supportsCharacterReference = true,
   model,
   defaultOpen = false,
+  open,
+  onOpenChange,
   description,
   onAddImage,
   onRemove,
@@ -64,7 +69,12 @@ export function NaiCharacterReferencesEditor({
   const { canEdit } = useFeaturePermissions()
   const { canViewImages } = useImagePermissions()
   const v5 = isNaiV5Model(model)
-  const [isOpen, setIsOpen] = useState(defaultOpen)
+  const [ownOpen, setOwnOpen] = useState(defaultOpen)
+  const isOpen = open ?? ownOpen
+  const setIsOpen = (next: boolean) => {
+    setOwnOpen(next)
+    onOpenChange?.(next)
+  }
   const [picker, setPicker] = useState<PickerState>(null)
   const { assets, emptyMessage, onSelect, ...browserProps } = library
   const addLabel = t('image-generation.components.nai.references.section.add.reference')
