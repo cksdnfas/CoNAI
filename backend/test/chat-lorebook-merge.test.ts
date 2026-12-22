@@ -243,6 +243,9 @@ test('lorebook merge: chat book end of life (delete, keep, merge), duplicates, d
     assert.equal((db.prepare('SELECT COUNT(*) AS count FROM chat_lorebooks WHERE id = ?').get(chatBook.id) as { count: number }).count, 0)
     assert.throws(() => FileStoreService.get(me, chatBook.folderId!), { status: 404 }, 'the folder is hidden immediately')
     await assert.rejects(FileStoreService.readText(me, file.id), { status: 404 }, 'its attached file is hidden too')
+    // Delete protection is on by default: the folder waits in the trash until it is emptied.
+    assert.ok(FileStoreService.listTrash(me).entries.some((entry) => entry.id === chatBook.folderId), 'the folder is in the trash')
+    FileStoreService.deleteTrashPermanently(me, [chatBook.folderId])
     // Drive the existing background cleanup without depending on when setImmediate runs.
     while (FileStoreService.purgeDeleted() > 0) { /* drain the deleted tree */ }
     assert.equal((db.prepare('SELECT COUNT(*) AS count FROM stored_file_entries WHERE id = ?').get(chatBook.folderId) as { count: number }).count, 0, 'cleanup removes the folder row')

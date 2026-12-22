@@ -63,7 +63,7 @@ test('workflow and schedule revisions protect reviewed saves and preserve legacy
     const handler = route.stack[route.stack.length - 1].handle
     let status = 200
     const res = { status(code: number) { status = code; return this }, json(data: unknown) { resolve({ status, body: data }); return this } }
-    Promise.resolve(handler({ params, body, query: {}, session: {}, get: () => revision }, res, reject)).catch(reject)
+    Promise.resolve(handler({ params, body, query: {}, session: {}, headers: {}, socket: { remoteAddress: '127.0.0.1' }, get: () => revision }, res, reject)).catch(reject)
   })
   const graph = { nodes: [], edges: [] }
   const folder = GraphWorkflowFolderModel.create({ name: 'folder' })

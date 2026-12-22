@@ -368,6 +368,8 @@ test('mcp posts and file version tools', { timeout: 120000 }, async (t) => {
     main.db.prepare('UPDATE media_items SET auto_tags = ?, rating_score = 3 WHERE composite_hash = ?')
       .run(JSON.stringify({ version: 2, tagger, kaloscope: { status: 'failed' } }), (await ensureStoredMedia(tagged.id))!.composite_hash)
     const settings = settingsService.loadSettings()
+    // The files stored above are registered a second later, and would be rated too once the tagger is on.
+    await new Promise((resolve) => setTimeout(resolve, 1_500))
     sub.mock.method(settingsService, 'loadSettings', () => ({ ...settings, tagger: { ...settings.tagger, enabled: true, autoTagOnUpload: true } }))
     const analyzed: string[] = []
     sub.mock.method(imageTaggerService, 'analyze', async (file: string) => { analyzed.push(file); return { tagger: { success: false, error: 'test' } } })
