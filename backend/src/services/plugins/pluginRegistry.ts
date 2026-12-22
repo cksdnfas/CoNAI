@@ -42,7 +42,7 @@ const manifestSchema = z.object({
   pages: z.array(z.object({
     id: pluginIdSchema, title: z.string().min(1).max(160), entry: z.string().min(1).max(200),
     accepts: z.array(z.string().regex(/^\.[a-z0-9]{1,16}$/)).max(40), actions: z.array(actionSchema), serverActions: z.array(z.string().max(100)).optional(),
-    menu: z.boolean().optional(), icon: z.enum(PLUGIN_PAGE_ICONS).optional(), opensImages: z.union([z.boolean(), z.object({ prompt: imagePromptPatternSchema }).strict()]).optional(),
+    menu: z.boolean().optional(), icon: z.enum(PLUGIN_PAGE_ICONS).optional(), opensImages: z.union([z.boolean(), z.object({ prompt: imagePromptPatternSchema }).strict()]).optional(), opensVideos: z.boolean().optional(),
     layout: z.literal('app').optional(),
   }).strict()).min(1),
   generation: z.object({

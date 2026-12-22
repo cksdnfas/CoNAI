@@ -34,7 +34,8 @@ let launchName = null
 function renderLaunch() {
   $('launch').hidden = !s.launch
   if (!s.launch) return
-  patch($('launch'), `<span class="conai-media launch-thumb"><img src="${thumbUrl(s.launch.compositeHash)}" alt=""></span><b>${esc(launchName ?? names.image)}</b><select id="launch-target" aria-label="${t({ ko: '이미지 가져올 곳', en: 'Where to import the image' })}"><option value="">${t({ ko: '새 이미지 노드', en: 'New image node' })}</option>${cuts().flatMap(cut => ['start', 'end', 'ref_image'].map(port => `<option value="${esc(`${cut.id}|${port}`)}">${esc(cut.data.name)} · ${ports[port]}</option>`)).join('')}</select><button data-launch="import" class="primary" ${s.project ? '' : 'disabled'}>${t({ ko: '가져오기', en: 'Import' })}</button><button data-launch="dismiss" class="ghost">${t({ ko: '취소', en: 'Cancel' })}</button>${s.project ? '' : `<span class="muted">${t({ ko: '프로젝트를 먼저 골라줘.', en: 'Open a project first.' })}</span>`}`)
+  const video = s.launch.kind === 'video', slots = video ? ['ref_video'] : ['start', 'end', 'ref_image']
+  patch($('launch'), `<span class="conai-media launch-thumb"><img src="${thumbUrl(s.launch.compositeHash)}" alt=""></span><b>${esc(launchName ?? names[s.launch.kind])}</b><select id="launch-target" aria-label="${video ? t({ ko: '영상 가져올 곳', en: 'Where to import the video' }) : t({ ko: '이미지 가져올 곳', en: 'Where to import the image' })}"><option value="">${video ? t({ ko: '새 영상 노드', en: 'New video node' }) : t({ ko: '새 이미지 노드', en: 'New image node' })}</option>${cuts().flatMap(cut => slots.map(port => `<option value="${esc(`${cut.id}|${port}`)}">${esc(cut.data.name)} · ${ports[port]}</option>`)).join('')}</select><button data-launch="import" class="primary" ${s.project ? '' : 'disabled'}>${t({ ko: '가져오기', en: 'Import' })}</button><button data-launch="dismiss" class="ghost">${t({ ko: '취소', en: 'Cancel' })}</button>${s.project ? '' : `<span class="muted">${t({ ko: '프로젝트를 먼저 골라줘.', en: 'Open a project first.' })}</span>`}`)
 }
 function render() {
   const open = Boolean(s.project)
@@ -274,9 +275,10 @@ const gated = Object.fromEntries(Object.entries(actions).map(([id, handler]) => 
 ctx.api = await connectPlugin(gated)
 bindStudio()
 fillIcons(); bindHeader(); bindNodes(); bindCanvas(); bindLinks(); bindDispatch(); bindInk(); bindSettings(); bindHome(); bindTitle(); bindSequence()
-if (ctx.api.supports('launch.image') && ctx.api.launch?.image) {
-  s.launch = { compositeHash: ctx.api.launch.image.compositeHash, kind: 'image' }
-  libraryName(s.launch.compositeHash).then(name => { launchName = name; ctx.launchName = name; renderLaunch() }, error => notice(error.message, true))
+const launchKind = ['image', 'video'].find(kind => ctx.api.supports(`launch.${kind}`) && ctx.api.launch?.[kind])
+if (launchKind) {
+  s.launch = { compositeHash: ctx.api.launch[launchKind].compositeHash, kind: launchKind }
+  libraryName(s.launch.compositeHash, launchKind).then(name => { launchName = name; ctx.launchName = name; renderLaunch() }, error => notice(error.message, true))
 }
 // The restore runs in the queue and gives up if anything was chosen meanwhile: a late restore must never replace a project
 // the assistant created or the person opened.

@@ -237,7 +237,9 @@ export async function reload() {
   if (s.selection && nodeById(s.selection)) await request('read_node', { id: s.selection })
 }
 export async function edit(ops, revision = s.project.revision, origin = 'human') {
-  const prepared = ops.map(op => op.op === 'import_launch' ? { ...op, name: op.name ?? ctx.launchName ?? names.image, ref: { source: 'library', compositeHash: s.launch.compositeHash } } : op)
+  const launch = ops.some(op => op.op === 'import_launch') ? s.launch : null
+  // The server's import_launch is an image; a video that opened the page goes in as an ordinary video import.
+  const prepared = ops.map(op => op.op === 'import_launch' ? { ...op, op: launch.kind === 'video' ? 'import_video' : op.op, name: op.name ?? ctx.launchName ?? names[launch.kind], ref: { source: 'library', compositeHash: launch.compositeHash } } : op)
   let result
   try { result = await request('apply_ops', { ops: prepared, expected_revision: revision, origin }) } catch (error) {
     // Optimistic moves and reorders were applied locally first; the server state (positions, order, revision) wins again.
@@ -252,7 +254,7 @@ export async function edit(ops, revision = s.project.revision, origin = 'human')
     if (created && !s.timelineView) ctx.hooks.reveal?.(created.id)
   }
   if (origin === 'assistant') toast(t({ ko: `AI가 ${result.applied.length}건을 바꿨어.`, en: `AI made ${count(result.applied.length, 'change')}.` }))
-  if (result.applied.some(item => item.op.op === 'import_launch')) {
+  if (launch && result.applied.some(item => item.op.ref?.compositeHash === launch.compositeHash)) {
     s.launch = null
     ctx.hooks.render()
   }

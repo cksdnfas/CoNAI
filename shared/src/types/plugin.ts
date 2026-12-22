@@ -28,6 +28,8 @@ export type PluginPage = {
   icon?: PluginPageIcon
   /** true: a menu entry; a matching positive-prompt regex promotes it to a visible button. Handoff: `api.launch.image`. */
   opensImages?: boolean | { prompt: string }
+  /** true: a menu entry of a library video. Handoff: `api.launch.video`. */
+  opensVideos?: boolean
   /**
    * 'app': the page draws its own title row (`.conai-appbar`); the host leaves its title row out and gives the frame the
    * whole area under the app header, edge to edge. Absent: the host's title row over a frame inside the page gutter.
@@ -39,8 +41,8 @@ export type PluginMediaPickItem = {
   compositeHash: string; kind: 'image' | 'video'; mimeType: string | null
   width: number | null; height: number | null; name: string
 }
-/** What a page was opened with besides files: the library image whose detail view opened it. */
-export type PluginLaunch = { image: { compositeHash: string } }
+/** What a page was opened with besides files: the library image or video whose detail view opened it. */
+export type PluginLaunch = { image: { compositeHash: string } } | { video: { compositeHash: string } }
 /** One of the plugin's pages shown inline as a block of the listed layout surfaces. */
 export type PluginGenerationBlock = { id: string; page: string; surfaces: GenerationLayoutSurface[]; height?: number }
 /** A button next to Generate on the listed surfaces; the server module's `generation.action` hook answers it. */

@@ -784,7 +784,7 @@ test('trusted plugins run a server module with their own data, hooks and tools',
       await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
       const result = await client.callTool({ name: 'p_delegated_media_read_file', arguments: { fileId: file.id } })
       assert.notEqual(result.isError, true, JSON.stringify(result))
-      assert.match(JSON.stringify(result.content), /refused: 파일 보관함 접근 권한이 없어/, 'the account itself cannot read shared files')
+      assert.match(JSON.stringify(result.content), /refused: 파일함 접근 권한이 없어/, 'the account itself cannot read shared files')
     } finally { stop(); await client.close(); await server.close() }
     await registry.removePlugin('delegated-media')
   })

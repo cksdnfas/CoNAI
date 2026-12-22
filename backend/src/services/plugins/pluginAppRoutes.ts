@@ -22,6 +22,8 @@ export const PLUGIN_APP_ROUTES = {
   'images.extract-metadata': { keys: ['content.read'], rules: [[['POST'], /^\/api\/images\/extract-metadata$/]] },
   'audio.candidate-file': { keys: ['content.read'], rules: [[READ, /^\/api\/audio\/candidates\/[^/]+\/file$/]] },
   'files.thumbnail': { keys: ['content.read'], rules: [[READ, /^\/api\/files\/[^/]+\/thumbnail$/]] },
+  /** A stored file's bytes, always sent as a download. */
+  'files.download': { keys: ['content.read'], rules: [[READ, /^\/api\/files\/[a-f0-9]{32}\/download$/]] },
   'refmods.read': { keys: ['content.read'], rules: [[READ, /^\/api\/refmods$/]] },
   'workflows.read': { keys: ['content.read'], rules: [[READ, /^\/api\/workflows(?:\/\d+(?:\/servers)?)?$/]] },
   'custom-dropdown-lists.read': { keys: ['content.read'], rules: [[READ, /^\/api\/custom-dropdown-lists(?:\/by-name\/[^/]+|\/\d+)?$/]] },
