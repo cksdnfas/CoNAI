@@ -50,6 +50,12 @@ function ensureModuleDefinitionCompatibilityIndexes(db: Database.Database): void
   db.exec('CREATE INDEX IF NOT EXISTS idx_module_definitions_authoring_source ON module_definitions(authoring_source)');
 }
 
+/** Tables no version has read or written since it made them. */
+function dropUnusedTables(db: Database.Database): void {
+  const unused = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_settings_migrations'").get();
+  if (unused && !db.prepare('SELECT 1 FROM user_settings_migrations LIMIT 1').get()) db.exec('DROP TABLE user_settings_migrations');
+}
+
 /** Schema pieces that live outside createUserSettingsSchema, plus invariants re-checked on every startup. */
 export function ensureUserSettingsCompatibility(db: Database.Database): void {
   ensureRefModRecordsSchema(db);
@@ -59,4 +65,5 @@ export function ensureUserSettingsCompatibility(db: Database.Database): void {
   ensureComfyUIServerSingleDefaultIndex(db);
   ensureModuleDefinitionCompatibilityIndexes(db);
   ensureBuiltinSystemModulesInDb(db);
+  dropUnusedTables(db);
 }

@@ -28,6 +28,7 @@ const KEPT_MIGRATIONS = [
   '046_add_prompt_group_page_indexes',
   '047_track_group_collection_type',
   '048_unify_media_items',
+  '049_drop_unused_tables',
 ]
 
 let dbCounter = 0
@@ -81,10 +82,11 @@ test('a fresh database runs the baseline, records the squashed history and the k
   const expected = [BASELINE_MIGRATION_VERSION, ...SQUASHED_MIGRATION_VERSIONS, ...KEPT_MIGRATIONS].sort()
   assert.deepEqual(appliedVersions(db), expected)
 
-  for (const table of ['media_items', 'image_files', 'auto_folder_groups', 'model_info', 'backup_sources', 'media_prompt_fts']) {
+  for (const table of ['media_items', 'image_files', 'auto_folder_groups', 'backup_sources', 'media_prompt_fts']) {
     assert.ok(hasTable(db, table), `${table} exists`)
   }
   assert.ok(!hasTable(db, 'civitai_temp_urls'), '039 leaves no civitai_temp_urls behind')
+  assert.ok(!hasTable(db, 'model_info'), '049 leaves no unused tables behind')
   const groupColumns = (db.prepare('PRAGMA table_info(groups)').all() as Array<{ name: string }>).map((column) => column.name)
   assert.ok(groupColumns.includes('emoticon_enabled'), '037 ran on top of the baseline')
 
