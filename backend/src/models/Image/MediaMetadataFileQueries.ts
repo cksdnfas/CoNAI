@@ -121,8 +121,8 @@ const METADATA_FIRST_SEEN_WITH_ACTIVE_FILE_SELECT = `
   SELECT
 ${COMPACT_METADATA_COLUMNS},
 ${COMPACT_FILE_COLUMNS}
-  FROM media_metadata mm INDEXED BY idx_metadata_first_seen_hash_desc
-  INNER JOIN image_files if ON if.id = (
+  FROM media_items mm INDEXED BY idx_metadata_first_seen_hash_desc
+  INNER JOIN image_files if ON mm.in_library = 1 AND if.id = (
     SELECT MIN(if2.id)
     FROM image_files if2
     WHERE if2.composite_hash = mm.composite_hash AND if2.file_status = 'active'

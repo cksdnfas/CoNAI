@@ -98,7 +98,7 @@ before(async () => {
   const image = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#3366cc' } }).png().toBuffer()
   await fs.promises.writeFile(imagePath, image)
   const folder = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-  db.prepare("INSERT INTO media_metadata (composite_hash, prompt) VALUES (?, 'image prompt')").run(hash)
+  db.prepare("INSERT INTO media_items (composite_hash, prompt) VALUES (?, 'image prompt')").run(hash)
   db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(hash, imagePath, folder, image.length)
   const app = express()
   app.use(express.json())
@@ -602,7 +602,7 @@ test('an MCP run result carries its download while library postprocessing is pen
   const image = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#224488' } }).png().toBuffer()
   await fs.promises.writeFile(filePath, image)
   const folder = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-  db.prepare("INSERT INTO media_metadata (composite_hash, postprocess_status) VALUES (?, 'pending')").run(pending)
+  db.prepare("INSERT INTO media_items (composite_hash, postprocess_status) VALUES (?, 'pending')").run(pending)
   db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(pending, filePath, folder, image.length)
   const historyId = HistoryCommandService.create({ service_type: 'comfyui', generation_status: 'pending' } as never)
   HistoryCommandService.updateImagePaths(historyId, { compositeHash: pending })

@@ -103,6 +103,8 @@ export async function startRuntimeSideEffectServices(
 
   const { BackgroundQueueService } = await import('../services/backgroundQueue')
   BackgroundQueueService.startMetadataRecovery()
+  const { registerStoredMedia } = await import('../services/storedFileMedia')
+  void registerStoredMedia()
   const { GeneratedVideoOptimizationService } = await import('../services/generatedVideoOptimizationService')
   GeneratedVideoOptimizationService.start()
 

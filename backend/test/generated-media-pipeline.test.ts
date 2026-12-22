@@ -94,7 +94,7 @@ test('generated previews precede enrichment and video copies preserve the origin
     const original = path.join(root, 'uploads', 'original.mp4');
     fs.writeFileSync(original, Buffer.alloc(128, 1));
     const folder = main.db.prepare('SELECT id FROM watched_folders LIMIT 1').get() as { id: number };
-    main.db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(hash);
+    main.db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash);
     main.db.prepare(`INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, file_type, mime_type, file_status)
       VALUES (?, ?, ?, 128, 'video', 'video/mp4', 'active')`).run(hash, original, folder.id);
     let release!: () => void;
@@ -136,7 +136,7 @@ test('generated previews precede enrichment and video copies preserve the origin
     fs.writeFileSync(original, Buffer.alloc(64, 3));
     const stat = fs.statSync(original);
     const folder = main.db.prepare('SELECT id FROM watched_folders LIMIT 1').get() as { id: number };
-    main.db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(hash);
+    main.db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash);
     main.db.prepare(`INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, file_type, mime_type, file_status)
       VALUES (?, ?, ?, 64, 'video', 'video/mp4', 'active')`).run(hash, original, folder.id);
     main.db.prepare(`INSERT INTO generated_video_optimizations
@@ -167,7 +167,7 @@ test('generated previews precede enrichment and video copies preserve the origin
     fs.copyFileSync(original, queuedOriginal);
     const folder = main.db.prepare('SELECT id FROM watched_folders LIMIT 1').get() as { id: number };
     for (const [index, hash] of hashes.entries()) {
-      main.db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(hash);
+      main.db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash);
       main.db.prepare(`INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, file_type, mime_type, file_status)
         VALUES (?, ?, ?, 128, 'video', 'video/mp4', 'active')`).run(hash, index === 0 ? original : queuedOriginal, folder.id);
     }

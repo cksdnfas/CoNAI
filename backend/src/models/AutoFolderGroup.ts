@@ -311,8 +311,8 @@ export class AutoFolderGroupImageModel {
       const pageSource = walkByDate
         ? `
           SELECT m.composite_hash, m.first_seen_date
-          FROM media_metadata m INDEXED BY idx_metadata_first_seen_hash_desc
-          WHERE EXISTS (
+          FROM media_items m INDEXED BY idx_metadata_first_seen_hash_desc
+          WHERE m.in_library = 1 AND EXISTS (
               SELECT 1 FROM auto_folder_group_images afgi
               WHERE afgi.group_id = ? AND afgi.composite_hash = m.composite_hash
             )

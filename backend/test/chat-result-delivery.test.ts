@@ -56,7 +56,7 @@ test('chat media delivered to a non-reader is bound to stored results and live a
   for (const value of [hash, unreturned]) {
     const file = path.join(root, 'uploads', `${value}.png`)
     fs.writeFileSync(file, bytes)
-    main.db.prepare("INSERT INTO media_metadata (composite_hash, width, height, postprocess_status) VALUES (?, 32, 48, 'ready')").run(value)
+    main.db.prepare("INSERT INTO media_items (composite_hash, width, height, postprocess_status) VALUES (?, 32, 48, 'ready')").run(value)
     main.db.prepare(`INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_type, mime_type, file_size, file_status)
       VALUES (?, ?, ?, 'image', 'image/png', ?, 'active')`).run(value, file, folder.id, bytes.length)
   }
@@ -107,7 +107,7 @@ test('chat media delivered to a non-reader is bound to stored results and live a
       return result
     } finally { stop(); await bridge.close(); reading(false) }
   }
-  main.db.prepare('UPDATE media_metadata SET prompt = ? WHERE composite_hash = ?').run('only-returned-delivery', hash)
+  main.db.prepare('UPDATE media_items SET prompt = ? WHERE composite_hash = ?').run('only-returned-delivery', hash)
   const searched = await invoke(threadId, 'search-reply', 'search_images', { search_text: 'only-returned-delivery', limit: 1 })
   assert.match(JSON.stringify(searched), new RegExp(hash))
   assert.doesNotMatch(JSON.stringify(searched), new RegExp(unreturned))
@@ -144,14 +144,14 @@ test('chat media delivered to a non-reader is bound to stored results and live a
   await assert.rejects(reference(threadId, [hash, unreturned]), { status: 403 })
   await assert.rejects(reference(copiedThread, [hash]), { status: 403 })
   const failedMessage = addReply(threadId, undefined, [{ ...call, compositeHashes: [unreturned] }], 'failed-lookup')
-  main.db.prepare("UPDATE media_metadata SET postprocess_status = 'pending' WHERE composite_hash = ?").run(unreturned)
+  main.db.prepare("UPDATE media_items SET postprocess_status = 'pending' WHERE composite_hash = ?").run(unreturned)
   await invoke(threadId, 'failed-lookup', 'get_image_metadata', { composite_hash: unreturned }, false, false)
-  main.db.prepare("UPDATE media_metadata SET postprocess_status = 'ready' WHERE composite_hash = ?").run(unreturned)
+  main.db.prepare("UPDATE media_items SET postprocess_status = 'ready' WHERE composite_hash = ?").run(unreturned)
   assert.equal(await status(`/api/codex-chat/threads/${threadId}/messages/${failedMessage}/media/${unreturned}/file`), 404)
   const viewedHash = 'c3'.repeat(24)
   const viewedPath = path.join(root, 'uploads', 'native-view.png')
   await (await import('sharp')).default({ create: { width: 2, height: 2, channels: 3, background: '#123456' } }).png().toFile(viewedPath)
-  main.db.prepare("INSERT INTO media_metadata (composite_hash, width, height, postprocess_status) VALUES (?, 2, 2, 'ready')").run(viewedHash)
+  main.db.prepare("INSERT INTO media_items (composite_hash, width, height, postprocess_status) VALUES (?, 2, 2, 'ready')").run(viewedHash)
   main.db.prepare(`INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_type, mime_type, file_size, file_status)
     VALUES (?, ?, ?, 'image', 'image/png', ?, 'active')`).run(viewedHash, viewedPath, folder.id, fs.statSync(viewedPath).size)
   const viewedMessage = addReply(threadId, undefined, [{ ...call, compositeHashes: [viewedHash] }], 'native-view')
@@ -249,7 +249,7 @@ test('chat media delivered to a non-reader is bound to stored results and live a
   db.prepare('INSERT INTO chat_generation_links (job_id, thread_id, reply_id) VALUES (?, ?, ?)').run(jobId, threadId, 'generated-reply')
   const generatedMessage = addReply(threadId, undefined, [], 'generated-reply')
   const historyId = Number(db.prepare("INSERT INTO api_generation_history (service_type, generation_status, composite_hash, queue_job_id, requested_by_account_id, requested_by_account_type) VALUES ('novelai', 'completed', ?, ?, ?, 'guest')").run(unreturned, jobId, owner).lastInsertRowid)
-  main.db.prepare("UPDATE media_metadata SET postprocess_status = 'pending' WHERE composite_hash = ?").run(unreturned)
+  main.db.prepare("UPDATE media_items SET postprocess_status = 'pending' WHERE composite_hash = ?").run(unreturned)
   const generatedBase = `/api/codex-chat/threads/${threadId}/messages/${generatedMessage}/media/${unreturned}`
   assert.equal(await status(generatedBase + '/thumbnail'), 200)
   assert.equal(await status(`/api/generation-history/${historyId}/file`), 200, "the owner opens its own run without the read right")

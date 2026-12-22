@@ -69,7 +69,7 @@ const IMAGES_DB_NOOP_SQUASHED_VERSIONS: ReadonlySet<string> = new Set([
 const SQUASHED_VERSION_SET: ReadonlySet<string> = new Set(SQUASHED_MIGRATION_VERSIONS);
 
 /** Tables only an already initialised (or pre-migration legacy) images.db has. */
-const EXISTING_LIBRARY_TABLES = ['media_metadata', 'image_files', 'images'];
+const EXISTING_LIBRARY_TABLES = ['media_metadata', 'media_items', 'image_files', 'images'];
 
 function escapeSavepointName(value: string): string {
   return value.replace(/[^a-zA-Z0-9_]/g, '_');
@@ -111,6 +111,10 @@ export class MigrationManager {
     }
     const rows = this.db.prepare('SELECT version FROM migrations ORDER BY version').all() as any[];
     return rows.map(row => row.version);
+  }
+
+  hasRun(version: string): boolean {
+    return this.getAppliedMigrations().includes(version);
   }
 
   // 마이그레이션 적용 기록

@@ -119,17 +119,17 @@ function writeCompletedSignature(signature: string): void {
  * the remaining ranges; the outer loop then repeats the pass for the ranges already done.
  */
 async function runCapabilityRecompute(): Promise<void> {
-  const rangeEnd = db.prepare(`SELECT rowid AS id FROM media_metadata WHERE rowid > ? ORDER BY rowid LIMIT 1 OFFSET ${RECOMPUTE_RANGE_SIZE - 1}`);
+  const rangeEnd = db.prepare(`SELECT rowid AS id FROM media_items WHERE rowid > ? ORDER BY rowid LIMIT 1 OFFSET ${RECOMPUTE_RANGE_SIZE - 1}`);
   const promote = db.prepare(`
-    UPDATE media_metadata
+    UPDATE media_items
     SET ${STATE_COLUMN} = 'pending'
     WHERE rowid > ? AND rowid <= ?
       AND ${STATE_COLUMN} IS NOT 'pending'
       AND ${needsAutoTagWorkSql('auto_tags')}
-      AND ${hasTaggableFileSql('media_metadata.composite_hash')}
+      AND ${hasTaggableFileSql('media_items.composite_hash')}
   `);
   const settle = db.prepare(`
-    UPDATE media_metadata
+    UPDATE media_items
     SET ${STATE_COLUMN} = 'done'
     WHERE rowid > ? AND rowid <= ?
       AND ${STATE_COLUMN} = 'pending'
@@ -290,7 +290,7 @@ export class AutoTagStateService {
     try {
       const resolvedState = `CASE WHEN ${needsAutoTagWorkSql('auto_tags')} THEN 'pending' ELSE 'done' END`;
       db.prepare(`
-        UPDATE media_metadata
+        UPDATE media_items
         SET ${STATE_COLUMN} = ${resolvedState}
         WHERE composite_hash = ?
           AND ${STATE_COLUMN} IS NOT (${resolvedState})
@@ -315,7 +315,7 @@ export class AutoTagStateService {
 
     try {
       return db.prepare(`
-        UPDATE media_metadata
+        UPDATE media_items
         SET ${STATE_COLUMN} = 'skip'
         WHERE composite_hash IN (
           SELECT mm.composite_hash

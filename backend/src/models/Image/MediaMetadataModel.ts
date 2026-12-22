@@ -11,6 +11,15 @@ import { MediaMetadataFileQueries } from './MediaMetadataFileQueries';
 import { AggregateCache, resolveSearchTotal } from '../../services/aggregateCache';
 import { placeholdersFor, sortedUniqueChunks } from '../../utils/sqlInChunks';
 import { buildAiToolGroupCaseSql, type AiToolGroup } from '../../utils/aiToolGroup';
+import { findMediaItem, finishedTags } from '../../services/mediaItems';
+
+const CREATED_FIELDS = [
+  'perceptual_hash', 'dhash', 'ahash', 'width', 'height', 'thumbnail_path',
+  'ai_tool', 'model_name', 'lora_models', 'steps', 'cfg_scale', 'sampler', 'seed', 'scheduler',
+  'prompt', 'negative_prompt', 'denoise_strength', 'generation_time', 'batch_size', 'batch_index',
+  'auto_tags', 'duration', 'fps', 'video_codec', 'audio_codec', 'bitrate', 'rating_score', 'model_references',
+  'character_prompt_text', 'raw_nai_parameters',
+] as const satisfies ReadonlyArray<keyof ImageMetadataRecord>;
 
 function normalizeSuggestionLimit(limit: number, fallback = 16, max = 50): number {
   if (!Number.isFinite(limit) || limit <= 0) {
@@ -91,11 +100,36 @@ export class MediaMetadataModel {
   static findReadyPageAfterRowid(rowidCursor: number, limit: number): Array<ImageMetadataRecord & { row_id: number }> {
     const readyCondition = getReadyMediaMetadataCondition();
     return db.prepare(`
-      SELECT rowid AS row_id, * FROM media_metadata
-      WHERE rowid > ? AND ${readyCondition}
-      ORDER BY rowid
+      SELECT media_id AS row_id, * FROM media_metadata
+      WHERE media_id > ? AND ${readyCondition}
+      ORDER BY media_id
       LIMIT ?
     `).all(rowidCursor, limit) as Array<ImageMetadataRecord & { row_id: number }>;
+  }
+
+  /**
+   * Register the media of a library file: a new row, or the one the file store already keeps for it together with its
+   * tags, score and prompt. `columns` is what the library's own pass read. False when the library has this media already.
+   */
+  static admit(compositeHash: string, columns: Record<string, string | number | null>): boolean {
+    return db.transaction(() => {
+      const names = Object.keys(columns);
+      const admitted = db.prepare(`
+        INSERT INTO media_items (composite_hash, ${names.join(', ')}) VALUES (?, ${placeholdersFor(names)})
+        ON CONFLICT(composite_hash) DO UPDATE SET in_library = 1, first_seen_date = CURRENT_TIMESTAMP,
+          ${names.map((name) => `${name} = excluded.${name}`).join(', ')}
+        WHERE media_items.in_library = 0
+      `).run(compositeHash, ...Object.values(columns)).changes > 0;
+      const known = admitted ? this.findByHash(compositeHash) : null;
+      if (known?.prompt || known?.auto_tags) {
+        const { enabled, autoTagOnUpload, styleVectors } = settingsService.loadSettings().kaloscope;
+        // Writing them again builds the tag index and prompt fingerprints. The artist run the library makes itself also
+        // stores the style vector, which stored files do not keep.
+        const auto_tags = finishedTags(known.auto_tags, enabled && autoTagOnUpload && styleVectors !== false);
+        this.writeUpdates(compositeHash, { prompt: known.prompt, auto_tags }, known);
+      }
+      return admitted;
+    })();
   }
 
   /**
@@ -121,38 +155,26 @@ export class MediaMetadataModel {
           prompt_similarity_updated_date: null,
         };
 
-    db.prepare(`
-      INSERT INTO media_metadata (
-        composite_hash, perceptual_hash, dhash, ahash,
-        width, height, thumbnail_path,
-        ai_tool, model_name, lora_models, steps, cfg_scale, sampler, seed, scheduler,
-        prompt, negative_prompt, denoise_strength, generation_time, batch_size, batch_index,
-        auto_tags, duration, fps, video_codec, audio_codec, bitrate, rating_score, model_references,
-        character_prompt_text, raw_nai_parameters,
-        prompt_similarity_algorithm, prompt_similarity_version,
-        pos_prompt_normalized, neg_prompt_normalized, auto_prompt_normalized,
-        pos_prompt_fingerprint, neg_prompt_fingerprint, auto_prompt_fingerprint,
-        prompt_similarity_updated_date
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      data.composite_hash, data.perceptual_hash, data.dhash, data.ahash,
-      data.width, data.height, data.thumbnail_path,
-      data.ai_tool, data.model_name, data.lora_models, data.steps, data.cfg_scale,
-      data.sampler, data.seed, data.scheduler, data.prompt, data.negative_prompt,
-      data.denoise_strength, data.generation_time, data.batch_size, data.batch_index,
-      data.auto_tags, data.duration, data.fps, data.video_codec, data.audio_codec,
-      data.bitrate, data.rating_score, data.model_references,
-      data.character_prompt_text, data.raw_nai_parameters,
-      promptSimilarityFields.prompt_similarity_algorithm, promptSimilarityFields.prompt_similarity_version,
-      promptSimilarityFields.pos_prompt_normalized, promptSimilarityFields.neg_prompt_normalized, promptSimilarityFields.auto_prompt_normalized,
-      promptSimilarityFields.pos_prompt_fingerprint, promptSimilarityFields.neg_prompt_fingerprint, promptSimilarityFields.auto_prompt_fingerprint,
-      promptSimilarityFields.prompt_similarity_updated_date
-    );
+    const row: Record<string, unknown> = {
+      ...Object.fromEntries(CREATED_FIELDS.map((field) => [field, data[field]])),
+      ...promptSimilarityFields,
+    };
+    const columns = Object.keys(row);
+    // A row the file store keeps for the same media joins the library with what it already knows; only its gaps are filled.
+    const inserted = db.prepare(`
+      INSERT INTO media_items (composite_hash, ${columns.join(', ')}) VALUES (?, ${placeholdersFor(columns)})
+      ON CONFLICT(composite_hash) DO UPDATE SET in_library = 1, ${columns.map((column) => `${column} = COALESCE(media_items.${column}, excluded.${column})`).join(', ')}
+      WHERE media_items.in_library = 0
+    `).run(data.composite_hash, ...Object.values(row));
+    if (inserted.changes === 0) throw new Error(`Already in the library: ${data.composite_hash}`);
 
     if (data.color_histogram) {
       MediaImageFeaturesModel.setHistogram(data.composite_hash, data.color_histogram);
     }
-    AutoTagIndexService.syncForHash(data.composite_hash, data.auto_tags);
+    const { prompt, auto_tags } = this.findByHash(data.composite_hash)!;
+    // Kept values also decide the prompt fingerprints and the tag index.
+    if (prompt !== (data.prompt ?? null) || auto_tags !== (data.auto_tags ?? null)) this.writeUpdates(data.composite_hash, { prompt, auto_tags });
+    else AutoTagIndexService.syncForHash(data.composite_hash, data.auto_tags);
     ImageStatsModel.invalidateAutoTagStatsCache();
 
     return data.composite_hash;
@@ -165,13 +187,13 @@ export class MediaMetadataModel {
     return db.transaction(() => this.writeUpdates(compositeHash, updates))();
   }
 
-  /** Compose against the row at commit time, not the snapshot that preceded worker inference. */
+  /** Compose against the row at commit time, not the snapshot that preceded worker inference. Also for media only the file store has. */
   static mergeAutoTags(
     compositeHash: string,
     merge: (current: string | null) => { auto_tags: string; rating_score?: number | null } | null,
   ): string | null {
     return db.transaction(() => {
-      const record = this.findByHash(compositeHash);
+      const record = findMediaItem(compositeHash);
       if (!record) return null;
       const updates = merge(record.auto_tags ?? null);
       if (!updates) return null;
@@ -235,7 +257,7 @@ export class MediaMetadataModel {
       metadata_updated_date: sqlLiteral('CURRENT_TIMESTAMP')
     };
 
-    const { sql, values } = buildUpdateQuery('media_metadata', finalUpdates, { composite_hash: compositeHash });
+    const { sql, values } = buildUpdateQuery('media_items', finalUpdates, { composite_hash: compositeHash });
     const info = db.prepare(sql).run(...values);
 
     if (info.changes > 0 && 'auto_tags' in filteredUpdates) {
@@ -244,35 +266,6 @@ export class MediaMetadataModel {
     }
 
     return info.changes > 0;
-  }
-
-  /**
-   * 메타데이터 삭제. image_files FK는 ON DELETE SET NULL이라 파일 행은 남는다 — 함께 지우려면
-   * DeletionService 경로를 쓴다.
-   */
-  static delete(compositeHash: string): boolean {
-    const info = db.prepare('DELETE FROM media_metadata WHERE composite_hash = ?').run(compositeHash);
-    if (info.changes > 0) {
-      ImageStatsModel.invalidateAutoTagStatsCache();
-    }
-    return info.changes > 0;
-  }
-
-  /**
-   * 여러 메타데이터 삭제
-   */
-  static deleteMany(compositeHashes: string[]): number {
-    if (compositeHashes.length === 0) return 0;
-
-    const changes = db.transaction(() => sortedUniqueChunks(compositeHashes).reduce((total, chunk) => total + db.prepare(
-      `DELETE FROM media_metadata WHERE composite_hash IN (${placeholdersFor(chunk)})`
-    ).run(...chunk).changes, 0))();
-
-    if (changes > 0) {
-      ImageStatsModel.invalidateAutoTagStatsCache();
-    }
-
-    return changes;
   }
 
   /**

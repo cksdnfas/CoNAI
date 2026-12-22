@@ -8,6 +8,9 @@ import { resolveUploadsPath, runtimePaths } from '../config/runtimePaths';
 import { ImageSimilarityService } from './imageSimilarity';
 import { AutoTagIndexService, MEDIA_ROW_ID_COLUMN } from './autoTagIndexService';
 import { MediaImageFeaturesModel } from '../models/Image/MediaImageFeaturesModel';
+import { MediaMetadataModel } from '../models/Image/MediaMetadataModel';
+import { findMediaItem } from './mediaItems';
+import { reidentifyStoredMedia } from './storedFileMedia';
 import type { ColorHistogram } from '../types/similarity';
 import { BackgroundQueueService } from './backgroundQueue';
 import { SystemMaintenanceLockService, SystemMaintenanceLockSnapshot } from './systemMaintenanceLockService';
@@ -101,19 +104,18 @@ export const DATA_REMATCH_SUPPORTED_FILE_TYPES = ['image', 'animated'] as const;
 export const DATA_REMATCH_EXCLUDED_FILE_TYPES = ['video'] as const;
 export const HASH_REGENERATION_BLOCKED_PIPELINES = ['auto-tag-extraction', 'artist-extraction'] as const;
 export const DATA_REMATCH_HASH_REFERENCE_TABLES = [
-  'media_metadata',
+  'media_items',
   'media_auto_tags',
   'image_files',
   'image_groups',
   'auto_folder_group_images',
-  'image_models',
   'image_metadata_edit_revisions',
   'api_generation_history',
 ] as const;
 
 export const HASH_REGENERATION_WARNINGS = [
   '해시 재생성은 composite_hash 기반 미디어 identity를 다시 쓰는 작업입니다.',
-  '기존 그룹, 자동 폴더 그룹, 모델, 임시 URL, 생성 히스토리 연결은 가능한 경우 새 해시로 재매칭하고 중복 충돌만 해제합니다.',
+  '기존 그룹, 자동 폴더 그룹, 임시 URL, 생성 히스토리 연결은 가능한 경우 새 해시로 재매칭하고 중복 충돌만 해제합니다.',
   '작업 중 자동 스캔, 백그라운드 해시 생성, 자동 태그/작가 추출은 대기합니다.',
   '해시 재생성은 자동 태그 추출이나 작가 추출을 직접 실행하지 않습니다. 완료 후 시스템 스케줄러가 DB를 확인해 순차 처리합니다.',
   '비디오는 제외하고 이미지/GIF 계열만 처리합니다.',
@@ -454,7 +456,7 @@ export class DataRematchService {
         }
         const thumbnailPath = await ThumbnailGenerator.generateThumbnail(fullPath, target.oldHash);
         db.prepare(`
-          UPDATE media_metadata
+          UPDATE media_items
           SET thumbnail_path = ?, metadata_updated_date = CURRENT_TIMESTAMP
           WHERE composite_hash = ?
         `).run(thumbnailPath, target.oldHash);
@@ -594,6 +596,8 @@ export class DataRematchService {
   }
 
   private static applyHashRemap(input: HashRemapInput): void {
+    // Their files are hashed again too, so nothing keeps the old row alive.
+    if (input.oldHash && input.oldHash !== input.newHash) reidentifyStoredMedia(input.oldHash);
     const transaction = db.transaction(() => {
       this.ensureMediaMetadataForHash(input);
 
@@ -627,7 +631,7 @@ export class DataRematchService {
       `).run(input.newHash, input.oldHash, ...DATA_REMATCH_SUPPORTED_FILE_TYPES);
 
       db.prepare(`
-        DELETE FROM media_metadata
+        DELETE FROM media_items
         WHERE composite_hash = ?
           AND NOT EXISTS (
             SELECT 1
@@ -644,20 +648,20 @@ export class DataRematchService {
 
   private static ensureMediaMetadataForHash(input: HashRemapInput): void {
     // media_id is assigned by SQLite: copying the old row's id would collide with that row.
-    const columns = getTableColumns('media_metadata').filter((column) => column !== 'media_id');
+    const columns = getTableColumns('media_items').filter((column) => column !== 'media_id');
     if (columns.length === 0) {
       throw new Error('media_metadata 테이블을 찾을 수 없습니다.');
     }
 
     const existing = db.prepare('SELECT composite_hash FROM media_metadata WHERE composite_hash = ?').get(input.newHash);
-    if (existing) {
-      this.updateMediaMetadataTechnicalFields(input.newHash, input.payload);
-      return;
-    }
-
     const oldRow = input.oldHash
       ? db.prepare('SELECT * FROM media_metadata WHERE composite_hash = ?').get(input.oldHash) as Record<string, unknown> | undefined
       : undefined;
+    if (existing || findMediaItem(input.newHash)) {
+      if (!existing) MediaMetadataModel.create({ ...oldRow, composite_hash: input.newHash } as Parameters<typeof MediaMetadataModel.create>[0]);
+      this.updateMediaMetadataTechnicalFields(input.newHash, input.payload);
+      return;
+    }
 
     const now = new Date().toISOString();
     const row: Record<string, unknown> = {};
@@ -666,6 +670,7 @@ export class DataRematchService {
     }
 
     row.composite_hash = input.newHash;
+    row.in_library = 1;
     row.perceptual_hash = input.payload.perceptualHash;
     row.dhash = input.payload.dHash;
     row.ahash = input.payload.aHash;
@@ -681,14 +686,14 @@ export class DataRematchService {
 
     const columnSql = columns.map(quoteIdentifier).join(', ');
     const placeholders = columns.map(() => '?').join(', ');
-    db.prepare(`INSERT INTO media_metadata (${columnSql}) VALUES (${placeholders})`)
+    db.prepare(`INSERT INTO media_items (${columnSql}) VALUES (${placeholders})`)
       .run(...columns.map((column) => toSqlValue(row[column])));
     MediaImageFeaturesModel.setHistogram(input.newHash, input.payload.colorHistogram);
   }
 
   private static updateMediaMetadataTechnicalFields(compositeHash: string, payload: HashBuildPayload): void {
     db.prepare(`
-      UPDATE media_metadata
+      UPDATE media_items
       SET perceptual_hash = ?,
           dhash = ?,
           ahash = ?,
@@ -715,7 +720,6 @@ export class DataRematchService {
     this.remapHashRefTableRows('image_groups', oldHash, newHash);
     this.remapAutoTagRows(oldHash, newHash);
     this.remapHashRefTableRows('auto_folder_group_images', oldHash, newHash);
-    this.remapHashRefTableRows('image_models', oldHash, newHash);
     this.remapHashRefTableRows('image_metadata_edit_revisions', oldHash, newHash);
   }
 

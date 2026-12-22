@@ -75,10 +75,10 @@ before(async () => {
     hashes[key] = (await ingestMedia(await sharp({ create: { width: 16, height: 16, channels: 3, background: colors[key] } }).png().toBuffer())).compositeHash
   }
   // The background metadata pass is stubbed here; a listed item must be one that pass has finished.
-  db.prepare("UPDATE media_metadata SET postprocess_status = 'ready'").run()
+  db.prepare("UPDATE media_items SET postprocess_status = 'ready'").run()
   const tag = (key: keyof typeof hashes, tags: string[]) => {
     const json = JSON.stringify({ tagger: { general: Object.fromEntries(tags.map((name) => [name, 0.9])) } })
-    db.prepare('UPDATE media_metadata SET auto_tags = ? WHERE composite_hash = ?').run(json, hashes[key])
+    db.prepare('UPDATE media_items SET auto_tags = ? WHERE composite_hash = ?').run(json, hashes[key])
     AutoTagIndexService.syncForHash(hashes[key], json)
   }
   tag('a', ['cat'])
@@ -92,8 +92,8 @@ before(async () => {
   for (const tier of RatingScoreModel.getAllTiers()) RatingScoreModel.deleteTier(tier.id)
   lowTier = RatingScoreModel.createTier({ tier_name: 'Mild', min_score: 0, max_score: 10, tier_order: 1, feed_visibility: 'show' } as never).id
   RatingScoreModel.createTier({ tier_name: 'Strong', min_score: 10, max_score: null, tier_order: 2, feed_visibility: 'show' } as never)
-  db.prepare('UPDATE media_metadata SET rating_score = ? WHERE composite_hash = ?').run(2, hashes.a)
-  db.prepare('UPDATE media_metadata SET rating_score = ? WHERE composite_hash = ?').run(50, hashes.b)
+  db.prepare('UPDATE media_items SET rating_score = ? WHERE composite_hash = ?').run(2, hashes.a)
+  db.prepare('UPDATE media_items SET rating_score = ? WHERE composite_hash = ?').run(50, hashes.b)
 })
 
 after(async () => {

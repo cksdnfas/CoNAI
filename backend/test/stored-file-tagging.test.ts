@@ -6,7 +6,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import type { VisionResult, VisionTasks } from '../src/services/aiWorker/aiVisionService'
 
-/** Tags, score and library copy of a stored picture belong to its current bytes; one run serves everyone who asks. */
+/** Tags and score of a stored picture belong to its current bytes; one run serves everyone who asks. */
 test('stored file tagging', { timeout: 60000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'conai-stored-file-tagging-'))
   process.env.RUNTIME_BASE_PATH = root
@@ -27,12 +27,11 @@ test('stored file tagging', { timeout: 60000 }, async (t) => {
     assert.ok(path.basename(root).startsWith('conai-stored-file-tagging-'))
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
   })
-  const db = user.getUserSettingsDb()
   const sharp = (await import('sharp')).default
   const { FileStoreService } = await import('../src/services/fileStoreService')
   const { imageTaggerService } = await import('../src/services/imageTaggerService')
   const { settingsService } = await import('../src/services/settingsService')
-  const { tagStoredFile, storedFileTags } = await import('../src/services/storedFileMedia')
+  const { ensureStoredMedia, storedMediaInfo, tagStoredFile } = await import('../src/services/storedFileMedia')
   await import('../src/services/contentRating') // registers the background rating
   const owner = 'bootstrap'
 
@@ -56,31 +55,29 @@ test('stored file tagging', { timeout: 60000 }, async (t) => {
     await sharp({ create: { width: 8, height: 8, channels: 3, background } }).png().toFile(staged)
     return FileStoreService.upload(owner, null, [{ originalname: name, path: staged, size: fs.statSync(staged).size, mimetype: 'image/png' } as Express.Multer.File], false, replace)[0]
   }
-  const saved = (id: string) => {
-    const tags = storedFileTags(id, FileStoreService.resolveFile(owner, id).filePath)
-    return { score: tags.rating_score, tagger: Boolean(tags.auto_tags?.tagger), artist: Boolean(tags.auto_tags?.kaloscope),
-      library: db.prepare('SELECT library_hash FROM stored_file_media_meta WHERE file_id = ?').pluck().get(id) ?? null }
+  const saved = async (id: string) => {
+    const tags = await storedMediaInfo(id, FileStoreService.resolveFile(owner, id).filePath)
+    return { score: tags.rating_score, tagger: Boolean(tags.auto_tags?.tagger), artist: Boolean(tags.auto_tags?.kaloscope) }
   }
-  const mark = (id: string) => {
-    db.prepare('UPDATE stored_file_entries SET rating_score = 3 WHERE id = ?').run(id)
-    db.prepare("INSERT INTO stored_file_media_meta (file_id, auto_tags, library_hash) VALUES (?, '{\"tagger\":{},\"kaloscope\":{}}', 'library')").run(id)
+  const mark = async (id: string) => {
+    main.db.prepare("UPDATE media_items SET rating_score = 3, auto_tags = '{\"tagger\":{},\"kaloscope\":{}}' WHERE composite_hash = ?").run((await ensureStoredMedia(id))!.composite_hash)
   }
-  const kept = { score: 3, tagger: true, artist: true, library: 'library' }
-  const cleared = { score: null, tagger: false, artist: false, library: null }
+  const kept = { score: 3, tagger: true, artist: true }
+  const cleared = { score: null, tagger: false, artist: false }
 
   await t.test('an overwrite clears what described the old bytes; a trash restore keeps it', async () => {
     const picture = await upload('kept.png', '#112233')
-    mark(picture.id)
+    await mark(picture.id)
     const [trashed] = FileStoreService.delete(owner, [picture.id], { trash: true }).trashedIds
     FileStoreService.restoreTrash(owner, [trashed])
-    assert.deepEqual(saved(picture.id), kept)
+    assert.deepEqual(await saved(picture.id), kept)
     await upload('kept.png', '#445566', { id: picture.id })
-    assert.deepEqual(saved(picture.id), cleared)
+    assert.deepEqual(await saved(picture.id), cleared)
 
     const drawing = FileStoreService.writeText(owner, null, 'drawing.svg', '<svg/>')
-    mark(drawing.id)
+    await mark(drawing.id)
     FileStoreService.updateText(owner, drawing.id, '<svg></svg>')
-    assert.deepEqual(saved(drawing.id), cleared)
+    assert.deepEqual(await saved(drawing.id), cleared)
   })
 
   await t.test('a second press joins; the result of replaced bytes is not saved', async () => {
@@ -88,15 +85,17 @@ test('stored file tagging', { timeout: 60000 }, async (t) => {
     const before = runs.length
     const presses = [tagStoredFile(picture.id, 'all', 'high'), tagStoredFile(picture.id, 'all', 'high')]
     const run = await runNumber(before + 1)
-    assert.equal(storedFileTags(picture.id, FileStoreService.resolveFile(owner, picture.id).filePath).tagging?.status, 'running')
+    assert.equal((await storedMediaInfo(picture.id, FileStoreService.resolveFile(owner, picture.id).filePath)).tagging?.status, 'running')
     await upload('pressed.png', '#445566', { id: picture.id })
     run.finish()
     for (const result of await Promise.all(presses)) assert.equal(result.success, false)
     assert.equal(runs.length, before + 1, 'one run for both presses')
-    assert.deepEqual(saved(picture.id), cleared)
+    assert.deepEqual(await saved(picture.id), cleared)
   })
 
   await t.test('uploads are rated one at a time; a press leaves the line, and one on a running file adds only the artist', async () => {
+    // The files written above leave the line first: a written file waits a second before it is read.
+    await new Promise((resolve) => setTimeout(resolve, 1_500))
     taggerOnUpload = true
     const before = runs.length
     const [first, second] = [await upload('first.png', '#101010'), await upload('second.png', '#202020')]
@@ -115,7 +114,7 @@ test('stored file tagging', { timeout: 60000 }, async (t) => {
     artist.finish()
     await joined
     for (const { id } of [first, second]) {
-      const { score, tagger, artist: hasArtist } = saved(id)
+      const { score, tagger, artist: hasArtist } = await saved(id)
       assert.deepEqual([typeof score, tagger, hasArtist], ['number', true, true])
     }
     assert.equal(runs.length, before + 3, 'a file with a score is not rated again')

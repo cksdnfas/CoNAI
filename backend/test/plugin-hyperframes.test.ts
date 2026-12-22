@@ -42,7 +42,7 @@ test('installed HyperFrames manages shared projects with revision-safe saves and
   const hash = 'ab'.repeat(24)
   main.db.prepare('INSERT OR IGNORE INTO watched_folders(folder_path,folder_name) VALUES(?,?)').run(path.dirname(source), 'test-library')
   const folderId = (main.db.prepare('SELECT id FROM watched_folders WHERE folder_path=?').get(path.dirname(source)) as { id: number }).id
-  main.db.prepare("INSERT INTO media_metadata(composite_hash,postprocess_status,rating_score,prompt,width,height) VALUES(?,'ready',1,'hyperframes integration red image',320,180)").run(hash)
+  main.db.prepare("INSERT INTO media_items(composite_hash,postprocess_status,rating_score,prompt,width,height) VALUES(?,'ready',1,'hyperframes integration red image',320,180)").run(hash)
   main.db.prepare("INSERT INTO image_files(composite_hash,original_file_path,folder_id,file_size,mime_type,file_status) VALUES(?,?,?,?,'image/png','active')").run(hash, source, folderId, fs.statSync(source).size)
   const before = fs.readFileSync(source)
   const zip = new AdmZip()

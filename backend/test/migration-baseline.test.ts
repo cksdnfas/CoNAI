@@ -27,6 +27,7 @@ const KEPT_MIGRATIONS = [
   '045_add_group_resources',
   '046_add_prompt_group_page_indexes',
   '047_track_group_collection_type',
+  '048_unify_media_items',
 ]
 
 let dbCounter = 0
@@ -80,7 +81,7 @@ test('a fresh database runs the baseline, records the squashed history and the k
   const expected = [BASELINE_MIGRATION_VERSION, ...SQUASHED_MIGRATION_VERSIONS, ...KEPT_MIGRATIONS].sort()
   assert.deepEqual(appliedVersions(db), expected)
 
-  for (const table of ['media_metadata', 'image_files', 'auto_folder_groups', 'model_info', 'backup_sources', 'media_prompt_fts']) {
+  for (const table of ['media_items', 'image_files', 'auto_folder_groups', 'model_info', 'backup_sources', 'media_prompt_fts']) {
     assert.ok(hasTable(db, table), `${table} exists`)
   }
   assert.ok(!hasTable(db, 'civitai_temp_urls'), '039 leaves no civitai_temp_urls behind')

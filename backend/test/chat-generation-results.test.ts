@@ -84,7 +84,7 @@ test('chat generation: terminal results and owner-only completion events', { tim
   await t.test('chat media includes owned pending results, but not pending library lookups or foreign histories', () => {
     const hash = 'd1'.repeat(24)
     const folder = main.db.prepare('SELECT id FROM watched_folders LIMIT 1').get() as { id: number }
-    main.db.prepare("INSERT INTO media_metadata (composite_hash, width, height, postprocess_status) VALUES (?, 32, 32, 'pending')").run(hash)
+    main.db.prepare("INSERT INTO media_items (composite_hash, width, height, postprocess_status) VALUES (?, 32, 32, 'pending')").run(hash)
     main.db.prepare(`INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_type, mime_type, file_size, file_status)
       VALUES (?, ?, ?, 'image', 'image/png', 1, 'active')`).run(hash, path.join(root, 'preview.png'), folder.id)
     const id = job('running')
@@ -101,13 +101,13 @@ test('chat generation: terminal results and owner-only completion events', { tim
       assert.deepEqual(collectCodexChatMedia(lookedUp), [])
       const foreignOnly = [{ ...messages[0], tool_calls: [{ ...call(id), historyIds: [foreign] }] }]
       assert.deepEqual(collectCodexChatMedia(foreignOnly), [])
-      main.db.prepare("UPDATE media_metadata SET postprocess_status = 'ready' WHERE composite_hash = ?").run(hash)
+      main.db.prepare("UPDATE media_items SET postprocess_status = 'ready' WHERE composite_hash = ?").run(hash)
       assert.equal(collectCodexChatMedia(lookedUp).length, 1)
       main.db.prepare("UPDATE image_files SET file_status = 'deleted' WHERE composite_hash = ?").run(hash)
       assert.deepEqual(collectCodexChatMedia(messages), [])
     } finally {
       main.db.prepare('DELETE FROM image_files WHERE composite_hash = ?').run(hash)
-      main.db.prepare('DELETE FROM media_metadata WHERE composite_hash = ?').run(hash)
+      main.db.prepare('DELETE FROM media_items WHERE composite_hash = ?').run(hash)
       db.prepare("UPDATE generation_queue_jobs SET status = 'completed' WHERE id = ?").run(id)
     }
   })

@@ -289,7 +289,7 @@ test('chat profile assets: library migration, access, imports and generation ref
   })
 
   await t.test('asset routes serve only profile references, including pending originals and missing-file fallback', async () => {
-    images.db.prepare("UPDATE media_metadata SET postprocess_status = 'pending' WHERE composite_hash = ?").run(hash)
+    images.db.prepare("UPDATE media_items SET postprocess_status = 'pending' WHERE composite_hash = ?").run(hash)
     const read = await call('/profiles/:profileId/assets/:kind', { profileId: String(first.id), kind: 'reference' })
     assert.equal(read.status, 200)
     assert.deepEqual(read.body, png)
@@ -305,7 +305,7 @@ test('chat profile assets: library migration, access, imports and generation ref
 
   await t.test('safety hides originals, legacy background route, thumbnails and public data URL fallback; images.view is required', async (sub) => {
     const tier = RatingScoreModel.createTier({ tier_name: '테스트 숨김', min_score: 10000, max_score: null, tier_order: -100, color: '#000000', feed_visibility: 'hide' })
-    images.db.prepare('UPDATE media_metadata SET rating_score = 10001 WHERE composite_hash = ?').run(hash)
+    images.db.prepare('UPDATE media_items SET rating_score = 10001 WHERE composite_hash = ?').run(hash)
     const hidden = await call('/profiles/:profileId/assets/:kind', { profileId: String(first.id), kind: 'avatar' })
     assert.equal(hidden.status, 403)
     assert.equal(hidden.body.code, 'hidden_by_safety_policy')
@@ -313,7 +313,7 @@ test('chat profile assets: library migration, access, imports and generation ref
     const profile = (await call('/profiles')).body.data.find((profile: any) => profile.id === first.id)
     assert.equal(Object.hasOwn(profile, 'avatar'), false)
     assert.equal(profile.avatarThumbnailUrl, null)
-    images.db.prepare('UPDATE media_metadata SET rating_score = NULL WHERE composite_hash = ?').run(hash)
+    images.db.prepare('UPDATE media_items SET rating_score = NULL WHERE composite_hash = ?').run(hash)
     RatingScoreModel.deleteTier(tier.id)
     const bootstrap = AuthAccessControlService.resolveBootstrapAccess()
     sub.mock.method(AuthAccessControlService, 'resolveBootstrapAccess', () => ({ ...bootstrap, permissionKeys: bootstrap.permissionKeys.filter((key) => key !== 'content.read') }))
@@ -356,13 +356,13 @@ test('chat profile assets: library migration, access, imports and generation ref
     }
     const tier = RatingScoreModel.createTier({ tier_name: 'Thumbnail safety', min_score: 10000, max_score: null, tier_order: -100, color: '#000000', feed_visibility: 'hide' })
     try {
-      images.db.prepare('UPDATE media_metadata SET rating_score = 10001 WHERE composite_hash = ?').run(asset.compositeHash)
+      images.db.prepare('UPDATE media_items SET rating_score = 10001 WHERE composite_hash = ?').run(asset.compositeHash)
       const hidden = await call('/profiles/:profileId/avatar-thumbnail', { profileId: String(profile.id) })
       assert.equal(hidden.status, 403, 'cached thumbnails and legacy fallbacks cannot bypass safety')
       assert.equal(hidden.body.code, 'hidden_by_safety_policy')
       assert.equal((await call('/profiles')).body.data.find((entry: any) => entry.id === profile.id).avatarThumbnailUrl, null)
     } finally {
-      images.db.prepare('UPDATE media_metadata SET rating_score = NULL WHERE composite_hash = ?').run(asset.compositeHash)
+      images.db.prepare('UPDATE media_items SET rating_score = NULL WHERE composite_hash = ?').run(asset.compositeHash)
       RatingScoreModel.deleteTier(tier.id)
     }
   })

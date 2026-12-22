@@ -68,7 +68,7 @@ test('my prompts rank exact, then prefix, then contains, each by usage', async (
 test('used-together terms come from recent images that really carry the context term', async () => {
   const { db } = await boot()
   const { PromptSuggestService } = await import('../src/services/promptSuggestService')
-  const insert = db.prepare('INSERT INTO media_metadata (composite_hash, prompt) VALUES (?, ?)')
+  const insert = db.prepare('INSERT INTO media_items (composite_hash, prompt) VALUES (?, ?)')
   insert.run(hash(1), '1girl, blue hair, smile, school uniform')
   insert.run(hash(2), '1girl, blue_hair, school uniform, __tag:pose__')
   insert.run(hash(3), '1girl, blue hair, smile')

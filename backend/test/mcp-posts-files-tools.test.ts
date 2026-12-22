@@ -287,7 +287,7 @@ test('mcp posts and file version tools', { timeout: 120000 }, async (t) => {
     // Embedded generation info is read from the stored file in place, under the image permission like its original.
     const described = ok(await call(admin, 'get_file_info', { file_id: original.id, include_image_metadata: true }))
     assert.equal(described.width, 3)
-    assert.equal(described.ai_metadata.prompts.prompt, null, 'a plain PNG carries no generation info')
+    assert.equal(described.ai_metadata.prompts.prompt, undefined, 'a plain PNG carries no generation info')
     assert.equal(ok(await call(other, 'get_file_info', { file_id: original.id, include_image_metadata: true })).width, 3, 'files and images share the read right')
     assert.equal((await call(admin, 'get_file_info', { file_id: doc.id, include_image_metadata: true })).isError, true)
     const imported = ok(await call(admin, 'import_files_to_library', { file_ids: [original.id, doc.id], group_path: 'File round trip/Originals' }))
@@ -310,21 +310,21 @@ test('mcp posts and file version tools', { timeout: 120000 }, async (t) => {
     const metadata = main.db.prepare('SELECT rating_score FROM media_metadata WHERE composite_hash = ?').get(hash) as { rating_score: number | null }
     const hidden = RatingScoreModel.getAllTiers().at(-1)!
     RatingScoreModel.updateTier(hidden.id, { feed_visibility: 'hide' })
-    main.db.prepare('UPDATE media_metadata SET rating_score = ? WHERE composite_hash = ?').run(hidden.min_score, hash)
+    main.db.prepare('UPDATE media_items SET rating_score = ? WHERE composite_hash = ?').run(hidden.min_score, hash)
     try {
       assert.ok(ImageSafetyService.isHidden(hidden.min_score))
       const skipped = ok(await call(admin, 'copy_library_media_to_files', { composite_hashes: [hash], parent_id: null }))
       assert.equal(skipped.items[0].status, 'skipped')
       assert.equal(skipped.items[0].file_id, undefined)
     } finally {
-      main.db.prepare('UPDATE media_metadata SET rating_score = ? WHERE composite_hash = ?').run(metadata.rating_score, hash)
+      main.db.prepare('UPDATE media_items SET rating_score = ? WHERE composite_hash = ?').run(metadata.rating_score, hash)
       RatingScoreModel.updateTier(hidden.id, { feed_visibility: hidden.feed_visibility })
     }
 
     const { imageTaggerService } = await import('../src/services/imageTaggerService')
     const { settingsService } = await import('../src/services/settingsService')
     const { autoTagScheduler } = await import('../src/services/autoTagScheduler')
-    const { storedMediaMeta } = await import('../src/services/storedFileMedia')
+    const { ensureStoredMedia, storedMedia } = await import('../src/services/storedFileMedia')
     const png = (background: string) => sharp({ create: { width: 3, height: 2, channels: 3, background } }).png().toBuffer()
     const store = async (name: string, bytes: Buffer, parent_id: string = folder.id) =>
       ok(await call(admin, 'write_binary_file', { parent_id, name, data_url: `data:image/png;base64,${bytes.toString('base64')}` }))
@@ -357,16 +357,16 @@ test('mcp posts and file version tools', { timeout: 120000 }, async (t) => {
       FileStoreService.upload(fileOwnerKey(adminId), folder.id, [{ originalname: 'replaced.png', path: staged, size: fs.statSync(staged).size, mimetype: 'image/png' } as Express.Multer.File], false, { id: replaced.id })
       return skippedStage('auto-tag', 'test')
     })
-    await bringIn(replaced.id)
+    const [firstBytes] = await bringIn(replaced.id)
     assert.equal(fs.existsSync(staged), false, 'the overwrite happened')
-    assert.equal(storedMediaMeta(replaced.id).libraryHash, null)
+    assert.notEqual((await ensureStoredMedia(replaced.id))?.composite_hash, firstBytes.composite_hash)
 
     // With automatic tagging on, saved tags and score go along instead of a second run; a failed part does not.
     const tagged = await store('tagged.png', await png('#112233'))
     const plain = await store('plain.png', await png('#332211'))
     const tagger = { general: { tree: 0.9 }, character: {}, rating: { general: 1, sensitive: 0, questionable: 0, explicit: 0 }, status: 'success' }
-    user.getUserSettingsDb().prepare('INSERT INTO stored_file_media_meta (file_id, auto_tags) VALUES (?, ?)').run(tagged.id, JSON.stringify({ version: 2, tagger, kaloscope: { status: 'failed' } }))
-    user.getUserSettingsDb().prepare('UPDATE stored_file_entries SET rating_score = 3 WHERE id = ?').run(tagged.id)
+    main.db.prepare('UPDATE media_items SET auto_tags = ?, rating_score = 3 WHERE composite_hash = ?')
+      .run(JSON.stringify({ version: 2, tagger, kaloscope: { status: 'failed' } }), (await ensureStoredMedia(tagged.id))!.composite_hash)
     const settings = settingsService.loadSettings()
     sub.mock.method(settingsService, 'loadSettings', () => ({ ...settings, tagger: { ...settings.tagger, enabled: true, autoTagOnUpload: true } }))
     const analyzed: string[] = []
@@ -382,7 +382,7 @@ test('mcp posts and file version tools', { timeout: 120000 }, async (t) => {
     assert.deepEqual(analyzed, [findLibraryMedia(plainCopy.composite_hash)!.filePath], 'only the file without tags is tagged')
     const copyRow = main.db.prepare('SELECT auto_tags, rating_score FROM media_metadata WHERE composite_hash = ?').get(taggedCopy.composite_hash) as { auto_tags: string; rating_score: number }
     assert.deepEqual([JSON.parse(copyRow.auto_tags), copyRow.rating_score], [{ version: 2, tagger }, 3])
-    assert.equal(storedMediaMeta(tagged.id).libraryHash, taggedCopy.composite_hash)
+    assert.equal(storedMedia(tagged.id)?.composite_hash, taggedCopy.composite_hash)
   })
 
   await t.test('library copies need the account edit right; the chat profile lends none', async () => {

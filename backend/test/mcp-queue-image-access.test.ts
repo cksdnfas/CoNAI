@@ -58,7 +58,7 @@ test('accountless MCP image jobs retain only their authenticated key authority',
   await fs.promises.mkdir(runtimePaths.uploadsDir, { recursive: true })
   await fs.promises.writeFile(path.join(runtimePaths.uploadsDir, 'mcp-image.png'), bytes)
   const folder = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-  db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(hash)
+  db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash)
   db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(hash, 'mcp-image.png', folder, bytes.length)
   const input = { service_type: 'comfyui' as const, workflow_id: workflowId, inputs: { image: { composite_hash: hash } } }
   requireMcpToolAccess(allowedContext, 'submit_generation_job', input)

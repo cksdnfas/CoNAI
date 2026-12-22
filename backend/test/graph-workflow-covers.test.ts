@@ -67,7 +67,7 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
     sub.after(() => abort.unregisterExecutionAbortHandle(executionId))
     const groupId = GroupModel.create({ name: 'cancelled final group' })
     const hash = 'cd'.repeat(24)
-    main.db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(hash)
+    main.db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash)
     // The cancel lands while the upload runs; the upload still finishes and files its row's group as the real one does.
     sub.mock.method(GenerationHistoryService, 'processAndUploadGeneratedFile', async (historyId: number) => {
       handle.abort({ kind: 'user_cancel' })
@@ -270,7 +270,7 @@ test('graph workflow covers: newest library image per workflow, refreshed when a
     db.prepare("INSERT INTO graph_workflows (name, description, graph_json) VALUES ('Outside folder', 'character sheet too', '{}')").run()
 
     const hash = 'ef'.repeat(24)
-    main.db.prepare('INSERT OR IGNORE INTO media_metadata (composite_hash) VALUES (?)').run(hash)
+    main.db.prepare('INSERT OR IGNORE INTO media_items (composite_hash) VALUES (?)').run(hash)
     sub.mock.method(GenerationHistoryService, 'processAndUploadGeneratedFile', async (historyId: number) => {
       HistoryCommandService.updateImagePaths(historyId, { compositeHash: hash })
       HistoryCommandService.updateStatus(historyId, 'completed')

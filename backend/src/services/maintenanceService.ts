@@ -78,10 +78,10 @@ export class MaintenanceService {
             })();
 
             const nextPage = db.prepare(`
-        SELECT rowid AS id, auto_tags
+        SELECT media_id AS id, auto_tags
         FROM media_metadata
-        WHERE rowid > ? AND auto_tags IS NOT NULL
-        ORDER BY rowid
+        WHERE media_id > ? AND auto_tags IS NOT NULL
+        ORDER BY media_id
         LIMIT ${LIBRARY_BATCH_SIZE}
       `);
 

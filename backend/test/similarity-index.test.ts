@@ -208,7 +208,7 @@ const insertMedia = (values: Record<string, unknown>) => {
   mediaCounter += 1
   const hash = (values.composite_hash as string) ?? `${runPrefix}${mediaCounter.toString(16).padStart(8, '0')}${'0'.repeat(24)}`
   db.prepare(`
-    INSERT INTO media_metadata (composite_hash, perceptual_hash, dhash, ahash, width, height, rating_score, postprocess_status,
+    INSERT INTO media_items (composite_hash, perceptual_hash, dhash, ahash, width, height, rating_score, postprocess_status,
       prompt_similarity_algorithm, prompt_similarity_version, pos_prompt_fingerprint, neg_prompt_fingerprint, auto_prompt_fingerprint,
       pos_prompt_normalized, neg_prompt_normalized, auto_prompt_normalized, auto_tags, auto_tag_state)
     VALUES (@hash, @p, @d, @a, @w, @h, @rating, @pp, @alg, 1, @pos, @neg, @auto, @posN, @negN, @autoN, '{}', 'done')
@@ -248,13 +248,13 @@ test('triggers keep media_similarity_index in step with inserts, updates and del
   }
   check()
 
-  db.prepare('UPDATE media_metadata SET perceptual_hash = ?, dhash = NULL WHERE composite_hash = ?').run(randomHash(), hashes[0])
-  db.prepare("UPDATE media_metadata SET pos_prompt_fingerprint = ?, prompt_similarity_algorithm = 'simhash' WHERE composite_hash = ?").run(randomHash(), hashes[2])
-  db.prepare('UPDATE media_metadata SET perceptual_hash = ? WHERE composite_hash = ?').run(randomHash(), hashes[3])
+  db.prepare('UPDATE media_items SET perceptual_hash = ?, dhash = NULL WHERE composite_hash = ?').run(randomHash(), hashes[0])
+  db.prepare("UPDATE media_items SET pos_prompt_fingerprint = ?, prompt_similarity_algorithm = 'simhash' WHERE composite_hash = ?").run(randomHash(), hashes[2])
+  db.prepare('UPDATE media_items SET perceptual_hash = ? WHERE composite_hash = ?').run(randomHash(), hashes[3])
   check()
 
   const mediaId = (db.prepare('SELECT media_id FROM media_metadata WHERE composite_hash = ?').get(hashes[1]) as { media_id: number }).media_id
-  db.prepare('DELETE FROM media_metadata WHERE composite_hash = ?').run(hashes[1])
+  db.prepare('DELETE FROM media_items WHERE composite_hash = ?').run(hashes[1])
   assert.equal((db.prepare('SELECT COUNT(*) AS c FROM media_similarity_index WHERE media_id = ?').get(mediaId) as { c: number }).c, 0)
 })
 
@@ -289,11 +289,12 @@ test('migration 042 backfills an existing library on fresh and existing database
     assert.ok(objects.includes(name), name)
   }
 
-  // Existing DB at 041: rows and histograms written before the index existed.
+  // Existing DB at 041: rows and histograms written before the index existed, and media_metadata still a table (048).
   fresh.exec(`
+    DROP TRIGGER trg_media_items_leave_library; DROP VIEW media_metadata;
     DROP TRIGGER trg_media_similarity_index_insert; DROP TRIGGER trg_media_similarity_index_update;
     DROP TRIGGER trg_media_similarity_index_delete; DROP TABLE media_similarity_index;
-    DELETE FROM migrations WHERE version = '042_add_media_similarity_index';
+    ALTER TABLE media_items RENAME TO media_metadata;
   `)
   const insert = fresh.prepare(`
     INSERT INTO media_metadata (composite_hash, perceptual_hash, dhash, ahash, prompt_similarity_algorithm, pos_prompt_fingerprint, neg_prompt_fingerprint)
@@ -311,7 +312,7 @@ test('migration 042 backfills an existing library on fresh and existing database
       fresh.prepare('INSERT INTO media_image_features (media_id, color_histogram) VALUES (?, ?)').run(Number(info.lastInsertRowid), value)
     }
   }
-  await new MigrationManager(fresh).migrate()
+  await migration042.up(fresh as any)
 
   for (const row of readIndexRows(fresh)) {
     assert.deepEqual(HASH_COLUMNS.map((column) => row[`s_${column}`]), expectedIndexRow(row), row.composite_hash)

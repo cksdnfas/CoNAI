@@ -420,7 +420,7 @@ test('generation reactions: opt-in, one-shot recovery, user precedence and speak
     const file = path.join(root, 'preview.png')
     await sharp({ create: { width: 16, height: 16, channels: 3, background: '#4488aa' } }).png().toFile(file)
     const hash = 'a'.repeat(48)
-    images.db.prepare('INSERT INTO media_metadata (composite_hash, rating_score) VALUES (?, NULL)').run(hash)
+    images.db.prepare('INSERT INTO media_items (composite_hash, rating_score) VALUES (?, NULL)').run(hash)
     const folderId = Number(images.db.prepare('INSERT INTO watched_folders (folder_path, folder_name) VALUES (?, ?)').run(root, 'test').lastInsertRowid)
     images.db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(hash, file, folderId, fs.statSync(file).size)
     const visionProfile = ChatProfileStore.create({ name: '비전', engine: 'llm', providerName: 'test', model: 'vision-model', visionEnabled: true, summaryEnabled: false, mcpEnabled: false })

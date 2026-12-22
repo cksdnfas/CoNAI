@@ -124,7 +124,7 @@ test('ComfyUI media inputs reject client paths while trusted references remain u
   const libraryPath = path.join(runtimePaths.uploadsDir, 'library.png')
   await fs.promises.mkdir(runtimePaths.uploadsDir, { recursive: true })
   await fs.promises.writeFile(libraryPath, source)
-  db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(hash)
+  db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash)
   db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(hash, 'library.png', folderId, source.length)
   for (const input of [asset, queueRef, { composite_hash: hash }, { dataUrl: `data:image/png;base64,${source.toString('base64')}` }]) {
     const result = await prepareComfyPromptData(comfy, fields, { image: input })

@@ -186,7 +186,7 @@ test('refmod entries: roles, sources, guard, build, adoption, bundle, permission
     const libraryBytes = await png('#993366')
     fs.writeFileSync(path.join(runtimePaths.uploadsDir, 'entry-library.png'), libraryBytes)
     const folderId = (imagesDb.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-    imagesDb.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(hash)
+    imagesDb.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash)
     imagesDb.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(hash, 'entry-library.png', folderId, libraryBytes.length)
     // An uploaded sound (a synthesized WAV), an uploaded clip (the sprite-port fixture) and a data-URL sketch.
     const audioPath = path.join(root, 'entry-tone.wav')

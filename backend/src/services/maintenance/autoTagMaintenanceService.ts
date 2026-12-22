@@ -39,8 +39,8 @@ export interface BatchTagLibraryResult {
   fail_count: number;
 }
 
-function countTaggedMedia(): number {
-  return (db.prepare('SELECT COUNT(*) AS c FROM media_metadata WHERE auto_tags IS NOT NULL').get() as { c: number }).c;
+function countTaggedMedia(source: 'media_metadata' | 'media_items' = 'media_metadata'): number {
+  return (db.prepare(`SELECT COUNT(*) AS c FROM ${source} WHERE auto_tags IS NOT NULL`).get() as { c: number }).c;
 }
 
 function invalidateTagCaches(): void {
@@ -62,9 +62,9 @@ export async function resetAllAutoTags(hooks: LibraryBatchHooks = {}): Promise<A
     AutoTagIndexService.clearAll();
   }
   const nextPage = db.prepare(`
-    SELECT rowid AS id FROM media_metadata
-    WHERE rowid > ? AND auto_tags IS NOT NULL
-    ORDER BY rowid
+    SELECT media_id AS id FROM media_metadata
+    WHERE media_id > ? AND auto_tags IS NOT NULL
+    ORDER BY media_id
     LIMIT ${LIBRARY_BATCH_SIZE}
   `);
 
@@ -79,7 +79,7 @@ export async function resetAllAutoTags(hooks: LibraryBatchHooks = {}): Promise<A
     }
     cursor = ids[ids.length - 1];
 
-    changes += db.prepare(`UPDATE media_metadata SET auto_tags = NULL WHERE rowid IN (${placeholders(ids.length)}) AND auto_tags IS NOT NULL`)
+    changes += db.prepare(`UPDATE media_items SET auto_tags = NULL WHERE media_id IN (${placeholders(ids.length)}) AND auto_tags IS NOT NULL`)
       .run(...ids).changes;
 
     hooks.progress?.(changes, total);
@@ -93,21 +93,21 @@ export async function resetAllAutoTags(hooks: LibraryBatchHooks = {}): Promise<A
   return { changes, message: 'All auto tags have been reset. The scheduler will pick them up shortly.' };
 }
 
-/** Recompute rating_score from each row's stored tagger rating with the current weights. */
+/** Recompute rating_score from each row's stored tagger rating with the current weights, file store media included. */
 export async function recalculateAllRatingScores(hooks: LibraryBatchHooks = {}): Promise<RatingScoreRecalculationResult> {
   const weights = RatingScoreModel.getWeights();
   if (!weights) {
     throw new Error('Rating weights not found. Please run database migrations.');
   }
 
-  const total = countTaggedMedia();
+  const total = countTaggedMedia('media_items');
   const nextPage = db.prepare(`
-    SELECT rowid AS id, composite_hash, auto_tags FROM media_metadata
-    WHERE rowid > ? AND auto_tags IS NOT NULL
-    ORDER BY rowid
+    SELECT media_id AS id, composite_hash, auto_tags FROM media_items
+    WHERE media_id > ? AND auto_tags IS NOT NULL
+    ORDER BY media_id
     LIMIT ${LIBRARY_BATCH_SIZE}
   `);
-  const updateScore = db.prepare('UPDATE media_metadata SET rating_score = ? WHERE rowid = ?');
+  const updateScore = db.prepare('UPDATE media_items SET rating_score = ? WHERE media_id = ?');
   const writePage = db.transaction((updates: Array<[number | null, number]>) => {
     for (const [score, id] of updates) {
       updateScore.run(score, id);

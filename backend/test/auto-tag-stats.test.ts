@@ -30,7 +30,7 @@ const hash = (n: number) => n.toString(16).padStart(48, '0')
 
 test('auto-tag stats count tagger-nested ratings, characters and models', async () => {
   const { db } = await boot()
-  const insert = db.prepare('INSERT INTO media_metadata (composite_hash, auto_tags) VALUES (?, ?)')
+  const insert = db.prepare('INSERT INTO media_items (composite_hash, auto_tags) VALUES (?, ?)')
   const rating = (general: number, sensitive: number, questionable: number, explicit: number) => ({ general, sensitive, questionable, explicit })
   db.transaction(() => {
     // Real tagger shape: everything under `tagger` / `kaloscope`.
@@ -61,7 +61,7 @@ test('auto-tag stats count tagger-nested ratings, characters and models', async 
 test('top general tags come from the tag index, tagger general only', async () => {
   const { db } = await boot()
   const { AutoTagIndexService } = await import('../src/services/autoTagIndexService')
-  const insert = db.prepare('INSERT INTO media_metadata (composite_hash, auto_tags) VALUES (?, ?)')
+  const insert = db.prepare('INSERT INTO media_items (composite_hash, auto_tags) VALUES (?, ?)')
   const rows: Array<[string, object]> = [
     [hash(101), { version: 2, tagger: { general: { solo: 0.9, smile: 0.8 } }, kaloscope: { artists: { some_artist: 0.9 } } }],
     [hash(102), { version: 2, tagger: { general: { solo: 0.7 } }, kaloscope: { artists: { some_artist: 0.8 } } }],
@@ -89,7 +89,7 @@ test('visible library stats leave out hidden-tier, file-less and deleted media',
   RatingScoreModel.updateTier(top.id, { feed_visibility: 'hide' })
 
   const folderId = Number(db.prepare("INSERT INTO watched_folders (folder_path, folder_name) VALUES ('/lib', 'lib')").run().lastInsertRowid)
-  const insertMedia = db.prepare('INSERT INTO media_metadata (composite_hash, auto_tags, rating_score) VALUES (?, ?, ?)')
+  const insertMedia = db.prepare('INSERT INTO media_items (composite_hash, auto_tags, rating_score) VALUES (?, ?, ?)')
   const insertFile = db.prepare('INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_status, file_size, mime_type) VALUES (?, ?, ?, ?, 1, ?)')
   const rating = (general: number, sensitive: number, questionable: number, explicit: number) => ({ general, sensitive, questionable, explicit })
   const rows: Array<[number, object | null, number, string]> = [

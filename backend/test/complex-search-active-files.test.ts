@@ -37,7 +37,7 @@ const hash = (n: number) => n.toString(16).padStart(48, '0')
 test('complex search skips media without an active file; auto-collect still sees it', async () => {
   const { db } = await boot()
   const folderId = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-  const insertMedia = db.prepare("INSERT INTO media_metadata (composite_hash, prompt, first_seen_date) VALUES (?, 'zebra, 1girl', '2026-01-02 00:00:00')")
+  const insertMedia = db.prepare("INSERT INTO media_items (composite_hash, prompt, first_seen_date) VALUES (?, 'zebra, 1girl', '2026-01-02 00:00:00')")
   const insertFile = db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_status, file_size, mime_type) VALUES (?, ?, ?, ?, 1, 'image/png')")
   db.transaction(() => {
     insertMedia.run(hash(1))
@@ -70,7 +70,7 @@ test('complex search skips media without an active file; auto-collect still sees
 test('complex search: per-leaf FTS prefilter keeps OR/NOT/AND results identical to plain LIKE', async () => {
   const { db } = await boot()
   const folderId = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-  const insertMedia = db.prepare(`INSERT INTO media_metadata (composite_hash, prompt, negative_prompt, character_prompt_text, raw_nai_parameters, first_seen_date)
+  const insertMedia = db.prepare(`INSERT INTO media_items (composite_hash, prompt, negative_prompt, character_prompt_text, raw_nai_parameters, first_seen_date)
     VALUES (?, ?, ?, ?, ?, '2026-01-03 00:00:00')`)
   const insertFile = db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_status, file_size, mime_type) VALUES (?, ?, ?, 'active', 1, 'image/png')")
   const captions = (text: string) => JSON.stringify({ v4_prompt: { caption: { char_captions: [{ char_caption: text }] } } })

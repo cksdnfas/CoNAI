@@ -101,11 +101,11 @@ class KaloscopeTaggerService {
    * artists until each item is re-tagged. Runs in rowid chunks so a large library never holds one long write.
    */
   async requeueOutdatedResults(): Promise<number> {
-    const nextRange = db.prepare('SELECT rowid AS id FROM media_metadata WHERE rowid > ? ORDER BY rowid LIMIT 1 OFFSET 499');
+    const nextRange = db.prepare('SELECT rowid AS id FROM media_items WHERE rowid > ? ORDER BY rowid LIMIT 1 OFFSET 499');
     const requeue = db.prepare(`
-      UPDATE media_metadata
+      UPDATE media_items
       SET auto_tags = json_remove(auto_tags, '$.kaloscope')
-      WHERE rowid > ? AND rowid <= ?
+      WHERE rowid > ? AND rowid <= ? AND in_library = 1
         AND auto_tags IS NOT NULL AND json_valid(auto_tags)
         AND json_type(auto_tags, '$.kaloscope') = 'object'
         AND json_extract(auto_tags, '$.kaloscope.model') IS NOT ?

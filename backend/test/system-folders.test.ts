@@ -247,7 +247,7 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
     const second = path.join(uploads, 'undo-second.png')
     const other = path.join(uploads, 'undo-unselected.png')
     const insertImage = (imageHash: string, files: string[]) => {
-      db.prepare("INSERT INTO media_metadata (composite_hash, prompt, first_seen_date) VALUES (?, 'undo_prompt', '2020-01-01 00:00:00')").run(imageHash)
+      db.prepare("INSERT INTO media_items (composite_hash, prompt, first_seen_date) VALUES (?, 'undo_prompt', '2020-01-01 00:00:00')").run(imageHash)
       for (const file of files) {
         fs.writeFileSync(file, path.basename(file))
         db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, 1, 'image/png')").run(imageHash, file, folderId)
@@ -257,11 +257,11 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
     insertImage(otherHash, [other])
     const cascadeTables = db.prepare(`SELECT DISTINCT m.name
       FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) fk
-      WHERE m.type = 'table' AND fk."table" = 'media_metadata' AND fk.on_delete = 'CASCADE'
+      WHERE m.type = 'table' AND fk."table" = 'media_items' AND fk.on_delete = 'CASCADE'
       ORDER BY m.name`).all() as Array<{ name: string }>
     assert.deepEqual(cascadeTables.map((row) => row.name), [
       'auto_folder_group_images', 'generated_video_optimizations', 'image_groups',
-      'image_models', 'media_image_features', 'media_similarity_index',
+      'media_image_features', 'media_similarity_index',
     ], 'every cascaded media side table must have a restore strategy')
     const { MediaImageFeaturesModel } = await import('../src/models/Image/MediaImageFeaturesModel')
     const { AutoTagIndexService } = await import('../src/services/autoTagIndexService')
@@ -270,7 +270,7 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
       g: Array.from({ length: 256 }, (_,index) => Number(index === 128)),
       b: Array.from({ length: 256 }, (_,index) => Number(index === 192)),
     }
-    db.prepare("UPDATE media_metadata SET perceptual_hash = '123456789abcdef0', dhash = 'fedcba9876543210', ahash = '1122334455667788', auto_tags = ? WHERE composite_hash = ?")
+    db.prepare("UPDATE media_items SET perceptual_hash = '123456789abcdef0', dhash = 'fedcba9876543210', ahash = '1122334455667788', auto_tags = ? WHERE composite_hash = ?")
       .run(JSON.stringify({ tagger: { general: { undo_tag: 0.875 } } }), hash)
     MediaImageFeaturesModel.setHistogram(hash, histogram)
     AutoTagIndexService.syncForHash(hash, JSON.stringify({ tagger: { general: { undo_tag: 0.875 } } }))
@@ -278,11 +278,6 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
     const similarityRow = db.prepare(`SELECT p_hi, p_lo, d_hi, d_lo, a_hi, a_lo, avg_r, avg_g, avg_b, dom_r, dom_g, dom_b, luminance, saturation
       FROM media_similarity_index WHERE media_id = (SELECT media_id FROM media_metadata WHERE composite_hash = ?)`)
     const similarityBefore = similarityRow.get(hash)
-    const modelRows = db.prepare('SELECT model_hash, model_role, weight, civitai_checked, civitai_failed, checked_at, created_at FROM image_models WHERE composite_hash = ? ORDER BY model_hash')
-    db.prepare(`INSERT INTO image_models (composite_hash, model_hash, model_role, weight, civitai_checked, civitai_failed, checked_at, created_at)
-      VALUES (?, 'model-checkpoint', 'checkpoint', 1.0, 1, 0, '2020-01-02', '2020-01-01'),
-             (?, 'model-lora', 'lora', 0.75, 0, 1, '2020-01-03', '2020-01-01')`).run(hash, hash)
-    const modelsBefore = modelRows.all(hash)
     const videoRows = db.prepare('SELECT * FROM generated_video_optimizations WHERE composite_hash = ?')
     // Outside the managed cache folder, so deletion keeps the copy and its completed state.
     const optimizedCopy = path.join(root, 'optimized-copy.mp4')
@@ -308,7 +303,6 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
     assert.deepEqual(details.failedHashes, ['invalid'])
     assert.equal(details.recycleBinEntries.length, 2, 'one entry per physical copy, not per hash')
     assert.equal(db.prepare('SELECT 1 FROM media_metadata WHERE composite_hash = ?').get(hash), undefined)
-    assert.deepEqual(modelRows.all(hash), [], 'model links really were cascaded away')
     assert.equal(MediaImageFeaturesModel.getHistogram(hash), null)
     assert.equal(videoRows.get(hash), undefined)
     assert.equal(fs.existsSync(first), false)
@@ -346,7 +340,6 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
     assert.deepEqual(membership.get(hash, groupId), { order_index: 7, emote_keywords: keywords })
     assert.deepEqual(MediaImageFeaturesModel.getHistogram(hash), histogramBefore, 'histogram BLOB survives byte-for-byte')
     assert.deepEqual(similarityRow.get(hash), similarityBefore, 'hash bands and color descriptors are rebuilt')
-    assert.deepEqual(modelRows.all(hash), modelsBefore, 'model roles, weights and lookup status survive')
     assert.deepEqual(videoRows.get(hash), videoBefore, 'video optimization state survives when its source is restored')
     assert.ok(db.prepare('SELECT 1 FROM auto_folder_group_images WHERE composite_hash = ? AND group_id = ?').get(hash, folderGroupId))
     assert.deepEqual(db.prepare(`SELECT t.tag_key, mat.score FROM media_auto_tags mat
@@ -390,7 +383,7 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
     const copy = path.join(root, 'copy-gone-optimized.mp4')
     fs.writeFileSync(video, 'video')
     fs.writeFileSync(copy, 'copy')
-    db.prepare("INSERT INTO media_metadata (composite_hash, first_seen_date) VALUES (?, '2020-01-01 00:00:00')").run(hash)
+    db.prepare("INSERT INTO media_items (composite_hash, first_seen_date) VALUES (?, '2020-01-01 00:00:00')").run(hash)
     db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, 5, 'video/mp4')").run(hash, video, folderId)
     db.prepare(`INSERT INTO generated_video_optimizations
       (composite_hash, source_path, source_size, source_mtime, crf, audio_bitrate, status, output_path, attempts, last_error)
@@ -420,7 +413,7 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
     fs.mkdirSync(path.dirname(svg), { recursive: true })
     fs.writeFileSync(image, 'png')
     fs.writeFileSync(svg, '<svg/>')
-    db.prepare("INSERT INTO media_metadata (composite_hash, first_seen_date) VALUES (?, '2020-01-01 00:00:00')").run(hash)
+    db.prepare("INSERT INTO media_items (composite_hash, first_seen_date) VALUES (?, '2020-01-01 00:00:00')").run(hash)
     db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, 3, 'image/png')").run(hash, image, folderId)
     const svgRecord = { path: 'API/svg/2026-12-14/history-card.svg', file_name: 'history-card.svg', size_bytes: 6, sha256: '' }
     const historyId = Number(historyDb.prepare(`INSERT INTO api_generation_history (service_type, generation_status, composite_hash, metadata, created_at)
@@ -575,7 +568,7 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
     const folder = db.prepare('INSERT INTO watched_folders(folder_path, folder_name) VALUES (?, ?)')
     const firstFolder = Number(folder.run(online, 'source').lastInsertRowid), secondFolder = Number(folder.run(offline, 'offline').lastInsertRowid)
     const hash = 'e1'.repeat(24)
-    db.prepare('INSERT INTO media_metadata(composite_hash) VALUES(?)').run(hash)
+    db.prepare('INSERT INTO media_items(composite_hash) VALUES(?)').run(hash)
     const insert = db.prepare("INSERT INTO image_files(composite_hash,original_file_path,folder_id,file_size,mime_type) VALUES(?,?,?,1,'image/png')")
     const first = path.join(online, 'first.png'), second = path.join(offline, 'second.png'), late = path.join(online, 'late.png')
     fs.mkdirSync(online)
@@ -605,7 +598,7 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
     const db = main.db, hash = 'e2'.repeat(24)
     const folder = db.prepare('SELECT id FROM watched_folders WHERE is_default = 1').pluck().get()
     const old = path.join(uploads, 'replaced-old.png'), replacement = path.join(uploads, 'replaced-new.png')
-    const addMetadata = db.prepare('INSERT OR IGNORE INTO media_metadata(composite_hash) VALUES(?)')
+    const addMetadata = db.prepare('INSERT OR IGNORE INTO media_items(composite_hash) VALUES(?)')
     const addFile = db.prepare("INSERT INTO image_files(composite_hash,original_file_path,folder_id,file_size,mime_type) VALUES(?,?,?,1,'image/png')")
     addMetadata.run(hash)
     fs.writeFileSync(old, 'a')
@@ -632,7 +625,7 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
       const original = path.join(directory, 'recover.png')
       fs.writeFileSync(original, 'recoverable content')
       const folderId = Number(db.prepare('INSERT INTO watched_folders (folder_path, folder_name) VALUES (?, ?)').run(directory, reason).lastInsertRowid)
-      db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(hash)
+      db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash)
       db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, 19, 'image/png')").run(hash, original, folderId)
       const emoteGroup = reason === 'reassigned-keyword' ? Number(db.prepare("INSERT INTO groups (name, emoticon_enabled) VALUES ('keyword claims', 1)").run().lastInsertRowid) : null
       const addKeyword = db.prepare(`INSERT INTO image_groups (group_id, composite_hash, emote_keywords) VALUES (?, ?, '["wave"]')`)
@@ -643,11 +636,11 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
       if (reason === 'removed-folder') db.prepare('DELETE FROM watched_folders WHERE id = ?').run(folderId)
       else if (reason === 'registered-path') {
         const otherHash = 'ef'.repeat(24)
-        db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(otherHash)
+        db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(otherHash)
         db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, 1, 'image/png')").run(otherHash, original, folderId)
       } else if (emoteGroup) {
         const currentOwner = `${hash.slice(0, -1)}0`
-        db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(currentOwner)
+        db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(currentOwner)
         addKeyword.run(emoteGroup, currentOwner)
       } else {
         user.getUserSettingsDb().prepare("UPDATE recycle_bin_entries SET library_restore_data = '{broken' WHERE bin_name = ?").run(name)

@@ -211,7 +211,7 @@ test('the library video node puts out a video port', async () => {
 
   const { composite_hash } = await ingestWorkflowInputMedia(fs.readFileSync(videoFile), 'video')
   // The background metadata pass is stubbed here; a picked video must be one that pass has finished.
-  db.prepare("UPDATE media_metadata SET postprocess_status = 'ready'").run()
+  db.prepare("UPDATE media_items SET postprocess_status = 'ready'").run()
 
   const result = await run({ random: ['system.random_video_from_library'], final: ['system.final_result'] }, [['random', 'video', 'final', 'value']])
   assert.equal(result.status, 'completed', result.error_message ?? '')

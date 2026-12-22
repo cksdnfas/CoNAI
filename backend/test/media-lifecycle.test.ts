@@ -44,7 +44,7 @@ function writeFile(filePath: string, content = 'x', mtime?: Date): string {
 
 function insertMetadata(db: Database.Database, hash: string, options: { thumbnail?: string | null; updated?: string } = {}) {
   db.prepare(`
-    INSERT INTO media_metadata (composite_hash, thumbnail_path, metadata_updated_date, first_seen_date)
+    INSERT INTO media_items (composite_hash, thumbnail_path, metadata_updated_date, first_seen_date)
     VALUES (?, ?, ?, ?)
   `).run(hash, options.thumbnail ?? null, options.updated ?? '2000-01-01 00:00:00', options.updated ?? '2000-01-01 00:00:00')
 }
@@ -593,7 +593,7 @@ test('orphan cleanup: dry run only counts, real run keeps referenced rows', asyn
   const strayThumb = writeFile(path.join(thumbDir, `${hex('c1')}.webp`), 'stray', OLD)
   const freshStrayThumb = writeFile(path.join(thumbDir, `${hex('c2')}.webp`), 'fresh')
   const referencedThumb = writeFile(path.join(runtimePaths.tempDir, 'thumbnails', '2025-01-02', `${withFile}.webp`), 'x', OLD)
-  db.prepare('UPDATE media_metadata SET thumbnail_path = ? WHERE composite_hash = ?').run(`thumbnails\\2025-01-02\\${withFile}.webp`, withFile)
+  db.prepare('UPDATE media_items SET thumbnail_path = ? WHERE composite_hash = ?').run(`thumbnails\\2025-01-02\\${withFile}.webp`, withFile)
 
   const emptyExecution = path.join(runtimePaths.tempDir, 'graph-executions', '987', 'system-inputs')
   fs.mkdirSync(emptyExecution, { recursive: true })

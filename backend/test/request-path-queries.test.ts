@@ -44,7 +44,7 @@ async function seed() {
   }
   const folderId = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
   const insertMedia = db.prepare(`
-    INSERT INTO media_metadata (composite_hash, first_seen_date, metadata_updated_date, rating_score, postprocess_status, model_name, lora_models, auto_tags)
+    INSERT INTO media_items (composite_hash, first_seen_date, metadata_updated_date, rating_score, postprocess_status, model_name, lora_models, auto_tags)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const insertFile = db.prepare(`
@@ -118,9 +118,9 @@ test('calendar-day bounds match the DATE() form for every stored shape and param
 
 test('migration 043 keeps first_seen_date filled and maintains the group version row', async () => {
   const { db } = await booted
-  db.prepare("INSERT INTO media_metadata (composite_hash, first_seen_date, metadata_updated_date) VALUES (?, NULL, '2024-05-05 05:05:05')").run(hash(9001))
+  db.prepare("INSERT INTO media_items (composite_hash, first_seen_date, metadata_updated_date) VALUES (?, NULL, '2024-05-05 05:05:05')").run(hash(9001))
   assert.equal((db.prepare('SELECT first_seen_date AS d FROM media_metadata WHERE composite_hash = ?').get(hash(9001)) as { d: string }).d, '2024-05-05 05:05:05')
-  db.prepare('UPDATE media_metadata SET first_seen_date = NULL WHERE composite_hash = ?').run(hash(9001))
+  db.prepare('UPDATE media_items SET first_seen_date = NULL WHERE composite_hash = ?').run(hash(9001))
   assert.equal((db.prepare('SELECT first_seen_date AS d FROM media_metadata WHERE composite_hash = ?').get(hash(9001)) as { d: string }).d, '2024-05-05 05:05:05')
 
   const version = () => (db.prepare("SELECT version FROM aggregate_versions WHERE scope = 'groups'").get() as { version: number }).version
@@ -130,7 +130,7 @@ test('migration 043 keeps first_seen_date filled and maintains the group version
   db.prepare("UPDATE groups SET name = 'rp-version-2' WHERE id = ?").run(id)
   db.prepare('DELETE FROM groups WHERE id = ?').run(id)
   assert.ok(version() >= before + 4, 'every group / membership write bumps the version')
-  db.prepare('DELETE FROM media_metadata WHERE composite_hash = ?').run(hash(9001))
+  db.prepare('DELETE FROM media_items WHERE composite_hash = ?').run(hash(9001))
 })
 
 test('library aggregates serve within the recompute floor, refresh after it, and expire on TTL', async () => {

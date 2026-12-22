@@ -96,7 +96,7 @@ test('graph API inputs never read request paths and resolve only stored referenc
   const libraryFile = path.join(runtimePaths.uploadsDir, 'library.png')
   await fs.promises.writeFile(libraryFile, bytes)
   const folder = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-  db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(hash)
+  db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash)
   db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(hash, libraryFile, folder, bytes.length)
   const expected = `data:image/png;base64,${bytes.toString('base64')}`
   for (const input of [asset, queue, graph, { composite_hash: hash }, expected]) {
@@ -112,7 +112,7 @@ test('graph API inputs never read request paths and resolve only stored referenc
     const pngFile = path.join(runtimePaths.uploadsDir, 'similar.png')
     await fs.promises.writeFile(pngFile, png)
     const { perceptualHash } = await ImageSimilarityService.generateCompositeHash(pngFile)
-    db.prepare('INSERT INTO media_metadata (composite_hash, perceptual_hash) VALUES (?, ?)').run(pngHash, perceptualHash)
+    db.prepare('INSERT INTO media_items (composite_hash, perceptual_hash) VALUES (?, ?)').run(pngHash, perceptualHash)
     db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(pngHash, pngFile, folder, png.length)
     const pngDataUrl = `data:image/png;base64,${png.toString('base64')}`
     const graphContext = { ...context, artifactsByNode: new Map(), workflow: { id: 1, graph: { nodes: [], edges: [] } } }

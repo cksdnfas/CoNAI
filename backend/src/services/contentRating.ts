@@ -12,7 +12,7 @@ import { extractRatingData } from './hashTaggingService';
 import { imageTaggerService, ImageTaggerService } from './imageTaggerService';
 import { RatingScoreService } from './ratingScoreService';
 import { settingsService } from './settingsService';
-import { queueStoredFileRating, rateStoredFile } from './storedFileMedia';
+import { ensureStoredMedia, looksLikeMedia, queueStoredMedia, rateStoredFile, storedMedia } from './storedFileMedia';
 
 /**
  * Content rating ceilings for what a model is shown. Some models refuse (or error on) sensitive media, so a model row
@@ -91,7 +91,7 @@ export async function libraryRatingScore(compositeHash: string): Promise<number 
   if (!file || !fs.existsSync(file.path)) return null;
   return once(`media:${compositeHash}`, async () => {
     const rated = await rateFile(file.path, file.mimeType);
-    if (rated !== null) db.prepare('UPDATE media_metadata SET rating_score = ? WHERE composite_hash = ? AND rating_score IS NULL').run(rated, compositeHash);
+    if (rated !== null) db.prepare('UPDATE media_items SET rating_score = ? WHERE composite_hash = ? AND rating_score IS NULL').run(rated, compositeHash);
     return rated;
   });
 }
@@ -103,10 +103,10 @@ export async function libraryMediaAllowed(compositeHash: string, limit: ContentR
   return known ?? scoreWithinLimit(await libraryRatingScore(compositeHash), limit) === true;
 }
 
-type StoredRatingRow = { kind: string; mime_type: string | null; rating_score: number | null };
-
+/** A live stored file with its media row's score. */
 function storedRatingRow(fileId: string) {
-  return getUserSettingsDb().prepare('SELECT kind, mime_type, rating_score FROM stored_file_entries WHERE id = ? AND deleted_at IS NULL').get(fileId) as StoredRatingRow | undefined;
+  const row = getUserSettingsDb().prepare('SELECT kind, name, mime_type FROM stored_file_entries WHERE id = ? AND deleted_at IS NULL').get(fileId) as { kind: string; name: string; mime_type: string | null } | undefined;
+  return row && { ...row, rating_score: storedMedia(fileId)?.rating_score ?? null };
 }
 
 function ratesAsMedia(mimeType: string | null) {
@@ -117,7 +117,9 @@ function ratesAsMedia(mimeType: string | null) {
 export async function storedFileRatingScore(fileId: string): Promise<number | null> {
   const row = storedRatingRow(fileId);
   if (!row || row.kind !== 'file' || !ratesAsMedia(row.mime_type)) return null;
-  if (typeof row.rating_score === 'number') return row.rating_score;
+  // The library may have rated the same picture already.
+  const known = row.rating_score ?? (await ensureStoredMedia(fileId).catch(() => null))?.rating_score;
+  if (typeof known === 'number') return known;
   if (!taggerEnabled()) return null;
   await withinWait(rateStoredFile(fileId, 'normal'));
   return storedRatingRow(fileId)?.rating_score ?? null;
@@ -161,8 +163,8 @@ export async function imageDataUrlAllowed(dataUrl: string, limit: ContentRatingL
 }
 
 /**
- * Written files without a score are rated in the background as they land (upload, copy, rewrite), so a model with a
- * ceiling rarely waits. The store itself clears the score of rewritten bytes; a file back from the trash keeps its own.
+ * Written pictures and videos get their media row in the background as they land (upload, copy, rewrite), and a rating
+ * when it has none, so a model with a ceiling rarely waits. The store itself unlinks rewritten bytes from their old row.
  */
 let unsubscribeHook: (() => void) | null = null;
 export function registerStoredFileRatingHook() {
@@ -171,7 +173,7 @@ export function registerStoredFileRatingHook() {
     for (const entry of change.entries) {
       if (entry.kind !== 'file') continue;
       const row = storedRatingRow(entry.id);
-      if (row?.rating_score === null && ratesAsMedia(row.mime_type) && taggerEnabled()) queueStoredFileRating(entry.id);
+      if (row && looksLikeMedia(row) && (!storedMedia(entry.id) || (row.rating_score === null && ratesAsMedia(row.mime_type) && taggerEnabled()))) queueStoredMedia(entry.id);
     }
   });
 }

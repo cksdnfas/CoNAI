@@ -127,7 +127,7 @@ export class MediaPostprocessVisibilityService {
     }
 
     db.prepare(`
-      UPDATE media_metadata
+      UPDATE media_items
       SET postprocess_status = 'pending',
           postprocess_completed_at = NULL,
           metadata_updated_date = CURRENT_TIMESTAMP
@@ -142,7 +142,7 @@ export class MediaPostprocessVisibilityService {
     }
 
     db.prepare(`
-      UPDATE media_metadata
+      UPDATE media_items
       SET postprocess_status = 'ready',
           postprocess_completed_at = CURRENT_TIMESTAMP,
           metadata_updated_date = CURRENT_TIMESTAMP
@@ -219,7 +219,7 @@ export class MediaPostprocessVisibilityService {
     }
 
     const markReady = db.prepare(`
-      UPDATE media_metadata
+      UPDATE media_items
       SET postprocess_status = 'ready',
           postprocess_completed_at = CURRENT_TIMESTAMP,
           metadata_updated_date = CURRENT_TIMESTAMP
@@ -242,7 +242,7 @@ export class MediaPostprocessVisibilityService {
   }
 
   private static markFailed(compositeHash: string, tagsChanged = false): void {
-    const result = db.prepare(`UPDATE media_metadata SET postprocess_status = 'failed', postprocess_completed_at = NULL,
+    const result = db.prepare(`UPDATE media_items SET postprocess_status = 'failed', postprocess_completed_at = NULL,
       metadata_updated_date = CURRENT_TIMESTAMP WHERE composite_hash = ? AND postprocess_status <> 'failed'`).run(compositeHash);
     if (result.changes || tagsChanged) {
       this.invalidateVisibilityCaches(compositeHash);
@@ -251,7 +251,7 @@ export class MediaPostprocessVisibilityService {
   }
 
   static finishMetadataExtraction(compositeHash: string, status: 'completed' | 'failed', persist?: () => boolean): boolean {
-    const changed = db.transaction(() => (!persist || persist()) && db.prepare(`UPDATE media_metadata SET metadata_extraction_status = ?,
+    const changed = db.transaction(() => (!persist || persist()) && db.prepare(`UPDATE media_items SET metadata_extraction_status = ?,
       postprocess_status = CASE WHEN ? = 'failed' THEN 'failed'
         WHEN postprocess_status = 'failed' THEN 'pending' ELSE postprocess_status END,
       postprocess_completed_at = NULL,

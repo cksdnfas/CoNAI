@@ -273,7 +273,7 @@ export class ImageSimilarityModel {
   ): Promise<boolean> {
     return db.transaction(() => {
       const info = db.prepare(`
-        UPDATE media_metadata
+        UPDATE media_items
         SET perceptual_hash = ?, dhash = ?, ahash = ?, metadata_updated_date = CURRENT_TIMESTAMP
         WHERE composite_hash = ?
       `).run(perceptualHash, dHash, aHash, compositeHash);

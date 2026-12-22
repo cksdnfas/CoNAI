@@ -70,7 +70,7 @@ function autoTagsJson(n: number, withRating = true): string {
 
 function insertMedia(db: Database.Database, hash: string, fields: Record<string, unknown> = {}) {
   const columns = ['composite_hash', ...Object.keys(fields)]
-  db.prepare(`INSERT INTO media_metadata (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
+  db.prepare(`INSERT INTO media_items (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
     .run(hash, ...Object.values(fields))
 }
 
@@ -127,11 +127,11 @@ test('auto-tag reset clears every page and the tag index, one page per transacti
 test('auto-tag reset stops at a page boundary when cancelled', async () => {
   const { db } = await booted
   const { resetAllAutoTags } = await import('../src/services/maintenance/autoTagMaintenanceService')
-  db.prepare("UPDATE media_metadata SET auto_tags = '{\"version\":2}' WHERE composite_hash LIKE 'r%'").run()
+  db.prepare("UPDATE media_items SET auto_tags = '{\"version\":2}' WHERE composite_hash LIKE 'r%'").run()
   const { hooks } = countingHooks(1)
   await assert.rejects(resetAllAutoTags(hooks), /cancelled by test/)
   assert.equal((db.prepare("SELECT COUNT(*) c FROM media_metadata WHERE composite_hash LIKE 'r%' AND auto_tags IS NULL").get() as { c: number }).c, PAGE)
-  db.prepare("UPDATE media_metadata SET auto_tags = NULL WHERE composite_hash LIKE 'r%'").run()
+  db.prepare("UPDATE media_items SET auto_tags = NULL WHERE composite_hash LIKE 'r%'").run()
 })
 
 test('rating recalculation gives each row the per-row score and clears rows without rating data', async () => {
@@ -177,8 +177,8 @@ test('batch tagging walks newest first, honours the limit and sorts undated rows
       insertMedia(db, hash, { first_seen_date: date })
       insertFile(db, hash, writeFile(path.join(runtimePaths.uploadsDir, 'tag', `${hash}.png`)))
     })
-    db.prepare("UPDATE media_metadata SET first_seen_date = '2031-01-02 00:00:00' WHERE composite_hash = ?").run(hashOf('t', 3))
-    db.prepare('UPDATE media_metadata SET first_seen_date = NULL WHERE composite_hash = ?').run(hashOf('t', 4))
+    db.prepare("UPDATE media_items SET first_seen_date = '2031-01-02 00:00:00' WHERE composite_hash = ?").run(hashOf('t', 3))
+    db.prepare('UPDATE media_items SET first_seen_date = NULL WHERE composite_hash = ?').run(hashOf('t', 4))
 
     const limited = await batchTagLibrary({ limit: 3 })
     assert.deepEqual(limited, { total: 3, success_count: 3, fail_count: 0 })
@@ -198,7 +198,7 @@ test('auto-tag collection sync counts every tag occurrence like the one-shot syn
   const { db } = await booted
   const { MaintenanceService } = await import('../src/services/maintenanceService')
   const expected = new Map<string, number>()
-  for (const row of db.prepare('SELECT auto_tags FROM media_metadata WHERE auto_tags IS NOT NULL ORDER BY rowid').all() as Array<{ auto_tags: string }>) {
+  for (const row of db.prepare('SELECT auto_tags FROM media_metadata WHERE auto_tags IS NOT NULL ORDER BY media_id').all() as Array<{ auto_tags: string }>) {
     try {
       for (const prompt of (MaintenanceService as any).extractAutoTagsPrompts(JSON.parse(row.auto_tags))) expected.set(prompt, (expected.get(prompt) ?? 0) + 1)
     } catch { /* unparseable rows are skipped by both */ }
@@ -216,7 +216,7 @@ test('auto-tag collection sync counts every tag occurrence like the one-shot syn
 test('prompt similarity rebuild writes every row page by page with the same fields', async () => {
   const { db } = await booted
   const { PromptSimilarityService } = await import('../src/services/promptSimilarityService')
-  db.prepare("UPDATE media_metadata SET prompt = 'masterpiece, 1girl, ' || rowid, negative_prompt = 'lowres' WHERE composite_hash LIKE 's%'").run()
+  db.prepare("UPDATE media_items SET prompt = 'masterpiece, 1girl, ' || rowid, negative_prompt = 'lowres' WHERE composite_hash LIKE 's%'").run()
   const { state, hooks } = countingHooks()
   const result = await PromptSimilarityService.rebuildAll(hooks)
   const total = (db.prepare('SELECT COUNT(*) c FROM media_metadata').get() as { c: number }).c
@@ -242,7 +242,7 @@ test('capability recompute runs in the background, in ranges, and records comple
     insertMedia(db, hash, { auto_tags: n % 3 === 0 ? null : n % 3 === 1 ? '{"tagger":{}}' : '{"kaloscope":{}}' })
     if (n % 4 !== 0) insertFile(db, hash, path.join(root, 'nowhere', `${hash}.png`))
   }
-  db.prepare("UPDATE media_metadata SET auto_tag_state = 'done' WHERE composite_hash LIKE 'c%'").run()
+  db.prepare("UPDATE media_items SET auto_tag_state = 'done' WHERE composite_hash LIKE 'c%'").run()
 
   AutoTagStateService.syncCapabilityState({ taggerAutoEnabled: true, kaloscopeAutoEnabled: false })
   await AutoTagStateService.waitForCapabilitySync()
@@ -294,7 +294,7 @@ test('file verification keeps the old rules and applies one page per transaction
     if (exists(row.original_file_path) && !exists(row.thumbnail_path)) {
       const thumb = `thumbnails/2026-01-01/${row.composite_hash}.webp`
       writeFile(path.join(runtimePaths.tempDir, thumb))
-      db.prepare('UPDATE media_metadata SET thumbnail_path = ? WHERE composite_hash = ?').run(thumb, row.composite_hash)
+      db.prepare('UPDATE media_items SET thumbnail_path = ? WHERE composite_hash = ?').run(thumb, row.composite_hash)
     }
   }
 
@@ -343,7 +343,7 @@ test('verification removes confirmed missing files, not offline, unreadable or r
   const thumbOnly = insertFile(db, newThumbHash, path.join(online, 'thumb-only.png'), { folder: onlineId })
   t.after(() => {
     db.prepare('DELETE FROM watched_folders WHERE id IN (?, ?)').run(onlineId, offlineId)
-    db.prepare('DELETE FROM media_metadata WHERE composite_hash IN (?, ?)').run(hash, newThumbHash)
+    db.prepare('DELETE FROM media_items WHERE composite_hash IN (?, ?)').run(hash, newThumbHash)
   })
   const access = fs.promises.access
   let replaced = false
@@ -539,7 +539,7 @@ test('maintenance routes answer 202 with a job, and a cancelled job stops after 
       assert.equal(job.status, 'completed', `${kind}: ${job.failureMessage ?? ''}`)
     }
 
-    db.prepare("UPDATE media_metadata SET auto_tags = '{\"version\":2}' WHERE composite_hash LIKE 'g%'").run()
+    db.prepare("UPDATE media_items SET auto_tags = '{\"version\":2}' WHERE composite_hash LIKE 'g%'").run()
     const tagged = (db.prepare('SELECT COUNT(*) c FROM media_metadata WHERE auto_tags IS NOT NULL').get() as { c: number }).c
     assert.ok(tagged > PAGE)
     // start() runs the first page synchronously up to its first yield; cancelling right away stops at that boundary.

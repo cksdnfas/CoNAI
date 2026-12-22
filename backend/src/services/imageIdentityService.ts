@@ -49,7 +49,7 @@ async function ensureRowPixelHash(row: IdentityRow, excludePath: string | null):
   if (!filePath || (excludePath && filePath === excludePath)) return null;
   try {
     const pixelHash = await computePixelHash(filePath);
-    db.prepare('UPDATE media_metadata SET pixel_hash = ? WHERE composite_hash = ? AND pixel_hash IS NULL').run(pixelHash, row.composite_hash);
+    db.prepare('UPDATE media_items SET pixel_hash = ? WHERE composite_hash = ? AND pixel_hash IS NULL').run(pixelHash, row.composite_hash);
     return pixelHash;
   } catch {
     return null;
@@ -57,7 +57,7 @@ async function ensureRowPixelHash(row: IdentityRow, excludePath: string | null):
 }
 
 /**
- * The library id for a still image.
+ * The media id of a still image, the same for the library and the file store.
  *
  * 1. A row with the same pixels → that row.
  * 2. An older row whose id is this image's perceptual composite (the previous identity) → that row if its pixels are
@@ -73,10 +73,10 @@ export async function resolveImageIdentity(params: {
 }): Promise<{ compositeHash: string; pixelHash: string }> {
   const pixelHash = await computePixelHash(params.source ?? params.filePath);
 
-  const samePixels = db.prepare('SELECT composite_hash, pixel_hash FROM media_metadata WHERE pixel_hash = ? LIMIT 1').get(pixelHash) as IdentityRow | undefined;
+  const samePixels = db.prepare('SELECT composite_hash, pixel_hash FROM media_items WHERE pixel_hash = ? LIMIT 1').get(pixelHash) as IdentityRow | undefined;
   if (samePixels) return { compositeHash: samePixels.composite_hash, pixelHash };
 
-  const legacy = db.prepare('SELECT composite_hash, pixel_hash FROM media_metadata WHERE composite_hash = ?').get(params.perceptualCompositeHash) as IdentityRow | undefined;
+  const legacy = db.prepare('SELECT composite_hash, pixel_hash FROM media_items WHERE composite_hash = ?').get(params.perceptualCompositeHash) as IdentityRow | undefined;
   if (legacy) {
     const legacyPixels = await ensureRowPixelHash(legacy, params.filePath);
     if (legacyPixels === null || legacyPixels === pixelHash) {
@@ -89,5 +89,5 @@ export async function resolveImageIdentity(params: {
 
 /** Record the pixel hash on a row created (or found) for it, so look-alikes are told apart without re-reading files. */
 export function recordPixelHash(compositeHash: string, pixelHash: string) {
-  db.prepare('UPDATE media_metadata SET pixel_hash = ? WHERE composite_hash = ? AND pixel_hash IS NULL').run(pixelHash, compositeHash);
+  db.prepare('UPDATE media_items SET pixel_hash = ? WHERE composite_hash = ? AND pixel_hash IS NULL').run(pixelHash, compositeHash);
 }

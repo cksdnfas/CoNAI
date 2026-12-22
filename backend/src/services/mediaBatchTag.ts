@@ -4,7 +4,7 @@ import { missingTasks, processHashTaggingItem } from './hashTaggingService';
 import { ImageSafetyService } from './imageSafetyService';
 import { QueryCacheService } from './QueryCacheService';
 import { RuntimeJobRunner, type RuntimeJobContext } from './runtimeJobs/runtimeJobRunner';
-import { savedAutoTags, tagStoredFile } from './storedFileMedia';
+import { ensureStoredMedia, tagStoredFile } from './storedFileMedia';
 
 /**
  * Tag extraction over a selection of library items or stored files. Finished items are left as they are, unless every
@@ -37,13 +37,15 @@ async function runMediaBatchTag(ctx: RuntimeJobContext<MediaBatchTagParams>): Pr
   const cancelled = new Promise<never>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
   cancelled.catch(() => undefined);
 
-  const isPending = (id: string) => {
-    const tasks = missingTasks(params.target === 'files' ? savedAutoTags(id) : MediaMetadataModel.findByHash(id)?.auto_tags ?? null);
+  const isPending = async (id: string) => {
+    // A file that cannot be read stays pending, and its run says why.
+    const media = params.target === 'files' ? await ensureStoredMedia(id).catch(() => null) : MediaMetadataModel.findByHash(id);
+    const tasks = missingTasks(media?.auto_tags ?? null);
     return tasks.tagger || tasks.kaloscope;
   };
   const pending: string[] = [];
   for (const id of params.ids) {
-    if (isPending(id)) pending.push(id);
+    if (await isPending(id)) pending.push(id);
     await ctx.yield();
   }
   const work = pending.length ? pending : params.ids;
@@ -70,7 +72,7 @@ async function runMediaBatchTag(ctx: RuntimeJobContext<MediaBatchTagParams>): Pr
   ctx.flush({ total: work.length, processed, skipped });
   for (const id of work) {
     ctx.throwIfCancelled();
-    if (mode === 'missing' && !isPending(id)) {
+    if (mode === 'missing' && !await isPending(id)) {
       // Another run finished it since the scan.
       skipped += 1;
     } else {

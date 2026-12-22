@@ -91,13 +91,9 @@ function newLookup(db: Database.Database, tagTypes: string[], tag: string, minSc
 }
 
 test('040 moves the old index into terms + integer rows with identical lookups, then drops it', async () => {
-  const db = await freshDb()
+  const db = await dbWith([migration000, migration036, migration037, migration038, migration039])
   const insertMedia = db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)')
   for (let i = 1; i <= 6; i += 1) insertMedia.run(hex(i))
-
-  // Rewind to the pre-040 shape: the old table back, the new tables and the 040 record gone.
-  await migration040.down(db)
-  db.prepare("DELETE FROM migrations WHERE version = '040_restructure_auto_tag_index'").run()
 
   const tags: SeedTag[] = [
     { hash: hex(1), type: 'general', source: '$.tagger.general', tag: 'blonde_hair', score: 0.97 },
@@ -119,7 +115,7 @@ test('040 moves the old index into terms + integer rows with identical lookups, 
   ]
   const expected = queries.map(([types, tag, min]) => oldLookup(db, types, tag, min))
 
-  await new MigrationManager(db).migrate()
+  await migration040.up(db as any)
 
   assert.ok(!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'media_auto_tag_index'").get(), 'old table dropped')
   assert.deepEqual(queries.map(([types, tag, min]) => newLookup(db, types, tag, min)), expected)
@@ -137,13 +133,13 @@ test('040 moves the old index into terms + integer rows with identical lookups, 
   db.close()
 })
 
-/** A database exactly as it stood before 041: the baseline plus 036–040, each run the way the manager runs them. */
-async function pre041Db(): Promise<Database.Database> {
+/** A database exactly as it stood after these migrations, each run the way the manager runs them. */
+async function dbWith(migrations: Array<{ up: (db: any) => Promise<void> }>): Promise<Database.Database> {
   dbCounter += 1
   const db = new Database(path.join(scratchDir, `images-${dbCounter}.db`))
   db.pragma('journal_mode = WAL')
   db.pragma('foreign_keys = ON')
-  for (const migration of [migration000, migration036, migration037, migration038, migration039, migration040]) {
+  for (const migration of migrations) {
     db.exec('BEGIN IMMEDIATE')
     await migration.up(db as any)
     db.exec('COMMIT')
@@ -181,7 +177,7 @@ test('the histogram encoder in 041 writes the same bytes as the runtime encoder,
 })
 
 test('041 rebuilds media_metadata with media_id = old rowid, keeps every child, FTS and tag link, and survives VACUUM', async () => {
-  const db = await pre041Db()
+  const db = await dbWith([migration000, migration036, migration037, migration038, migration039, migration040])
   db.prepare("UPDATE media_prompt_fts_state SET status = 'ready' WHERE id = 1").run()
   const folderId = (db.prepare('SELECT id FROM watched_folders LIMIT 1').get() as { id: number }).id
   const insertMedia = db.prepare(`

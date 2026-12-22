@@ -22,6 +22,7 @@ test('audio folders and the description / prompt split', { timeout: 60000 }, asy
   const service = await import('../src/services/audio/audioService')
   t.after(async () => {
     audioDbModule.closeAudioDb()
+    ;(await import('../src/database/init')).closeDatabase()
     await new Promise<void>(async (resolve) => (await import('../src/utils/logger')).logger.close(resolve))
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
   })

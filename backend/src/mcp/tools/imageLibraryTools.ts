@@ -14,7 +14,7 @@ import { settingsService } from '../../services/settingsService';
 import { storedFileAllowed } from '../../services/contentRating';
 import { requireFileStoreAction } from '../../services/fileStoreAccess';
 import { FileStoreService } from '../../services/fileStoreService';
-import { storedFileTags, tagStoredFile } from '../../services/storedFileMedia';
+import { storedMediaInfo, tagStoredFile } from '../../services/storedFileMedia';
 import { McpArtifactService } from '../../services/mcpArtifactService';
 import { contextContentLimit, hideRatingRestrictedText, mediaWithinContextRating, ratingRestrictedHashes } from '../../services/codex-chat/chatContentRating';
 import type { ImageMetadataRecord } from '../../types/image';
@@ -164,7 +164,7 @@ export function registerImageLibraryTools(server: McpServer, context: McpRequest
             results.push({ file_id, ...result });
             continue;
           }
-          const { rating_score, auto_tags } = storedFileTags(file_id, filePath);
+          const { rating_score, auto_tags } = await storedMediaInfo(file_id, filePath);
           results.push({ file_id, success: true, rating_score, ...(await storedFileAllowed(file_id, contextContentLimit(context)) ? tagSummary(auto_tags) : { rating_restricted: true }) });
         } catch (error) {
           results.push({ file_id, success: false, error: error instanceof Error ? error.message : 'Failed to tag file' });

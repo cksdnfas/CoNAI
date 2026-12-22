@@ -36,7 +36,7 @@ async function main() {
   files.forEach((file, index) => {
     const hash = (index + 1).toString(16).padStart(48, '0')
     names.set(hash, path.basename(file))
-    db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(hash)
+    db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash)
     db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_status, file_type, file_size, mime_type) VALUES (?, ?, ?, 'active', 'image', 1, 'image/png')").run(hash, path.resolve(file), folderId)
   })
 

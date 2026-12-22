@@ -1,5 +1,6 @@
 import path from 'path';
 import { db } from '../../database/init';
+import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel';
 import { generateFileHash } from '../../utils/fileHash';
 import { ThumbnailGenerator } from '../../utils/thumbnailGenerator';
 import { AutoCollectionService } from '../autoCollectionService';
@@ -41,7 +42,7 @@ export async function generateVideoPosterFrame(
       : await VideoFrameExtractor.generatePosterThumbnail(filePath, compositeHash);
 
     db.prepare(`
-      UPDATE media_metadata
+      UPDATE media_items
       SET thumbnail_path = ?, metadata_updated_date = CURRENT_TIMESTAMP
       WHERE composite_hash = ?
     `).run(thumbnailPath, compositeHash);
@@ -114,13 +115,11 @@ export class VideoMediaProcessor {
 
     let inserted: boolean;
     try {
-      inserted = db.prepare(`
-        INSERT INTO media_metadata (
-          composite_hash, duration, fps, width, height, video_codec, audio_codec, bitrate, first_seen_date,
-          postprocess_status, metadata_extraction_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 'pending', ?)
-        ON CONFLICT(composite_hash) DO NOTHING
-      `).run(fileHash, duration, fps, width, height, videoCodec, audioCodec, bitrate, options.metadataMode === 'background' || !width || !height ? 'pending' : 'completed').changes > 0;
+      inserted = MediaMetadataModel.admit(fileHash, {
+        duration, fps, width, height, video_codec: videoCodec, audio_codec: audioCodec, bitrate,
+        postprocess_status: 'pending',
+        metadata_extraction_status: options.metadataMode === 'background' || !width || !height ? 'pending' : 'completed',
+      });
     } catch (error) {
       return stoppedFileProcessing(failedStage('metadata-row', error, true), stages, {
         compositeHash: fileHash,

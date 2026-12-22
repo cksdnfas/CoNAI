@@ -8,6 +8,7 @@ import { ImageStatsModel } from '../../models/Image/ImageStatsModel';
 import { resolveThumbnailAbsolutePath } from '../../utils/thumbnailGenerator';
 import { fileStoreIncoming } from '../fileStorePaths';
 import { HistoryCommandService } from '../historyCommandService';
+import { pruneUnheldMediaItems, releaseFromLibrary } from '../mediaItems';
 import { PromptCollectionService } from '../promptCollectionService';
 import { SystemMaintenanceLockService } from '../systemMaintenanceLockService';
 import { collectUserDbMediaReferences } from './userMediaReferences';
@@ -20,7 +21,8 @@ import { sweepAudioOrphans, type AudioOrphanResult } from '../audio/audioMainten
  * 1. `image_files` rows marked `missing` that have not been seen for N days.
  * 2. `media_metadata` rows with no file row left, unless something still points at the hash (manual group
  *    membership, an unrestored edit revision, anything in user.db). Keeping a referenced row means a moved file
- *    that comes back re-attaches to its tags, groups and chat references.
+ *    that comes back re-attaches to its tags, groups and chat references. A row a stored file still is only leaves
+ *    the library.
  * 3. Thumbnail files no row points at (old regenerations, rows deleted before the delete path cleaned up).
  * 4. Temp leftovers: empty graph execution folders, stale file-store uploads, stale video frames, Codex job folders
  *    left by a crash or restart.
@@ -226,29 +228,25 @@ async function deleteOrphanMetadata(
     hooks.warn?.(`user.db table ${table} could not be scanned for media references`);
   }
 
-  // Page by rowid over the whole table and decide in JS; a NOT EXISTS filter inside the LIMIT would rescan the
+  // Page by id over the whole library and decide in JS; a NOT EXISTS filter inside the LIMIT would rescan the
   // same leading rows on every page.
   const selectPage = db.prepare(`
     SELECT
-      m.rowid AS rid,
+      m.media_id AS rid,
       m.composite_hash,
       EXISTS (SELECT 1 FROM image_files f WHERE f.composite_hash = m.composite_hash) AS has_file,
       COALESCE(m.metadata_updated_date, m.first_seen_date) < datetime('now', ?) AS is_old
     FROM media_metadata m
-    WHERE m.rowid > ?
-    ORDER BY m.rowid
+    WHERE m.media_id > ?
+    ORDER BY m.media_id
     LIMIT ${PAGE_SIZE}
   `);
   const selectDeleted = (count: number) => db.prepare(`
     SELECT composite_hash, thumbnail_path, prompt, negative_prompt, character_prompt_text, auto_tags
     FROM media_metadata WHERE composite_hash IN (${placeholders(count)})
   `);
-  // The NOT EXISTS re-check closes the window where a file was registered after the page was read.
-  const deleteRow = db.prepare(`
-    DELETE FROM media_metadata
-    WHERE composite_hash = ?
-      AND NOT EXISTS (SELECT 1 FROM image_files WHERE composite_hash = ?)
-  `);
+  // Checking again closes the window where a file was registered after the page was read.
+  const hasFile = db.prepare('SELECT 1 FROM image_files WHERE composite_hash = ? LIMIT 1');
 
   const modifier = daysModifier(options.orphanOlderThanDays);
   let lastRowId = 0;
@@ -278,7 +276,7 @@ async function deleteOrphanMetadata(
           const deletedHashes = new Set<string>();
           db.transaction(() => {
             for (const hash of deletable) {
-              if (deleteRow.run(hash, hash).changes > 0) {
+              if (!hasFile.get(hash) && releaseFromLibrary(hash)) {
                 deletedHashes.add(hash);
               }
             }
@@ -606,6 +604,7 @@ export async function runMediaOrphanCleanup(
 
   hooks.phase?.('orphan-metadata');
   await deleteOrphanMetadata(options, result, hooks);
+  if (!options.dryRun) pruneUnheldMediaItems();
 
   if (options.sweepThumbnails) {
     hooks.phase?.('orphan-thumbnails');

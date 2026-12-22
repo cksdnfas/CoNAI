@@ -58,7 +58,7 @@ test('mcp image vector tools: meaning search, similar content and style, off and
   const { RatingScoreModel } = await import('../src/models/RatingScore')
 
   const folderId = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-  const insertMedia = db.prepare("INSERT INTO media_metadata (composite_hash, prompt, model_name) VALUES (?, ?, 'test-model')")
+  const insertMedia = db.prepare("INSERT INTO media_items (composite_hash, prompt, model_name) VALUES (?, ?, 'test-model')")
   const insertFile = db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_status, file_type, file_size, mime_type) VALUES (?, ?, ?, 'active', 'image', 1, 'image/png')")
   const add = (n: number, name: string) => {
     insertMedia.run(hash(n), `prompt of ${name}`)
@@ -157,7 +157,7 @@ test('mcp image vector tools: meaning search, similar content and style, off and
 
   // Hidden rating tiers: neither as a result nor as the image to compare.
   RatingScoreModel.createTier({ tier_name: '테스트 숨김', min_score: 10000, max_score: null, tier_order: -100, color: '#000000', feed_visibility: 'hide' })
-  db.prepare('UPDATE media_metadata SET rating_score = 10001 WHERE composite_hash = ?').run(hash(2))
+  db.prepare('UPDATE media_items SET rating_score = 10001 WHERE composite_hash = ?').run(hash(2))
   const visible = await call('search_images_by_meaning', { text: 'cat', limit: 5 })
   assert.equal(visible.data.images.some((image: any) => image.composite_hash === hash(2)), false)
   const hiddenTarget = await call('find_similar_images', { composite_hash: hash(2), basis: 'content' })

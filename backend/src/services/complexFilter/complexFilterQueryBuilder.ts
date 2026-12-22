@@ -181,6 +181,8 @@ export function buildComplexFilterQuery(
     WHERE af.composite_hash = im.composite_hash AND af.file_status = 'active'
   )`;
   const finalConditions: string[] = [
+    // An index hint needs the table; every other source is the library view.
+    ...(options.walkFirstSeenIndex ? ['im.in_library = 1'] : []),
     getVisibleImageCondition(),
     getReadyImageCondition(),
     ...(options.includeMediaWithoutActiveFile ? [] : [activeFileCondition]),
@@ -214,7 +216,7 @@ export function buildComplexFilterQuery(
   // one row per media without a GROUP BY, so an index in sort order can serve ORDER BY and LIMIT can stop early
   // instead of grouping and sorting the whole match set.
   const dataSource = options.walkFirstSeenIndex
-    ? `FROM media_metadata im INDEXED BY ${FIRST_SEEN_ORDER_INDEX}`
+    ? `FROM media_items im INDEXED BY ${FIRST_SEEN_ORDER_INDEX}`
     : countFromClause;
   const fromClause = `${dataSource}
     LEFT JOIN image_files if ON if.id = (

@@ -75,10 +75,21 @@ export function ensureFileStoreSchema(db: Database.Database): void {
         CREATE INDEX IF NOT EXISTS idx_stored_files_shared_parent ON stored_file_entries(parent_id,deleted_at);`);
     }).immediate();
   }
-  // The tagger's weighted rating score of an image or video file (contentRating.ts); null: not rated (yet).
   const entryColumns = new Set((db.prepare('PRAGMA table_info(stored_file_entries)').all() as Array<{ name: string }>).map((column) => column.name));
-  if (!entryColumns.has('rating_score')) {
-    db.exec('ALTER TABLE stored_file_entries ADD COLUMN rating_score REAL');
+  // Which media an image or video file is: its media_items row in images.db (storedFileMedia.ts). Null until registered,
+  // and again when its bytes change.
+  if (!entryColumns.has('composite_hash')) db.exec('ALTER TABLE stored_file_entries ADD COLUMN composite_hash TEXT');
+  // Scores and tags from before files shared media_items; storedFileMedia.ts merges them into it, then drops both.
+  if (entryColumns.has('rating_score')) {
+    db.exec(`CREATE TABLE IF NOT EXISTS stored_file_media_meta (
+      file_id TEXT PRIMARY KEY REFERENCES stored_file_entries(id) ON DELETE CASCADE,
+      auto_tags TEXT, library_hash TEXT
+    );
+    -- Linking a file merges what it kept for itself; new bytes make it wrong. Either way it is over.
+    CREATE TRIGGER IF NOT EXISTS stored_file_media_meta_reset AFTER UPDATE OF composite_hash ON stored_file_entries BEGIN
+      DELETE FROM stored_file_media_meta WHERE file_id = NEW.id;
+      UPDATE stored_file_entries SET rating_score = NULL WHERE id = NEW.id;
+    END`);
   }
   // File-store trash: trashed trees keep deleted_at set and share trash_root_id (equals id on the top-level item).
   if (!entryColumns.has('trash_root_id')) db.exec('ALTER TABLE stored_file_entries ADD COLUMN trash_root_id TEXT');
@@ -91,6 +102,7 @@ export function ensureFileStoreSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_stored_files_trash_members
       ON stored_file_entries(trash_root_id)
       WHERE trash_root_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_stored_files_media ON stored_file_entries(composite_hash) WHERE composite_hash IS NOT NULL;
   `);
   if (!hadPrivateContexts) {
     db.exec(`INSERT OR IGNORE INTO chat_private_attachment_contexts (thread_id)
@@ -131,12 +143,6 @@ export function ensureFileStoreSchema(db: Database.Database): void {
       title TEXT, artist TEXT, album TEXT, album_artist TEXT, genre TEXT, track_number INTEGER, year INTEGER,
       has_cover INTEGER NOT NULL DEFAULT 0 CHECK(has_cover IN (0, 1)),
       error TEXT, probed_at TEXT NOT NULL
-    );
-    -- Auto tags of an image or video file (storedFileMedia.ts) and the library copy known for it. Beside the score on
-    -- the entry, both belong to the current bytes: an overwrite deletes the row in its own transaction.
-    CREATE TABLE IF NOT EXISTS stored_file_media_meta (
-      file_id TEXT PRIMARY KEY REFERENCES stored_file_entries(id) ON DELETE CASCADE,
-      auto_tags TEXT, library_hash TEXT
     );
     -- No FK: a later table rebuild must not cascade away the pins; reads join live shared folders.
     CREATE TABLE IF NOT EXISTS stored_audio_mounts (

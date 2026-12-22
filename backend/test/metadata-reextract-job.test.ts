@@ -39,7 +39,7 @@ test('metadata re-extraction starts once, backpressures, cancels and reports fin
   })
 
   const folder = (main.db.prepare('SELECT id FROM watched_folders LIMIT 1').get() as { id: number }).id
-  const insertMetadata = main.db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)')
+  const insertMetadata = main.db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)')
   const insertFile = main.db.prepare(`INSERT INTO image_files
     (composite_hash, file_type, original_file_path, folder_id, file_status, file_size, mime_type, scan_date, last_verified_date)
     VALUES (?, 'image', ?, ?, 'active', 1, 'image/png', ?, ?)`)
@@ -138,7 +138,7 @@ test('metadata re-extraction starts once, backpressures, cancels and reports fin
   await waitFor(() => BackgroundQueueService.getQueueStatus().queueLength === 0 && !BackgroundQueueService.getQueueStatus().processing)
   blocked = false
 
-  main.db.exec('DELETE FROM image_files; DELETE FROM media_metadata')
+  main.db.exec('DELETE FROM image_files; DELETE FROM media_items')
   const names = ['ok', 'retry', 'missing', 'failed']
   names.forEach((name, index) => {
     insertMetadata.run(hash(index + 20_000))
@@ -161,7 +161,7 @@ test('metadata re-extraction starts once, backpressures, cancels and reports fin
   assert.deepEqual(processedOrder, ['ok.png', 'retry.png', 'retry.png', 'failed.png'], 'newest-first candidates run before the undated page')
 
   await waitFor(() => BackgroundQueueService.getQueueStatus().queueLength === 0 && !BackgroundQueueService.getQueueStatus().processing)
-  main.db.exec('DELETE FROM image_files; DELETE FROM media_metadata')
+  main.db.exec('DELETE FROM image_files; DELETE FROM media_items')
   main.db.transaction(() => {
     for (let index = 0; index < 120; index++) {
       insertMetadata.run(hash(index + 30_000))
@@ -201,7 +201,7 @@ test('metadata re-extraction starts once, backpressures, cancels and reports fin
     insertMetadata.run(id)
     insertMetadata.run(later)
     insertFile.run(id, relative, folder, null, null)
-    const markPending = main.db.prepare("UPDATE media_metadata SET metadata_extraction_status='pending', postprocess_status='pending' WHERE composite_hash=?")
+    const markPending = main.db.prepare("UPDATE media_items SET metadata_extraction_status='pending', postprocess_status='pending' WHERE composite_hash=?")
     markPending.run(id)
     const state = () => main.db.prepare('SELECT prompt, metadata_extraction_status FROM media_metadata WHERE composite_hash=?').get(id)
     const calls: string[] = []

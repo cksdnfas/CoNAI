@@ -99,7 +99,7 @@ before(async () => {
   const image = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#cc6633' } }).png().toBuffer()
   await fs.promises.writeFile(imagePath, image)
   const folder = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-  db.prepare("INSERT INTO media_metadata (composite_hash, prompt) VALUES (?, 'library prompt')").run(libraryHash)
+  db.prepare("INSERT INTO media_items (composite_hash, prompt) VALUES (?, 'library prompt')").run(libraryHash)
   db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(libraryHash, imagePath, folder, image.length)
 })
 

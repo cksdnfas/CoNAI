@@ -70,7 +70,7 @@ test('image semantic: index walk, text search, similar images, safety, prune, ro
   const { RatingScoreModel } = await import('../src/models/RatingScore')
 
   const folderId = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-  const insertMedia = db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)')
+  const insertMedia = db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)')
   const insertFile = db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_status, file_type, file_size, mime_type) VALUES (?, ?, ?, ?, ?, 1, ?)")
   const add = (n: number, name: string, status = 'active', type = 'image') => {
     insertMedia.run(hash(n))
@@ -252,7 +252,7 @@ test('image semantic: index walk, text search, similar images, safety, prune, ro
 
   // Hidden rating tiers never come back.
   RatingScoreModel.createTier({ tier_name: '테스트 숨김', min_score: 10000, max_score: null, tier_order: -100, color: '#000000', feed_visibility: 'hide' })
-  db.prepare('UPDATE media_metadata SET rating_score = 10001 WHERE composite_hash = ?').run(hash(2))
+  db.prepare('UPDATE media_items SET rating_score = 10001 WHERE composite_hash = ?').run(hash(2))
   const visibleCats = await searchImagesByText('cat', 3)
   assert.equal(visibleCats?.some((hit) => hit.compositeHash === hash(2)), false)
 
@@ -309,7 +309,7 @@ test('image semantic: index walk, text search, similar images, safety, prune, ro
     const response = await fetch(`${searchOrigin}/api/images/search/complex`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     return { status: response.status, body: await response.json() }
   }
-  db.prepare("UPDATE media_metadata SET model_name = 'excluded-model' WHERE composite_hash = ?").run(hash(8))
+  db.prepare("UPDATE media_items SET model_name = 'excluded-model' WHERE composite_hash = ?").run(hash(8))
   const byMeaning = await complex({ meaning: { text: 'cat' }, pagination: 'cursor', limit: 1 })
   assert.equal(byMeaning.status, 200)
   assert.equal(byMeaning.body.data.total, 2, 'the two visible cats; city/soup score under the floor, the hidden cat is filtered')
@@ -331,7 +331,7 @@ test('image semantic: index walk, text search, similar images, safety, prune, ro
 
   // Media that is gone loses its vector.
   db.prepare('DELETE FROM image_files WHERE composite_hash = ?').run(hash(4))
-  db.prepare('DELETE FROM media_metadata WHERE composite_hash = ?').run(hash(4))
+  db.prepare('DELETE FROM media_items WHERE composite_hash = ?').run(hash(4))
   settingsService.updateEmbeddingSettings({ enabled: false })
   assert.equal(pruneImageVectors(true), 2, 'content and style are both removed, even with embeddings off')
   const { vectorStore } = await import('../src/services/vectors/vectorStore')
@@ -364,7 +364,7 @@ test('image semantic: index walk, text search, similar images, safety, prune, ro
     try {
       await started
       db.prepare('DELETE FROM image_files WHERE composite_hash = ?').run(hash(99))
-      db.prepare('DELETE FROM media_metadata WHERE composite_hash = ?').run(hash(99))
+      db.prepare('DELETE FROM media_items WHERE composite_hash = ?').run(hash(99))
       release()
       await pending
       const { vectorStore } = await import('../src/services/vectors/vectorStore')

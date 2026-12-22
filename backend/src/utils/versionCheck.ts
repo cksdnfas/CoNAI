@@ -33,10 +33,10 @@ export function checkLegacyDatabase(db: Database.Database): LegacyCheckResult {
     `).get();
     result.hasImagesTable = !!imagesTable;
 
-    // media_metadata 테이블 존재 여부 확인
+    // media_metadata 존재 여부 확인 (048부터는 media_items의 뷰)
     const metadataTable = db.prepare(`
       SELECT name FROM sqlite_master
-      WHERE type='table' AND name='media_metadata'
+      WHERE type IN ('table', 'view') AND name='media_metadata'
     `).get();
     result.hasImageMetadataTable = !!metadataTable;
 

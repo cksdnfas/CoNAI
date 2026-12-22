@@ -10,6 +10,7 @@ import { MetadataExtractionError } from '../types/errors';
 import { MediaMetadataModel } from '../models/Image/MediaMetadataModel';
 import { MediaPostprocessVisibilityService } from './mediaPostprocessVisibilityService';
 import type { AIMetadata } from './metadata/types';
+import { shouldBackfillDuplicateMetadata, type ExistingMediaMetadataSummary } from './background-media/mediaProcessingSupport';
 import { SystemMaintenanceLockService } from './systemMaintenanceLockService';
 import { resolveUploadsPath } from '../config/runtimePaths';
 
@@ -28,7 +29,8 @@ function serializeMetadataArray<T>(value: T[] | undefined): string | null {
   return Array.isArray(value) && value.length > 0 ? JSON.stringify(value) : null;
 }
 
-function metadataPersistenceFields(aiInfo: AIMetadata) {
+/** The media row's columns for the generation info read from a file. */
+export function metadataPersistenceFields(aiInfo: AIMetadata) {
   const prompt = aiInfo.prompt || aiInfo.positive_prompt || null;
   const negativePrompt = aiInfo.negative_prompt || aiInfo.uc || null;
   const modelReferences = aiInfo.model_references ?? [];
@@ -453,7 +455,7 @@ export class BackgroundQueueService {
         if (!stream?.width || !stream.height) {
           const { VideoProcessor } = await import('./videoProcessor');
           const metadata = await VideoProcessor.extractMetadata(filePath);
-          saveVideo = () => db.prepare(`UPDATE media_metadata SET width = ?, height = ?, duration = ?, fps = ?, video_codec = ?, audio_codec = ?, bitrate = ?
+          saveVideo = () => db.prepare(`UPDATE media_items SET width = ?, height = ?, duration = ?, fps = ?, video_codec = ?, audio_codec = ?, bitrate = ?
             WHERE composite_hash = ?`).run(metadata.width, metadata.height, metadata.duration, metadata.fps,
             metadata.video_codec, metadata.audio_codec, metadata.bitrate, compositeHash);
         }
@@ -463,12 +465,19 @@ export class BackgroundQueueService {
       throw error;
     }
     const persistence = metadataPersistenceFields(aiInfo);
+    // A row that came from the file store may know its prompt (or a person's edit of it); a first look at this file, maybe a
+    // copy stripped of it, must not replace that.
+    let keepsKnown = false;
 
     // media_metadata 업데이트
     try {
       const committed = MediaPostprocessVisibilityService.finishMetadataExtraction(compositeHash, 'completed', () => {
         if (!stillLinked()) return false;
-        if (file.file_type !== 'video') return MediaMetadataModel.update(compositeHash, persistence.updates);
+        if (file.file_type !== 'video') {
+          const known = MediaMetadataModel.findByHash(compositeHash) as (ExistingMediaMetadataSummary & { metadata_extraction_status: string }) | null;
+          keepsKnown = known?.metadata_extraction_status === 'pending' && !shouldBackfillDuplicateMetadata(known);
+          return keepsKnown || MediaMetadataModel.update(compositeHash, persistence.updates);
+        }
         saveVideo?.();
         return true;
       });
@@ -505,7 +514,7 @@ export class BackgroundQueueService {
     }
 
     // 프롬프트가 있으면 프롬프트 수집 작업 추가
-    if (persistence.hasCollectablePrompt) {
+    if (keepsKnown || persistence.hasCollectablePrompt) {
       try {
         this.enqueuePrompt(filePath, compositeHash);
       } catch (error) {

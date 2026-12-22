@@ -134,7 +134,7 @@ export class PromptSuggestService {
         requestPromptSearchIndexBackfill();
       }
 
-      const rows = db.prepare(`SELECT im.prompt FROM media_metadata im WHERE ${where} ORDER BY im.rowid DESC LIMIT ?`)
+      const rows = db.prepare(`SELECT im.prompt FROM media_metadata im WHERE ${where} ORDER BY im.media_id DESC LIMIT ?`)
         .all(...params, RELATED_SAMPLE_ROWS) as Array<{ prompt: string | null }>;
       for (const row of rows) {
         const terms = extractPromptTerms(row.prompt ?? '');

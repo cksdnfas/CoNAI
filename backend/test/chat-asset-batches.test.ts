@@ -244,7 +244,7 @@ test('character asset batches: durable jobs, dependencies, review and approved a
     const near = { perceptualHash: '0'.repeat(16), dHash: '0'.repeat(16), aHash: '0'.repeat(16) }
     const nearer = { ...near, perceptualHash: `${'0'.repeat(15)}1` }
     const saved = images.db.prepare('SELECT composite_hash, perceptual_hash, dhash, ahash FROM media_metadata WHERE composite_hash IN (?, ?, ?)').all(candidate, other, reference) as Array<{ composite_hash: string; perceptual_hash: string | null; dhash: string | null; ahash: string | null }>
-    const setHashes = images.db.prepare('UPDATE media_metadata SET perceptual_hash = ?, dhash = ?, ahash = ? WHERE composite_hash = ?')
+    const setHashes = images.db.prepare('UPDATE media_items SET perceptual_hash = ?, dhash = ?, ahash = ? WHERE composite_hash = ?')
     setHashes.run(near.perceptualHash, near.dHash, near.aHash, candidate)
     setHashes.run(nearer.perceptualHash, nearer.dHash, nearer.aHash, other)
     setHashes.run('f'.repeat(16), 'f'.repeat(16), 'f'.repeat(16), reference)
@@ -502,13 +502,13 @@ test('character asset batches: durable jobs, dependencies, review and approved a
     assert.throws(() => parseChatAssetVisionReview('{"same_person":true,"expression":"","flaw":null}'), /결과 형식/)
     const count = requests.length
     const oldRating = images.db.prepare('SELECT rating_score FROM media_metadata WHERE composite_hash = ?').get(reference) as { rating_score: number | null }
-    images.db.prepare('UPDATE media_metadata SET rating_score = 0.99 WHERE composite_hash = ?').run(reference)
+    images.db.prepare('UPDATE media_items SET rating_score = 0.99 WHERE composite_hash = ?').run(reference)
     try {
       sub.mock.method(ImageSafetyService, 'isHidden', (score: number | null) => score === 0.99)
       await assert.rejects(reviewChatAssetVision(requester, profile.id, reviewed.id, '아바타', input), /검수 이미지를 볼 수 없/)
       assert.equal(requests.length, count)
     } finally {
-      images.db.prepare('UPDATE media_metadata SET rating_score = ? WHERE composite_hash = ?').run(oldRating.rating_score, reference)
+      images.db.prepare('UPDATE media_items SET rating_score = ? WHERE composite_hash = ?').run(oldRating.rating_score, reference)
     }
     sub.mock.method(ImageSafetyService, 'isHidden', () => true)
     await assert.rejects(reviewChatAssetVision(requester, profile.id, reviewed.id, '아바타', input), /더 이상 사용할 수 없어|이미지를 볼 수 없어/)

@@ -455,16 +455,16 @@ export class PromptSimilarityService {
     const settings = this.getEffectiveSettings();
     const total = (db.prepare('SELECT COUNT(*) AS c FROM media_metadata').get() as { c: number }).c;
     const nextPage = db.prepare(`
-      SELECT rowid AS row_id, composite_hash, prompt, negative_prompt, auto_tags
+      SELECT media_id AS row_id, composite_hash, prompt, negative_prompt, auto_tags
       FROM media_metadata
-      WHERE rowid > ?
-      ORDER BY rowid
+      WHERE media_id > ?
+      ORDER BY media_id
       LIMIT ${LIBRARY_BATCH_SIZE}
     `);
     type RebuildRow = Pick<ImageMetadataRecord, 'composite_hash' | 'prompt' | 'negative_prompt' | 'auto_tags'> & { row_id: number };
 
     const updateStatement = db.prepare(`
-      UPDATE media_metadata
+      UPDATE media_items
       SET
         prompt_similarity_algorithm = ?,
         prompt_similarity_version = ?,

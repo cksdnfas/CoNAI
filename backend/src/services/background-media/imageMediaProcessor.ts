@@ -4,6 +4,7 @@ import { db } from '../../database/init';
 import { ThumbnailGenerator } from '../../utils/thumbnailGenerator';
 import { ImageSimilarityService } from '../imageSimilarity';
 import { MediaImageFeaturesModel } from '../../models/Image/MediaImageFeaturesModel';
+import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel';
 import { MediaPostprocessVisibilityService } from '../mediaPostprocessVisibilityService';
 import { MediaPostprocessCoordinator } from './mediaPostprocessCoordinator';
 import {
@@ -115,23 +116,17 @@ export class ImageMediaProcessor {
     let conflicting: ExistingMediaMetadataSummary | undefined;
     try {
       conflicting = db.transaction(() => {
-        const inserted = db.prepare(`
-          INSERT INTO media_metadata (
-            composite_hash, perceptual_hash, dhash, ahash,
-            width, height, thumbnail_path,
-            postprocess_status, metadata_extraction_status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 'pending')
-          ON CONFLICT(composite_hash) DO NOTHING
-        `).run(
-          hashes.compositeHash,
-          hashes.perceptualHash,
-          hashes.dHash,
-          hashes.aHash,
-          imageInfo.width,
-          imageInfo.height,
-          thumbnailPath,
-        ).changes > 0;
-        if (!inserted) return findExistingMediaMetadataSummary(hashes.compositeHash);
+        const admitted = MediaMetadataModel.admit(hashes.compositeHash, {
+          perceptual_hash: hashes.perceptualHash,
+          dhash: hashes.dHash,
+          ahash: hashes.aHash,
+          width: imageInfo.width,
+          height: imageInfo.height,
+          thumbnail_path: thumbnailPath,
+          postprocess_status: 'pending',
+          metadata_extraction_status: 'pending',
+        });
+        if (!admitted) return findExistingMediaMetadataSummary(hashes.compositeHash);
         MediaImageFeaturesModel.setHistogram(hashes.compositeHash, colorHistogram);
         return undefined;
       })();

@@ -11,6 +11,7 @@ import { getUserSettingsDb } from '../database/userSettingsDb';
 import { ensureFileOwnerDirectory, ensureFileStoreDirectories, fileStoreIncoming, migrateFileStoreLayout, storedFilePath, fileStoreThumbnailPath } from './fileStorePaths';
 import { FileStoreRevisions } from './fileStoreRevisions';
 import { afterFileStoreCommit, installStoredBlob, withFileStoreWrites } from './fileStoreWriteTransaction';
+import { schedulePruneUnheldMediaItems } from './mediaItems';
 import { settingsService } from './settingsService';
 import { AuthAccount } from '../models/AuthAccount';
 import { hasConfiguredAuth } from './auth/sessionAccess';
@@ -24,6 +25,7 @@ export type FileRow = {
   kind: 'file' | 'folder'; mime_type: string | null; size: number; created_at: string; updated_at: string;
   deleted_at?: string | null;
   chat_owner_key?: string | null;
+  composite_hash?: string | null;
   trash_root_id?: string | null;
   trash_original_parent_id?: string | null;
   trash_original_path?: string | null;
@@ -323,9 +325,9 @@ function trashReplacedBytes(owner: string, previous: FileRow) {
   if (!fs.existsSync(source)) return;
   const id = crypto.randomBytes(16).toString('hex');
   const chain = ancestors(owner, previous.parent_id);
-  getUserSettingsDb().prepare(`INSERT INTO stored_file_entries (id, owner_key, parent_id, name, name_key, kind, size, mime_type, created_at, updated_at,
-    deleted_at, trash_root_id, trash_original_parent_id, trash_original_path) VALUES (?, ?, NULL, ?, ?, 'file', ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)`)
-    .run(id, previous.owner_key, previous.name, previous.name_key, previous.size, previous.mime_type, previous.created_at, previous.updated_at,
+  getUserSettingsDb().prepare(`INSERT INTO stored_file_entries (id, owner_key, parent_id, name, name_key, kind, size, mime_type, composite_hash, created_at, updated_at,
+    deleted_at, trash_root_id, trash_original_parent_id, trash_original_path) VALUES (?, ?, NULL, ?, ?, 'file', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)`)
+    .run(id, previous.owner_key, previous.name, previous.name_key, previous.size, previous.mime_type, previous.composite_hash ?? null, previous.created_at, previous.updated_at,
       id, previous.parent_id, chain.length > 0 ? `/${chain.map((entry) => entry.name).join('/')}` : '/');
   const staged = path.join(fileStoreIncoming, `${crypto.randomBytes(16).toString('hex')}.tmp`);
   try {
@@ -532,10 +534,9 @@ export const FileStoreService = {
           }
           // Bytes no version keeps go to the trash first while delete protection is on.
           if (!kept && !isChatAttachmentOwner(owner) && settingsService.loadSettings().general.deleteProtection.enabled) trashReplacedBytes(owner, previous);
-          getUserSettingsDb().prepare('UPDATE stored_file_entries SET size = ?, mime_type = ?, rating_score = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+          // Other bytes, other media; its prompt, tags and score belong to the old one.
+          getUserSettingsDb().prepare('UPDATE stored_file_entries SET size = ?, mime_type = ?, composite_hash = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
             .run(size, /^[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+$/.test(file.mimetype) ? file.mimetype : 'application/octet-stream', previous.id);
-          // Tags, score and library copy describe the replaced bytes.
-          getUserSettingsDb().prepare('DELETE FROM stored_file_media_meta WHERE file_id = ?').run(previous.id);
           getUserSettingsDb().prepare("DELETE FROM search_db.search_documents WHERE source = 'file' AND source_id = ?").run(previous.id);
           installStoredBlob(file.path, previous.id, true);
           return [toEntry(requireRow(owner, previous.id))];
@@ -555,6 +556,7 @@ export const FileStoreService = {
         FileStoreRevisions.setWriter(replace.id, replace.source ?? null);
         if (kept) FileStoreRevisions.trim(replace.id);
         afterFileStoreCommit(() => fs.rmSync(fileStoreThumbnailPath(replace.id), { force: true }));
+        afterFileStoreCommit(schedulePruneUnheldMediaItems);
       }
       notifyChange({ owner, action: 'write', entries: [...created, ...entries].map((entry) => ({ id: entry.id, kind: entry.kind, name: entry.name, parentId: entry.parentId })) });
       return entries;
@@ -975,8 +977,7 @@ export const FileStoreService = {
             // Too large for a version: keep the bytes in the trash instead while delete protection is on.
             else if (!isChatAttachmentOwner(owner) && settingsService.loadSettings().general.deleteProtection.enabled) trashReplacedBytes(owner, requireRow(owner, id));
           }
-          getUserSettingsDb().prepare('UPDATE stored_file_entries SET size = ?, mime_type = ?, rating_score = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(data.length, textMimeType(name), id);
-          getUserSettingsDb().prepare('DELETE FROM stored_file_media_meta WHERE file_id = ?').run(id);
+          getUserSettingsDb().prepare('UPDATE stored_file_entries SET size = ?, mime_type = ?, composite_hash = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(data.length, textMimeType(name), id);
           // A rewrite in the same second at the same size would look unchanged to the search cache.
           getUserSettingsDb().prepare("DELETE FROM search_db.search_documents WHERE source = 'file' AND source_id = ?").run(id);
         } else {
@@ -987,6 +988,7 @@ export const FileStoreService = {
         const row = requireRow(owner, id);
         FileStoreRevisions.setWriter(id, options.source ?? null);
         afterFileStoreCommit(() => fs.rmSync(fileStoreThumbnailPath(id), { force: true }));
+        if (existing) afterFileStoreCommit(schedulePruneUnheldMediaItems);
         if (!options.silent) notifyChange({ owner, action: 'write', entries: [changedEntry(row)] });
         if (options.source) {
           const event = { owner, entry: toEntry(row), source: options.source, created: !existing };
@@ -1149,7 +1151,10 @@ export const FileStoreService = {
       }
       return count;
     });
-    if (removed > 0) scheduleDeletedFilePurge();
+    if (removed > 0) {
+      schedulePruneUnheldMediaItems();
+      scheduleDeletedFilePurge();
+    }
     return removed;
   },
 

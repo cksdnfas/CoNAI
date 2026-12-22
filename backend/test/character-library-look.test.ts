@@ -230,7 +230,7 @@ test('character looks: dictionary sorting, legacy text, tag search and filters, 
       references: [{ hash: deletedHash, category: 'Official' }],
     })
     images.db.prepare('DELETE FROM image_files WHERE composite_hash = ?').run(deletedHash)
-    images.db.prepare('DELETE FROM media_metadata WHERE composite_hash = ?').run(deletedHash)
+    images.db.prepare('DELETE FROM media_items WHERE composite_hash = ?').run(deletedHash)
     assert.equal(activeMediaFile(deletedHash), null)
     const imported = await library.importCharacterCatalogReferences(gallery.id, { character: 'gallery_regression', revision: gallery.revision }, true, true)
     assert.equal(imported.added, 1)

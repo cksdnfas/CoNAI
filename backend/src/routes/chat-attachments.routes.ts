@@ -6,7 +6,7 @@ import { requireAttach, requireEdit } from '../middleware/authMiddleware'
 import { createUploadStorage, wrapUploadMiddleware, MAX_UPLOAD_FILE_SIZE_BYTES, MAX_MULTIPLE_UPLOAD_FILES, MAX_MULTIPLE_UPLOAD_TOTAL_BYTES } from '../middleware/upload'
 import { FileStoreError, FileStoreService, assertFileTypeAllowed, chatAttachmentOwner, fileOwnerKey, parseFileId } from '../services/fileStoreService'
 import { storeFile } from '../services/fileLibraryTransfer'
-import { storedImageInfo, storedMediaMeta, tagStoredFile } from '../services/storedFileMedia'
+import { registerStoredMedia, storedImageInfo, storedMedia, tagStoredFile } from '../services/storedFileMedia'
 import { ensureFileStoreDirectories, fileStoreIncoming } from '../services/fileStorePaths'
 import { getRequesterAccountId, isAdminRequest } from './requester-session-helpers'
 import { parseId, requireChatAccess } from './codex-chat-route-helpers'
@@ -51,6 +51,7 @@ router.post('/upload', requireAttach, (req, res, next) => {
     requireUploadThread(req)
     const data = FileStoreService.upload(owner(req), null, files, res.locals.allowAnyType === true)
     FileStoreService.purgeDeleted()
+    void registerStoredMedia()
     res.status(201).json({ success: true, data })
   } finally {
     await Promise.all(files.map(file => fs.promises.rm(file.path, { force: true })))
@@ -88,7 +89,7 @@ router.post('/:id/store', requireEdit, asyncHandler(async (req, res) => {
   res.socket?.setTimeout(0)
   res.status(201).json({ success: true, data: await storeFile({
     owner: fileOwnerKey(getRequesterAccountId(req)), parentId: parseFileId(req.body?.parentId, true), name: entry.name, mimeType: entry.mimeType ?? 'application/octet-stream',
-    source: filePath, allowAnyType: isAdminRequest(req), onTaken: 'rename', media: storedMediaMeta(entry.id),
+    source: filePath, allowAnyType: isAdminRequest(req), onTaken: 'rename', compositeHash: storedMedia(entry.id)?.composite_hash,
   }) })
 }))
 

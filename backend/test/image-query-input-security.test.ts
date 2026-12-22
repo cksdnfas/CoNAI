@@ -33,7 +33,7 @@ test('sort and rating inputs from requests never become SQL text', async () => {
   const db = main.db
 
   const folderId = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-  const insertMedia = db.prepare("INSERT INTO media_metadata (composite_hash, prompt, first_seen_date, auto_tags) VALUES (?, 'p', ?, ?)")
+  const insertMedia = db.prepare("INSERT INTO media_items (composite_hash, prompt, first_seen_date, auto_tags) VALUES (?, 'p', ?, ?)")
   const insertFile = db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_status, file_size, mime_type) VALUES (?, ?, ?, 'active', 1, 'image/png')")
   db.transaction(() => {
     for (const n of [1, 2, 3]) {

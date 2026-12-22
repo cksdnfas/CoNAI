@@ -398,7 +398,7 @@ test('trusted extensions preserve package, caller, explicit approval and externa
       main.db.prepare('INSERT OR IGNORE INTO watched_folders(folder_path,folder_name) VALUES(?,?)').run(path.dirname(libraryFile), 'review-library')
       const folderId = (main.db.prepare('SELECT id FROM watched_folders WHERE folder_path=?').get(path.dirname(libraryFile)) as { id: number }).id
       const groupId = Number(main.db.prepare('INSERT INTO groups(name) VALUES(?)').run('review-library').lastInsertRowid)
-      main.db.prepare("INSERT INTO media_metadata(composite_hash,postprocess_status,rating_score) VALUES(?,'ready',1)").run(libraryHash)
+      main.db.prepare("INSERT INTO media_items(composite_hash,postprocess_status,rating_score) VALUES(?,'ready',1)").run(libraryHash)
       main.db.prepare("INSERT INTO image_files(composite_hash,original_file_path,folder_id,file_size,mime_type,file_status) VALUES(?,?,?,?,'image/png','active')").run(libraryHash, libraryFile, folderId, fs.statSync(libraryFile).size)
       main.db.prepare('INSERT INTO image_groups(group_id,composite_hash) VALUES(?,?)').run(groupId, libraryHash)
       seed('library-media-ref', 'library.json', JSON.stringify({ source: 'library', groupId, compositeHash: libraryHash }))
@@ -413,10 +413,10 @@ test('trusted extensions preserve package, caller, explicit approval and externa
       const preview = artifactMedia.issuePluginArtifactMedia(connected.id, { artifactId: artifact.artifact_id }, alice)
       assert.equal(artifactMedia.resolvePluginArtifactMedia(preview.token).absolutePath, libraryFile)
       assert.throws(() => artifactMedia.issuePluginArtifactMedia(connected.id, { artifactId: artifact.artifact_id }, bob))
-      main.db.prepare("UPDATE media_metadata SET postprocess_status='pending' WHERE composite_hash=?").run(libraryHash)
+      main.db.prepare("UPDATE media_items SET postprocess_status='pending' WHERE composite_hash=?").run(libraryHash)
       assert.throws(() => artifactMedia.resolvePluginArtifactMedia(preview.token), /없거나/)
       await assert.rejects(projectHost.resolvePluginWorkspaceMedia(libraryGrant.token), /사용할 수 없는/)
-      main.db.prepare("UPDATE media_metadata SET postprocess_status='ready' WHERE composite_hash=?").run(libraryHash)
+      main.db.prepare("UPDATE media_items SET postprocess_status='ready' WHERE composite_hash=?").run(libraryHash)
       const { RatingScoreModel } = await import('../src/models/RatingScore')
       const tier = RatingScoreModel.getAllTiers().find(item => item.min_score <= 1 && (item.max_score === null || item.max_score > 1))!
       try {

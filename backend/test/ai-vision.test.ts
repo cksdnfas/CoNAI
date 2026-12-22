@@ -34,7 +34,7 @@ test('ai vision: outdated Kaloscope results are counted and re-queued, current o
   const { kaloscopeTaggerService } = await import('../src/services/kaloscopeTaggerService')
   const { KALOSCOPE_MODEL } = await import('../src/services/autoTagsComposeService')
 
-  const insert = db.prepare('INSERT INTO media_metadata (composite_hash, auto_tags) VALUES (?, ?)')
+  const insert = db.prepare('INSERT INTO media_items (composite_hash, auto_tags) VALUES (?, ?)')
   db.transaction(() => {
     insert.run(hash(1), JSON.stringify({ version: 2, tagger: { model: 'vit' }, kaloscope: { model: 'kaloscope-onnx', status: 'success', artists: { a: 0.9 } } }))
     insert.run(hash(2), JSON.stringify({ version: 2, tagger: { model: 'vit' }, kaloscope: { model: KALOSCOPE_MODEL, status: 'success', artists: { b: 0.8 } } }))
@@ -54,7 +54,7 @@ test('ai vision: outdated Kaloscope results are counted and re-queued, current o
   assert.deepEqual(JSON.parse(autoTags(1)), { version: 2, tagger: { model: 'vit' } })
   assert.equal(JSON.parse(autoTags(2)).kaloscope.model, KALOSCOPE_MODEL)
   // The media_metadata triggers re-arm the auto-tag queue for the dropped results only.
-  db.prepare("UPDATE media_metadata SET auto_tag_state = 'done' WHERE composite_hash = ?").run(hash(2))
+  db.prepare("UPDATE media_items SET auto_tag_state = 'done' WHERE composite_hash = ?").run(hash(2))
   const state = (n: number) => (db.prepare('SELECT auto_tag_state FROM media_metadata WHERE composite_hash = ?').get(hash(n)) as { auto_tag_state: string }).auto_tag_state
   assert.equal(state(1), 'pending')
   assert.equal(state(2), 'done')
@@ -87,7 +87,7 @@ test('overlapping manual and scheduled results preserve the latest tags, score, 
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, 'test worker input')
   const id = hash(30001)
-  db.prepare("INSERT INTO media_metadata (composite_hash, metadata_extraction_status, postprocess_status) VALUES (?, 'completed', 'pending')").run(id)
+  db.prepare("INSERT INTO media_items (composite_hash, metadata_extraction_status, postprocess_status) VALUES (?, 'completed', 'pending')").run(id)
   db.prepare(`INSERT INTO image_files (composite_hash, original_file_path, file_type, folder_id, file_status, file_size, mime_type)
     VALUES (?, 'overlap.png', 'image', (SELECT min(id) FROM watched_folders), 'active', 17, 'image/png')`).run(id)
   let started!: () => void, resume!: () => void

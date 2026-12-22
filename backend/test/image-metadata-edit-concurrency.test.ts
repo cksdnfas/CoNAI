@@ -33,7 +33,7 @@ async function makeImage(hash: string) {
   const bytes = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#123456' } }).png().toBuffer()
   await fs.promises.writeFile(filePath, bytes)
   const folderId = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-  db.prepare('INSERT INTO media_metadata (composite_hash, prompt) VALUES (?, ?)').run(hash, 'original')
+  db.prepare('INSERT INTO media_items (composite_hash, prompt) VALUES (?, ?)').run(hash, 'original')
   const fileId = Number(db.prepare(`
     INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type)
     VALUES (?, ?, ?, ?, 'image/png')
@@ -120,7 +120,7 @@ test('a same-second metadata change conflicts before replacement', async (t) => 
   t.after(async () => { await client.close(); await server.close() })
   const saving = client.callTool({ name: 'update_image_metadata', arguments: { composite_hash: hash, metadataPatch: { prompt: 'edit' } } })
   await rewrite.entered
-  db.prepare('UPDATE media_metadata SET prompt = ? WHERE composite_hash = ?').run('external edit', hash)
+  db.prepare('UPDATE media_items SET prompt = ? WHERE composite_hash = ?').run('external edit', hash)
   rewrite.release()
   const result = await saving
   assert.equal(result.isError, true)
@@ -143,7 +143,7 @@ test('scan and unrelated metadata changes do not conflict with an edit', async (
   const saving = ImageMetadataEditService.saveMetadata(hash, { metadataPatch: { prompt: 'edit' } })
   await rewrite.entered
   db.prepare("UPDATE image_files SET last_verified_date = '2030-01-01', scan_date = '2030-01-01' WHERE id = ?").run(image.fileId)
-  db.prepare("UPDATE media_metadata SET model_name = 'other edit', rating_score = 1, metadata_updated_date = '2030-01-01' WHERE composite_hash = ?").run(hash)
+  db.prepare("UPDATE media_items SET model_name = 'other edit', rating_score = 1, metadata_updated_date = '2030-01-01' WHERE composite_hash = ?").run(hash)
   rewrite.release()
   const result = await saving
   assert.ok(fs.existsSync(result.image.original_file_path))

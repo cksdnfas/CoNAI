@@ -334,7 +334,7 @@ test('comfy chat authoring: seed rule, check_comfy_workflow, editor operations',
     const libraryPath = path.join(runtimePaths.uploadsDir, 'refmod-library.png')
     await fs.promises.writeFile(libraryPath, source)
     const folderId = (db.prepare('SELECT id FROM watched_folders ORDER BY id LIMIT 1').get() as { id: number }).id
-    db.prepare('INSERT INTO media_metadata (composite_hash) VALUES (?)').run(hash)
+    db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash)
     db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(hash, 'refmod-library.png', folderId, source.length)
     const director = {
       ...templateJson[1].inputs,
@@ -410,9 +410,9 @@ test('comfy chat authoring: seed rule, check_comfy_workflow, editor operations',
     assert.deepEqual(Buffer.from(await mediaResponse.arrayBuffer()), source)
     assert.equal((await fetch(mediaUrl, { headers: { 'If-None-Match': mediaResponse.headers.get('etag')! } })).status, 304)
     const libraryMediaUrl = `http://127.0.0.1:${proxyAddress.port}${saved.members[1].media_url}`
-    db.prepare("UPDATE media_metadata SET postprocess_status = 'pending' WHERE composite_hash = ?").run(hash)
+    db.prepare("UPDATE media_items SET postprocess_status = 'pending' WHERE composite_hash = ?").run(hash)
     assert.equal((await fetch(libraryMediaUrl)).status, 404, 'library processing visibility is enforced')
-    db.prepare("UPDATE media_metadata SET postprocess_status = 'ready' WHERE composite_hash = ?").run(hash)
+    db.prepare("UPDATE media_items SET postprocess_status = 'ready' WHERE composite_hash = ?").run(hash)
     const libraryMedia = await fetch(libraryMediaUrl)
     assert.equal(libraryMedia.status, 200)
     assert.equal(libraryMedia.headers.get('content-type'), 'image/png')

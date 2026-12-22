@@ -67,7 +67,7 @@ class DatabaseReset {
       'image_files',
 
       // 부모 테이블
-      'media_metadata',
+      'media_items',
       'groups',
       'watched_folders',
 
@@ -159,7 +159,7 @@ class DatabaseReset {
     console.log('🔍 테이블 구조 확인...\n');
 
     const requiredTables = [
-      'media_metadata',
+      'media_items',
       'image_files',
       'watched_folders',
       'groups',

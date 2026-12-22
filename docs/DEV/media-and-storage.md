@@ -48,13 +48,26 @@ Codex 프로젝트 홈과 Claude·Pi 프로젝트 세션은 기존 일반 채팅
 | 파일함 | [fileStoreService.ts](../../backend/src/services/fileStoreService.ts), [storedFileMedia.ts](../../backend/src/services/storedFileMedia.ts), [fileLibraryTransfer.ts](../../backend/src/services/fileLibraryTransfer.ts), `frontend/src/features/files/` | [파일](../../docs/GUIDE/FILES.md) |
 | AI 워커 | `backend/python/`, [설명](../../backend/python/README.md). 영상 프레임은 WD·Kaloscope 최대 8장, PixAI 최대 4장씩 묶어 추론하고(`BATCH_LIMIT`), LaMa는 CUDA 추론 뒤 `torch.cuda.empty_cache()`를 부른다 | [설정](../../docs/GUIDE/SETTINGS_OVERVIEW.md) |
 
+### 통합 미디어 테이블
+
+그림·영상 하나의 정보(프롬프트·모델·크기·태그·점수)는 어디에 파일이 있든 images.db `media_items`의 해시당 한 행뿐이다. 라이브러리의 `image_files`와 파일함·휴지통·채팅 첨부의 `stored_file_entries.composite_hash`(user.db)는 그 해시의 파일이 어디 있는지만 적는다. 공용 함수는 [mediaItems.ts](../../backend/src/services/mediaItems.ts), 구조는 [048 마이그레이션](../../backend/src/database/migrations/048_unify_media_items.ts)에 있다.
+
+- 읽기: `media_metadata`는 `in_library = 1`인 행만 보이는 뷰다. 갤러리·검색·통계·그룹 코드는 계속 이 이름으로 읽으므로 조건을 빠뜨려도 파일함 그림이 새지 않는다. 파일함까지 봐야 하는 코드만 `media_items`를 읽는다.
+- 쓰기: 뷰에는 쓸 수 없으므로 항상 `media_items`에 쓴다. 뷰에는 `rowid`가 없어 `media_id`를 쓰고, `INDEXED BY`가 필요하면 `media_items`에 `in_library = 1`을 붙인다. 새 인덱스는 `WHERE in_library = 1` 부분 인덱스로 만든다.
+- 들어오기: 라이브러리 등록은 `MediaMetadataModel.admit`이 새 행을 만들거나 파일함이 갖고 있던 행을 정보와 함께 라이브러리로 올린다. 처음 추출은 이미 아는 프롬프트를 덮지 않는다.
+- 나가기: 라이브러리에서 지우면 `releaseFromLibrary`가 파일함·첨부에 같은 파일이 있으면 행을 남기고 라이브러리에서만 빼고, 없으면 지운다. 아무도 쓰지 않게 된 행은 `pruneUnheldMediaItems`가 지운다. 유사도 색인·태그 검색 색인·그룹은 라이브러리 행에만 있고, 프롬프트 전문 색인은 모든 행에 있다.
+- 식별: 정지 이미지는 픽셀 해시(`imageIdentityService.ts`), 영상·GIF는 파일 MD5, 라이브러리가 받지 않는 형식(PSD·SVG·HEIC 등)은 파일 내용 SHA-256이다. 같은 그림의 사본끼리는 빈 정보만 채운다.
+- 파일함 쪽은 [storedFileMedia.ts](../../backend/src/services/storedFileMedia.ts)의 `ensureStoredMedia`만 행을 만들고 잇는다. 쓰인 파일은 1초 뒤 차례로, 예전 파일은 시작할 때 `registerStoredMedia`가 하나씩 뒤에서 잇는다. 예전 `stored_file_media_meta`·`rating_score`는 다 옮긴 뒤 사라진다.
+- 권한은 행이 아니라 파일에 있다. 채팅 첨부는 계속 첨부 ID와 소유 계정으로만 열리고 응답에 해시를 싣지 않는다.
+- 048을 처음 적용하기 직전에 `images.db`와 `user.db`를 `database/backups/before-unified-media/`에 한 번 백업한다. 실패하면 마이그레이션하지 않고 시작을 멈춘다. 이전 버전으로 돌아가려면 이 백업이 필요하다.
+
 ### 항목 도구
 
 라이브러리 항목과 파일함 파일에 쓰는 도구는 `frontend/src/features/item-tools/`와 아래 서비스를 공유한다. HTTP 계약과 권한은 [공용 연결 목록](../GUIDE/PLUGIN_DEVELOPMENT.md#현재-공용-연결-목록), 화면 규칙은 [프론트 구조](../../frontend/APP_ARCHITECTURE.md)에 있다.
 
 - 메뉴: `useItemMenu`가 순서가 정해진 ⋯ 목록 하나를 만들고 화면은 `ItemMenuSlots`만 채운다. 그림 목록은 `useTileMenu`를 `ImageList`의 `getItemMenu`로 넘긴다. 채팅 첨부에는 태그 추출·생성에 쓰기·파일함에 저장만 나온다.
-- 복사: 파일함과 라이브러리 사이의 복사는 [fileLibraryTransfer.ts](../../backend/src/services/fileLibraryTransfer.ts)만 한다. 화면(`useItemTransfer`)·MCP·에이전트 PC가 같은 함수를 부른다. 복사하기 전에 라이브러리 해시를 계산해 이미 있는 항목을 찾고, 태그와 점수를 함께 넘긴다. 오디오 후보는 `audio/audioFileStoreCopy.ts`, 채팅 첨부는 `attachments/:id/store`가 같은 `storeFile`로 저장한다.
-- 파일 태그: `stored_file_media_meta`(태그, 라이브러리 사본 해시)와 `stored_file_entries.rating_score`는 지금 바이트에 속한다. 업로드 교체와 `writeText`가 같은 트랜잭션에서 지우고, 휴지통 복원은 유지한다. 사본 해시는 힌트라 쓸 때마다 라이브러리에서 다시 확인한다.
+- 복사: 파일함과 라이브러리 사이의 복사는 [fileLibraryTransfer.ts](../../backend/src/services/fileLibraryTransfer.ts)만 한다. 화면(`useItemTransfer`)·MCP·에이전트 PC가 같은 함수를 부른다. 복사하기 전에 파일의 미디어 해시로 이미 있는 항목을 찾는다. 프롬프트·태그·점수는 양쪽이 같은 행을 보므로 따로 옮기지 않는다. 오디오 후보는 `audio/audioFileStoreCopy.ts`, 채팅 첨부는 `attachments/:id/store`가 같은 `storeFile`로 저장한다.
+- 파일 태그: 태그와 점수는 파일이 가리키는 [통합 미디어 행](#통합-미디어-테이블)에 있다. 업로드 교체와 `writeText`가 같은 트랜잭션에서 `composite_hash`를 비우고, 덮어쓰기 전 파일은 휴지통으로 갈 때 해시를 가져간다. 휴지통 복원은 유지한다.
 - 태그 추출: `mediaTaggingRuns.ts`가 라이브러리 해시와 파일 리비전별로 실행 하나를 공유한다. 올린 파일의 자동 등급 판정은 하나씩 낮은 우선순위로 돌고, 사람이 누르면 그 줄에서 빠져 바로 시작한다. 실패 이유는 메모리에 10분 남는다. 여러 항목은 `mediaBatchTag.ts`의 런타임 작업 `media-batch-tag`가 한 개씩 처리한다.
 - 생성에 쓰기: `use-generation-carry.ts`가 그림을 `history-settings-load-store.ts`에 담고 생성 화면의 `generation-carry-strip.tsx`가 넣을 자리를 묻는다. 어시스턴트의 `media.attach`와 같은 `placeNaiImage`·`placeCodexImage`·`placeImageApiImage`로 넣는다. 양식에 넣은 그림은 `generation-form-memory.ts`가 탭 메모리에 계정별로 보관한다.
 - 영상 편집: 뷰어의 `video-edit-tools.tsx`는 `POST /api/images/media-edit`(`routes/images/media-edit.routes.ts`)로 MCP와 같은 `mediaEditService.ts` 작업을 시작한다. `source`는 라이브러리 해시나 `file:<파일함 ID>`이고, `saveTo`가 있으면 결과를 그 폴더의 `files`로 돌려준다.

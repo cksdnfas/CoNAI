@@ -4,6 +4,7 @@ import { MediaMetadataModel } from '../models/Image/MediaMetadataModel';
 import { ImageFileModel } from '../models/Image/ImageFileModel';
 import { HistoryQueryRepository } from '../repositories/history/HistoryQueryRepository';
 import { HistoryCommandService } from './historyCommandService';
+import { releaseFromLibrary } from './mediaItems';
 import { PromptCollectionService } from './promptCollectionService';
 import { settingsService } from './settingsService';
 import { deleteFile as recycleBinDeleteFile, recordLibraryRestoreData, recordRecycleBinCompanions, moveFileWithoutReplacing, forgetRecycleBinOrigins } from '../utils/recycleBin';
@@ -19,16 +20,6 @@ import { GeneratedVideoOptimizationService } from './generatedVideoOptimizationS
 import { EmoticonService } from './emoticonService';
 import { canConfirmMissingFiles } from './watchedFilePresence';
 import { deleteImageApiSvg } from './imageApi/imageApiSvgStore';
-
-interface RestorableImageModel {
-  model_hash: string;
-  model_role: string;
-  weight: number | null;
-  civitai_checked: number;
-  civitai_failed: number;
-  checked_at: string | null;
-  created_at: string;
-}
 
 interface RestorableVideoOptimization {
   source_path: string;
@@ -55,7 +46,6 @@ interface LibraryRestoreData {
   folderGroups: Array<{ group_id: number; added_date: string }>;
   /** Optional for entries created before side-table snapshots were supported. The BLOB is encoded losslessly. */
   colorHistogram?: string | null;
-  models?: RestorableImageModel[];
   videoOptimization?: RestorableVideoOptimization | null;
   /** Generation-history rows the deletion removed (absent in older entries); rows no longer present come back on restore. */
   history?: GenerationHistoryRecord[];
@@ -111,8 +101,8 @@ export class DeletionService {
   }
 
   /**
-   * Delete one media row and every image_files row that points at it, in one transaction. The image_files FK is
-   * ON DELETE SET NULL, so deleting only the metadata would leave active file rows with a NULL hash behind.
+   * Take one media row out of the library with every image_files row that points at it, in one transaction. The
+   * image_files FK is ON DELETE SET NULL, so releasing only the row would leave active file rows with a NULL hash behind.
    */
   private static deleteMetadataWithFiles(compositeHash: string, originalFiles?: readonly ImageFileRecord[]): boolean {
     const deleted = db.transaction(() => {
@@ -126,7 +116,7 @@ export class DeletionService {
         }
       }
       db.prepare('DELETE FROM image_files WHERE composite_hash = ?').run(compositeHash);
-      return db.prepare('DELETE FROM media_metadata WHERE composite_hash = ?').run(compositeHash).changes > 0;
+      return releaseFromLibrary(compositeHash);
     }).immediate();
 
     if (deleted) {
@@ -181,7 +171,6 @@ export class DeletionService {
       groups: db.prepare('SELECT group_id, added_date, order_index, collection_type, auto_collected_date, emote_keywords FROM image_groups WHERE composite_hash = ?').all(hash) as LibraryRestoreData['groups'],
       folderGroups: db.prepare('SELECT group_id, added_date FROM auto_folder_group_images WHERE composite_hash = ?').all(hash) as LibraryRestoreData['folderGroups'],
       colorHistogram: MediaImageFeaturesModel.getHistogram(hash)?.toString('base64') ?? null,
-      models: db.prepare('SELECT model_hash, model_role, weight, civitai_checked, civitai_failed, checked_at, created_at FROM image_models WHERE composite_hash = ?').all(hash) as RestorableImageModel[],
       videoOptimization: this.findVideoOptimization(hash),
       history,
     };
@@ -332,17 +321,13 @@ export class DeletionService {
     db.transaction(() => {
       if (!MediaMetadataModel.findByHash(metadata.composite_hash)) {
         MediaMetadataModel.create(metadata);
-        db.prepare(`UPDATE media_metadata SET first_seen_date = ?, metadata_updated_date = ?,
+        db.prepare(`UPDATE media_items SET first_seen_date = ?, metadata_updated_date = ?,
           postprocess_status = ?, postprocess_completed_at = ? WHERE composite_hash = ?`)
           .run(metadata.first_seen_date, metadata.metadata_updated_date, metadata.postprocess_status ?? 'ready', metadata.postprocess_completed_at ?? null, metadata.composite_hash);
-        PromptCollectionService.restoreImageUsage(metadata.prompt, metadata.negative_prompt, metadata.character_prompt_text, metadata.auto_tags);
+        // The file store may have kept this row, with newer edits than the bin entry.
+        const { prompt, negative_prompt, character_prompt_text, auto_tags } = MediaMetadataModel.findByHash(metadata.composite_hash)!;
+        PromptCollectionService.restoreImageUsage(prompt, negative_prompt, character_prompt_text, auto_tags);
         if (snapshot.colorHistogram) MediaImageFeaturesModel.setHistogram(metadata.composite_hash, Buffer.from(snapshot.colorHistogram, 'base64'));
-        const addModel = db.prepare(`INSERT INTO image_models
-          (composite_hash, model_hash, model_role, weight, civitai_checked, civitai_failed, checked_at, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-        for (const model of snapshot.models ?? []) {
-          addModel.run(metadata.composite_hash, model.model_hash, model.model_role, model.weight, model.civitai_checked, model.civitai_failed, model.checked_at, model.created_at);
-        }
         // media_similarity_index and media_auto_tags are rebuilt by metadata creation / setHistogram.
       }
       const existing = ImageFileModel.findByPath(restoredTo);

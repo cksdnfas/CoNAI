@@ -246,11 +246,11 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
       made.push(result.history!.composite_hash!)
     }
     const [ready, pending, hidden, traced] = made
-    main.db.prepare("UPDATE media_metadata SET postprocess_status = 'ready'").run()
+    main.db.prepare("UPDATE media_items SET postprocess_status = 'ready'").run()
     // Both turn unviewable after the run: the history still names them.
-    main.db.prepare("UPDATE media_metadata SET postprocess_status = 'pending' WHERE composite_hash = ?").run(pending)
+    main.db.prepare("UPDATE media_items SET postprocess_status = 'pending' WHERE composite_hash = ?").run(pending)
     RatingScoreModel.createTier({ tier_name: '테스트 숨김', min_score: 10000, max_score: null, tier_order: -100, color: '#000000', feed_visibility: 'hide' })
-    main.db.prepare('UPDATE media_metadata SET rating_score = 20000 WHERE composite_hash = ?').run(hidden)
+    main.db.prepare('UPDATE media_items SET rating_score = 20000 WHERE composite_hash = ?').run(hidden)
 
     const metadata = HistoryQueryRepository.findLatestImageApiMetadata(traced)
     const kept = JSON.parse(String(metadata)).image_api_references.map((reference: { source_composite_hash?: string }) => reference.source_composite_hash)
@@ -537,7 +537,7 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
     assert.equal(svgArtifact?.mime_type, 'image/svg+xml')
     assert.equal(svgArtifact?.file_name, svgMeta.file_name)
 
-    main.db.prepare("UPDATE media_metadata SET postprocess_status = 'ready' WHERE composite_hash = ?").run(svgHistory.composite_hash)
+    main.db.prepare("UPDATE media_items SET postprocess_status = 'ready' WHERE composite_hash = ?").run(svgHistory.composite_hash)
     const server = express().use('/api/images', queryFileRoutes).listen(0)
     st.after(() => { server.close() })
     await new Promise((resolve) => server.once('listening', resolve))
@@ -626,7 +626,7 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
     assert.equal(groundedRun.error, null, String(groundedRun.error))
     assert.deepEqual(calls[0].body.tools, [{ type: 'google_search', search_types: ['web_search', 'image_search'] }])
     const groundedHistory = groundedRun.history!
-    main.db.prepare("UPDATE media_metadata SET postprocess_status = 'ready' WHERE composite_hash = ?").run(groundedHistory.composite_hash)
+    main.db.prepare("UPDATE media_items SET postprocess_status = 'ready' WHERE composite_hash = ?").run(groundedHistory.composite_hash)
     const groundedDetail = await new Promise<any>((resolve, reject) => http.get(`http://127.0.0.1:${port}/api/images/${groundedHistory.composite_hash}`, (response) => {
       let text = ''
       response.on('data', (chunk) => { text += chunk })

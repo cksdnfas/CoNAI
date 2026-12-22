@@ -22,7 +22,7 @@ import { FileDiscoveryService } from '../../services/folderScan/fileDiscoverySer
 import { filePreviewMime } from '../../services/fileStorePreview';
 import { getStoredFileAudioMeta, isAudioFileName, listAllAudioTracks, listAudioTracks } from '../../services/fileStoreAudio';
 import { AuthAccessControlService } from '../../services/authAccessControlService';
-import { readStoredMedia, storedFileTags } from '../../services/storedFileMedia';
+import { storedMediaInfo } from '../../services/storedFileMedia';
 import { settingsService } from '../../services/settingsService';
 import { tagSummary } from './imageLibraryTools';
 import { MCP_GROUP_PATH_DESCRIPTION, mcpGroupPathSchema, resolveMcpTargetGroup } from './mcpTargetGroup';
@@ -87,7 +87,7 @@ export function registerFileStoreTools(server: McpServer, context: McpRequestCon
   }));
   server.registerTool('get_file_info', { description: 'Read shared file/folder metadata without importing it into the library; preview images with view_images(file_ids). Embedded image metadata requires content.read and rating access. If the ID is missing, find it with list_files/search_files.', inputSchema: z.object({
     file_id: z.string().regex(/^[a-f0-9]{32}$/),
-    include_image_metadata: z.boolean().optional().describe('Images/videos: add dimensions, embedded AI tool/model/LoRAs/prompts/settings (images), including raw NovelAI parameters, and saved auto tags. Null means absent; tag with tag_images.'),
+    include_image_metadata: z.boolean().optional().describe('Images/videos: add dimensions, AI tool/model/LoRAs/prompts/settings (images; with edits made to the same picture in the library), including raw NovelAI parameters, and saved auto tags. Missing or null means unknown; tag with tag_images.'),
   }) }, ({ file_id, include_image_metadata }) => wrap(async (owner) => {
     if (!include_image_metadata) {
       const entry = FileStoreService.get(owner, file_id);
@@ -98,9 +98,8 @@ export function registerFileStoreTools(server: McpServer, context: McpRequestCon
     if (!mime || !/^(image|video)\//.test(mime)) throw new FileStoreError('Not an image or video file; include_image_metadata reads only those.', 400);
     requireContextRight(context, 'read');
     if (!await storedFileAllowed(file_id, contextContentLimit(context))) throw new FileStoreError(CONTENT_RATING_BLOCKED, 403);
-    const media = await readStoredMedia(filePath, mime);
-    const { auto_tags, tagging } = storedFileTags(file_id, filePath);
-    return { ...entry, ...media, auto_tags: auto_tags && tagSummary(auto_tags), ...(tagging ? { tagging } : {}) };
+    const { width, height, ai_metadata, auto_tags, tagging } = await storedMediaInfo(file_id, filePath);
+    return { ...entry, width, height, ai_metadata, auto_tags: auto_tags && tagSummary(auto_tags), ...(tagging ? { tagging } : {}) };
   }));
   server.registerTool('get_file_download', { description: isHttpKey
     ? 'Get a shared audio file\'s name, size and a signed download URL valid for 15 minutes (artifact). Audio files only; other files are refused.'

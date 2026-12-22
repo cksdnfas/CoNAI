@@ -54,7 +54,7 @@ test('content rating ceilings: what a model may be shown', { timeout: 60000 }, a
   const addMedia = async (hash: string, score: number | null) => {
     const file = path.join(root, `${hash.slice(0, 6)}.png`)
     await sharp({ create: { width: 16, height: 16, channels: 3, background: '#4488aa' } }).png().toFile(file)
-    main.db.prepare('INSERT INTO media_metadata (composite_hash, rating_score) VALUES (?, ?)').run(hash, score)
+    main.db.prepare('INSERT INTO media_items (composite_hash, rating_score) VALUES (?, ?)').run(hash, score)
     main.db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, ?, ?, ?, 'image/png')").run(hash, file, folderId, fs.statSync(file).size)
     return hash
   }
@@ -124,7 +124,8 @@ test('content rating ceilings: what a model may be shown', { timeout: 60000 }, a
   })
 
   await t.test('unrated media is rated on the spot and the score kept', async (s) => {
-    s.mock.method(settingsService, 'loadSettings', () => ({ tagger: { enabled: true } }))
+    const settings = settingsService.loadSettings()
+    s.mock.method(settingsService, 'loadSettings', () => ({ ...settings, tagger: { ...settings.tagger, enabled: true } }))
     let calls = 0
     s.mock.method(imageTaggerService, 'tagImage', async () => {
       calls++
@@ -179,7 +180,7 @@ test('content rating ceilings: what a model may be shown', { timeout: 60000 }, a
     const { createMcpServer } = await import('../src/mcp/server')
     const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client')
     const sensitive = await addMedia('d'.repeat(48), 10)
-    main.db.prepare("UPDATE media_metadata SET prompt = 'redaction probe', negative_prompt = 'neg', width = 16 WHERE composite_hash IN (?, ?)").run(safe, sensitive)
+    main.db.prepare("UPDATE media_items SET prompt = 'redaction probe', negative_prompt = 'neg', width = 16 WHERE composite_hash IN (?, ?)").run(safe, sensitive)
     const call = async (contentRatingLimit: number | null, name: string, args: Record<string, unknown>) => {
       const server = createMcpServer({ scopes: ['read'], requester: admin, contentRatingLimit })
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
