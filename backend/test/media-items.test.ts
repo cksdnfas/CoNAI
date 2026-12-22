@@ -6,9 +6,11 @@ import path from 'node:path'
 import { after, before, test } from 'node:test'
 import type Database from 'better-sqlite3'
 import sharp from 'sharp'
+import { runtimePaths } from '../src/config/runtimePaths'
 import { closeDatabase, db, initializeDatabase } from '../src/database/init'
 import { closeUserSettingsDb, getUserSettingsDb, initializeUserSettingsDb } from '../src/database/userSettingsDb'
 import { MediaMetadataModel } from '../src/models/Image/MediaMetadataModel'
+import { DataRematchService } from '../src/services/dataRematchService'
 import { chatAttachmentOwner, FileStoreService } from '../src/services/fileStoreService'
 import { findMediaItem, pruneUnheldMediaItems, releaseFromLibrary } from '../src/services/mediaItems'
 import { ensureStoredMedia, registerStoredMedia, storedImageInfo, storedMedia } from '../src/services/storedFileMedia'
@@ -173,4 +175,32 @@ test('an attachment shares the row but only its owner reaches the file', async (
   const info = await storedImageInfo(other, copy.id)
   assert.deepEqual([info.id, info.rating_score, info.original_file_path], [copy.id, 2, 'same-picture.png'])
   assert.ok(!JSON.stringify(info).includes(attachment.id) && !JSON.stringify(info).includes('private.png'))
+})
+
+test('regenerating hashes keeps generation history and picture links, also when the hash stays the same', async () => {
+  const old = 'f'.repeat(48)
+  fs.mkdirSync(runtimePaths.uploadsDir, { recursive: true })
+  fs.writeFileSync(path.join(runtimePaths.uploadsDir, 'old-id.png'), await picture('#0a7b3c'))
+  MediaMetadataModel.create({ composite_hash: old, prompt: 'kept' } as Parameters<typeof MediaMetadataModel.create>[0])
+  const fileId = db.prepare("INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, mime_type) VALUES (?, 'old-id.png', (SELECT id FROM watched_folders LIMIT 1), 1, 'image/png')").run(old).lastInsertRowid
+  const historyId = userDb.prepare("INSERT INTO api_generation_history (service_type, generation_status, composite_hash) VALUES ('novelai', 'completed', ?)").run(old).lastInsertRowid
+  userDb.prepare("INSERT INTO chat_card_media (source_url, composite_hash, extension) VALUES ('https://example.invalid/a.png', ?, 'png')").run(old)
+  const hashes = () => [
+    db.prepare('SELECT composite_hash FROM image_files WHERE id = ?').pluck().get(fileId),
+    userDb.prepare('SELECT composite_hash FROM api_generation_history WHERE id = ?').pluck().get(historyId),
+    userDb.prepare('SELECT composite_hash FROM chat_card_media').pluck().get(),
+  ]
+  const regenerate = async () => {
+    DataRematchService.startJob({ hash: true, confirmHashRegeneration: true })
+    while (DataRematchService.getStatus().status === 'running') await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(DataRematchService.getStatus().errors, [])
+  }
+
+  await regenerate()
+  const [hash] = hashes()
+  assert.notEqual(hash, old)
+  assert.deepEqual(hashes(), [hash, hash, hash])
+  assert.equal(findMediaItem(hash as string)!.prompt, 'kept')
+  await regenerate()
+  assert.deepEqual(hashes(), [hash, hash, hash])
 })

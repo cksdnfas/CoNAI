@@ -100,7 +100,7 @@ export function DataRematchSection() {
     const confirmed = await confirm(dataRematchOptions.hash
       ? {
           title: t({ ko: '해시 재생성', en: 'Regenerate hashes' }),
-          description: t({ ko: '그룹·자동 폴더 그룹·모델 정보·임시 링크·생성 기록 연결이 끊겨. 되돌릴 수 없어.', en: 'Links to groups, auto-folder groups, model info, temporary links and generation history are lost. This cannot be undone.' }),
+          description: t({ ko: '해시가 바뀐 그림은 게시글과 채팅에 넣은 링크가 끊겨. 되돌릴 수 없어.', en: 'Links in posts and chats to a picture whose hash changes are lost. This cannot be undone.' }),
           confirmLabel: t({ ko: '해시 재생성', en: 'Regenerate hashes' }),
           tone: 'destructive',
         }

@@ -67,8 +67,7 @@ interface DataRematchJob extends DataRematchJobSnapshot {
 }
 
 interface DataRematchTarget {
-  id: number;
-  oldHash: string | null;
+  oldHash: string;
   originalFilePath: string;
   fileType: DataRematchSupportedFileType;
   thumbnailPath: string | null;
@@ -86,10 +85,8 @@ interface HashBuildPayload {
 }
 
 interface HashRemapInput {
-  oldHash: string | null;
+  oldHash: string;
   newHash: string;
-  targetFileId: number;
-  fileType: DataRematchSupportedFileType;
   payload: HashBuildPayload;
 }
 
@@ -103,14 +100,17 @@ type SqlValue = string | number | bigint | Buffer | null;
 export const DATA_REMATCH_SUPPORTED_FILE_TYPES = ['image', 'animated'] as const;
 export const DATA_REMATCH_EXCLUDED_FILE_TYPES = ['video'] as const;
 export const HASH_REGENERATION_BLOCKED_PIPELINES = ['auto-tag-extraction', 'artist-extraction'] as const;
-export const DATA_REMATCH_HASH_REFERENCE_TABLES = [
-  'media_items',
-  'media_auto_tags',
-  'image_files',
-  'image_groups',
-  'auto_folder_group_images',
-  'image_metadata_edit_revisions',
-  'api_generation_history',
+/** user.db columns that name a library item by its hash. */
+const USER_HASH_COLUMNS = [
+  ['api_generation_history', 'composite_hash'],
+  ['character_settings', 'reference_hash'],
+  ['character_settings', 'avatar_hash'],
+  ['llm_chat_profiles', 'reference_hash'],
+  ['llm_chat_profiles', 'avatar_hash'],
+  ['llm_chat_profiles', 'background_hash'],
+  ['chat_asset_slots', 'chosen_hash'],
+  ['chat_card_media', 'composite_hash'],
+  ['chat_result_media_grants', 'composite_hash'],
 ] as const;
 
 export const HASH_REGENERATION_WARNINGS = [
@@ -174,21 +174,6 @@ function tableExists(tableName: string): boolean {
     LIMIT 1
   `).get(tableName);
   return Boolean(row);
-}
-
-function userTableExists(tableName: string): boolean {
-  try {
-    const userDb = getUserSettingsDb();
-    const row = userDb.prepare(`
-      SELECT 1
-      FROM sqlite_master
-      WHERE type = 'table' AND name = ?
-      LIMIT 1
-    `).get(tableName);
-    return Boolean(row);
-  } catch {
-    return false;
-  }
 }
 
 function getTableColumns(tableName: string): string[] {
@@ -375,11 +360,10 @@ export class DataRematchService {
     };
   }
 
-  private static loadRepresentativeTargets(requireExistingHash: boolean): DataRematchTarget[] {
-    const nullHashClause = requireExistingHash ? '' : 'OR f.composite_hash IS NULL';
+  /** One file of every registered media; BackgroundProcessorService registers and retries files without a hash. */
+  private static loadRepresentativeTargets(): DataRematchTarget[] {
     const rows = db.prepare(`
       SELECT
-        f.id,
         f.composite_hash as oldHash,
         f.original_file_path as originalFilePath,
         f.file_type as fileType,
@@ -389,29 +373,23 @@ export class DataRematchService {
       WHERE f.file_status = 'active'
         AND f.file_type IN (${SUPPORTED_FILE_TYPE_SQL})
         AND f.original_file_path IS NOT NULL
-        AND (
-          (
-            f.composite_hash IS NOT NULL
-            AND f.id = (
-              SELECT f2.id
-              FROM image_files f2
-              WHERE f2.composite_hash = f.composite_hash
-                AND f2.file_status = 'active'
-                AND f2.file_type IN (${SUPPORTED_FILE_TYPE_SQL})
-                AND f2.original_file_path IS NOT NULL
-              ORDER BY f2.last_verified_date DESC, f2.id DESC
-              LIMIT 1
-            )
-          )
-          ${nullHashClause}
+        AND f.composite_hash IS NOT NULL
+        AND f.id = (
+          SELECT f2.id
+          FROM image_files f2
+          WHERE f2.composite_hash = f.composite_hash
+            AND f2.file_status = 'active'
+            AND f2.file_type IN (${SUPPORTED_FILE_TYPE_SQL})
+            AND f2.original_file_path IS NOT NULL
+          ORDER BY f2.last_verified_date DESC, f2.id DESC
+          LIMIT 1
         )
       ORDER BY f.scan_date DESC, f.id DESC
     `).all(
       ...DATA_REMATCH_SUPPORTED_FILE_TYPES,
       ...DATA_REMATCH_SUPPORTED_FILE_TYPES,
     ) as Array<{
-      id: number;
-      oldHash: string | null;
+      oldHash: string;
       originalFilePath: string;
       fileType: string;
       thumbnailPath: string | null;
@@ -420,7 +398,6 @@ export class DataRematchService {
     return rows
       .filter((row) => isSupportedDataRematchFileTypeValue(row.fileType))
       .map((row) => ({
-        id: row.id,
         oldHash: row.oldHash,
         originalFilePath: row.originalFilePath,
         fileType: row.fileType as DataRematchSupportedFileType,
@@ -429,7 +406,7 @@ export class DataRematchService {
   }
 
   private static async regenerateThumbnails(jobId: string): Promise<void> {
-    const targets = this.loadRepresentativeTargets(true);
+    const targets = this.loadRepresentativeTargets();
     this.patchJob(jobId, {
       phase: 'regenerating-thumbnails',
       total: targets.length,
@@ -442,7 +419,7 @@ export class DataRematchService {
       const fullPath = resolveUploadsPath(target.originalFilePath);
       this.patchJob(jobId, { currentFile: target.originalFilePath });
 
-      if (!fs.existsSync(fullPath) || !target.oldHash) {
+      if (!fs.existsSync(fullPath)) {
         this.patchJob(jobId, {
           skipped: this.currentJob.skipped + 1,
           processed: this.currentJob.processed + 1,
@@ -470,7 +447,7 @@ export class DataRematchService {
   }
 
   private static async queueMetadataReextraction(jobId: string): Promise<void> {
-    const targets = this.loadRepresentativeTargets(true);
+    const targets = this.loadRepresentativeTargets();
     this.patchJob(jobId, {
       phase: 'queueing-metadata',
       total: targets.length,
@@ -484,7 +461,7 @@ export class DataRematchService {
       const fullPath = resolveUploadsPath(target.originalFilePath);
       this.patchJob(jobId, { currentFile: target.originalFilePath });
 
-      if (!fs.existsSync(fullPath) || !target.oldHash) {
+      if (!fs.existsSync(fullPath)) {
         this.patchJob(jobId, {
           skipped: this.currentJob.skipped + 1,
           processed: this.currentJob.processed + 1,
@@ -505,7 +482,7 @@ export class DataRematchService {
   }
 
   private static async rebuildHashes(jobId: string): Promise<void> {
-    const targets = this.loadRepresentativeTargets(false);
+    const targets = this.loadRepresentativeTargets();
     this.patchJob(jobId, {
       phase: 'rebuilding-hashes',
       total: targets.length,
@@ -537,8 +514,6 @@ export class DataRematchService {
         this.applyHashRemap({
           oldHash: target.oldHash,
           newHash: payload.compositeHash,
-          targetFileId: target.id,
-          fileType: target.fileType,
           payload,
         });
       } catch (error) {
@@ -597,18 +572,9 @@ export class DataRematchService {
 
   private static applyHashRemap(input: HashRemapInput): void {
     // Their files are hashed again too, so nothing keeps the old row alive.
-    if (input.oldHash && input.oldHash !== input.newHash) reidentifyStoredMedia(input.oldHash);
+    if (input.oldHash !== input.newHash) reidentifyStoredMedia(input.oldHash);
     const transaction = db.transaction(() => {
       this.ensureMediaMetadataForHash(input);
-
-      if (!input.oldHash) {
-        db.prepare(`
-          UPDATE image_files
-          SET composite_hash = ?, last_verified_date = CURRENT_TIMESTAMP
-          WHERE id = ?
-        `).run(input.newHash, input.targetFileId);
-        return;
-      }
 
       this.remapHashReferenceTables(input.oldHash, input.newHash);
 
@@ -643,7 +609,7 @@ export class DataRematchService {
     });
 
     transaction();
-    this.remapApiGenerationHistory(input.oldHash, input.newHash);
+    this.remapUserReferences(input.oldHash, input.newHash);
   }
 
   private static ensureMediaMetadataForHash(input: HashRemapInput): void {
@@ -654,9 +620,7 @@ export class DataRematchService {
     }
 
     const existing = db.prepare('SELECT composite_hash FROM media_metadata WHERE composite_hash = ?').get(input.newHash);
-    const oldRow = input.oldHash
-      ? db.prepare('SELECT * FROM media_metadata WHERE composite_hash = ?').get(input.oldHash) as Record<string, unknown> | undefined
-      : undefined;
+    const oldRow = db.prepare('SELECT * FROM media_metadata WHERE composite_hash = ?').get(input.oldHash) as Record<string, unknown> | undefined;
     if (existing || findMediaItem(input.newHash)) {
       if (!existing) MediaMetadataModel.create({ ...oldRow, composite_hash: input.newHash } as Parameters<typeof MediaMetadataModel.create>[0]);
       this.updateMediaMetadataTechnicalFields(input.newHash, input.payload);
@@ -748,28 +712,14 @@ export class DataRematchService {
     `).run(oldHash);
   }
 
-  private static remapApiGenerationHistory(oldHash: string | null, newHash: string): void {
-    if (!oldHash || !userTableExists('api_generation_history')) {
-      return;
-    }
-
-    try {
-      const userDb = getUserSettingsDb();
-      if (oldHash !== newHash) {
-        userDb.prepare(`
-          UPDATE OR IGNORE api_generation_history
-          SET composite_hash = ?
-          WHERE composite_hash = ?
-        `).run(newHash, oldHash);
+  private static remapUserReferences(oldHash: string, newHash: string): void {
+    if (oldHash === newHash) return;
+    const userDb = getUserSettingsDb();
+    userDb.transaction(() => {
+      for (const [table, column] of USER_HASH_COLUMNS) {
+        userDb.prepare(`UPDATE OR IGNORE ${table} SET ${column} = ? WHERE ${column} = ?`).run(newHash, oldHash);
       }
-
-      userDb.prepare(`
-        DELETE FROM api_generation_history
-        WHERE composite_hash = ?
-      `).run(oldHash);
-    } catch (error) {
-      console.warn('[DataRematch] api_generation_history detach skipped:', error instanceof Error ? error.message : error);
-    }
+    })();
   }
 
   private static yieldToLoop(): Promise<void> {
