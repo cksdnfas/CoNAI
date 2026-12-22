@@ -7,12 +7,12 @@ import { getUserSettingsDb } from '../database/userSettingsDb';
 import { MediaMetadataModel } from '../models/Image/MediaMetadataModel';
 import { RatingScoreModel } from '../models/RatingScore';
 import { EmoticonService } from './emoticonService';
-import { storedFilePath } from './fileStorePaths';
 import { FileStoreService } from './fileStoreService';
 import { extractRatingData } from './hashTaggingService';
 import { imageTaggerService, ImageTaggerService } from './imageTaggerService';
 import { RatingScoreService } from './ratingScoreService';
 import { settingsService } from './settingsService';
+import { queueStoredFileRating, rateStoredFile } from './storedFileMedia';
 
 /**
  * Content rating ceilings for what a model is shown. Some models refuse (or error on) sensitive media, so a model row
@@ -28,7 +28,8 @@ export type ContentRatingLimit = number | null;
 /** What a tool or a request says about media held back by the ceiling. */
 export const CONTENT_RATING_BLOCKED = 'above the content rating this model may be shown';
 
-const TAG_TIMEOUT_MS = 90_000;
+/** How long a caller waits for a rating; the run itself goes on and keeps what it finds. */
+const RATING_WAIT_MS = 90_000;
 
 /** Whether `score` is within `limit`: true / false, or null when the score is unknown (not rated). */
 export function scoreWithinLimit(score: number | null | undefined, limit: ContentRatingLimit): boolean | null {
@@ -47,31 +48,36 @@ function taggerEnabled() {
   }
 }
 
-/** One rating run per item at a time: a second caller waits for the first. */
-const inflight = new Map<string, Promise<number | null>>();
-function once(key: string, run: () => Promise<number | null>) {
-  const running = inflight.get(key);
-  if (running) return running;
-  const promise = run().catch(() => null).finally(() => inflight.delete(key));
-  inflight.set(key, promise);
-  return promise;
-}
-
-/** A file's weighted rating score from the tagger, or null when it cannot be rated (tagger off, failed, timed out). */
-async function rateFile(filePath: string, mimeType: string | null): Promise<number | null> {
-  if (!taggerEnabled()) return null;
-  const tagging = ImageTaggerService.isVideoFile(filePath, mimeType ?? undefined)
-    ? imageTaggerService.tagVideo(filePath)
-    : imageTaggerService.tagImage(filePath);
+/** `run`'s result, or null when it fails or takes longer than a caller waits. */
+async function withinWait<T>(run: Promise<T>): Promise<T | null> {
   let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), TAG_TIMEOUT_MS); });
+  const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), RATING_WAIT_MS); });
   try {
-    const result = await Promise.race([tagging, timeout]);
-    const rating = result?.success ? extractRatingData(result.rating) : null;
-    return rating ? (await RatingScoreService.calculateScore(rating)).score : null;
+    return await Promise.race([run.catch(() => null), timeout]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** One rating run per item at a time: a second caller waits for the first. */
+const inflight = new Map<string, Promise<number | null>>();
+function once(key: string, run: () => Promise<number | null>) {
+  let running = inflight.get(key);
+  if (!running) {
+    running = run().catch(() => null).finally(() => inflight.delete(key));
+    inflight.set(key, running);
+  }
+  return withinWait(running);
+}
+
+/** A file's weighted rating score from the tagger, or null when it cannot be rated (tagger off, failed). */
+async function rateFile(filePath: string, mimeType: string | null): Promise<number | null> {
+  if (!taggerEnabled()) return null;
+  const result = await (ImageTaggerService.isVideoFile(filePath, mimeType ?? undefined)
+    ? imageTaggerService.tagVideo(filePath)
+    : imageTaggerService.tagImage(filePath));
+  const rating = result.success ? extractRatingData(result.rating) : null;
+  return rating ? (await RatingScoreService.calculateScore(rating)).score : null;
 }
 
 /**
@@ -97,10 +103,10 @@ export async function libraryMediaAllowed(compositeHash: string, limit: ContentR
   return known ?? scoreWithinLimit(await libraryRatingScore(compositeHash), limit) === true;
 }
 
-type StoredRatingRow = { owner_key: string; kind: string; mime_type: string | null; rating_score: number | null };
+type StoredRatingRow = { kind: string; mime_type: string | null; rating_score: number | null };
 
 function storedRatingRow(fileId: string) {
-  return getUserSettingsDb().prepare('SELECT owner_key, kind, mime_type, rating_score FROM stored_file_entries WHERE id = ? AND deleted_at IS NULL').get(fileId) as StoredRatingRow | undefined;
+  return getUserSettingsDb().prepare('SELECT kind, mime_type, rating_score FROM stored_file_entries WHERE id = ? AND deleted_at IS NULL').get(fileId) as StoredRatingRow | undefined;
 }
 
 function ratesAsMedia(mimeType: string | null) {
@@ -112,13 +118,9 @@ export async function storedFileRatingScore(fileId: string): Promise<number | nu
   const row = storedRatingRow(fileId);
   if (!row || row.kind !== 'file' || !ratesAsMedia(row.mime_type)) return null;
   if (typeof row.rating_score === 'number') return row.rating_score;
-  const filePath = storedFilePath(row.owner_key, fileId);
-  if (!fs.existsSync(filePath)) return null;
-  return once(`file:${fileId}`, async () => {
-    const rated = await rateFile(filePath, row.mime_type);
-    if (rated !== null) getUserSettingsDb().prepare('UPDATE stored_file_entries SET rating_score = ? WHERE id = ?').run(rated, fileId);
-    return rated;
-  });
+  if (!taggerEnabled()) return null;
+  await withinWait(rateStoredFile(fileId, 'normal'));
+  return storedRatingRow(fileId)?.rating_score ?? null;
 }
 
 /** Whether a stored file may be shown to a model with `limit` (the caller has already checked file access). */
@@ -145,21 +147,22 @@ export async function imageDataUrlAllowed(dataUrl: string, limit: ContentRatingL
     const tempPath = path.join(os.tmpdir(), `conai-rating-${crypto.randomBytes(8).toString('hex')}.${match[1].split('/')[1].replace(/[^a-z0-9]/gi, '') || 'img'}`);
     await fs.promises.writeFile(tempPath, bytes);
     try {
-      return await rateFile(tempPath, match[1]);
+      const rated = await rateFile(tempPath, match[1]);
+      if (rated !== null) {
+        if (bufferScores.size >= BUFFER_SCORES_MAX) bufferScores.delete(bufferScores.keys().next().value as string);
+        bufferScores.set(key, rated);
+      }
+      return rated;
     } finally {
       await fs.promises.rm(tempPath, { force: true });
     }
   });
-  if (score !== null) {
-    if (bufferScores.size >= BUFFER_SCORES_MAX) bufferScores.delete(bufferScores.keys().next().value as string);
-    bufferScores.set(key, score);
-  }
   return scoreWithinLimit(score, limit) === true;
 }
 
 /**
- * Written files are rated in the background as they land (upload, copy), so a model with a ceiling rarely waits. A
- * rewrite clears the old score first.
+ * Written files without a score are rated in the background as they land (upload, copy, rewrite), so a model with a
+ * ceiling rarely waits. The store itself clears the score of rewritten bytes; a file back from the trash keeps its own.
  */
 let unsubscribeHook: (() => void) | null = null;
 export function registerStoredFileRatingHook() {
@@ -167,8 +170,8 @@ export function registerStoredFileRatingHook() {
     if (change.action !== 'write') return;
     for (const entry of change.entries) {
       if (entry.kind !== 'file') continue;
-      getUserSettingsDb().prepare('UPDATE stored_file_entries SET rating_score = NULL WHERE id = ?').run(entry.id);
-      if (ratesAsMedia(storedRatingRow(entry.id)?.mime_type ?? null) && taggerEnabled()) void storedFileRatingScore(entry.id);
+      const row = storedRatingRow(entry.id);
+      if (row?.rating_score === null && ratesAsMedia(row.mime_type) && taggerEnabled()) queueStoredFileRating(entry.id);
     }
   });
 }

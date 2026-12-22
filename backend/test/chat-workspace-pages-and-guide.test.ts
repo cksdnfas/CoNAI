@@ -61,6 +61,7 @@ test('workspace pages, audio deletes and the user guide', { timeout: 60000 }, as
     for (const id of ['sprite.run', 'upload.library']) assert.equal(tier(id), 'commit', id)
     for (const id of ['sprite.download_zip', 'audio.project', 'audio.search', 'upload.download']) assert.equal(tier(id), 'view', id)
     assert.ok(!leaves('audio.search') && !leaves('sprite.download_zip') && !leaves('upload.download'), 'these stay on the screen')
+    assert.ok(tier('page.send_item') === 'view' && leaves('page.send_item'), 'sending an item leaves the screen')
     assert.ok(allowed('/upload', 'upload.library') && !allowed('/generation', 'upload.library'), 'upload operations only on /upload')
     assert.ok(allowed('/sprite', 'sprite.run') && allowed('/audio', 'audio.project') && !allowed('/audio', 'sprite.run'))
     assert.throws(() => shared.normalizeChatPageActions('/sprite', [{ id: 'sprite.run', label: 'run', description: '', effect: 'draft', schema: { type: 'object', properties: {} } }]), /저장 범위/, 'a saving run must be declared as save')

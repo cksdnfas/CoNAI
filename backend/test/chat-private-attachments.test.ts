@@ -309,6 +309,30 @@ test('chat-only uploads stay account-private through send, shared APIs, tools an
   fs.writeFileSync(duplicatePath, 'after restart')
   const [afterRestart] = FileStoreService.upload(chatAttachmentOwner(owner), null, [{ path: duplicatePath, originalname: 'private.txt', mimetype: 'text/plain', size: 13 } as Express.Multer.File])
   assert.equal(afterRestart.name, 'private.txt')
+  // The owner reads and tags a private file with chat access alone. Copying it into the shared store needs the edit right.
+  const post = (url: string, account = owner) => fetch(origin + url, { method: 'POST', headers: { 'x-test-account': String(account), 'Content-Type': 'application/json' }, body: JSON.stringify({ parentId: null }) })
+  const privateUrl = `/api/codex-chat/attachments/${file.id}`
+  assert.equal(await (await get(`${privateUrl}/view`)).text(), 'account-private attachment body')
+  assert.equal((await (await get(`${privateUrl}/text`)).json() as { data: { text: string } }).data.text, 'account-private attachment body')
+  const info = await (await get(`${privateUrl}/image-info`)).json() as { data: Record<string, unknown> }
+  assert.deepEqual([info.data.detail_url, info.data.detail_scope_key, info.data.original_file_path], [`${privateUrl}/image-info`, 'chat-attachment', 'private.txt'])
+  assert.equal((await post(`${privateUrl}/tag`)).status, 415, 'the owner reaches the tagger, which refuses a text file')
+  assert.equal((await post(`${privateUrl}/store`)).status, 403)
+  auth.prepare("INSERT INTO auth_group_permissions (group_id, permission_id, allowed) SELECT g.id, p.id, 1 FROM auth_permission_groups g, auth_permissions p WHERE g.group_key = 'guest' AND p.permission_key = 'content.edit'").run()
+  invalidateResolvedAuthAccessCache()
+  for (const [id, account] of [[file.id, stranger], [file.id, admin], [shared.id, owner]] as const) {
+    const url = `/api/codex-chat/attachments/${id}`
+    for (const route of ['view', 'text', 'image-info']) assert.equal((await get(`${url}/${route}`, account)).status, 404, route)
+    for (const route of ['tag', 'store']) assert.equal((await post(`${url}/${route}`, account)).status, 404, route)
+  }
+  const original = FileStoreService.get(chatAttachmentOwner(owner), file.id)
+  const stored = await post(`${privateUrl}/store`)
+  assert.equal(stored.status, 201, await stored.clone().text())
+  const copy = (await stored.json() as { data: { id: string } }).data
+  assert.equal((await FileStoreService.readText(fileOwnerKey(admin), copy.id)).text, 'account-private attachment body')
+  assert.deepEqual(FileStoreService.get(chatAttachmentOwner(owner), file.id), original)
+  assert.equal((await FileStoreService.readText(chatAttachmentOwner(owner), file.id)).text, 'account-private attachment body')
+  assert.throws(() => FileStoreService.get(fileOwnerKey(admin), file.id))
   CodexChatStore.clearThread(threadId, '')
   assert.throws(() => backupChatToFiles(requester, threadId, '2026-11-03'), /개인 첨부/, 'clearing messages cannot declassify old session captures or summaries')
   assert.equal(FileStoreService.get(chatAttachmentOwner(owner), file.id).id, file.id, 'other own-chat references preserve the file')

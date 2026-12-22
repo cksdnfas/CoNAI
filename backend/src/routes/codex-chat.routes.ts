@@ -25,7 +25,9 @@ import { serveThumbnailOrOriginal, streamCacheableFile, streamRangeFile } from '
 import { ImageFileModel } from '../models/Image/ImageFileModel'
 import { MediaMetadataModel } from '../models/Image/MediaMetadataModel'
 import { MediaMetadataFileQueries } from '../models/Image/MediaMetadataFileQueries'
+import { HistoryQueryRepository } from '../repositories/history/HistoryQueryRepository'
 import { enrichImageWithFileView } from './images/utils'
+import { libraryTaggingKey, mediaTaggingState } from '../services/mediaTaggingRuns'
 import { canUseChatProfile, resolveChatAccess, resolveChatProfileToolGrant } from '../services/codex-chat/codexChatAccess'
 import { CHAT_VISION_BUILTIN_TOOLS, getMcpToolScope } from '../mcp/context'
 import { openChatMcpBridge } from '../services/codex-chat/chatMcpBridge'
@@ -250,13 +252,13 @@ router.get('/profiles/:profileId/emoticons/:compositeHash', requireChatAccess, r
 }))
 
 /** Full image detail for a chat's viewer; the caller has already authorized the media, and every URL stays on a chat route. */
-function sendChatImageDetail(res: Response, compositeHash: string, urls: { scopeKey: string; detailUrl: string; thumbnailUrl: string; imageUrl: string }) {
+function sendChatImageDetail(res: Response, compositeHash: string, urls: { scopeKey: string; detailUrl: string; thumbnailUrl: string; imageUrl: string }, extra: { generation_history_id?: number; graph_execution_id?: number | null } = {}) {
   const image = MediaMetadataFileQueries.findByHashWithFile(compositeHash, { includeHidden: true, includePending: true })
   if (!image) {
     res.status(404).json({ success: false, error: 'Not found' })
     return
   }
-  res.json({ success: true, data: { ...enrichImageWithFileView(image), detail_scope_key: urls.scopeKey, detail_url: urls.detailUrl, thumbnail_url: urls.thumbnailUrl, image_url: urls.imageUrl } })
+  res.json({ success: true, data: { ...enrichImageWithFileView(image), tagging: mediaTaggingState(libraryTaggingKey(compositeHash)), ...extra, detail_scope_key: urls.scopeKey, detail_url: urls.detailUrl, thumbnail_url: urls.thumbnailUrl, image_url: urls.imageUrl } })
 }
 
 /**
@@ -1404,7 +1406,9 @@ router.get('/threads/:threadId/messages/:messageId/media/:compositeHash/:variant
   }
   if (variant === 'image') {
     const base = `/api/codex-chat/threads/${threadId}/messages/${messageId}/media/${compositeHash}`
-    sendChatImageDetail(res, compositeHash, { scopeKey: base, detailUrl: `${base}/image`, thumbnailUrl: `${base}/thumbnail`, imageUrl: `${base}/file` })
+    const history = result.historyId ? HistoryQueryRepository.findById(result.historyId) : null
+    sendChatImageDetail(res, compositeHash, { scopeKey: base, detailUrl: `${base}/image`, thumbnailUrl: `${base}/thumbnail`, imageUrl: `${base}/file` },
+      history ? { generation_history_id: result.historyId, graph_execution_id: history.graph_execution_id ?? null } : {})
     return
   }
   const thumbnail = variant === 'thumbnail' && metadata.thumbnail_path ? path.join(runtimePaths.tempDir, metadata.thumbnail_path) : null

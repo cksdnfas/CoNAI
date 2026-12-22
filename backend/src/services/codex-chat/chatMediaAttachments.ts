@@ -37,7 +37,7 @@ export function validateChatMediaAttachments(requester: McpRequester, hashes: un
     throw new FileStoreError('앱 미디어 목록에서 첨부할 항목을 다시 선택해줘.', 400)
   }
   if (hashes.length + fileCount > 20) {
-    throw new FileStoreError('첨부는 보관함 파일과 앱 미디어를 합쳐 최대 20개까지 가능해.', 400)
+    throw new FileStoreError('첨부는 파일함 파일과 앱 미디어를 합쳐 최대 20개까지 가능해.', 400)
   }
   return [...new Set(hashes as string[])].map((compositeHash) => {
     const metadata = MediaMetadataModel.findByHash(compositeHash)

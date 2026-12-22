@@ -15,6 +15,7 @@ import {
   streamRangeFile,
   streamBatchDownloadArchive,
 } from '../images/query-file-helpers';
+import { libraryTaggingKey, mediaTaggingState } from '../../services/mediaTaggingRuns';
 import { enrichImageWithFileView } from '../images/utils';
 import {
   authorizeHistoryRecordOrBlock,
@@ -195,6 +196,7 @@ export async function handleHistoryImageDetail(req: Request, res: Response, id: 
     success: true,
     data: {
       ...enrichImageWithFileView(image),
+      tagging: mediaTaggingState(libraryTaggingKey(media.compositeHash)),
       generation_history_id: media.record.id,
       graph_execution_id: media.record.graph_execution_id ?? null,
       ...(referenceHashes.length > 0 ? { reference_hashes: referenceHashes } : {}),

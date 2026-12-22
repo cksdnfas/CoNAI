@@ -47,7 +47,7 @@ export function saveMediaRefs(postId: number, ownerType: 'post' | 'comment', own
     if (item.kind === 'file') {
       if (!previous.has(item.ref)) requireKey(actor, 'content.read');
       fileOwner = previous.get(item.ref) ?? ownerKey;
-      if (!fileExists.get(item.ref)) throw new PostError(`보관함에 없는 파일이야: ${item.ref}`, 404);
+      if (!fileExists.get(item.ref)) throw new PostError(`파일함에 없는 파일이야: ${item.ref}`, 404);
     }
     insert.run(postId, ownerType, ownerId, item.kind, item.ref, position, fileOwner);
   });

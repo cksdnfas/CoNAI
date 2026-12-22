@@ -132,6 +132,12 @@ export function ensureFileStoreSchema(db: Database.Database): void {
       has_cover INTEGER NOT NULL DEFAULT 0 CHECK(has_cover IN (0, 1)),
       error TEXT, probed_at TEXT NOT NULL
     );
+    -- Auto tags of an image or video file (storedFileMedia.ts) and the library copy known for it. Beside the score on
+    -- the entry, both belong to the current bytes: an overwrite deletes the row in its own transaction.
+    CREATE TABLE IF NOT EXISTS stored_file_media_meta (
+      file_id TEXT PRIMARY KEY REFERENCES stored_file_entries(id) ON DELETE CASCADE,
+      auto_tags TEXT, library_hash TEXT
+    );
     -- No FK: a later table rebuild must not cascade away the pins; reads join live shared folders.
     CREATE TABLE IF NOT EXISTS stored_audio_mounts (
       folder_id TEXT PRIMARY KEY,

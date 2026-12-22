@@ -1,5 +1,5 @@
 import { isPageSettingsScope, pageSettingsScopes } from '@conai/shared'
-import { chatPageActionAllowed, chatPageActionRequirement, chatPageActionTier, type ChatProposal, chatPagePermission, normalizeChatPageSnapshot, pluginPageRoute, type ChatPageActionProposal, type ChatPageProposal, type ChatPageSnapshot, type ChatWorkflowProposal } from '@conai/shared'
+import { chatItemTargetPath, chatPageActionAllowed, chatPageActionRequirement, chatPageActionTier, type ChatProposal, chatPagePermission, normalizeChatPageSnapshot, pluginPageRoute, type ChatPageActionProposal, type ChatPageProposal, type ChatPageSnapshot, type ChatWorkflowProposal } from '@conai/shared'
 import { sanitizeChatWorkflowPage } from './chatWorkflowContext'
 import { chatPageDomainTools, isArtStyleChatPage, isRefModChatPage, type McpRequestContext, type McpRequester } from '../../mcp/context'
 import { AuthAccount } from '../../models/AuthAccount'
@@ -65,12 +65,14 @@ export function requireChatPageActionAccess(requester: McpRequester, page: Pick<
     requirePageSettingsAccess(requester, page.path, page.resourceId)
   }
   if ((actionId === 'page.settings_open' || actionId === 'page_settings.select') && args) requirePageSettingsAccess(requester, page.path, args.scope)
-  if (actionId === 'page.navigate' && args) {
+  if ((actionId === 'page.navigate' || actionId === 'page.send_item') && args) {
     // The destination is `to`: MCP argument checks refuse any key named `path` as a server file path.
-    const path = typeof args.to === 'string' ? args.to : ''
+    const to = typeof args.to === 'string' ? args.to : ''
+    const path = actionId === 'page.navigate' ? to : chatItemTargetPath(to) ?? ''
     const permission = chatPagePermission(path)
     if (!path.startsWith('/') || path.startsWith('//') || permission === null || (permission !== '' && requester.accountId !== null && !AuthAccessControlService.hasPermission(requester.accountId, permission))) throw new ChatPageContextError('접근할 수 있는 내부 페이지가 아니야.', 403)
   }
+  if (actionId === 'page.send_item' && args && !(args.source === 'library' ? /^(?:[a-f0-9]{48}|[a-f0-9]{32})$/ : /^[a-f0-9]{32}$/).test(String(args.id))) throw new ChatPageContextError('보낼 항목의 id가 올바르지 않아. 화면 데이터의 미디어 해시나 파일 id를 그대로 써줘.')
   // Public workflow inputs use the authenticated public-page contract; management still requires the account's rights.
   if (/^\/public\/workflows\//.test(page.path) && ['comfy.node', 'comfy.refresh'].includes(actionId)) return
   const requirement = actionId === 'media.attach' ? 'read' : chatPageActionRequirement(actionId)

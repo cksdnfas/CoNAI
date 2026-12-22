@@ -279,6 +279,16 @@ test('file store recursive delete, trash restore/purge, retention, permissions a
       assert.notEqual(reply.isError, true, `${name}: ${reply.content[0]?.text}`)
       return JSON.parse(reply.content[0].text)
     }
+    // Both person and assistant deletes refuse an item linked to a chat; once unlinked it goes.
+    const linkedThread = Number(db.prepare("INSERT INTO codex_chat_threads (title, engine, account_id, linked_files) VALUES ('밤 산책', 'llm', ?, ?)")
+      .run(deleterId, JSON.stringify([{ id: mcpFolder.id, write: true }])).lastInsertRowid)
+    const refusedHttp = await call('/api/files/delete', deleterId, 'guest', 'POST', { ids: [mcpFolder.id] })
+    assert.equal(refusedHttp.status, 409)
+    assert.equal(JSON.parse(refusedHttp.text).error, '채팅 "밤 산책"에서 쓰는 항목은 삭제할 수 없어: mcp-trash')
+    const refusedMcp = await deleteClient.callTool({ name: 'delete_files', arguments: { file_ids: [mcpFolder.id] } }) as { isError?: boolean; content: Array<{ text: string }> }
+    assert.equal(refusedMcp.isError, true)
+    assert.match(refusedMcp.content[0].text, /채팅 "밤 산책"/)
+    db.prepare('UPDATE codex_chat_threads SET linked_files = NULL WHERE id = ?').run(linkedThread)
     const mcpDel = await callTool(deleteClient, 'delete_files', { file_ids: [mcpFolder.id] })
     assert.deepEqual(mcpDel, { deleted: 2, trashed: true, trashed_ids: [mcpFolder.id] })
     const mcpList = await callTool(deleteClient, 'list_deleted_files', {})
@@ -287,5 +297,64 @@ test('file store recursive delete, trash restore/purge, retention, permissions a
     const mcpRestore = await callTool(deleteClient, 'restore_deleted_files', { file_ids: [mcpFolder.id] })
     assert.equal(mcpRestore.done.length, 1)
     assert.equal(FileStoreService.get(owner, mcpDoc.id).name, 'doc.txt')
+  })
+
+  await t.test('a person\'s delete names the chats, profiles and lorebooks that use an item, never another account\'s chat', async () => {
+    const { fileOwnerKey } = await import('../src/services/fileStoreService')
+    const { OwnedLorebookStore } = await import('../src/services/codex-chat/chatLorebookFiles')
+    const account = (name: string) => Number(authDb.prepare("INSERT INTO auth_accounts (username, password_hash, account_type) VALUES (?, 'unused', 'guest')").run(name).lastInsertRowid)
+    const [mine, theirs] = [account('link-mine'), account('link-theirs')]
+    const me = fileOwnerKey(mine)
+    const links = (...ids: string[]) => JSON.stringify(ids.map((id) => ({ id, write: true })))
+    const thread = (title: string, accountId: number | null, linked: string | null) => Number(db.prepare("INSERT INTO codex_chat_threads (title, engine, account_id, linked_files) VALUES (?, 'llm', ?, ?)").run(title, accountId, linked).lastInsertRowid)
+    const remove = (...ids: string[]) => FileStoreService.delete(me, ids, { trash: true, refuseLinked: true })
+    const refused = (message: string, ...ids: string[]) => {
+      const total = FileStoreService.listTrash(me).total
+      assert.throws(() => remove(...ids), (error: unknown) => {
+        assert.ok(error instanceof FileStoreError)
+        assert.deepEqual([error.status, error.message], [409, message])
+        return true
+      })
+      assert.equal(FileStoreService.listTrash(me).total, total)
+    }
+
+    const project = FileStoreService.createFolder(me, null, '작업')
+    const material = FileStoreService.createFolder(me, project.id, '자료')
+    const inside = FileStoreService.writeText(me, material.id, '안쪽.md', 'x')
+    const sheet = FileStoreService.writeText(me, project.id, '설정.md', 'x')
+    const own = thread('내 채팅', mine, links(material.id))
+    refused('채팅 "내 채팅"에서 쓰는 항목은 삭제할 수 없어: 자료', material.id)
+    refused('채팅 "내 채팅"에서 쓰는 항목은 삭제할 수 없어: 자료', project.id)
+    assert.equal(remove(inside.id).deleted, 1, 'a file that only lies in a linked folder goes')
+
+    const other = thread('비밀 제목', theirs, links(sheet.id))
+    refused('다른 계정의 채팅에서 쓰는 항목은 삭제할 수 없어: 설정.md', sheet.id)
+    db.prepare('UPDATE codex_chat_threads SET linked_files = NULL WHERE id IN (?, ?)').run(own, other)
+
+    // Minutes in a folder the chat's profile links: both are named. The leftover choice alone blocks nothing.
+    const profileId = Number(db.prepare('INSERT INTO llm_chat_profiles (name, linked_files) VALUES (?, ?)').run('루나', links(material.id)).lastInsertRowid)
+    db.prepare('UPDATE codex_chat_threads SET minutes_folder_id = ? WHERE id = ?').run(material.id, own)
+    refused('채팅 "내 채팅", 프로필 "루나"에서 쓰는 항목은 삭제할 수 없어: 자료', material.id)
+    db.prepare('UPDATE llm_chat_profiles SET linked_files = ? WHERE id = ?').run('[]', profileId)
+
+    // Chats nobody can open any more (no account, a deleted account) cannot be unlinked, so they hold nothing back.
+    thread('로그인 전', null, links(material.id))
+    thread('지운 계정', 987654, links(material.id))
+    assert.equal(remove(material.id).deleted, 1)
+
+    const message = Number(db.prepare("INSERT INTO codex_chat_messages (thread_id, role, content) VALUES (?, 'user', 'hi')").run(own).lastInsertRowid)
+    db.prepare('INSERT INTO chat_file_attachments (message_id, file_id) VALUES (?, ?)').run(message, sheet.id)
+    refused('채팅 "내 채팅"에서 쓰는 항목은 삭제할 수 없어: 설정.md', project.id)
+    for (const title of ['둘', '셋', '넷']) thread(title, mine, links(sheet.id))
+    refused('채팅 "내 채팅", 채팅 "둘", 채팅 "셋" 외 1곳에서 쓰는 항목은 삭제할 수 없어: 설정.md', sheet.id)
+
+    const book = OwnedLorebookStore.create(me, { name: '세계관', entries: [{ keys: ['항구'], content: '항구가 있다.' }] })
+    OwnedLorebookStore.linkProfile(profileId, book.id, me)
+    const shelf = FileStoreService.get(me, book.folderId!).parentId!
+    refused('로어북 "세계관"에서 쓰는 항목은 삭제할 수 없어: 세계관', book.folderId!)
+    refused('로어북 "세계관"에서 쓰는 항목은 삭제할 수 없어: 세계관', shelf)
+    assert.deepEqual(OwnedLorebookStore.find(book.id, me)?.entries.length, 1)
+    assert.equal(OwnedLorebookStore.delete(book.id, me), true, 'the lorebook screen still deletes its book')
+    assert.equal(remove(shelf).trashed, true)
   })
 })

@@ -17,6 +17,8 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
   await main.initializeDatabase()
   const user = await import('../src/database/userSettingsDb')
   user.initializeUserSettingsDb()
+  const auth = await import('../src/database/authDb')
+  auth.initializeAuthDb()
   ;(await import('../src/database/apiGenerationDb')).initializeApiGenerationDb()
   const { settingsService } = await import('../src/services/settingsService')
   const settings = settingsService.loadSettings()
@@ -37,6 +39,7 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
   t.after(async () => {
     await BackgroundQueueService.stopAndDrain()
     user.closeUserSettingsDb()
+    auth.getAuthDb().close()
     main.closeDatabase()
     await new Promise<void>(async (resolve) => (await import('../src/utils/logger')).logger.close(resolve))
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })

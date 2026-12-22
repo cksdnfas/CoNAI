@@ -4,7 +4,7 @@
 Protocol (stdin/stdout, UTF-8, one JSON object per line):
   request  {"id": "...", "op": "...", "threads"?: n, ...}
   reply    {"id": "...", "ok": true, "result": {...}} | {"id": "...", "ok": false, "error": "...", "errorType": "..."}
-  event    {"event": "ready" | "download", ...}   (not a reply; "id" set when caused by a request)
+  event    {"event": "ready" | "download" | "loaded", ...}   (not a reply; "id" set when caused by a request)
 Requests are handled one at a time in arrival order; the Node client owns queueing and priorities.
 stdout is reserved for the protocol: anything a library prints goes to stderr.
 """
@@ -111,6 +111,7 @@ def ensure_model(name, options):
     else:
         raise ValueError(f"Unknown model: {name}")
     models[name] = {"key": key, "instance": instance, "device": str(device), "variant": options.get("variant")}
+    send({"event": "loaded", "id": current_request_id, "model": name, "device": str(device)})
     return instance
 
 

@@ -11,15 +11,19 @@ import { validateUploadedMediaBytes } from '../../routes/images/uploadSecurity';
 import { processHashTaggingItem } from '../../services/hashTaggingService';
 import { QueryCacheService } from '../../services/QueryCacheService';
 import { settingsService } from '../../services/settingsService';
+import { storedFileAllowed } from '../../services/contentRating';
+import { requireFileStoreAction } from '../../services/fileStoreAccess';
+import { FileStoreService } from '../../services/fileStoreService';
+import { storedFileTags, tagStoredFile } from '../../services/storedFileMedia';
 import { McpArtifactService } from '../../services/mcpArtifactService';
-import { hideRatingRestrictedText, mediaWithinContextRating, ratingRestrictedHashes } from '../../services/codex-chat/chatContentRating';
+import { contextContentLimit, hideRatingRestrictedText, mediaWithinContextRating, ratingRestrictedHashes } from '../../services/codex-chat/chatContentRating';
 import type { ImageMetadataRecord } from '../../types/image';
 import type { McpRequestContext } from '../context';
 import { errorResult, textResult } from '../toolResults';
 import { mcpGroupPathSchema, resolveMcpTargetGroup } from './mcpTargetGroup';
 
 /** Tag count and the 10 strongest tag names, characters first; the full confidence maps stay in get_image_metadata. */
-function tagSummary(autoTags: unknown) {
+export function tagSummary(autoTags: unknown) {
   const tagger = (autoTags as { tagger?: { general?: Record<string, number>; character?: Record<string, number> } } | null)?.tagger;
   const ranked = (scores: Record<string, number> = {}) => Object.entries(scores).sort((left, right) => right[1] - left[1]).map(([tag]) => tag);
   const tags = [...ranked(tagger?.character), ...ranked(tagger?.general)];
@@ -125,12 +129,16 @@ export function registerImageLibraryTools(server: McpServer, context: McpRequest
 
   server.registerTool(
     'tag_images',
-    { description: 'Save automatic tags and ratings for library media; returns per-item rating_score, tag_count and top_tags (full confidence maps: get_image_metadata) or errors. Hidden or model-rating-restricted tags are withheld. Fix reported file/tagger issues, then retry only failed hashes.', inputSchema: z.object({
-      composite_hashes: z.array(compositeHashSchema).min(1).max(100).describe('Library image/video hashes; duplicates are processed once'),
+    { description: 'Save automatic tags and ratings for library media or shared files; returns per-item rating_score, tag_count and top_tags (full confidence maps: get_image_metadata) or errors. Hidden or model-rating-restricted tags are withheld. Fix reported file/tagger issues, then retry only failed items.', inputSchema: z.object({
+      composite_hashes: z.array(compositeHashSchema).max(100).optional().describe('Library image/video hashes; duplicates are processed once'),
+      file_ids: z.array(z.string().regex(/^[a-f0-9]{32}$/)).max(100).optional().describe('Shared image/video files; 1-100 items with composite_hashes'),
     }) },
-    async ({ composite_hashes }) => {
+    async ({ composite_hashes, file_ids }) => {
+      const hashes = new Set(composite_hashes);
+      const fileIds = new Set(file_ids);
+      if (hashes.size + fileIds.size === 0 || hashes.size + fileIds.size > 100) return errorResult(new Error('Give 1-100 composite_hashes and file_ids in total.'));
       const results = [];
-      for (const compositeHash of new Set(composite_hashes)) {
+      for (const compositeHash of hashes) {
         try {
           requireVisibleMetadata(compositeHash);
           const result = await processHashTaggingItem(compositeHash, '[McpTagImages]');
@@ -147,7 +155,21 @@ export function registerImageLibraryTools(server: McpServer, context: McpRequest
           results.push({ composite_hash: compositeHash, success: false, error: error instanceof Error ? error.message : 'Failed to tag image' });
         }
       }
-      QueryCacheService.invalidateImageCache(undefined, true);
+      if (hashes.size) QueryCacheService.invalidateImageCache(undefined, true);
+      for (const file_id of fileIds) {
+        try {
+          const { filePath } = FileStoreService.resolveFile(requireFileStoreAction(context.requester, 'organize'), file_id);
+          const result = await tagStoredFile(file_id, 'all', 'normal');
+          if (!result.success) {
+            results.push({ file_id, ...result });
+            continue;
+          }
+          const { rating_score, auto_tags } = storedFileTags(file_id, filePath);
+          results.push({ file_id, success: true, rating_score, ...(await storedFileAllowed(file_id, contextContentLimit(context)) ? tagSummary(auto_tags) : { rating_restricted: true }) });
+        } catch (error) {
+          results.push({ file_id, success: false, error: error instanceof Error ? error.message : 'Failed to tag file' });
+        }
+      }
       const successCount = results.filter((result) => result.success).length;
       return textResult({ total: results.length, success_count: successCount, fail_count: results.length - successCount, results });
     },

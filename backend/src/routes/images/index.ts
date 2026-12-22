@@ -9,6 +9,7 @@ import complexSearchRoutes from './complex-search.routes';
 import metadataRoutes from './metadata.routes';
 import promptSimilarityRoutes from './prompt-similarity.routes';
 import { batchResizeRoutes } from './batch-resize.routes';
+import { mediaEditRoutes } from './media-edit.routes';
 import { logger } from '../../utils/logger';
 import { requireDelete, requireEdit } from '../../middleware/authMiddleware';
 
@@ -40,6 +41,9 @@ router.use('/prompt-similarity', (req, res, next) => req.method === 'POST'
 
 // Batch resize into new library items (guard inside: read)
 router.use('/batch-resize', batchResizeRoutes);
+
+// Video frame, trim and join (guard inside: read; edit to save into the file box)
+router.use('/media-edit', mediaEditRoutes);
 
 // Query and download routes
 router.use('/', queryRoutes);

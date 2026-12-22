@@ -140,6 +140,7 @@ test('content rating ceilings: what a model may be shown', { timeout: 60000 }, a
     assert.equal(calls, 1)
 
     // Private files are rated as they land; workflow bytes when they are sent.
+    s.mock.method(imageTaggerService, 'analyze', async () => ({ tagger: { success: true, rating: { general: 0.05, sensitive: 0.1, questionable: 0.05, explicit: 0.8 } } }))
     const staged = path.join(root, 'upload.png')
     await sharp({ create: { width: 8, height: 8, channels: 3, background: '#000000' } }).png().toFile(staged)
     const [entry] = FileStoreService.upload('bootstrap', null, [{ originalname: 'upload.png', path: staged, size: fs.statSync(staged).size, mimetype: 'image/png' } as Express.Multer.File])

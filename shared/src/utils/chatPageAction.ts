@@ -101,6 +101,8 @@ const nativeActionScopes = {
   // Retrying the startup sync of official packages replaces plugin code, so it is a review card.
   'plugin_bundled.sync': 'configure',
   'workspace.open': 'read', 'workspace.search': 'read', 'workspace.new': 'organize', 'workspace.create': 'organize', 'workspace.mkdir': 'organize',
+  // Hands an item in view to another page's form or draft (chatItemTargetPath); it never generates.
+  'page.send_item': 'read',
   'page.navigate': null, 'page.refresh': null, 'page.settings_open': null, 'page_settings.save': 'configure', 'page_settings.select': null, 'page_settings.close': null,
   'prompt.create': 'organize', 'prompt.update': 'organize', 'prompt.delete': 'delete', 'prompt.select': 'read',
   'prompt.search': 'read', 'prompt.group': 'read', 'prompt.page': 'read',
@@ -236,7 +238,7 @@ export type ChatPageActionTier = 'view' | 'draft' | 'direct' | 'commit'
 /** Native operations that run without a review card. */
 const DIRECT_ACTIONS = new Set(['files.name_save', 'files.move_save', 'sprite.stop', 'workflow.run_cancel', 'posts.bot_cancel', 'chat.rename', 'chat.pin', 'chat.archive'])
 const COMMIT_ACTIONS = new Set(['page_settings.save', 'prompt.create', 'prompt.update', 'preset.create', 'preset.update', 'wildcard.create', 'wildcard.update', 'comfy.save', 'comfy.register', 'group.create', 'group.update', 'group.auto_collect', 'group.move', 'group.delete', 'profile.save', 'profile.assets', 'resource.save', 'wallpaper.save', 'metadata.save', 'posts.save', 'posts.comment', 'workflow.run', 'workflow.schedule_save', 'workflow.schedule_pause', 'workflow.schedule_resume', 'workflow.schedule_run_now', 'workflow.schedule_delete', 'sprite.run', 'audio.add_tasks', 'audio.move_tasks', 'audio.generate', 'audio.review_candidate', 'audio.comment', 'audio.edit_candidate', 'audio.export', 'plugins.toggle', 'plugins.remove', 'upload.library', 'posts.delete', 'posts.restore_revision', 'posts.comment_update', 'posts.comment_delete', 'posts.comment_hide', 'posts.category_create', 'posts.category_update', 'posts.category_delete', 'files.delete', 'files.restore', 'files.restore_version', 'files.doc_save', 'settings.save', 'settings.ai_runtime', 'settings.kaloscope_requeue', 'settings.mcp_http', 'settings.maintenance', 'settings.chat_options', 'settings.default_model', 'settings.default_judge', 'settings.llm_preset', 'settings.mcp_server', 'settings.user_profile', 'settings.flag', 'settings.routine', 'settings.automation_switch', 'wallpaper.delete_preset', 'wallpaper.save_schedule', 'wallpaper.issue_key', 'wallpaper.revoke_key'])
-const VIEW_ACTIONS = new Set(['page.settings_open', 'page_settings.select', 'page_settings.close', 'page.navigate', 'page.refresh', 'prompt.select', 'preset.select', 'wildcard.select', 'comfy.select', 'comfy.refresh', 'comfy.open_create', 'comfy.open_edit', 'workflow.select', 'group.select', 'profile.open_create', 'profile.open_edit', 'profile.section', 'library.search', 'library.history', 'library.open', 'library.select', 'files.open', 'files.preview', 'comfy.check', 'profile.copy', 'resource.open', 'chat.open', 'chat.prepare', 'audio.workspace', 'audio.tasks', 'audio.choose_tasks', 'audio.history', 'audio.load_order', 'audio.listen', 'audio.queue_take', 'audio.open', 'audio.filter', 'audio.select', 'sprite.select', 'wallpaper.select', 'wallpaper.open_preset', 'posts.open', 'posts.category', 'posts.tag', 'posts.back', 'posts.new', 'posts.edit', 'audio.project', 'audio.search', 'sprite.download_zip', 'upload.download', 'posts.layout', 'posts.filter', 'posts.body_at', 'files.select', 'files.new_folder', 'files.rename', 'files.move', 'files.new_document', 'files.edit_document', 'files.doc_at', 'settings.ai_runtime_check', 'settings.usage_period', 'settings.judge_filter', 'wallpaper.open_dialog'])
+const VIEW_ACTIONS = new Set(['page.send_item', 'page.settings_open', 'page_settings.select', 'page_settings.close', 'page.navigate', 'page.refresh', 'prompt.select', 'preset.select', 'wildcard.select', 'comfy.select', 'comfy.refresh', 'comfy.open_create', 'comfy.open_edit', 'workflow.select', 'group.select', 'profile.open_create', 'profile.open_edit', 'profile.section', 'library.search', 'library.history', 'library.open', 'library.select', 'files.open', 'files.preview', 'comfy.check', 'profile.copy', 'resource.open', 'chat.open', 'chat.prepare', 'audio.workspace', 'audio.tasks', 'audio.choose_tasks', 'audio.history', 'audio.load_order', 'audio.listen', 'audio.queue_take', 'audio.open', 'audio.filter', 'audio.select', 'sprite.select', 'wallpaper.select', 'wallpaper.open_preset', 'posts.open', 'posts.category', 'posts.tag', 'posts.back', 'posts.new', 'posts.edit', 'audio.project', 'audio.search', 'sprite.download_zip', 'upload.download', 'posts.layout', 'posts.filter', 'posts.body_at', 'files.select', 'files.new_folder', 'files.rename', 'files.move', 'files.new_document', 'files.edit_document', 'files.doc_at', 'settings.ai_runtime_check', 'settings.usage_period', 'settings.judge_filter', 'wallpaper.open_dialog'])
 /** View operations that stay inside the open editor, so unsaved changes there do not block them. */
 const IN_PLACE_VIEW_ACTIONS = new Set(['page.settings_open', 'comfy.check', 'profile.section', 'library.select', 'resource.open', 'audio.filter', 'audio.select', 'sprite.select', 'wallpaper.select', 'audio.search', 'sprite.download_zip', 'upload.download', 'posts.layout', 'posts.body_at', 'files.select', 'files.new_folder', 'files.rename', 'files.move', 'files.doc_at', 'settings.ai_runtime_check', 'settings.usage_period', 'settings.judge_filter', 'wallpaper.open_dialog'])
 COMMIT_ACTIONS.add('workspace.create')
@@ -312,6 +314,13 @@ export function pluginPageRoute(path: string): { pluginId: string; pageId: strin
   const match = /^(\/public)?\/ext\/([a-z][a-z0-9-]{1,47})\/([a-z][a-z0-9-]{1,47})$/.exec(path)
   return match ? { pluginId: match[2], pageId: match[3], public: !!match[1] } : null
 }
+const ITEM_TARGET_PATHS: Record<string, string> = { generation: '/generation', post: '/posts', sprite: '/sprite' }
+/** The page a `page.send_item` target opens: `generation`, `post`, `sprite` or a plugin page (`plugin:<id>/<page>`); null for anything else. */
+export function chatItemTargetPath(to: string): string | null {
+  if (own(ITEM_TARGET_PATHS, to)) return ITEM_TARGET_PATHS[to]
+  const path = to.replace(/^plugin:/, '/ext/')
+  return to.startsWith('plugin:') && pluginPageRoute(path) ? path : null
+}
 export function chatPageActionAllowed(path: string, id: string): boolean {
   // Plugin management (drafts, Git sources, official plugin updates) appears in Settings and on the 플러그인 page; the server requires an administrator.
   if (id.startsWith('plugin_author.') || id.startsWith('plugin_source.') || id.startsWith('plugin_bundled.')) return (path === '/settings' || path === '/extensions') && own(CHAT_PAGE_ACTION_SCOPES, id)
@@ -321,6 +330,8 @@ export function chatPageActionAllowed(path: string, id: string): boolean {
   if (id.startsWith('workspace.')) return path === '/files' && own(CHAT_PAGE_ACTION_SCOPES, id)
   if (!own(CHAT_PAGE_ACTION_SCOPES, id)) return false
   if (id.startsWith('page_settings.') || id === 'page.settings_open') return pageSettingsScopes(path).length > 0
+  // Only where library items or files are in view.
+  if (id === 'page.send_item') return /^\/(?:$|(?:groups|images)(?:\/|$)|(?:files|posts|chat)$)/.test(path)
   if (id.startsWith('page.')) return true
   // The editor opens over library, group, detail and generation pages; extension pages never host it.
   if (id.startsWith('image_editor.') || id.startsWith('image_detail.')) return !pluginPageRoute(path)

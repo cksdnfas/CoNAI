@@ -38,6 +38,6 @@ export function requireSharedChatExport(threadId: number, kind: 'backup' | 'diag
   if (hasPrivateAttachmentContext(threadId)) {
     const thread = getUserSettingsDb().prepare('SELECT title FROM codex_chat_threads WHERE id = ?').get(threadId) as { title: string } | undefined
     if (kind === 'diagnostics') throw new FileStoreError(`"${thread?.title || '이 채팅'}"은 개인 첨부를 사용해서 공용 폴더에 진단을 저장할 수 없어. 진단은 이 채팅 안에서 확인해줘.`, 403)
-    throw new FileStoreError(`"${thread?.title || '이 채팅'}"은 개인 첨부를 사용해서 공용 파일 보관함에 백업을 저장할 수 없어. 필요하면 대화를 다운로드한 뒤 이 채팅은 "그냥 지우기"로 삭제해줘.`, 403)
+    throw new FileStoreError(`"${thread?.title || '이 채팅'}"은 개인 첨부를 사용해서 공용 파일함에 백업을 저장할 수 없어. 필요하면 대화를 다운로드한 뒤 이 채팅은 "그냥 지우기"로 삭제해줘.`, 403)
   }
 }

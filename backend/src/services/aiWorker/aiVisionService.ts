@@ -10,7 +10,8 @@ import type { TaggerResult } from '../taggerDaemon'
 import { KALOSCOPE_MODEL, type KaloscopeResult } from '../autoTagsComposeService'
 import { vectorStore } from '../vectors/vectorStore'
 import { probeAiPython, resolveAiPython } from '../aiRuntime/aiRuntimeService'
-import { AiWorkerClient, defaultAiThreads, type AiWorkerPriority } from './aiWorkerClient'
+import type { TaggingPhase } from '../mediaTaggingRuns'
+import { AiWorkerClient, AiWorkerError, defaultAiThreads, type AiWorkerPriority } from './aiWorkerClient'
 
 export { KALOSCOPE_MODEL }
 export const KALOSCOPE_REPO = 'heathcliff01/Kaloscope3.0-preview'
@@ -87,7 +88,7 @@ export async function analyzeMedia(
   filePath: string,
   isVideo: boolean,
   tasks: VisionTasks,
-  options: { priority?: AiWorkerPriority; compositeHash?: string; signal?: AbortSignal } = {},
+  options: { priority?: AiWorkerPriority; compositeHash?: string; signal?: AbortSignal; onPhase?: (phase: TaggingPhase) => void } = {},
 ): Promise<VisionResult> {
   if (!tasks.tagger && !tasks.kaloscope) {
     return {}
@@ -103,11 +104,23 @@ export async function analyzeMedia(
   let reply: AnalyzeReply
   try {
     options.signal?.throwIfAborted()
-    frames = isVideo ? await VideoFrameExtractor.extractFramesForTagging(filePath) : [filePath]
+    // The extractor has logged ffmpeg's output (kilobytes, with temp paths); callers store and show this error.
+    frames = isVideo
+      ? await VideoFrameExtractor.extractFramesForTagging(filePath).catch(() => { throw new AiWorkerError('영상에서 장면을 읽지 못했어.', 'FrameExtraction') })
+      : [filePath]
     const payload: Record<string, unknown> = { images: frames }
     if (tasks.tagger) payload.wd = taggerOptions()
     if (tasks.kaloscope) payload.kaloscope = kaloscopeOptions(typeof tasks.kaloscope === 'object' ? tasks.kaloscope.topk : undefined)
-    reply = await visionWorker.request<AnalyzeReply>('analyze', payload, { priority: options.priority, signal: options.signal })
+    // Asked again each time the worker reports an opened model; the request counts as loading until all of its models are.
+    const modelsOpen = () => {
+      const loaded = visionWorker.loadedModels()
+      return (!tasks.tagger || loaded.has('wd')) && (!tasks.kaloscope || loaded.has('kaloscope'))
+    }
+    reply = await visionWorker.request<AnalyzeReply>('analyze', payload, {
+      priority: options.priority,
+      signal: options.signal,
+      onPhase: (phase) => options.onPhase?.(phase === 'downloading' ? phase : phase === 'running' && modelsOpen() ? 'tagging' : 'loading'),
+    })
   } catch (error) {
     return {
       ...(tasks.tagger && { tagger: failure(error) }),

@@ -14,6 +14,32 @@ export interface StoredFileEntry {
   revision?: string;
 }
 
+/** Stored pictures and videos that open in the image viewer; every other file keeps the document preview. */
+export const VIEWER_MEDIA_EXTENSIONS: readonly string[] = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'mp4', 'm4v', 'mov', 'webm', 'ogv'];
+
+export function isViewerMediaName(name: string): boolean {
+  return VIEWER_MEDIA_EXTENSIONS.includes(/\.([^.]+)$/.exec(name)?.[1]?.toLowerCase() ?? '');
+}
+
+/** Stored pictures and videos the library takes; AVIF, BMP, SVG, OGV and MKV it refuses. */
+const LIBRARY_MEDIA_EXTENSIONS: readonly string[] = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'tif', 'tiff', 'mp4', 'm4v', 'mov', 'webm', 'avi'];
+
+export function isLibraryMediaName(name: string): boolean {
+  return LIBRARY_MEDIA_EXTENSIONS.includes(/\.([^.]+)$/.exec(name)?.[1]?.toLowerCase() ?? '');
+}
+
+/** `exists`: the library already held it and nothing was copied. `hidden`: its rating keeps it out of the gallery. */
+export type FileToLibraryResult = { status: 'saved' | 'exists'; compositeHash: string; groupId: number | null; hidden: boolean };
+export type LibraryToFileResult = { status: 'saved' | 'exists'; file: StoredFileEntry };
+
+/** Which files previous / next step through: the viewer's pictures and videos, or everything else. */
+export type StoredFileNeighborKind = 'viewer' | 'document';
+
+/** Tag extraction of one library item or stored file: running now, or how its last run failed. */
+export type MediaTaggingState =
+  | { status: 'running'; phase: 'queued' | 'downloading' | 'loading' | 'tagging'; startedAt: string }
+  | { status: 'failed'; error: string; failedAt: string };
+
 /** Probed tags and stream facts of a shared audio file (`error`: ffprobe could not read it; every field is then null). */
 export interface StoredFileAudioMeta {
   status: 'ready' | 'error';

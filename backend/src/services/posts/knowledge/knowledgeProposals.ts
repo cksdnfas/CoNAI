@@ -60,7 +60,7 @@ function validateFiles(actor:PostActor,body:string,targetPostId:number|null,sour
     const source = sources.find((item) => item.postId && db().prepare("SELECT 1 FROM post_media_refs WHERE post_id = ? AND owner_type = ? AND owner_id = ? AND kind = 'file' AND ref = ?")
       .get(item.postId,item.kind === 'comment' ? 'comment' : 'post',item.commentId ?? item.postId,ref.ref));
     if (source) throw new PostError('출처의 첨부파일을 공용 파일함에서 확인한 뒤 제안해줘.',403);
-    throw new PostError('본문 첨부파일의 출처나 보관함 권한을 확인할 수 없어.',403);
+    throw new PostError('본문 첨부파일의 출처나 파일함 권한을 확인할 수 없어.',403);
   }
 }
 

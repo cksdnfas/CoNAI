@@ -72,6 +72,7 @@ const OPEN_TO_READERS: Record<string, string> = {
   'POST /api/images/search/complex/validate': 'read',
   'POST /api/images/search-by-autotags': 'read',
   'POST /api/images/batch-resize': 'new copies of library images',
+  'POST /api/images/media-edit': 'new library items from readable videos; saving into the file store needs edit',
   'POST /api/groups/resolve-path': 'read; creating missing groups needs edit',
   'POST /api/prompt-collection/resolve-groups': 'read',
   'PUT /api/prompt-collection/editor-settings': "the account's own editor settings",

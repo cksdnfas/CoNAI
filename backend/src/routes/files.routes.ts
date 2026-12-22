@@ -6,14 +6,20 @@ import { createUploadStorage, wrapUploadMiddleware, MAX_UPLOAD_FILE_SIZE_BYTES, 
 import { asyncHandler, cancellableAsyncHandler } from '../middleware/asyncHandler';
 import { FileStoreError, FileStoreService, MAX_TEXT_DOCUMENT_BYTES, assertFileTypeAllowed, fileOwnerKey, parseFileId, type UploadConflict } from '../services/fileStoreService';
 import { ensureFileStoreDirectories, fileStoreIncoming } from '../services/fileStorePaths';
-import { filePreviewMime, getFileThumbnail } from '../services/fileStorePreview';
+import { getFileThumbnail } from '../services/fileStorePreview';
 import { retryFileSearchIndex, searchStoredFiles } from '../services/fileStoreSearch';
 import { addAudioMount, listAudioMounts, listAudioTracks, removeAudioMount, retryAudioMeta } from '../services/fileStoreAudio';
 import { FileStoreRevisions } from '../services/fileStoreRevisions';
+import { BATCH_TAG_IDS_MESSAGE, batchTagIds } from '../services/mediaBatchTag';
+import { storedImageInfo, tagStoredFile } from '../services/storedFileMedia';
+import { libraryCopyOf, saveLibraryMediaToFiles, saveStoredFileToLibrary } from '../services/fileLibraryTransfer';
 import { ChatProfileStore } from '../services/codex-chat/chatProfiles';
 import { settingsService } from '../services/settingsService';
 import type { FileWriteSource } from '@conai/shared';
 import { getRequesterAccountId, isAdminRequest } from './requester-session-helpers';
+import { respondWithStartedJob } from './runtimeJobRouteHelpers';
+import { sendStoredFileView } from './storedFileResponse';
+import { UploadValidationError } from './images/uploadSecurity';
 
 const router = Router();
 router.use(requireRead);
@@ -89,8 +95,8 @@ const uploadPaths = (value: unknown): unknown => {
 
 /** `onConflict` query value of an upload (default fail); the multipart body carries no field for it. */
 const uploadConflict = (value: unknown): UploadConflict => {
-  if (value === undefined || value === 'fail' || value === 'skip') return value ?? 'fail';
-  throw new FileStoreError('onConflict는 fail 또는 skip이어야 해.');
+  if (value === undefined || value === 'fail' || value === 'skip' || value === 'rename') return value ?? 'fail';
+  throw new FileStoreError('onConflict는 fail, skip, rename 중 하나여야 해.');
 };
 
 /** POST /api/files/upload/check-existing {parentId, paths} — which folder-upload paths (≤1000) already hold a file; read only. */
@@ -99,8 +105,9 @@ router.post('/upload/check-existing', (req, res) => {
 });
 
 /**
- * POST /api/files/upload?parentId=&onConflict=fail|skip — `files` (1~20); optional `paths` recreates a folder tree under
- * parentId. `skip` leaves out files whose name is taken by a file and returns only the created entries (possibly none).
+ * POST /api/files/upload?parentId=&onConflict=fail|skip|rename — `files` (1~20); optional `paths` recreates a folder tree under
+ * parentId. `skip` leaves out files whose name is taken by a file and returns only the created entries (possibly none);
+ * `rename` stores a file whose name is taken as `name-2`.
  */
 router.post('/upload', requireEdit, (req, res, next) => {
   // Validate the destination before receiving bytes, then recheck it inside the commit transaction.
@@ -138,33 +145,27 @@ router.get('/audio/tracks', (req, res) => {
 /** POST /api/files/audio/reindex {folderId?} — probe failed files again (below folderId, or everywhere). */
 router.post('/audio/reindex', requireEdit, (req, res) => res.json({ success: true, data: retryAudioMeta(req.body?.folderId) }));
 
-const sendInlineView = (req: Request, res: Response, next: NextFunction, resolve: (store: string, fileId: string) => { entry: ReturnType<typeof FileStoreService.get>; filePath: string }) =>
-  asyncHandler(async (_req, response, handleNext) => {
-    const { entry, filePath } = resolve(owner(req), id(req));
-    const mime = await filePreviewMime(entry, filePath);
-    if (!mime) throw new FileStoreError('미리 볼 수 없는 형식이야.', 415);
-    response.setHeader('Content-Type', mime);
-    response.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(entry.name)}`);
-    response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.setHeader('Content-Security-Policy', 'sandbox');
-    // Revalidated (ETag/304) instead of no-store, so reopening a video or image does not download it again.
-    response.setHeader('Cache-Control', 'private, no-cache');
-    response.sendFile(filePath, { dotfiles: 'allow' }, (error) => {
-      if (!error || response.headersSent) return;
-      if ((error as { status?: number }).status === 416) {
-        response.setHeader('Content-Range', `bytes */${entry.size}`);
-        response.status(416).end();
-      } else handleNext(error);
-    });
-  })(req, res, next);
-
 router.post('/move', requireEdit, (req, res) => {
   FileStoreService.move(owner(req), req.body?.ids, parseFileId(req.body?.parentId, true));
   res.json({ success: true });
 });
+/** POST /api/files/from-library {compositeHash, parentId} — copy a visible library item into a folder, or answer with the copy it holds (LibraryToFileResult). */
+router.post('/from-library', requireEdit, asyncHandler(async (req, res) => {
+  const compositeHash: unknown = req.body?.compositeHash;
+  if (typeof compositeHash !== 'string') throw new FileStoreError('저장할 그림을 골라줘.');
+  // A large file outlasts the server's 60 s socket limit (index.ts).
+  res.socket?.setTimeout(0);
+  res.status(201).json({ success: true, data: await saveLibraryMediaToFiles(owner(req), compositeHash, parseFileId(req.body?.parentId, true), { allowAnyType: allowAnyType(req) }) });
+}));
 router.post('/delete', requireDelete, (req, res) => {
   const trash = settingsService.loadSettings().general.deleteProtection.enabled;
-  res.json({ success: true, data: FileStoreService.delete(owner(req), req.body?.ids, { trash }) });
+  res.json({ success: true, data: FileStoreService.delete(owner(req), req.body?.ids, { trash, refuseLinked: true }) });
+});
+/** POST /api/files/tag {ids} (1-500) — 202 + a `media-batch-tag` job; counts are in its progress, failures in its errors. */
+router.post('/tag', requireEdit, (req, res) => {
+  const ids = batchTagIds(req.body?.ids);
+  if (!ids) throw new FileStoreError(BATCH_TAG_IDS_MESSAGE);
+  respondWithStartedJob(req, res, 'media-batch-tag', { target: 'files', ids, owner: owner(req) }, 'Tagging is already running');
 });
 
 // File-store trash (before /:id routes, which would take `trash` as an ID).
@@ -181,7 +182,7 @@ router.post('/trash/delete', requireDelete, (req, res) => {
 router.post('/trash/empty', requireDelete, (req, res) => {
   res.json({ success: true, data: FileStoreService.emptyTrash(owner(req)) });
 });
-router.get('/trash/:id/view', requireDelete, (req, res, next) => sendInlineView(req, res, next, (store, fileId) => FileStoreService.resolveTrashedFile(store, fileId)));
+router.get('/trash/:id/view', requireDelete, asyncHandler(async (req, res, next) => sendStoredFileView(res, next, FileStoreService.resolveTrashedFile(owner(req), id(req)))));
 router.get('/trash/:id/thumbnail', requireDelete, asyncHandler(async (req, res) => {
   const store = owner(req);
   const fileId = id(req);
@@ -203,8 +204,27 @@ router.patch('/:id', requireEdit, (req, res) => {
   res.json({ success: true, data: FileStoreService.rename(owner(req), id(req), req.body?.name, allowAnyType(req)) });
 });
 router.get('/:id', (req, res) => res.json({ success: true, data: FileStoreService.get(owner(req), id(req)) }));
-/** GET /api/files/:id/neighbors?sort=&direction= — previous/next file in the listing order of GET /api/files. */
-router.get('/:id/neighbors', (req, res) => res.json({ success: true, data: FileStoreService.neighbors(owner(req), id(req), { sort: req.query.sort, direction: req.query.direction }) }));
+/** GET /api/files/:id/neighbors?sort=&direction=&kind=viewer|document — previous/next file (of that kind) in the listing order of GET /api/files. */
+router.get('/:id/neighbors', (req, res) => res.json({ success: true, data: FileStoreService.neighbors(owner(req), id(req), { sort: req.query.sort, direction: req.query.direction, kind: req.query.kind }) }));
+const viewerRecord = async (req: Request) => ({ ...await storedImageInfo(owner(req), id(req)), library_hash: libraryCopyOf(id(req)) });
+/** GET /api/files/:id/image-info — the file as the image viewer's record: prompt metadata, auto tags, tagging state, library copy. */
+router.get('/:id/image-info', asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await viewerRecord(req) });
+}));
+/** POST /api/files/:id/tag {mode?: all|missing} — run the tag models (or join a run) and answer with image-info when done. */
+router.post('/:id/tag', requireEdit, asyncHandler(async (req, res) => {
+  const { entry } = FileStoreService.resolveFile(owner(req), id(req));
+  // index.ts 의 server.setTimeout(60000) 은 모델을 처음 받거나 여는 동안 연결을 끊는다.
+  res.socket?.setTimeout(0);
+  const result = await tagStoredFile(entry.id, req.body?.mode === 'missing' ? 'missing' : 'all', 'high');
+  if (!result.success) throw new FileStoreError(result.error, result.error_type === 'ContentChanged' ? 409 : 500);
+  res.json({ success: true, data: await viewerRecord(req) });
+}));
+/** POST /api/files/:id/to-library — save the picture or video to the library, or find the copy it holds (FileToLibraryResult). */
+router.post('/:id/to-library', requireEdit, asyncHandler(async (req, res) => {
+  res.socket?.setTimeout(0);
+  res.json({ success: true, data: await saveStoredFileToLibrary(owner(req), id(req)) });
+}));
 router.post('/:id/reindex', asyncHandler(async (req, res) => {
   res.json({ success: true, data: await retryFileSearchIndex(owner(req), id(req)) });
 }));
@@ -242,8 +262,8 @@ router.get('/:id/revisions/:revisionId', (req, res) => {
 router.post('/:id/revisions/:revisionId/restore', requireEdit, (req, res) => {
   res.json({ success: true, data: FileStoreService.restoreRevision(owner(req), id(req), String(req.params.revisionId), { via: 'restore', accountId: getRequesterAccountId(req) }) });
 });
-/** Safe inline media and inert text; sendFile handles single byte ranges (206/416) and HEAD. */
-router.get('/:id/view', (req, res, next) => sendInlineView(req, res, next, (store, fileId) => FileStoreService.resolveFile(store, fileId)));
+/** GET /api/files/:id/view — inline media or inert text. */
+router.get('/:id/view', asyncHandler(async (req, res, next) => sendStoredFileView(res, next, FileStoreService.resolveFile(owner(req), id(req)))));
 /** GET /api/files/:id/thumbnail — cached, bounded image/video WebP for the icon view and picker. */
 router.get('/:id/thumbnail', asyncHandler(async (req, res) => {
   const store = owner(req);
@@ -265,6 +285,10 @@ router.get('/:id/download', asyncHandler(async (req, res, next) => {
 router.use((error: unknown, _req: Request, res: Response, next: NextFunction) => {
   if (error instanceof FileStoreError) {
     res.status(error.status).json({ success: false, error: error.message });
+    return;
+  }
+  if (error instanceof UploadValidationError) {
+    res.status(error.statusCode).json({ success: false, error: '라이브러리에 넣을 수 없는 파일이야.' });
     return;
   }
   next(error);

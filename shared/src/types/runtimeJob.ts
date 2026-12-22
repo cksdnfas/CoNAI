@@ -32,6 +32,7 @@ export type RuntimeJobKind =
   | 'audio-export'
   | 'audio-legacy-import'
   | 'image-batch-resize'
+  | 'media-batch-tag'
   | 'media-edit'
   | 'plugin-media'
   | 'plugin-action'
@@ -69,6 +70,7 @@ export const RUNTIME_JOB_KINDS: readonly RuntimeJobKind[] = [
   'audio-export',
   'audio-legacy-import',
   'image-batch-resize',
+  'media-batch-tag',
   'media-edit',
   'plugin-media',
   'plugin-action',

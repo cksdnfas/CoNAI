@@ -8,12 +8,12 @@ import { resolveUploadsPath } from '../../config/runtimePaths';
 import { logger } from '../../utils/logger';
 import { QueryCacheService } from '../../services/QueryCacheService';
 import {
-  processHashTaggingItem,
   processRecordTaggingItem,
   queryActiveImageRecord,
   tagAndPersistTarget,
   type TaggingResultPayload,
 } from '../../services/hashTaggingService';
+import { BATCH_TAG_IDS_MESSAGE, batchTagIds } from '../../services/mediaBatchTag';
 import { sendRouteBadRequest } from '../routeValidation';
 import { respondWithStartedJob } from '../runtimeJobRouteHelpers';
 
@@ -22,16 +22,6 @@ const router = Router();
 /** Read the shared image tagging route param without redundant re-normalization. */
 function getTaggingCompositeHash(req: Request): string {
   return routeParam(req.params.id);
-}
-
-/** Validate the existing batch-tag payload shape without changing the 400 response body. */
-function validateBatchImageIds(res: Response, imageIds: unknown): imageIds is any[] {
-  if (!Array.isArray(imageIds) || imageIds.length === 0) {
-    sendRouteBadRequest(res, 'image_ids must be a non-empty array');
-    return false;
-  }
-
-  return true;
 }
 
 function parseBatchLimit(limit: unknown): number {
@@ -81,6 +71,8 @@ router.post('/:id/tag', requireEdit, asyncHandler(async (req: Request, res: Resp
 
     logger.debug(`[ImageTag] Tagging file ${compositeHash}: ${imagePath}`);
 
+    // index.ts 의 server.setTimeout(60000) 은 모델을 처음 받거나 여는 동안 연결을 끊는다.
+    res.socket?.setTimeout(0);
     const result = await tagAndPersistTarget(
       {
         compositeHash,
@@ -88,7 +80,7 @@ router.post('/:id/tag', requireEdit, asyncHandler(async (req: Request, res: Resp
         mimeType: imageData.file_mime_type || imageData.mime_type,
       },
       '[ImageTag]',
-      { verboseResult: true, logRatingScore: true, includeErrorType: true },
+      { verboseResult: true, logRatingScore: true, includeErrorType: true, priority: 'high', mode: req.body?.mode === 'missing' ? 'missing' : 'all' },
     );
 
     if (!result.success) {
@@ -107,6 +99,7 @@ router.post('/:id/tag', requireEdit, asyncHandler(async (req: Request, res: Resp
       data: {
         composite_hash: result.composite_hash,
         auto_tags: result.auto_tags,
+        rating_score: queryActiveImageRecord(compositeHash)?.rating_score ?? null,
       },
     });
     return;
@@ -120,59 +113,14 @@ router.post('/:id/tag', requireEdit, asyncHandler(async (req: Request, res: Resp
   }
 }));
 
+/** POST /api/images/batch-tag {image_ids} (1-500) — 202 + a `media-batch-tag` job; counts are in its progress, failures in its errors. */
 router.post('/batch-tag', requireEdit, asyncHandler(async (req: Request, res: Response) => {
-  const { image_ids } = req.body;
-
-  if (!validateBatchImageIds(res, image_ids)) {
+  const ids = batchTagIds(req.body?.image_ids);
+  if (!ids) {
+    sendRouteBadRequest(res, BATCH_TAG_IDS_MESSAGE);
     return;
   }
-
-  try {
-    let successCount = 0;
-    let failCount = 0;
-
-    logger.debug(`[BatchTag] Starting batch tagging for ${image_ids.length} images`);
-    const results: TaggingResultPayload[] = [];
-
-    for (const compositeHash of image_ids) {
-      try {
-        const result = await processHashTaggingItem(compositeHash, '[BatchTag]');
-        results.push(result);
-
-        if (result.success) {
-          successCount++;
-          logger.debug(`[BatchTag] Tagged image ${compositeHash} (${successCount}/${image_ids.length})`);
-        } else {
-          failCount++;
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unknown error';
-        results.push({ composite_hash: compositeHash, success: false, error: message });
-        failCount++;
-      }
-    }
-
-    logger.info(`[BatchTag] Completed: ${successCount} success, ${failCount} failed`);
-    QueryCacheService.invalidateImageCache(undefined, true);
-
-    res.json({
-      success: true,
-      data: {
-        total: image_ids.length,
-        success_count: successCount,
-        fail_count: failCount,
-        results,
-      },
-    });
-    return;
-  } catch (error) {
-    logger.error('[BatchTag] Error:', error);
-    res.status(500).json({
-      success: false,
-      error: error instanceof Error ? error.message : 'Failed to batch tag images'
-    });
-    return;
-  }
+  return respondWithStartedJob(req, res, 'media-batch-tag', { target: 'library', ids }, 'Tagging is already running');
 }));
 
 router.post('/batch-tag-unprocessed', requireEdit, asyncHandler(async (req: Request, res: Response) => {

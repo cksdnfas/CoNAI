@@ -66,7 +66,7 @@ test('mcp posts and file version tools', { timeout: 120000 }, async (t) => {
   const { skippedStage } = await import('../src/services/background-media/mediaProcessingTypes')
   // Library imports queue metadata extraction and auto-tagging, which would outlive the scratch databases.
   t.mock.method(BackgroundQueueService, 'addMetadataExtractionTask', () => {})
-  t.mock.method(MediaPostprocessCoordinator, 'triggerAutoTagProcessing', () => skippedStage('auto-tag', 'test'))
+  const autoTag = t.mock.method(MediaPostprocessCoordinator, 'triggerAutoTagProcessing', (_hash: string) => skippedStage('auto-tag', 'test'))
   type Requester = { accountId: number; accountType: 'guest' | 'admin' }
   const connect = async (requester: Requester) => {
     const mcp = createMcpServer({ scopes: [...ALL_MCP_HTTP_SCOPES], source: 'http', requester, keyId: `test-key:${requester.accountId}` })
@@ -272,7 +272,7 @@ test('mcp posts and file version tools', { timeout: 120000 }, async (t) => {
     } finally { closeReply(); await chatClient.close(); await chatServer.close() }
   })
 
-  await t.test('library originals round trip through shared files into an explicit group without importing non-media', async () => {
+  await t.test('library originals round trip through shared files into an explicit group without importing non-media', async (sub) => {
     const sharp = (await import('sharp')).default
     const { findLibraryMedia } = await import('../src/services/sprite/spriteLibrary')
     const { GroupPathService } = await import('../src/services/groupPathService')
@@ -299,6 +299,7 @@ test('mcp posts and file version tools', { timeout: 120000 }, async (t) => {
     assert.equal(await BackgroundQueueService.trackMetadataExtractionTask(findLibraryMedia(hash)!.filePath, hash), true)
     const copied = ok(await call(admin, 'copy_library_media_to_files', { composite_hashes: [hash], parent_id: folder.id }))
     assert.equal(copied.items[0].status, 'copied', JSON.stringify(copied.items))
+    assert.deepEqual([copied.items[0].file_id, copied.items[0].reused], [original.id, true], 'the folder already holds this item')
     const copiedId = copied.items[0].file_id
     assert.deepEqual(fs.readFileSync(FileStoreService.resolveFile(fileOwnerKey(otherId), copiedId).filePath), media)
     const target = GroupPathService.resolveOrCreate('File round trip/Returned').groupId
@@ -319,6 +320,69 @@ test('mcp posts and file version tools', { timeout: 120000 }, async (t) => {
       main.db.prepare('UPDATE media_metadata SET rating_score = ? WHERE composite_hash = ?').run(metadata.rating_score, hash)
       RatingScoreModel.updateTier(hidden.id, { feed_visibility: hidden.feed_visibility })
     }
+
+    const { imageTaggerService } = await import('../src/services/imageTaggerService')
+    const { settingsService } = await import('../src/services/settingsService')
+    const { autoTagScheduler } = await import('../src/services/autoTagScheduler')
+    const { storedMediaMeta } = await import('../src/services/storedFileMedia')
+    const png = (background: string) => sharp({ create: { width: 3, height: 2, channels: 3, background } }).png().toBuffer()
+    const store = async (name: string, bytes: Buffer, parent_id: string = folder.id) =>
+      ok(await call(admin, 'write_binary_file', { parent_id, name, data_url: `data:image/png;base64,${bytes.toString('base64')}` }))
+    const bringIn = async (...file_ids: string[]) => ok(await call(admin, 'import_files_to_library', { file_ids, group_id: target })).items as Array<{ composite_hash: string; reused?: true }>
+    const libraryFiles = () => fs.readdirSync(path.join(root, 'uploads'), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).length
+
+    // Twice at once, then again: one library copy.
+    const filesBefore = libraryFiles()
+    const pressed = await store('pressed.png', await png('#654321'))
+    const presses = [...(await Promise.all([bringIn(pressed.id), bringIn(pressed.id)])).flat(), ...await bringIn(pressed.id)]
+    assert.equal(new Set(presses.map((item) => item.composite_hash)).size, 1)
+    assert.deepEqual(presses.map((item) => item.reused), [undefined, undefined, true])
+    assert.equal(libraryFiles(), filesBefore + 1)
+    assert.equal(main.db.prepare("SELECT COUNT(*) FROM image_files WHERE composite_hash = ? AND file_status = 'active'").pluck().get(presses[0].composite_hash), 1)
+
+    // A taken name is numbered; the file that holds it stays as it was.
+    const shelf = ok(await call(admin, 'create_file_folder', { name: 'taken-names' }))
+    const holder = await store(path.basename(findLibraryMedia(hash)!.filePath), await png('#0f0f0f'), shelf.id)
+    const holderBytes = fs.readFileSync(FileStoreService.resolveFile(fileOwnerKey(adminId), holder.id).filePath)
+    const [numbered] = ok(await call(admin, 'copy_library_media_to_files', { composite_hashes: [hash], parent_id: shelf.id })).items
+    assert.equal(numbered.name, holder.name.replace(/\.png$/, '-2.png'))
+    assert.deepEqual(fs.readFileSync(FileStoreService.resolveFile(fileOwnerKey(adminId), numbered.file_id).filePath), media)
+    assert.deepEqual(fs.readFileSync(FileStoreService.resolveFile(fileOwnerKey(adminId), holder.id).filePath), holderBytes)
+
+    // Bytes replaced while the copy is made are not the library item's.
+    const replaced = await store('replaced.png', await png('#fedcba'))
+    const staged = path.join(root, 'replacement.png')
+    fs.writeFileSync(staged, await png('#abcdef'))
+    autoTag.mock.mockImplementationOnce(() => {
+      FileStoreService.upload(fileOwnerKey(adminId), folder.id, [{ originalname: 'replaced.png', path: staged, size: fs.statSync(staged).size, mimetype: 'image/png' } as Express.Multer.File], false, { id: replaced.id })
+      return skippedStage('auto-tag', 'test')
+    })
+    await bringIn(replaced.id)
+    assert.equal(fs.existsSync(staged), false, 'the overwrite happened')
+    assert.equal(storedMediaMeta(replaced.id).libraryHash, null)
+
+    // With automatic tagging on, saved tags and score go along instead of a second run; a failed part does not.
+    const tagged = await store('tagged.png', await png('#112233'))
+    const plain = await store('plain.png', await png('#332211'))
+    const tagger = { general: { tree: 0.9 }, character: {}, rating: { general: 1, sensitive: 0, questionable: 0, explicit: 0 }, status: 'success' }
+    user.getUserSettingsDb().prepare('INSERT INTO stored_file_media_meta (file_id, auto_tags) VALUES (?, ?)').run(tagged.id, JSON.stringify({ version: 2, tagger, kaloscope: { status: 'failed' } }))
+    user.getUserSettingsDb().prepare('UPDATE stored_file_entries SET rating_score = 3 WHERE id = ?').run(tagged.id)
+    const settings = settingsService.loadSettings()
+    sub.mock.method(settingsService, 'loadSettings', () => ({ ...settings, tagger: { ...settings.tagger, enabled: true, autoTagOnUpload: true } }))
+    const analyzed: string[] = []
+    sub.mock.method(imageTaggerService, 'analyze', async (file: string) => { analyzed.push(file); return { tagger: { success: false, error: 'test' } } })
+    const runs: Array<Promise<void>> = []
+    autoTag.mock.mockImplementation((compositeHash: string) => {
+      runs.push(new Promise((resolve) => setTimeout(() => resolve(autoTagScheduler.triggerManualProcessing(compositeHash)), 0)))
+      return skippedStage('auto-tag', 'test')
+    })
+    const [taggedCopy, plainCopy] = await bringIn(tagged.id, plain.id)
+    await Promise.all(runs)
+    autoTag.mock.mockImplementation(() => skippedStage('auto-tag', 'test'))
+    assert.deepEqual(analyzed, [findLibraryMedia(plainCopy.composite_hash)!.filePath], 'only the file without tags is tagged')
+    const copyRow = main.db.prepare('SELECT auto_tags, rating_score FROM media_metadata WHERE composite_hash = ?').get(taggedCopy.composite_hash) as { auto_tags: string; rating_score: number }
+    assert.deepEqual([JSON.parse(copyRow.auto_tags), copyRow.rating_score], [{ version: 2, tagger }, 3])
+    assert.equal(storedMediaMeta(tagged.id).libraryHash, taggedCopy.composite_hash)
   })
 
   await t.test('library copies need the account edit right; the chat profile lends none', async () => {

@@ -7,6 +7,9 @@ import { runtimePaths } from '../config/runtimePaths';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { orPublicWorkflow } from '../middleware/publicWorkflowScope';
 import { streamRangeFile } from './images/query-file-response-helpers';
+import { getRequesterAccountId } from './requester-session-helpers';
+import { fileOwnerKey } from '../services/fileStoreService';
+import { importWorkflowInputAsset, MAX_WORKFLOW_INPUT_ASSET_BYTES } from '../services/workflowInputAssetImport';
 import {
   markWorkflowInputAssetForDeletion,
   resolveWorkflowInputAssetPath,
@@ -14,7 +17,6 @@ import {
 } from '../services/workflowInputAssetStore';
 
 const router = Router();
-const MAX_WORKFLOW_INPUT_ASSET_BYTES = 500 * 1024 * 1024;
 const ALLOWED_MEDIA_MIME_PREFIXES = ['image/', 'video/', 'audio/'] as const;
 const ALLOWED_MEDIA_EXTENSIONS = new Set([
   '.aac', '.aif', '.aiff', '.alac', '.amr', '.ape', '.avi', '.avif', '.bmp', '.caf', '.flac', '.gif',
@@ -83,6 +85,19 @@ router.post('/', orPublicWorkflow(requireAttachOrLibrary), parseWorkflowInputAss
     fs.rmSync(req.file.path, { force: true });
     throw error;
   }
+}));
+
+/** POST /api/workflow-input-assets/import {source: 'library'|'files'|'audio', id}: a copy of media the account can read. */
+router.post('/import', requireAttachOrLibrary, requireRead, asyncHandler(async (req: Request, res: Response) => {
+  // A large file outlasts the server's 60 s socket limit (index.ts).
+  res.socket?.setTimeout(0);
+  const ref = await importWorkflowInputAsset(req.body?.source, req.body?.id, fileOwnerKey(getRequesterAccountId(req)));
+  // The page went away while the file was copied: nobody else knows the copy.
+  if (res.destroyed) {
+    markWorkflowInputAssetForDeletion(ref.id);
+    return;
+  }
+  return res.status(201).json({ success: true, data: ref });
 }));
 
 router.get('/:assetId', orPublicWorkflow(requireRead), asyncHandler(async (req: Request, res: Response) => {

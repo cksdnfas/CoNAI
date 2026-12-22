@@ -28,7 +28,7 @@ export function requireFileStoreOwner(requester: McpRequester | undefined): stri
     return fileOwnerKey(null);
   }
   if (AuthAccount.findById(id)?.status !== 'active' || !requesterPermissionKeys(requester).includes('content.read')) {
-    throw new FileStoreError('파일 보관함 접근 권한이 없어.', 403);
+    throw new FileStoreError('파일함 접근 권한이 없어.', 403);
   }
   return fileOwnerKey(id);
 }
@@ -42,7 +42,7 @@ export function requireFileStoreReader(context: Pick<McpRequestContext, 'request
   if (context.requester) return requireFileStoreOwner(context.requester);
   if (context.keyGroup === undefined) throw new FileStoreError('파일 접근에는 사용자 계정이나 권한 그룹이 연결된 HTTP MCP 키가 필요해.', 403);
   try { requireContextRight(context, 'read'); }
-  catch { throw new FileStoreError('파일 보관함 접근 권한이 없어.', 403); }
+  catch { throw new FileStoreError('파일함 접근 권한이 없어.', 403); }
   return `mcp-key:${context.keyId ?? 'unknown'}`;
 }
 

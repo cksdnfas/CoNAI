@@ -25,6 +25,8 @@ export * from './types/refmodEntry';
 export { REFMOD_ENTRY_FILE_REF_KIND, REFMOD_ENTRY_LIMITS } from './types/refmodEntry';
 export * from './types/snapRefSimple';
 export * from './types/fileStore';
+// Named on its own as well (see TOPIC_EVALUATION_LIMITS).
+export { VIEWER_MEDIA_EXTENSIONS, isLibraryMediaName, isViewerMediaName } from './types/fileStore';
 export * from './types/workspace';
 export * from './types/posts';
 export * from './types/contentEvaluation';

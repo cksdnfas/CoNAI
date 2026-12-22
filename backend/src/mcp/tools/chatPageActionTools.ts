@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
-import { chatAutoApprovable, chatPageActionBefore, chatPageActionLeavesScreen, chatPageActionTier, chatPageTarget, CHAT_PAGE_LIMITS, validateChatPageArguments, type ChatPageAction, type ChatPageData, type ChatPageSchema, type ChatPageSnapshot } from '@conai/shared'
+import { chatAutoApprovable, chatItemTargetPath, chatPageActionBefore, chatPageActionLeavesScreen, chatPageActionTier, chatPageTarget, CHAT_PAGE_LIMITS, validateChatPageArguments, type ChatPageAction, type ChatPageData, type ChatPageSchema, type ChatPageSnapshot } from '@conai/shared'
 import { requirePublicChatPageTarget, type McpRequestContext } from '../context'
 import { notePageViewShown, requireChatPageAccess, requireChatPageActionAccess, requireChatPageDataAccess, takePageViewFolded } from '../../services/codex-chat/chatPageContext'
 import { ChatProposalStore } from '../../services/codex-chat/chatProposals'
@@ -20,6 +20,7 @@ function resolveAction(context: McpRequestContext, page: ChatPageSnapshot, actio
   const validated = validateChatPageArguments(action.schema, args) as Record<string, ChatPageData>
   requireChatPageActionAccess(requester, page, actionId, validated)
   if (actionId === 'page.navigate') requirePublicChatPageTarget(context, page, typeof validated.to === 'string' ? validated.to : '')
+  if (actionId === 'page.send_item') requirePublicChatPageTarget(context, page, chatItemTargetPath(String(validated.to)) ?? '')
   const data = page.data ?? {}
   if (actionId === 'comfy.node') {
     const node = Array.isArray(data.nodes) ? data.nodes.find((item) => item && typeof item === 'object' && !Array.isArray(item) && item.fieldId === validated.fieldId) : undefined

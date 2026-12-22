@@ -1,16 +1,16 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { isLibraryMediaName } from '@conai/shared';
 import { fileWriteSource, isChatMcpSource, type McpRequestContext } from '../context';
 import { canStoreAnyFileType, requireFileStoreAction, requireFileStoreReader, type FileStoreAction } from '../../services/fileStoreAccess';
 import { FileStoreError, FileStoreService, MAX_TEXT_DOCUMENT_BYTES, applyTextEdits, assertFileTypeAllowed } from '../../services/fileStoreService';
 import { retryFileSearchIndex, searchStoredFiles } from '../../services/fileStoreSearch';
 import { FileStoreRevisions } from '../../services/fileStoreRevisions';
 import { textResult as result } from '../toolResults';
-import fs from 'fs';
-import path from 'path';
 import { MAX_UPLOAD_FILE_SIZE_BYTES } from '../../middleware/upload';
 import { requireContextRight } from '../../middleware/featureAccess';
-import { ensureFileStoreDirectories, fileStoreIncoming } from '../../services/fileStorePaths';
+import { saveAudioCandidateToFiles } from '../../services/audio/audioFileStoreCopy';
+import { saveLibraryMediaToFiles, saveStoredFileToLibrary, storeFile } from '../../services/fileLibraryTransfer';
 import { decodeFileStoreDataUrl } from '../requestSecurity';
 import { findLibraryMedia } from '../../services/sprite/spriteLibrary';
 import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel';
@@ -18,42 +18,19 @@ import { ImageSafetyService } from '../../services/imageSafetyService';
 import { MediaPostprocessVisibilityService } from '../../services/mediaPostprocessVisibilityService';
 import { libraryMediaAllowed, storedFileAllowed, CONTENT_RATING_BLOCKED } from '../../services/contentRating';
 import { contextContentLimit } from '../../services/codex-chat/chatContentRating';
-import { saveMediaFileToLibrary } from '../../services/libraryMediaIngest';
 import { FileDiscoveryService } from '../../services/folderScan/fileDiscoveryService';
 import { filePreviewMime } from '../../services/fileStorePreview';
 import { getStoredFileAudioMeta, isAudioFileName, listAllAudioTracks, listAudioTracks } from '../../services/fileStoreAudio';
 import { AuthAccessControlService } from '../../services/authAccessControlService';
-import { validateUploadedMediaFile } from '../../routes/images/uploadSecurity';
-import { extractedAiMetadata } from '../../routes/images/uploadRouteHelpers';
-import { ImageProcessor } from '../../services/imageProcessor';
+import { readStoredMedia, storedFileTags } from '../../services/storedFileMedia';
 import { settingsService } from '../../services/settingsService';
+import { tagSummary } from './imageLibraryTools';
 import { MCP_GROUP_PATH_DESCRIPTION, mcpGroupPathSchema, resolveMcpTargetGroup } from './mcpTargetGroup';
 import { McpArtifactService } from '../../services/mcpArtifactService';
 
 function fitDocument(text: string) {
   if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_DOCUMENT_BYTES) throw new FileStoreError('문서는 2MB까지 저장할 수 있어.', 413);
   return text;
-}
-
-async function uploadBinary(context: McpRequestContext, owner: string, parentId: string | null, name: string, mimeType: string, source: Buffer | string, overwrite = false) {
-  assertFileTypeAllowed(name, canStoreAnyFileType(context.requester));
-  FileStoreService.list(owner, parentId, 0, 1);
-  const existing = FileStoreService.findChild(owner, parentId, name);
-  if (existing && (!overwrite || existing.kind !== 'file')) throw new FileStoreError(`Name is taken: ${name}. Choose another name or set overwrite: true for a file.`, 409);
-  const size = typeof source === 'string' ? (await fs.promises.stat(source)).size : source.length;
-  ensureFileStoreDirectories();
-  const staging = await fs.promises.mkdtemp(path.join(fileStoreIncoming, 'mcp-'));
-  const stagedPath = path.join(staging, 'upload.part');
-  try {
-    if (typeof source === 'string') await fs.promises.copyFile(source, stagedPath);
-    else await fs.promises.writeFile(stagedPath, source);
-    const [entry] = FileStoreService.upload(owner, parentId, [{
-      path: stagedPath, originalname: Buffer.from(name, 'utf8').toString('latin1'), mimetype: mimeType, size,
-    } as Express.Multer.File], canStoreAnyFileType(context.requester), existing ? { id: existing.id, source: fileWriteSource(context) } : undefined);
-    return entry;
-  } finally {
-    await fs.promises.rm(staging, { recursive: true, force: true });
-  }
 }
 
 export function registerFileStoreTools(server: McpServer, context: McpRequestContext) {
@@ -110,18 +87,20 @@ export function registerFileStoreTools(server: McpServer, context: McpRequestCon
   }));
   server.registerTool('get_file_info', { description: 'Read shared file/folder metadata without importing it into the library; preview images with view_images(file_ids). Embedded image metadata requires content.read and rating access. If the ID is missing, find it with list_files/search_files.', inputSchema: z.object({
     file_id: z.string().regex(/^[a-f0-9]{32}$/),
-    include_image_metadata: z.boolean().optional().describe('Images only: add dimensions and embedded AI tool/model/LoRAs/prompts/settings, including raw NovelAI parameters. Null means absent.'),
+    include_image_metadata: z.boolean().optional().describe('Images/videos: add dimensions, embedded AI tool/model/LoRAs/prompts/settings (images), including raw NovelAI parameters, and saved auto tags. Null means absent; tag with tag_images.'),
   }) }, ({ file_id, include_image_metadata }) => wrap(async (owner) => {
     if (!include_image_metadata) {
       const entry = FileStoreService.get(owner, file_id);
       return entry.kind === 'file' && !entry.chatAttachment && isAudioFileName(entry.name) ? { ...entry, audio_meta: getStoredFileAudioMeta(file_id) } : entry;
     }
     const { entry, filePath } = FileStoreService.resolveFile(owner, file_id);
-    if (!(await filePreviewMime(entry, filePath))?.startsWith('image/')) throw new FileStoreError('Not an image file; include_image_metadata reads only images.', 400);
+    const mime = await filePreviewMime(entry, filePath);
+    if (!mime || !/^(image|video)\//.test(mime)) throw new FileStoreError('Not an image or video file; include_image_metadata reads only those.', 400);
     requireContextRight(context, 'read');
     if (!await storedFileAllowed(file_id, contextContentLimit(context))) throw new FileStoreError(CONTENT_RATING_BLOCKED, 403);
-    const [metadata, info] = await Promise.all([ImageProcessor.extractMetadata(filePath), ImageProcessor.getImageInfo(filePath)]);
-    return { ...entry, width: info.width || null, height: info.height || null, ai_metadata: extractedAiMetadata(metadata) };
+    const media = await readStoredMedia(filePath, mime);
+    const { auto_tags, tagging } = storedFileTags(file_id, filePath);
+    return { ...entry, ...media, auto_tags: auto_tags && tagSummary(auto_tags), ...(tagging ? { tagging } : {}) };
   }));
   server.registerTool('get_file_download', { description: isHttpKey
     ? 'Get a shared audio file\'s name, size and a signed download URL valid for 15 minutes (artifact). Audio files only; other files are refused.'
@@ -192,12 +171,15 @@ export function registerFileStoreTools(server: McpServer, context: McpRequestCon
   }) }, ({ data_url, name, parent_id, overwrite }) => manage('upload', async (owner) => {
     assertFileTypeAllowed(name, canStoreAnyFileType(context.requester));
     const { bytes } = decodeFileStoreDataUrl(data_url);
-    return uploadBinary(context, owner, parent_id ?? null, name, FileDiscoveryService.getMimeType(name), bytes, overwrite);
+    return storeFile({ owner, parentId: parent_id ?? null, name, mimeType: FileDiscoveryService.getMimeType(name), source: bytes,
+      allowAnyType: canStoreAnyFileType(context.requester), writeSource: fileWriteSource(context), onTaken: overwrite ? 'overwrite' : 'fail' });
   }));
-  server.registerTool('copy_library_media_to_files', { description: 'Copy library originals to shared files; sources stay. Needs content.read. Returns file_id or skip/error reasons for hidden/unavailable/restricted media. Never overwrites; on collision choose another folder. Deliver with get_file_download.', inputSchema: z.object({
-    composite_hashes: z.array(mediaHash).min(1).max(50).describe('Image, animation or video originals; saved names use hash plus original extension.'),
+  server.registerTool('copy_library_media_to_files', { description: 'Copy library originals or audio takes to shared files; sources stay. Needs content.read. Returns file_id or skip/error reasons for hidden/unavailable/restricted media. Never overwrites; a taken name gets a number. Deliver with get_file_download.', inputSchema: z.object({
+    composite_hashes: z.array(mediaHash).min(1).max(50).optional().describe('Image, animation or video originals; saved names keep the library file name.'),
+    audio_candidate_ids: z.array(z.string().trim().min(1).max(64)).min(1).max(50).optional().describe('Audio workspace takes (candidate_id).'),
     parent_id: fileId.nullable().optional().describe('Destination folder; null or omitted means top level.'),
-  }) }, ({ composite_hashes, parent_id }) => manage('upload', async (owner) => {
+  }) }, ({ composite_hashes = [], audio_candidate_ids = [], parent_id }) => manage('upload', async (owner) => {
+    if (!composite_hashes.length && !audio_candidate_ids.length) throw new FileStoreError('Specify composite_hashes or audio_candidate_ids.');
     const accountId = context.requester?.accountId ?? null;
     if (accountId !== null && !AuthAccessControlService.hasPermission(accountId, 'content.read')) {
       throw new FileStoreError('Copying library originals needs the read right (content.read).', 403);
@@ -213,11 +195,17 @@ export function registerFileStoreTools(server: McpServer, context: McpRequestCon
           items.push({ composite_hash: hash, status: 'skipped', reason: 'Media is hidden, unavailable or rating-restricted.' });
           continue;
         }
-        const media = findLibraryMedia(hash);
-        if (!media) { items.push({ composite_hash: hash, status: 'skipped', reason: 'Library original not found.' }); continue; }
-        const file = await uploadBinary(context, owner, parent_id ?? null, `${hash}${path.extname(media.name).toLowerCase()}`, media.mimeType, media.filePath);
-        items.push({ composite_hash: hash, status: 'copied', file_id: file.id, name: file.name });
+        if (!findLibraryMedia(hash)) { items.push({ composite_hash: hash, status: 'skipped', reason: 'Library original not found.' }); continue; }
+        const { status, file } = await saveLibraryMediaToFiles(owner, hash, parent_id ?? null, { allowAnyType: canStoreAnyFileType(context.requester) });
+        items.push({ composite_hash: hash, status: 'copied', file_id: file.id, name: file.name, ...(status === 'exists' ? { reused: true } : {}) });
       } catch (error) { items.push({ composite_hash: hash, status: 'error', reason: error instanceof Error ? error.message : 'Copy failed; check the folder and retry this item.' }); }
+    }
+    // Named candidate_id, not audio_candidate_id: chatToolReferences would show the take beside its copy.
+    for (const candidate_id of new Set(audio_candidate_ids)) {
+      try {
+        const file = await saveAudioCandidateToFiles(owner, candidate_id, parent_id ?? null);
+        items.push({ candidate_id, status: 'copied', file_id: file.id, name: file.name });
+      } catch (error) { items.push({ candidate_id, status: 'error', reason: error instanceof Error ? error.message : 'Copy failed; check the folder and retry this item.' }); }
     }
     return { items };
   }));
@@ -232,16 +220,12 @@ export function registerFileStoreTools(server: McpServer, context: McpRequestCon
     for (const file_id of new Set(file_ids)) {
       try {
         const entry = FileStoreService.get(owner, file_id);
-        const mimeType = FileDiscoveryService.getMimeType(entry.name);
-        if (entry.kind !== 'file' || !/^(image|video)\//.test(mimeType)) {
+        if (entry.kind !== 'file' || !isLibraryMediaName(entry.name)) {
           items.push({ file_id, status: 'skipped', reason: 'Not a library-supported image, animation or video.' });
           continue;
         }
-        const { filePath } = FileStoreService.resolveFile(owner, file_id);
-        await validateUploadedMediaFile({ path: filePath, originalname: entry.name, mimetype: mimeType, size: entry.size } as Express.Multer.File);
-        groupId ??= resolveMcpTargetGroup(group_id, group_path);
-        const composite_hash = await saveMediaFileToLibrary({ sourcePath: filePath, extension: path.extname(entry.name).slice(1).toLowerCase(), mimeType, groupId: groupId! });
-        items.push({ file_id, status: 'imported', composite_hash });
+        const saved = await saveStoredFileToLibrary(owner, file_id, () => groupId ??= resolveMcpTargetGroup(group_id, group_path)!);
+        items.push({ file_id, status: 'imported', composite_hash: saved.compositeHash, ...(saved.status === 'exists' ? { reused: true } : {}) });
       } catch (error) { items.push({ file_id, status: 'error', reason: error instanceof Error ? error.message : 'Import failed; check the file and retry this item.' }); }
     }
     return { group_id: groupId ?? null, items };
@@ -278,11 +262,11 @@ export function registerFileStoreTools(server: McpServer, context: McpRequestCon
   server.registerTool('move_files', { description: 'Move shared files/folders, including folder contents; returns moved count. On a destination conflict inspect list_files before choosing another target.', inputSchema: z.object({
     file_ids: z.array(fileId).min(1).max(200), parent_id: fileId.nullable().describe('Destination folder; null means top level.'),
   }) }, ({ file_ids, parent_id }) => manage('organize', async (owner) => { await FileStoreService.move(owner, file_ids, parent_id); return { moved: file_ids.length }; }));
-  server.registerTool('delete_files', { description: 'Delete shared files or folders (including all subfolders and files inside them). Moves them to the file-store trash when recycle-bin protection is on (returns trashed_ids for restore_deleted_files), otherwise deletes permanently. Files referenced by chats, posts, RefMod or art styles block deletion. Ask the user to confirm first.', inputSchema: z.object({
+  server.registerTool('delete_files', { description: 'Delete shared files or folders (including all subfolders and files inside them). Moves them to the file-store trash when recycle-bin protection is on (returns trashed_ids for restore_deleted_files), otherwise deletes permanently. Lorebook folders, items used by a chat or profile, and files referenced by posts, RefMod or art styles block deletion; the error names where. Ask the user to confirm first.', inputSchema: z.object({
     file_ids: z.array(fileId).min(1).max(200),
   }) }, ({ file_ids }) => manage('delete', async (owner) => {
     const trash = settingsService.loadSettings().general.deleteProtection.enabled;
-    const removed = FileStoreService.delete(owner, file_ids, { trash });
+    const removed = FileStoreService.delete(owner, file_ids, { trash, refuseLinked: true });
     return { deleted: removed.deleted, trashed: removed.trashed, ...(removed.trashed ? { trashed_ids: removed.trashedIds } : {}) };
   }));
   server.registerTool('list_deleted_files', { description: 'List top-level files and folders currently in the shared file-store trash, newest first, with originalPath and deletedAt. Use IDs from here or delete_files with restore_deleted_files.', inputSchema: z.object({

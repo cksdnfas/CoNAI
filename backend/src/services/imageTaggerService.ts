@@ -4,6 +4,7 @@ import type { TaggerDevice, TaggerModel, TaggerServerStatus } from '@conai/share
 import { VideoFrameExtractor } from './videoFrameExtractor';
 import { analyzeMedia, checkAiDependencies, type VisionResult, type VisionTasks } from './aiWorker/aiVisionService';
 import type { AiWorkerPriority } from './aiWorker/aiWorkerClient';
+import type { TaggingPhase } from './mediaTaggingRuns';
 
 // Re-export the daemon result and canonical wire status contracts.
 export type { TaggerResult } from './taggerDaemon';
@@ -54,7 +55,7 @@ export class ImageTaggerService {
     filePath: string,
     isVideo: boolean,
     tasks: VisionTasks,
-    options: { priority?: AiWorkerPriority; compositeHash?: string; signal?: AbortSignal } = {},
+    options: { priority?: AiWorkerPriority; compositeHash?: string; signal?: AbortSignal; onPhase?: (phase: TaggingPhase) => void } = {},
   ): Promise<VisionResult> {
     return analyzeMedia(filePath, isVideo, tasks, options);
   }
@@ -151,10 +152,14 @@ export class ImageTaggerService {
     await taggerDaemon.start();
   }
 
+  /** The app is closing: background work must not start the daemon again. */
+  shutDown = false;
+
   /**
-   * Stop daemon
+   * Stop daemon for good (gracefulShutdown); a settings change uses reloadConfig
    */
   async stopDaemon(): Promise<void> {
+    this.shutDown = true;
     logger.info('[ImageTagger] Stopping daemon');
     await taggerDaemon.stop();
   }

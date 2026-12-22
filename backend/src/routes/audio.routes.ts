@@ -76,6 +76,7 @@ import {
 import { startAudioExportJob } from '../services/audio/audioExportJob';
 import { FileStoreError, parseFileId } from '../services/fileStoreService';
 import { requireFileStoreOwner } from '../services/fileStoreAccess';
+import { saveAudioCandidateToFiles } from '../services/audio/audioFileStoreCopy';
 import { getRequesterAccountId, getRequesterAccountType } from './requester-session-helpers';
 import { sendAudioCandidateFile } from './audioCandidateFileResponse';
 import {
@@ -278,6 +279,14 @@ router.get('/candidates/:candidateId/file', (req, res, next) => {
   const { candidate, file } = audioCandidateFile(param(req, 'candidateId'));
   sendAudioCandidateFile(req, res, next, candidate, file);
 });
+
+/** POST /api/audio/candidates/:id/store { parentId } — copy the take into a shared folder; answers with the StoredFileEntry. */
+router.post('/candidates/:candidateId/store', edit, asyncHandler(async (req, res) => {
+  // A large file outlasts the server's 60 s socket limit (index.ts).
+  res.socket?.setTimeout(0);
+  const owner = requireFileStoreOwner({ accountId: accountId(req), accountType: getRequesterAccountType(req) });
+  res.status(201).json({ success: true, data: await saveAudioCandidateToFiles(owner, param(req, 'candidateId'), parseFileId(req.body?.parentId, true)) });
+}));
 
 /* ------------------------------------------------------------------ generation */
 

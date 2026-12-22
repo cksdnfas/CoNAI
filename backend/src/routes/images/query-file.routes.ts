@@ -10,9 +10,11 @@ import { findGroupMembershipsForImageQuery } from '../../models/GroupImageQuerie
 import { resolveUploadsPath } from '../../config/runtimePaths';
 import { ImageSafetyService } from '../../services/imageSafetyService';
 import { MediaPostprocessVisibilityService } from '../../services/mediaPostprocessVisibilityService';
+import { libraryTaggingKey, mediaTaggingState } from '../../services/mediaTaggingRuns';
 import { listVisibleImageApiReferenceHashes } from '../../services/imageApi/imageApiReferenceHashes';
 import { parseImageApiGroundingMetadata } from '../../services/imageApi/imageApiProviders';
 import { parseImageApiSvgMetadata, resolveImageApiSvgAbsolutePath } from '../../services/imageApi/imageApiSvgStore';
+import { canAccessHistoryRecord } from '../generation-history/historyRouteHelpers';
 import { sendSandboxedSvgAttachment } from '../generation-history/mediaRouteHandlers';
 import { HistoryQueryRepository } from '../../repositories/history/HistoryQueryRepository';
 import { enrichImageWithFileView } from './utils';
@@ -123,10 +125,15 @@ router.get('/:compositeHash', asyncHandler(async (req: Request, res: Response) =
     const svgRecord = parseImageApiSvgMetadata(latestImageApiMeta);
     const hasSvg = Boolean(resolveImageApiSvgAbsolutePath(svgRecord));
     const grounding = parseImageApiGroundingMetadata(latestImageApiMeta);
+    // The newest generation record this account may open, for its prompt and settings.
+    const run = HistoryQueryRepository.findByCompositeHash(compositeHash).reverse().find((record) => canAccessHistoryRecord(req, record));
     res.json({
       success: true,
       data: {
         ...enrichImageWithFileView({ ...image, groups: findGroupMembershipsForImageQuery(compositeHash) }),
+        tagging: mediaTaggingState(libraryTaggingKey(compositeHash)),
+        generation_history_id: run?.id ?? null,
+        graph_execution_id: run?.graph_execution_id ?? null,
         ...(referenceHashes.length > 0 ? { reference_hashes: referenceHashes } : {}),
         ...(hasSvg && svgRecord ? { svg_url: `/api/images/${compositeHash}/svg`, svg_file_name: svgRecord.file_name } : {}),
         ...(grounding ? { grounding } : {}),

@@ -24,6 +24,7 @@ import {
   FileStoreService,
   assertFileTypeAllowed,
   chatAttachmentOwner,
+  freeFileName,
 } from './fileStoreService';
 import {
   canStoreAnyFileType,
@@ -33,9 +34,8 @@ import {
 import { ensureFileStoreDirectories, fileStoreIncoming } from './fileStorePaths';
 import { FileDiscoveryService } from './folderScan/fileDiscoveryService';
 import { filePreviewMime } from './fileStorePreview';
-import { validateUploadedMediaFile } from '../routes/images/uploadSecurity';
 import { resolveMcpTargetGroup } from '../mcp/tools/mcpTargetGroup';
-import { saveMediaFileToLibrary } from './libraryMediaIngest';
+import { saveStoredFileToLibrary } from './fileLibraryTransfer';
 import { findLibraryMedia } from './sprite/spriteLibrary';
 import { MediaMetadataModel } from '../models/Image/MediaMetadataModel';
 import { MediaPostprocessVisibilityService } from './mediaPostprocessVisibilityService';
@@ -365,17 +365,6 @@ function ensureSharedAgentPcFolder(owner: string, instanceId: string): string {
   return sub.kind === 'folder' ? sub.id : rootFolder.id;
 }
 
-function pickUniqueFileName(owner: string, parentId: string | null, desiredName: string): string {
-  if (!FileStoreService.findChild(owner, parentId, desiredName)) return desiredName;
-  const ext = path.extname(desiredName);
-  const stem = ext ? desiredName.slice(0, -ext.length) : desiredName;
-  for (let i = 2; i <= 50; i += 1) {
-    const candidate = `${stem}-${i}${ext}`;
-    if (!FileStoreService.findChild(owner, parentId, candidate)) return candidate;
-  }
-  return `${stem}-${Date.now()}${ext}`;
-}
-
 /**
  * Pull a binary/text file from an Agent PC's `/data/workspace` straight into CoNAI's shared file store,
  * and optionally import images/videos into CoNAI's library so they display inline in chat.
@@ -428,10 +417,7 @@ export async function pullAgentPcFileToConai(options: {
     FileStoreService.list(owner, parentId, 0, 1);
 
     const existing = FileStoreService.findChild(owner, parentId, desiredName);
-    const finalName =
-      existing && !options.overwrite
-        ? pickUniqueFileName(owner, parentId, desiredName)
-        : desiredName;
+    const finalName = options.overwrite ? desiredName : freeFileName(owner, parentId, desiredName);
     const replaceExisting =
       options.overwrite && existing && existing.kind === 'file' ? existing : null;
     const mimeType = FileDiscoveryService.getMimeType(finalName);
@@ -460,21 +446,11 @@ export async function pullAgentPcFileToConai(options: {
         libraryError = '이미지나 영상만 라이브러리에 넣을 수 있어. 파일함에는 저장했어.';
       } else {
         try {
-          const { filePath } = FileStoreService.resolveFile(owner, entry.id);
-          await validateUploadedMediaFile({
-            path: filePath,
-            originalname: entry.name,
-            mimetype: mimeType,
-            size: entry.size,
-          } as Express.Multer.File);
-          const resolvedGroup = resolveMcpTargetGroup(undefined, options.groupPath?.trim() || AGENT_PC_SHARED_FOLDER_NAME);
-          compositeHash = await saveMediaFileToLibrary({
-            sourcePath: filePath,
-            extension: path.extname(entry.name).slice(1).toLowerCase(),
-            mimeType,
-            groupId: resolvedGroup ?? null,
-          });
-          groupId = resolvedGroup ?? null;
+          // No wait for the rating the upload just started: opening its model can outlast the caller's connection.
+          const saved = await saveStoredFileToLibrary(owner, entry.id, () =>
+            resolveMcpTargetGroup(undefined, options.groupPath?.trim() || AGENT_PC_SHARED_FOLDER_NAME)!, 0);
+          compositeHash = saved.compositeHash;
+          groupId = saved.groupId;
         } catch (error) {
           libraryError = error instanceof Error ? error.message : '라이브러리에 넣지 못했어.';
         }

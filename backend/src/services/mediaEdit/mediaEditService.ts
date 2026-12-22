@@ -9,8 +9,12 @@ import { CONTENT_RATING_BLOCKED, libraryMediaAllowed, type ContentRatingLimit } 
 import { ImageSafetyService } from '../imageSafetyService'
 import { ImageManagementService } from '../imageManagementService'
 import { assignGeneratedMediaToGroup } from '../generationTargetGroupService'
+import { storeFile } from '../fileLibraryTransfer'
+import { filePreviewMime } from '../fileStorePreview'
+import { fileOwnerKey, FileStoreService } from '../fileStoreService'
 import { saveMediaBytesToLibrary, saveMediaFileToLibrary, storeMediaBytesInLibrary } from '../libraryMediaIngest'
 import { MediaPostprocessVisibilityService } from '../mediaPostprocessVisibilityService'
+import { withoutServerFolders } from '../mediaTaggingRuns'
 import { RuntimeJobRunner, type RuntimeJobContext } from '../runtimeJobs/runtimeJobRunner'
 import { findLibraryMedia, resolveSpriteGroup, type LibraryMedia } from '../sprite/spriteLibrary'
 import { inLane } from '../sprite/spriteService'
@@ -18,13 +22,15 @@ import { MAX_IMAGE_PIXELS } from '../sprite/spriteOptions'
 import { probeVideo } from '../sprite/spriteFfmpeg'
 import type { SpriteVideoInfo } from '../sprite/spriteOptions'
 import {
-  captureVideoFrame, CLIP_MIME, concatVideoFiles, encodeJoinSegment, encodeVideoClip, probeJoinStreams, sourceClipFormat,
+  captureVideoFrame, CLIP_MIME, concatVideoFiles, encodeJoinSegment, encodeVideoClip, probeJoinStreams, shownFrame, sourceClipFormat,
   type ClipFormat, type FrameSelection, type JoinStreams,
 } from './mediaEditFfmpeg'
 
 interface EditTarget {
   groupId?: number
   groupPath?: string
+  /** Video edits only: save into this shared folder (null = top level) instead of a library group. */
+  saveTo?: { parentId: string | null }
   requestedByAccountId?: number | null
   contentRatingLimit: ContentRatingLimit
 }
@@ -35,6 +41,8 @@ export interface SaveVideoFrameParams extends EditTarget {
   position?: 'first' | 'middle' | 'last'
   frameIndex?: number
   format: 'png' | 'webp'
+  /** `atSeconds` are a player's paused times: save the frame it shows there, not the first one after. */
+  shown?: true
 }
 export interface CropImagesParams extends EditTarget {
   operation: 'crop_images'
@@ -60,7 +68,7 @@ export interface ClipVideoParams extends EditTarget {
   format?: 'mp4' | 'webm' | 'gif' | 'webp'
   fps?: number
   width?: number
-  /** Re-encode so the cut lands on the asked times, not on the keyframes around them. */
+  /** Re-encode so the cut lands on the asked times, not on the keyframes around them; a too-late end means the video's end. */
   exact?: boolean
 }
 export interface JoinVideosParams extends EditTarget {
@@ -70,8 +78,10 @@ export interface JoinVideosParams extends EditTarget {
 }
 export type MediaEditParams = SaveVideoFrameParams | CropImagesParams | ConvertImagesParams | ClipVideoParams | JoinVideosParams
 export interface MediaEditResult {
-  groupId: number
+  /** null when the edit saved into the file store (`files`). */
+  groupId: number | null
   saved: Array<{ source: string; compositeHash: string; seconds?: number }>
+  files?: Array<{ source: string; fileId: string; name: string; seconds?: number }>
   identical: Array<{ source: string; compositeHash: string }>
   skipped: Array<{ source: string; reason: string }>
   failed: Array<{ source: string; error: string; seconds?: number; frame_index?: number; position?: 'first' | 'middle' | 'last' }>
@@ -98,6 +108,43 @@ export async function readableMedia(hash: string, limit: ContentRatingLimit): Pr
   if (!media) throw new Error('Not an available media item.')
   return media
 }
+
+/** What a job's source names: `file:<id>` a shared stored file, anything else a library item. */
+async function jobSource(source: string, params: MediaEditParams): Promise<LibraryMedia> {
+  if (!source.startsWith('file:')) return readableMedia(source, params.contentRatingLimit)
+  const { entry, filePath } = FileStoreService.resolveFile(fileOwnerKey(params.requestedByAccountId ?? null), source.slice('file:'.length))
+  // Judged by its bytes: the uploader's type must not hand ffmpeg a playlist or script.
+  const mimeType = await filePreviewMime(entry, filePath) ?? ''
+  return { compositeHash: source, filePath, mimeType, fileType: mimeType.split('/')[0], name: entry.name }
+}
+
+/** `<source name>-<label>.<extension>`, made to fit the file store's name rules. */
+function outputFileName(sourceName: string, label: string, extension: string): string {
+  const tail = `-${label}.${extension}`
+  let stem = path.parse(sourceName).name.replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '_')
+  while (Buffer.byteLength(stem + tail, 'utf8') > 240) stem = Array.from(stem).slice(0, -1).join('')
+  return stem + tail
+}
+
+/** Save one output of `media`: a library item in the edit's group or, with `saveTo`, a stored file. */
+async function saveOutput(params: MediaEditParams, result: MediaEditResult, media: LibraryMedia, output: { data: Buffer | string; label: string; extension: string; mimeType: string; seconds?: number }): Promise<void> {
+  const { data, label, extension, mimeType, seconds } = output
+  const origin = { source: media.compositeHash, ...(seconds !== undefined ? { seconds } : {}) }
+  if (params.saveTo) {
+    const file = await storeFile({
+      owner: fileOwnerKey(params.requestedByAccountId ?? null), parentId: params.saveTo.parentId, name: outputFileName(media.name, label, extension),
+      mimeType, source: data, allowAnyType: false, onTaken: 'rename',
+    })
+    result.files = [...result.files ?? [], { ...origin, fileId: file.id, name: file.name }]
+    return
+  }
+  const item = { extension, mimeType, groupId: result.groupId }
+  const compositeHash = typeof data === 'string' ? await saveMediaFileToLibrary({ ...item, sourcePath: data }) : await saveMediaBytesToLibrary({ ...item, bytes: data })
+  result.saved.push({ ...origin, compositeHash })
+}
+
+/** Whoever may read the job sees why it failed, not where this server keeps its files. */
+const reason = (error: unknown) => withoutServerFolders(error instanceof Error ? error.message : String(error))
 
 function checkPixels(width: number, height: number): void {
   if (width * height > MAX_IMAGE_PIXELS) throw new Error(`Output exceeds ${MAX_IMAGE_PIXELS} pixels.`)
@@ -148,20 +195,23 @@ async function captureFrames(ctx: EditContext, params: SaveVideoFrameParams, dir
         seconds = starts[page]
         image = sharp(animationBytes!, { page, pages: 1, limitInputPixels: MAX_IMAGE_PIXELS })
       } else {
-        if ('seconds' in selection && selection.seconds >= duration) throw new Error('Timestamp is past the end of the video.')
         const output = path.join(directory, `frame-${index}.png`)
-        seconds = await captureVideoFrame(media.filePath, selection, output, ctx.signal)
+        if (params.shown && 'seconds' in selection) {
+          seconds = await captureVideoFrame(media.filePath, { shownAt: selection.seconds }, output, ctx.signal)
+        } else {
+          if ('seconds' in selection && selection.seconds >= duration) throw new Error('Timestamp is past the end of the video.')
+          seconds = await captureVideoFrame(media.filePath, selection, output, ctx.signal)
+        }
         image = sharp(await fs.promises.readFile(output), { limitInputPixels: MAX_IMAGE_PIXELS })
       }
       const bytes = await (params.format === 'webp' ? image.webp({ quality: 90 }) : image.png()).toBuffer()
       ctx.throwIfCancelled()
-      const compositeHash = await saveMediaBytesToLibrary({ bytes, extension: params.format, mimeType: `image/${params.format}`, groupId: result.groupId })
-      result.saved.push({ source: params.compositeHash, compositeHash, seconds })
+      await saveOutput(params, result, media, { data: bytes, label: `장면-${seconds.toFixed(2)}s`, extension: params.format, mimeType: `image/${params.format}`, seconds })
     } catch (error) {
       ctx.throwIfCancelled()
-      ctx.recordError(JSON.stringify(selection), error)
+      ctx.recordError(JSON.stringify(selection), reason(error))
       result.failed.push({
-        source: params.compositeHash, error: error instanceof Error ? error.message : String(error),
+        source: params.compositeHash, error: reason(error),
         ...('seconds' in selection ? { seconds: selection.seconds } : {}),
         ...('frameIndex' in selection ? { frame_index: selection.frameIndex } : {}),
         ...(selection.position ? { position: selection.position } : {}),
@@ -227,8 +277,8 @@ async function editImages(ctx: EditContext, params: CropImagesParams | ConvertIm
       }
     } catch (error) {
       ctx.throwIfCancelled()
-      ctx.recordError(source, error)
-      result.failed.push({ source, error: error instanceof Error ? error.message : String(error) })
+      ctx.recordError(source, reason(error))
+      result.failed.push({ source, error: reason(error) })
     }
     ctx.report({ processed: index + 1 })
     await ctx.yield()
@@ -239,17 +289,20 @@ async function clipVideo(ctx: EditContext, params: ClipVideoParams, directory: s
   const media = await source(params.compositeHash)
   requireEditableVideo(media)
   const info = await probeVideo(media.filePath, ctx.signal)
-  if (params.startSeconds >= info.duration || params.endSeconds > info.duration) throw new Error(`Range exceeds the source duration (${info.duration} seconds).`)
+  // A player's length can run past the video stream's (a longer audio track).
+  const end = params.exact ? Math.min(params.endSeconds, info.duration) : params.endSeconds
+  if (params.startSeconds >= info.duration || end > info.duration) throw new Error(`Range exceeds the source duration (${info.duration} seconds).`)
   const sourceFormat = sourceClipFormat(media.filePath, media.mimeType)
   const format = params.format ?? sourceFormat
   const copy = !params.exact && format === sourceFormat && !['gif', 'webp'].includes(format) && params.fps === undefined && params.width === undefined
   const width = params.width ?? info.width
   checkPixels(width + 1, Math.ceil(info.height * width / info.width) + 1)
   const output = path.join(directory, `clip.${format}`)
-  await encodeVideoClip({ source: media.filePath, output, start: params.startSeconds, end: params.endSeconds, format, copy, fps: params.fps, width: params.width, signal: ctx.signal })
+  // The start is a player's time: begin with the frame it shows there, not with the first one after.
+  const start = params.exact ? (await shownFrame(media.filePath, params.startSeconds, ctx.signal)).startSeconds : params.startSeconds
+  await encodeVideoClip({ source: media.filePath, output, start, end, format, copy, fps: params.fps, width: params.width, signal: ctx.signal })
   ctx.throwIfCancelled()
-  const compositeHash = await saveMediaFileToLibrary({ sourcePath: output, extension: format, mimeType: CLIP_MIME[format], groupId: result.groupId })
-  result.saved.push({ source: params.compositeHash, compositeHash })
+  await saveOutput(params, result, media, { data: output, label: '자르기', extension: format, mimeType: CLIP_MIME[format] })
   result.streamCopy = copy
   ctx.report({ processed: 1 })
 }
@@ -259,7 +312,7 @@ interface JoinClip { media: LibraryMedia; info: SpriteVideoInfo; streams: JoinSt
 async function joinVideos(ctx: EditContext, params: JoinVideosParams, directory: string, result: MediaEditResult, source: MediaEditSource): Promise<void> {
   const itemError = (hash: string, error: unknown) => {
     const items = params.compositeHashes.flatMap((item, index) => item === hash ? [index + 1] : [])
-    return `item ${items.join(', ')} (${hash}): ${error instanceof Error ? error.message : String(error)}`
+    return `item ${items.join(', ')} (${hash}): ${reason(error)}`
   }
   const clips = new Map<string, JoinClip>()
   const problems: string[] = []
@@ -275,7 +328,7 @@ async function joinVideos(ctx: EditContext, params: JoinVideosParams, directory:
       clips.set(hash, { media, info, streams, format })
     } catch (error) {
       ctx.throwIfCancelled()
-      ctx.recordError(hash, error)
+      ctx.recordError(hash, reason(error))
       problems.push(itemError(hash, error))
     }
   }
@@ -320,8 +373,7 @@ async function joinVideos(ctx: EditContext, params: JoinVideosParams, directory:
     await concatVideoFiles({ files: params.compositeHashes.map((hash) => segments.get(hash)!), listFile, output, format, audio, signal: ctx.signal })
   }
   ctx.throwIfCancelled()
-  const compositeHash = await saveMediaFileToLibrary({ sourcePath: output, extension: format, mimeType: CLIP_MIME[format], groupId: result.groupId })
-  result.saved.push({ source: params.compositeHashes[0], compositeHash })
+  await saveOutput(params, result, first.media, { data: output, label: '이어붙이기', extension: format, mimeType: CLIP_MIME[format] })
   result.streamCopy = copy
   ctx.report({ processed: copy ? 1 : clips.size + 1 })
 }
@@ -330,7 +382,7 @@ async function joinVideos(ctx: EditContext, params: JoinVideosParams, directory:
 export async function editMedia(ctx: EditContext, params: MediaEditParams, source: MediaEditSource): Promise<MediaEditResult> {
   ctx.throwIfCancelled()
   ctx.flush({ phase: 'editing', message: 'Editing library media' })
-  const groupId = resolveSpriteGroup({ groupId: params.groupId, groupPath: params.groupPath || DEFAULT_GROUP[params.operation] })
+  const groupId = params.saveTo ? null : resolveSpriteGroup({ groupId: params.groupId, groupPath: params.groupPath || DEFAULT_GROUP[params.operation] })
   const result: MediaEditResult = { groupId, saved: [], identical: [], skipped: [], failed: [] }
   await fs.promises.mkdir(runtimePaths.tempDir, { recursive: true })
   const directory = await fs.promises.mkdtemp(path.join(runtimePaths.tempDir, 'media-edit-'))
@@ -346,11 +398,17 @@ export async function editMedia(ctx: EditContext, params: MediaEditParams, sourc
 }
 
 export function registerMediaEditJobHandlers(): void {
-  RuntimeJobRunner.register<MediaEditParams, MediaEditResult>({ kind: 'media-edit', singletonKey: () => null, handler: (ctx) => inLane(ctx, () => editMedia(ctx, ctx.params, (hash) => readableMedia(hash, ctx.params.contentRatingLimit)), 'Waiting for the previous media job') })
+  RuntimeJobRunner.register<MediaEditParams, MediaEditResult>({
+    kind: 'media-edit', singletonKey: () => null,
+    handler: (ctx) => inLane(ctx, () => editMedia(ctx, ctx.params, (source) => jobSource(source, ctx.params)), 'Waiting for the previous media job')
+      .catch((error: unknown) => { throw Object.assign(new Error(reason(error)), { cause: error }) }),
+  })
 }
 
 export function startMediaEditJob(params: MediaEditParams): RuntimeJobRecord {
   if (params.groupId !== undefined) resolveSpriteGroup({ groupId: params.groupId })
+  // Refuses a missing folder now, not after the encode.
+  if (params.saveTo) FileStoreService.list(fileOwnerKey(params.requestedByAccountId ?? null), params.saveTo.parentId, 0, 1)
   const total = 'compositeHashes' in params ? params.compositeHashes.length : 1
   return RuntimeJobRunner.start('media-edit', params, { requestedByAccountId: params.requestedByAccountId ?? null, total })
 }

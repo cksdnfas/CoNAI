@@ -184,6 +184,26 @@ test('file store text documents: create refuses taken names, update keeps the id
     assert.equal(FileStoreService.get(me, folder.id).parentId, FileStoreService.get(me, loose.id).parentId)
   })
 
+  await t.test('neighbors step through one kind of file, or through every file', () => {
+    const folder = FileStoreService.createFolder(me, null, '이웃')
+    const names = ['a.PNG', 'b.md', 'c.svg', 'd.mp4', 'e.txt', 'f.png.txt', 'g.WebP']
+    FileStoreService.upload(me, folder.id, names.map((name) => {
+      fs.writeFileSync(path.join(root, name), name)
+      return { path: path.join(root, name), originalname: name, mimetype: 'application/octet-stream', size: name.length } as never
+    }))
+    const around = (name: string, kind?: unknown, direction = 'asc') => {
+      const { previous, next } = FileStoreService.neighbors(me, FileStoreService.findChild(me, folder.id, name)!.id, { kind, direction })
+      return [previous?.name ?? null, next?.name ?? null]
+    }
+    assert.deepEqual(around('d.mp4'), ['c.svg', 'e.txt'])
+    assert.deepEqual(around('d.mp4', 'viewer'), ['a.PNG', 'g.WebP'])
+    assert.deepEqual(around('d.mp4', 'viewer', 'desc'), ['g.WebP', 'a.PNG'])
+    assert.deepEqual(around('g.WebP', 'viewer'), ['d.mp4', null])
+    assert.deepEqual(around('c.svg', 'document'), ['b.md', 'e.txt'])
+    assert.deepEqual(around('e.txt', 'document'), ['c.svg', 'f.png.txt'])
+    assert.throws(() => around('e.txt', 'image'), (error: unknown) => (error as { status?: number }).status === 400)
+  })
+
   await t.test('update refuses folders and permits other file editors', () => {
     const folder = FileStoreService.ensureFolder(me, null, '보관')
     assert.throws(() => FileStoreService.updateText(me, folder.id, 'x'), /파일을 선택/)

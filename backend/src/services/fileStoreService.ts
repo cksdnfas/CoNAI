@@ -5,12 +5,15 @@ import { publishRuntimeEvent } from './runtime-events/runtimeEventBus';
 import fs from 'fs';
 import { DOCUMENT_EXTENSIONS } from './fileDocumentExtraction';
 import path from 'path';
+import { VIEWER_MEDIA_EXTENSIONS } from '@conai/shared';
 import type { FileStoreDeleteResult, FileStoreListing, FileStoreSortKey, FileStoreTrashBatchResult, FileStoreTrashListing, FileWriteSource, StoredFileEntry, StoredFileText, StoredFileTrashEntry } from '@conai/shared';
 import { getUserSettingsDb } from '../database/userSettingsDb';
 import { ensureFileOwnerDirectory, ensureFileStoreDirectories, fileStoreIncoming, migrateFileStoreLayout, storedFilePath, fileStoreThumbnailPath } from './fileStorePaths';
 import { FileStoreRevisions } from './fileStoreRevisions';
 import { afterFileStoreCommit, installStoredBlob, withFileStoreWrites } from './fileStoreWriteTransaction';
 import { settingsService } from './settingsService';
+import { AuthAccount } from '../models/AuthAccount';
+import { hasConfiguredAuth } from './auth/sessionAccess';
 
 export class FileStoreError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
@@ -72,12 +75,13 @@ export function toEntry(row: FileRow): StoredFileEntry {
     size: row.size, createdAt: utcTimestamp(row.created_at), updatedAt: utcTimestamp(row.updated_at) };
 }
 
-function freeRestoreName(owner: string, parentId: string | null, originalName: string, kind: FileRow['kind']): string {
+/** The first `name` + `suffixOf(1, 2, …)` + extension free below `parentId`, its stem trimmed to the name limit. */
+function freeSiblingName(owner: string, parentId: string | null, originalName: string, kind: FileRow['kind'], suffixOf: (n: number) => string): string {
   const dot = kind === 'file' ? originalName.lastIndexOf('.') : -1;
   const extension = dot > 0 && Buffer.byteLength(originalName.slice(dot), 'utf8') < 64 ? originalName.slice(dot) : '';
   const stem = extension ? originalName.slice(0, dot) : originalName;
   for (let index = 1; index < 1000; index += 1) {
-    const suffix = ` (복원 ${index})`;
+    const suffix = suffixOf(index);
     let trimmed = stem;
     while (trimmed.length > 1 && Buffer.byteLength(trimmed + suffix + extension, 'utf8') > 240) {
       trimmed = Array.from(trimmed).slice(0, -1).join('');
@@ -85,7 +89,12 @@ function freeRestoreName(owner: string, parentId: string | null, originalName: s
     const candidate = trimmed + suffix + extension;
     if (!FileStoreService.findChild(owner, parentId, candidate)) return candidate;
   }
-  throw new FileStoreError('복원할 이름을 정하지 못했어.', 409);
+  throw new FileStoreError('비어 있는 이름을 찾지 못했어.', 409);
+}
+
+/** `name` when it is free below `parentId`, else `name-2`, `name-3`, …; only sure within the write that takes it. */
+export function freeFileName(owner: string, parentId: string | null, name: string): string {
+  return FileStoreService.findChild(owner, parentId, name) ? freeSiblingName(owner, parentId, name, 'file', (n) => `-${n + 1}`) : name;
 }
 
 export type TextEdit = { old_text: string; new_text: string; replace_all?: boolean };
@@ -113,7 +122,7 @@ export function applyTextEdits(text: string, edits: TextEdit[]) {
   return { text, replaced };
 }
 
-function normalizeName(value: unknown): string {
+export function normalizeName(value: unknown): string {
   if (typeof value !== 'string') throw new FileStoreError('이름을 입력해줘.');
   const name = value.normalize('NFC').trim();
   if (!name || Buffer.byteLength(name, 'utf8') > 240 || /[<>:"/\\|?*\u0000-\u001f\u007f]/.test(name)
@@ -158,8 +167,8 @@ function uploadPathNames(item: unknown): string[] {
 
 /** Paths one check-existing request may ask about. */
 export const MAX_UPLOAD_PATH_CHECKS = 1000;
-/** What an upload with `onConflict` does with a file whose name is taken by a file: refuse the batch, or leave it out. */
-export type UploadConflict = 'fail' | 'skip';
+/** What an upload with `onConflict` does with a file whose name is taken: refuse the batch, leave it out (by a file), or number it. */
+export type UploadConflict = 'fail' | 'skip' | 'rename';
 
 /** SQL column per listing order; the requested key is looked up here, never interpolated. */
 type ListColumn = 'name_key' | 'updated_at' | 'size';
@@ -216,6 +225,49 @@ function assertNoneReferenced(rows: Array<Pick<FileRow, 'id' | 'kind' | 'name'>>
     const copy = db.prepare(`SELECT file_id AS id FROM ${table} WHERE file_id IN (SELECT value FROM json_each(?)) LIMIT 1`).get(ids) as { id: string } | undefined;
     if (copy) throw new FileStoreError(`${copyOwner}에서 쓰는 파일은 삭제할 수 없어: ${byId.get(copy.id)}`, 409);
   }
+}
+
+/** `a, b, c 외 2곳`: the first three different names, the rest counted. */
+function firstNames(values: string[], unit: string) {
+  const names = [...new Set(values)];
+  return names.slice(0, 3).join(', ') + (names.length > 3 ? ` 외 ${names.length - 3}${unit}` : '');
+}
+
+/**
+ * Refuses rows a chat or a profile uses directly, and lorebook folders (deleting one drops its book from every chat and
+ * profile, and a restored folder comes back as a new book). A file that merely lies inside a linked folder is not linked.
+ */
+function assertNoneLinked(owner: string, rows: Array<Pick<FileRow, 'id' | 'name'>>) {
+  // linked_files is [{ id, write }], so its text leaves are the linked ids.
+  const links = (table: string) => `json_tree(CASE WHEN json_valid(${table}.linked_files) THEN ${table}.linked_files END)`;
+  // Minutes go only to a folder the chat or its profile links (chatMinutes), so a leftover minutes_folder_id is no use of it.
+  const found = getUserSettingsDb().prepare(`WITH doomed(id) AS (SELECT value FROM json_each(?)),
+    linked(id, profile_id, thread_id) AS (
+      SELECT l.atom, p.id, NULL FROM llm_chat_profiles p, ${links('p')} l WHERE l.atom IN (SELECT id FROM doomed)
+      UNION ALL SELECT l.atom, NULL, t.id FROM codex_chat_threads t, ${links('t')} l WHERE l.atom IN (SELECT id FROM doomed)
+    ),
+    chats(id, thread_id) AS (
+      SELECT id, thread_id FROM linked WHERE thread_id IS NOT NULL
+      UNION SELECT minutes_folder_id, id FROM codex_chat_threads WHERE minutes_folder_id IN (SELECT id FROM linked WHERE profile_id IS NOT NULL)
+      UNION SELECT a.file_id, m.thread_id FROM chat_file_attachments a JOIN codex_chat_messages m ON m.id = a.message_id WHERE a.file_id IN (SELECT id FROM doomed)
+    )
+    SELECT c.id, 'chat' AS kind, t.title AS name, t.id AS thread_id, t.account_id FROM chats c JOIN codex_chat_threads t ON t.id = c.thread_id
+    UNION ALL SELECT l.id, 'profile', p.name, NULL, NULL FROM linked l JOIN llm_chat_profiles p ON p.id = l.profile_id
+    UNION ALL SELECT b.folder_id, 'lorebook', NULL, b.thread_id, t.account_id FROM chat_lorebooks b LEFT JOIN codex_chat_threads t ON t.id = b.thread_id
+      WHERE b.folder_id IN (SELECT id FROM doomed)`).all(JSON.stringify(rows.map((row) => row.id))) as Array<{
+    id: string; kind: 'chat' | 'profile' | 'lorebook'; name: string | null; thread_id: number | null; account_id: number | null;
+  }>;
+  // Nobody can open the chats of a deleted account (or from before the first login) to unlink anything there.
+  const closed = new Set([...new Set(found.map((use) => use.account_id))].filter((id) => (id === null ? hasConfiguredAuth() : !AuthAccount.findById(id))));
+  const uses = found.filter((use) => use.thread_id === null || !closed.has(use.account_id));
+  if (uses.length === 0) return;
+  const names = new Map(rows.map((row) => [row.id, row.name]));
+  const places = uses.map((use) => {
+    if (use.kind === 'lorebook') return `로어북 "${names.get(use.id)}"`;
+    if (use.kind === 'profile') return `프로필 "${use.name}"`;
+    return fileOwnerKey(use.account_id) === owner ? `채팅 "${use.name || '새 채팅'}"` : '다른 계정의 채팅';
+  });
+  throw new FileStoreError(`${firstNames(places, '곳')}에서 쓰는 항목은 삭제할 수 없어: ${firstNames(uses.map((use) => names.get(use.id) as string), '개')}`, 409);
 }
 
 function assertUnreferenced(file: Pick<FileRow, 'id' | 'name'>, action: '삭제할' | '덮어쓸') {
@@ -385,10 +437,12 @@ export const FileStoreService = {
     return new Map(rows.map(row => [row.id, row.total]));
   },
 
-  /** The files before and after `id` in its folder's listing `order` (see list); folders are skipped. */
-  neighbors(owner: string, id: string, order: { sort?: unknown; direction?: unknown } = {}) {
+  /** The files before and after `id` in its folder's listing `order` (see list), of one `kind` (see StoredFileNeighborKind) or any; folders are skipped. */
+  neighbors(owner: string, id: string, order: { sort?: unknown; direction?: unknown; kind?: unknown } = {}) {
     const row = requireRow(owner, id);
     const { column, ascending } = listOrder(order);
+    if (order.kind !== undefined && order.kind !== 'viewer' && order.kind !== 'document') throw new FileStoreError('잘못된 종류야. kind는 viewer·document 중 하나야.');
+    const ofKind = order.kind === undefined ? '' : `AND ${order.kind === 'viewer' ? '' : 'NOT '}(${VIEWER_MEDIA_EXTENSIONS.map((extension) => `name_key LIKE '%.${extension}'`).join(' OR ')})`;
     const find = (previous: boolean) => {
       // `step` walks the sort column, `tie` the name and ID that break its ties; previous walks the listing backwards.
       const step = ascending !== previous ? '>' : '<';
@@ -396,7 +450,7 @@ export const FileStoreService = {
       const by = (operator: string) => (operator === '>' ? 'ASC' : 'DESC');
       const after = column === 'name_key' ? `(name_key, id) ${tie} (?, ?)` : `(${column} ${step} ? OR (${column} = ? AND (name_key, id) ${tie} (?, ?)))`;
       const found = getUserSettingsDb().prepare(`SELECT * FROM stored_file_entries
-        WHERE parent_id IS ? AND kind = 'file' AND deleted_at IS NULL AND chat_owner_key IS NULL
+        WHERE parent_id IS ? AND kind = 'file' AND deleted_at IS NULL AND chat_owner_key IS NULL ${ofKind}
         AND ${after} ORDER BY ${column === 'name_key' ? '' : `${column} ${by(step)}, `}name_key ${by(tie)}, id ${by(tie)} LIMIT 1`)
         .get(row.parent_id, ...(column === 'name_key' ? [] : [row[column], row[column]]), row.name_key, row.id) as FileRow | undefined;
       return found ? toEntry(found) : null;
@@ -433,12 +487,13 @@ export const FileStoreService = {
    * The caller owns staged files; failed transactions remove all newly allocated blobs and created folders. `paths`
    * (a folder upload, refused with `replace`): one `a/b/name.ext` per file below `parentId` (see uploadFolders); missing
    * folders are created once per call by ensureFolder. `onConflict: 'skip'` leaves out each file whose destination already
-   * holds a live file (a folder there still fails the batch); the result then lists only what was created.
+   * holds a live file (a folder there still fails the batch); the result then lists only what was created. 'rename'
+   * stores it under a free name (see freeFileName).
    */
   upload(owner: string, parentId: string | null, files: Express.Multer.File[], allowAnyType = false, replace?: { id: string; source?: FileWriteSource | null }, paths?: unknown, onConflict: UploadConflict = 'fail') {
     if (replace && files.length !== 1) throw new FileStoreError('교체할 파일 하나만 선택해줘.');
     if (replace && paths !== undefined) throw new FileStoreError('교체 업로드에는 폴더 경로를 붙일 수 없어.');
-    if (onConflict === 'skip' && (replace || isChatAttachmentOwner(owner))) throw new FileStoreError('교체 업로드와 채팅 첨부는 건너뛰기를 쓸 수 없어.');
+    if (onConflict !== 'fail' && (replace || isChatAttachmentOwner(owner))) throw new FileStoreError('교체 업로드와 채팅 첨부는 onConflict를 쓸 수 없어.');
     const folders = paths === undefined ? null : uploadFolders(paths, files);
     ensureFileStoreDirectories();
     ensureFileOwnerDirectory(owner);
@@ -479,6 +534,8 @@ export const FileStoreService = {
           if (!kept && !isChatAttachmentOwner(owner) && settingsService.loadSettings().general.deleteProtection.enabled) trashReplacedBytes(owner, previous);
           getUserSettingsDb().prepare('UPDATE stored_file_entries SET size = ?, mime_type = ?, rating_score = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
             .run(size, /^[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+$/.test(file.mimetype) ? file.mimetype : 'application/octet-stream', previous.id);
+          // Tags, score and library copy describe the replaced bytes.
+          getUserSettingsDb().prepare('DELETE FROM stored_file_media_meta WHERE file_id = ?').run(previous.id);
           getUserSettingsDb().prepare("DELETE FROM search_db.search_documents WHERE source = 'file' AND source_id = ?").run(previous.id);
           installStoredBlob(file.path, previous.id, true);
           return [toEntry(requireRow(owner, previous.id))];
@@ -486,7 +543,7 @@ export const FileStoreService = {
         const folderId = folders ? folderOf(folders[index]) : parentId;
         if (onConflict === 'skip' && this.findChild(owner, folderId, name)?.kind === 'file') return [];
         const id = crypto.randomBytes(16).toString('hex');
-        const entry = insert(owner, folderId, name, 'file', id, size,
+        const entry = insert(owner, folderId, onConflict === 'rename' ? freeFileName(owner, folderId, name) : name, 'file', id, size,
           /^[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+$/.test(file.mimetype) ? file.mimetype : 'application/octet-stream');
         const target = storedFilePath(owner, id);
         // The DB ID is reserved in this transaction, and staging shares the destination volume.
@@ -562,9 +619,10 @@ export const FileStoreService = {
   /**
    * Delete files and folders (with everything inside each folder, unless `emptyFoldersOnly` is set).
    * With `trash: true`, items stay in the file-store trash for restore/purge instead of purging blobs immediately.
-   * Protected references (chat attachments, posts, RefMod, art styles) refuse the whole batch atomically.
+   * Protected references (chat attachments, posts, RefMod, art styles) refuse the whole batch atomically; `refuseLinked`
+   * (a person's or the assistant's delete) also refuses what chats, profiles and lorebooks use (see assertNoneLinked).
    */
-  delete(owner: string, value: unknown, options: { emptyFoldersOnly?: boolean; silent?: boolean; trash?: boolean } = {}): FileStoreDeleteResult {
+  delete(owner: string, value: unknown, options: { emptyFoldersOnly?: boolean; silent?: boolean; trash?: boolean; refuseLinked?: boolean } = {}): FileStoreDeleteResult {
     const ids = idsInput(value);
     const useTrash = options.trash === true && !isChatAttachmentOwner(owner);
     const db = getUserSettingsDb();
@@ -603,6 +661,7 @@ export const FileStoreService = {
           return { root, originalPath, members };
         });
         const allRows = groups.flatMap((group) => group.members);
+        if (options.refuseLinked) assertNoneLinked(owner, allRows);
         assertNoneReferenced(allRows);
         const now = (db.prepare('SELECT CURRENT_TIMESTAMP AS now').get() as { now: string }).now;
         const markMembers = db.prepare('UPDATE stored_file_entries SET deleted_at = ?, trash_root_id = ? WHERE id IN (SELECT value FROM json_each(?))');
@@ -630,6 +689,7 @@ export const FileStoreService = {
       } else {
         rows = roots;
       }
+      if (options.refuseLinked) assertNoneLinked(owner, rows);
       assertNoneReferenced(rows);
       db.prepare('UPDATE stored_file_entries SET deleted_at = CURRENT_TIMESTAMP, trash_root_id = NULL, trash_original_parent_id = NULL, trash_original_path = NULL WHERE id IN (SELECT value FROM json_each(?))')
         .run(JSON.stringify(rows.map((row) => row.id)));
@@ -721,7 +781,7 @@ export const FileStoreService = {
           let name = root.name;
           if (this.findChild(owner, targetParentId, name)) {
             if (conflict !== 'rename') return { ok: false as const, error: '원래 위치에 같은 이름의 항목이 있어.', code: 'conflict' as const };
-            name = freeRestoreName(owner, targetParentId, name, root.kind);
+            name = freeSiblingName(owner, targetParentId, name, root.kind, (n) => ` (복원 ${n})`);
           }
           const members = db.prepare('SELECT id, kind, name, parent_id FROM stored_file_entries WHERE trash_root_id = ?').all(root.id) as Array<Pick<FileRow, 'id' | 'kind' | 'name' | 'parent_id'>>;
           db.prepare(`UPDATE stored_file_entries
@@ -915,7 +975,8 @@ export const FileStoreService = {
             // Too large for a version: keep the bytes in the trash instead while delete protection is on.
             else if (!isChatAttachmentOwner(owner) && settingsService.loadSettings().general.deleteProtection.enabled) trashReplacedBytes(owner, requireRow(owner, id));
           }
-          getUserSettingsDb().prepare('UPDATE stored_file_entries SET size = ?, mime_type = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(data.length, textMimeType(name), id);
+          getUserSettingsDb().prepare('UPDATE stored_file_entries SET size = ?, mime_type = ?, rating_score = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(data.length, textMimeType(name), id);
+          getUserSettingsDb().prepare('DELETE FROM stored_file_media_meta WHERE file_id = ?').run(id);
           // A rewrite in the same second at the same size would look unchanged to the search cache.
           getUserSettingsDb().prepare("DELETE FROM search_db.search_documents WHERE source = 'file' AND source_id = ?").run(id);
         } else {

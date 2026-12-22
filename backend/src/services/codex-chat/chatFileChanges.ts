@@ -140,7 +140,7 @@ function undoRecordedWrite(params: FileUndo): ChatFileChange {
   if (row.created === 1) {
     const writer = FileStoreRevisions.writer(row.file_id)
     if (writer?.threadId !== params.threadId || writer?.replyId !== params.replyId) {
-      throw new ChatFileChangeError('이 답변 뒤에 파일이 다시 고쳐져서 지우지 않았어. 보관함의 버전 기록에서 골라줘.', 409)
+      throw new ChatFileChangeError('이 답변 뒤에 파일이 다시 고쳐져서 지우지 않았어. 파일함의 버전 기록에서 골라줘.', 409)
     }
     params.canDelete?.()
     try { FileStoreService.delete(owner, [row.file_id]) }

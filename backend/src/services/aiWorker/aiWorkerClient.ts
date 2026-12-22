@@ -26,6 +26,9 @@ export type AiWorkerDownload = {
   at: string
 }
 
+/** What the client sees of a request that left the queue: the process starting, a model file downloading, or the worker on it. */
+export type AiWorkerPhase = 'starting' | 'downloading' | 'running'
+
 type Pending = {
   id: string
   payload: Record<string, unknown>
@@ -36,6 +39,7 @@ type Pending = {
   deadline: number
   cleanup: () => void
   timedOut: boolean
+  onPhase?: (phase: AiWorkerPhase) => void
 }
 
 const PRIORITY_ORDER: Record<AiWorkerPriority, number> = { high: 0, normal: 1, low: 2 }
@@ -94,7 +98,7 @@ export class AiWorkerClient {
   }
 
   /** Queue a request; resolves with the worker's `result`, rejects with its error. */
-  request<T = any>(op: string, payload: Record<string, unknown> = {}, options?: { priority?: AiWorkerPriority; timeoutMs?: number; signal?: AbortSignal }): Promise<T> {
+  request<T = any>(op: string, payload: Record<string, unknown> = {}, options?: { priority?: AiWorkerPriority; timeoutMs?: number; signal?: AbortSignal; onPhase?: (phase: AiWorkerPhase) => void }): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (this.stopping) { reject(new AiWorkerError(`${this.options.label} stopped`, 'WorkerStopped')); return }
       if (options?.signal?.aborted) { reject(options.signal.reason); return }
@@ -117,6 +121,7 @@ export class AiWorkerClient {
         deadline: Date.now() + (options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
         cleanup: () => { if (pending.timer) clearTimeout(pending.timer); signal?.removeEventListener('abort', abort) },
         timedOut: false,
+        onPhase: options?.onPhase,
       }
       const abort = () => {
         signal?.removeEventListener('abort', abort)
@@ -314,9 +319,15 @@ export class AiWorkerClient {
             ? { repo: message.repo, file: message.file, state: message.state, bytes: message.bytes ?? null, at: new Date().toISOString() }
             : null
           console.log(`[${this.options.label}] download ${message.state}: ${message.repo}/${message.file}`)
+          this.inFlight?.onPhase?.(message.state === 'start' ? 'downloading' : 'running')
           if (this.inFlight && !this.inFlight.timedOut && message.state === 'start') {
             this.extendDeadline(this.inFlight, DOWNLOAD_GRACE_MS)
           }
+          return
+        }
+        if (message.event === 'loaded') {
+          this.touch(message.model, message.device)
+          this.inFlight?.onPhase?.('running')
           return
         }
         const pending = this.inFlight
@@ -400,6 +411,7 @@ export class AiWorkerClient {
     }
     const next = this.queue.shift()!
     this.inFlight = next
+    next.onPhase?.('starting')
     try {
       await this.start()
     } catch (error) {
@@ -417,6 +429,7 @@ export class AiWorkerClient {
     }
     try {
       this.child!.stdin!.write(`${JSON.stringify({ ...next.payload, id: next.id })}\n`)
+      next.onPhase?.('running')
     } catch (error) {
       next.cleanup()
       this.inFlight = null

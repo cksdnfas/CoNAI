@@ -9,7 +9,9 @@ import { RatingScoreService } from './ratingScoreService';
 import { settingsService } from './settingsService';
 import { RatingData } from '../types/autoTag';
 import { logger } from '../utils/logger';
-import { saveMediaStyleVector, type KaloscopeVisionResult } from './aiWorker/aiVisionService';
+import { saveMediaStyleVector } from './aiWorker/aiVisionService';
+import type { AiWorkerPriority } from './aiWorker/aiWorkerClient';
+import { libraryTaggingKey, runMediaTagging, type TaggingPhase } from './mediaTaggingRuns';
 import { MediaPostprocessVisibilityService } from './mediaPostprocessVisibilityService';
 
 /**
@@ -49,6 +51,25 @@ export interface SuccessfulTaggingResult {
 }
 
 export type TaggingResultPayload = FailedTaggingResult | SuccessfulTaggingResult;
+
+/** `all` runs every enabled model again; `missing` only those whose tags are not saved, or all of them when none is missing. */
+export type TaggingMode = 'missing' | 'all';
+export interface TaggingTasks {
+  tagger: boolean;
+  kaloscope: boolean;
+}
+
+interface AnalyzeOptions {
+  verboseResult?: boolean;
+  logRatingScore?: boolean;
+  priority?: AiWorkerPriority;
+  onPhase?: (phase: TaggingPhase) => void;
+}
+
+/** `merge` adds the run's tags to the saved ones; `ratingScore` is undefined when the tagger did not run. */
+type TagAnalysis =
+  | { success: false; error: string; error_type?: string }
+  | { success: true; ratingScore: number | null | undefined; style?: number[]; merge: (current: string | null) => string };
 
 export function extractRatingData(raw: unknown): RatingData | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -165,25 +186,46 @@ function resolveRecordTaggingTarget(
   return buildTargetFromRecord(image, compositeHash, filePath, missingFileError);
 }
 
-/** Tagger plus (when enabled) Kaloscope in one worker request. */
-async function runTagger(
-  target: TaggingTarget,
+/** The enabled models whose tags are not saved; a saved failure counts as missing. */
+export function missingTasks(autoTags: string | null): TaggingTasks {
+  const saved = AutoTagsComposeService.parse(autoTags) as { tagger?: { status?: string }; kaloscope?: { status?: string } };
+  return {
+    tagger: !AutoTagsComposeService.hasTagger(autoTags) || saved.tagger?.status === 'failed',
+    kaloscope: settingsService.loadSettings().kaloscope.enabled
+      && (!AutoTagsComposeService.hasKaloscope(autoTags) || saved.kaloscope?.status === 'failed'),
+  };
+}
+
+export function taggingTasks(autoTags: string | null, mode: TaggingMode): TaggingTasks {
+  const missing = missingTasks(autoTags);
+  return mode === 'missing' && (missing.tagger || missing.kaloscope)
+    ? missing
+    : { tagger: true, kaloscope: settingsService.loadSettings().kaloscope.enabled };
+}
+
+/** The tagger and/or Kaloscope over one file in one worker request. Kaloscope failing beside the tagger is only logged. */
+export async function analyzeTags(
+  target: Pick<TaggingTarget, 'imagePath' | 'mimeType'>,
+  tasks: TaggingTasks,
   logPrefix: string,
-  verboseResult = false,
-): Promise<{ taggerResult: TaggerResult; kaloscopeResult?: KaloscopeVisionResult }> {
+  options: AnalyzeOptions = {},
+): Promise<TagAnalysis> {
   const isVideo = ImageTaggerService.isVideoFile(target.imagePath, target.mimeType);
-  if (verboseResult && isVideo) {
+  if (options.verboseResult && isVideo) {
     logger.debug('[ImageTag] Detected video file, extracting frames...');
   }
 
-  const analysis = await imageTaggerService.analyze(
-    target.imagePath,
-    isVideo,
-    { tagger: true, kaloscope: settingsService.loadSettings().kaloscope.enabled },
-  );
+  const analysis = await imageTaggerService.analyze(target.imagePath, isVideo, tasks, { priority: options.priority, onPhase: options.onPhase });
+  const kaloscopeResult = analysis.kaloscope;
+  const style = kaloscopeResult?.success ? kaloscopeResult.style : undefined;
+  if (!tasks.tagger) {
+    return kaloscopeResult?.success
+      ? { success: true, ratingScore: undefined, style, merge: (current) => AutoTagsComposeService.mergeKaloscope(current, kaloscopeResult) }
+      : { success: false, error: kaloscopeResult?.error || 'Tagging failed', error_type: kaloscopeResult?.error_type };
+  }
   const taggerResult: TaggerResult = analysis.tagger ?? { success: false, error: 'Tagger returned nothing', error_type: 'WorkerError' };
 
-  if (verboseResult) {
+  if (options.verboseResult) {
     logger.debug(`${logPrefix} Tagger result details logged to file`);
     logger.verbose(`${logPrefix} Tagger result:`, {
       success: taggerResult.success,
@@ -193,7 +235,15 @@ async function runTagger(
     });
   }
 
-  return { taggerResult, kaloscopeResult: analysis.kaloscope };
+  if (!taggerResult.success) {
+    return { success: false, error: taggerResult.error || 'Tagging failed', error_type: taggerResult.error_type };
+  }
+  return {
+    success: true,
+    ratingScore: await calculateRatingScore(taggerResult, logPrefix, options.logRatingScore),
+    style,
+    merge: (current) => buildMergedAutoTags(current, taggerResult, kaloscopeResult),
+  };
 }
 
 async function calculateRatingScore(taggerResult: TaggerResult, logPrefix: string, logSuccess = false): Promise<number | null> {
@@ -214,28 +264,39 @@ async function calculateRatingScore(taggerResult: TaggerResult, logPrefix: strin
   }
 }
 
-export async function tagAndPersistTarget(
+type PersistOptions = Omit<AnalyzeOptions, 'onPhase'> & { includeErrorType?: boolean; mode?: TaggingMode };
+
+/** Tag one library item, or join the run already on it. */
+export function tagAndPersistTarget(
   target: TaggingTarget,
   logPrefix: string,
-  options: { verboseResult?: boolean; logRatingScore?: boolean; includeErrorType?: boolean } = {},
+  options: PersistOptions = {},
 ): Promise<TaggingResultPayload> {
-  const { taggerResult, kaloscopeResult } = await runTagger(target, logPrefix, options.verboseResult);
+  return runMediaTagging(libraryTaggingKey(target.compositeHash), (onPhase) => runAndPersist(target, logPrefix, { ...options, onPhase }));
+}
 
-  if (!taggerResult.success) {
+async function runAndPersist(
+  target: TaggingTarget,
+  logPrefix: string,
+  options: PersistOptions & Pick<AnalyzeOptions, 'onPhase'>,
+): Promise<TaggingResultPayload> {
+  const tasks = taggingTasks(MediaMetadataModel.findByHash(target.compositeHash)?.auto_tags ?? null, options.mode ?? 'all');
+  const analysis = await analyzeTags(target, tasks, logPrefix, options);
+
+  if (!analysis.success) {
     return createFailedTaggingResult(
       target.compositeHash,
-      taggerResult.error || 'Tagging failed',
-      options.includeErrorType ? taggerResult.error_type : undefined,
+      analysis.error,
+      options.includeErrorType ? analysis.error_type : undefined,
     );
   }
 
-  const ratingScore = await calculateRatingScore(taggerResult, logPrefix, options.logRatingScore);
   const autoTagsJson = MediaMetadataModel.mergeAutoTags(target.compositeHash, current => ({
-    auto_tags: buildMergedAutoTags(current, taggerResult, kaloscopeResult),
-    rating_score: ratingScore,
+    auto_tags: analysis.merge(current),
+    rating_score: analysis.ratingScore,
   }));
   if (autoTagsJson === null) return createFailedTaggingResult(target.compositeHash, 'Image not found', 'NotFound');
-  if (kaloscopeResult?.success && kaloscopeResult.style?.length) saveMediaStyleVector(target.compositeHash, kaloscopeResult.style);
+  if (analysis.style?.length) saveMediaStyleVector(target.compositeHash, analysis.style);
   MediaPostprocessVisibilityService.finishAutoTagging(target.compositeHash);
   if (options.verboseResult) {
     logger.debug(`${logPrefix} Formatted JSON length: ${autoTagsJson?.length || 0}`);
@@ -254,6 +315,7 @@ export async function tagAndPersistTarget(
 export async function processHashTaggingItem(
   compositeHash: string,
   logPrefix: string,
+  options: PersistOptions = {},
 ): Promise<TaggingResultPayload> {
   const resolved = resolveHashTaggingTarget(compositeHash, {
     notFound: 'Image not found',
@@ -265,7 +327,7 @@ export async function processHashTaggingItem(
     return resolved.failure;
   }
 
-  return await tagAndPersistTarget(resolved.target, logPrefix);
+  return await tagAndPersistTarget(resolved.target, logPrefix, options);
 }
 
 export async function processRecordTaggingItem(

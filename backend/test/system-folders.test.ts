@@ -533,7 +533,7 @@ test('administrators browse server folders and manage the RecycleBin safely', { 
     const tags = JSON.parse((tagged.content as Array<{ text: string }>)[0].text)
     assert.equal(tags.success_count, 1)
     assert.equal(tags.fail_count, 1)
-    assert.equal(tags.results[0].auto_tags.tagger.general.mcp_library_tag, 0.875)
+    assert.deepEqual(tags.results[0].top_tags, ['mcp_library_tag'])
     assert.equal(typeof tags.results[0].rating_score, 'number')
     const file = storedFile()
     const deleted = await client.callTool({ name: 'delete_images', arguments: { composite_hashes: [hash, hash, 'f'.repeat(48)] } })

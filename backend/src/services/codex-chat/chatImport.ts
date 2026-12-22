@@ -296,7 +296,7 @@ export function importChatThread(requester: McpRequester, raw: Buffer, target: C
     const wantedFiles = normalizeLinkedFiles(Array.isArray(links.linkedFiles) ? links.linkedFiles : sameAccount ? thread.linked_files : [])
     const keptFiles = wantedFiles.filter((link) => !describeLinkedFiles(owner, [link])[0].missing)
     if (keptFiles.length) LinkedFileStore.setThreadLinks(created.id, keptFiles)
-    if (keptFiles.length < wantedFiles.length) notes.push(`이 보관함에 없는 연결 파일 ${wantedFiles.length - keptFiles.length}개는 연결하지 않았어.`)
+    if (keptFiles.length < wantedFiles.length) notes.push(`이 파일함에 없는 연결 파일 ${wantedFiles.length - keptFiles.length}개는 연결하지 않았어.`)
 
     // The summary: its segments when the file has them, else the old single summary as a plot up to where it reached.
     const insertSegment = db.prepare('INSERT INTO chat_summary_segments (thread_id, level, from_message_id, until_message_id, content, backed) VALUES (?, ?, ?, ?, ?, ?)')

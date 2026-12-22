@@ -15,6 +15,7 @@ import { registerSpriteJobHandlers } from '../sprite/spriteService'
 import { registerAudioExportJobHandlers } from '../audio/audioExportJob'
 import { registerAudioLegacyImportJobHandlers } from '../audio/audioLegacyImportJob'
 import { registerImageBatchResizeJobHandlers } from '../imageBatchResize/imageBatchResizeService'
+import { registerMediaBatchTagJobHandler } from '../mediaBatchTag'
 import { registerMediaEditJobHandlers } from '../mediaEdit/mediaEditService'
 import { initializeKnowledgeEvaluationRuntime, registerKnowledgeEvaluationHandler } from '../posts/knowledge/knowledgeEvaluation'
 import { initializePostTopicEvaluationRuntime, registerPostTopicEvaluationHandler } from '../posts/postTopicEvaluation'
@@ -58,6 +59,7 @@ export function registerRuntimeJobHandlers(): void {
   registerAudioExportJobHandlers()
   registerAudioLegacyImportJobHandlers()
   registerImageBatchResizeJobHandlers()
+  registerMediaBatchTagJobHandler()
   registerMediaEditJobHandlers()
   registerKnowledgeEvaluationHandler()
   registerPostTopicEvaluationHandler()

@@ -1133,7 +1133,7 @@ test('chat proposals: configure scope, setup tools, storage, read-time attachmen
     assert.deepEqual(intersectChatScopes(['read', 'configure'], access(['read', 'configure'])), ['read', 'configure'])
     assert.ok(!(MCP_HTTP_SCOPES as readonly string[]).includes('configure'))
     assert.ok(!(ALL_MCP_HTTP_SCOPES as string[]).includes('configure'))
-    for (const tool of ['get_chat_setup_guide', 'list_chat_profiles', 'get_chat_profile', 'manage_chat_profile_folders', 'list_display_blocks', 'get_display_block', 'propose_display_block', 'list_chat_skills', 'get_chat_skill', 'propose_skill', 'propose_chat_profile', 'propose_profile_update', 'propose_profile_assets', 'get_asset_batch', 'list_chat_routines']) {
+    for (const tool of ['get_chat_setup_guide', 'list_chat_profiles', 'get_chat_profile', 'manage_chat_profile_folders', 'list_display_blocks', 'get_display_block', 'propose_display_block', 'list_chat_skills', 'get_chat_skill', 'propose_skill', 'propose_chat_profile', 'propose_profile_update', 'propose_profile_assets', 'get_asset_batch', 'list_chat_routines', 'agent_pc_pull_file', 'agent_pc_push_file']) {
       assert.equal(getMcpToolScope(tool), 'configure', tool)
     }
     const without = await openChatMcpBridge({ accountId: null, accountType: 'admin' }, ['read'])
@@ -1141,7 +1141,7 @@ test('chat proposals: configure scope, setup tools, storage, read-time attachmen
     try {
       assert.ok(!offered(without).some((tool) => tool.startsWith('propose_')))
       assert.equal(offered(withScope).filter((tool) => tool.startsWith('propose_')).length, 5)
-      assert.equal(offered(withScope).length, 15)
+      assert.equal(offered(withScope).length, 17)
     } finally { await without.close(); await withScope.close() }
   })
 

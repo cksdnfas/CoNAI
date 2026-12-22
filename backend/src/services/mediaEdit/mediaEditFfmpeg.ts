@@ -18,13 +18,30 @@ export function sourceClipFormat(filePath: string, mimeType: string): ClipFormat
   return format
 }
 
+/** The frame a player shows at `seconds`: the last one to start by then, however long each lasts. `index` counts from the keyframe before. */
+export async function shownFrame(source: string, seconds: number, signal?: AbortSignal): Promise<{ index: number; startSeconds: number }> {
+  const { stderr } = await runTool(ffmpegBinary(), [
+    '-hide_banner', '-nostats', '-loglevel', 'info', '-copyts', '-start_at_zero',
+    '-noaccurate_seek', '-ss', String(seconds), '-i', source, '-map', '0:v:0', '-an',
+    '-vf', `trim=end=${seconds + 0.001},showinfo`, '-fps_mode', 'passthrough', '-f', 'null', '-',
+  ], { timeoutMs: 600_000, signal, captureStdout: false })
+  const last = [...stderr.matchAll(/\bn:\s*(\d+)\s+pts:\s*(-?\d+)\s/g)].pop()
+  // None before the video track starts: its first frame.
+  if (!last) return { index: 0, startSeconds: seconds }
+  // From the time base: pts_time has six digits only. Rounded down, so a seek to it keeps the frame.
+  const [numerator, denominator] = /\bconfig in time_base: (\d+)\/(\d+)/.exec(stderr)!.slice(1).map(Number)
+  return { index: Number(last[1]), startSeconds: Math.max(0, Math.floor(Number(last[2]) * numerator * 1e6 / denominator) / 1e6) }
+}
+
 /** Seek before decoding; copy timestamps so returned seconds stay on the source timeline, including VFR video. */
-export async function captureVideoFrame(source: string, selection: FrameSelection, output: string, signal?: AbortSignal): Promise<number> {
+export async function captureVideoFrame(source: string, selection: FrameSelection | { shownAt: number }, output: string, signal?: AbortSignal): Promise<number> {
   const last = 'last' in selection
   const duration = last ? (await probeVideo(source, signal)).duration : 0
   const seek = last ? duration > 1 ? ['-sseof', '-1'] : ['-ss', '0']
-    : 'seconds' in selection ? ['-ss', String(selection.seconds)] : []
-  const select = 'frameIndex' in selection ? [`select=eq(n\\,${selection.frameIndex})`] : []
+    : 'seconds' in selection ? ['-ss', String(selection.seconds)]
+      : 'shownAt' in selection ? ['-noaccurate_seek', '-ss', String(selection.shownAt)] : []
+  const index = 'frameIndex' in selection ? selection.frameIndex : 'shownAt' in selection ? (await shownFrame(source, selection.shownAt, signal)).index : null
+  const select = index === null ? [] : [`select=eq(n\\,${index})`]
   const { stderr } = await runTool(ffmpegBinary(), [
     '-hide_banner', '-nostats', '-loglevel', 'info', '-y', '-copyts', '-start_at_zero',
     ...seek, '-i', source, '-map', '0:v:0', '-an',
@@ -69,7 +86,10 @@ export async function encodeVideoClip(input: {
     ...(['mp4', 'mov'].includes(input.format) ? ['-movflags', '+faststart'] : []),
     input.output,
   ], { timeoutMs: 600_000, signal: input.signal, captureStdout: false })
-  if (!(await fs.promises.stat(input.output)).size) throw new Error('The clip is empty; check the selected range.')
+  // A range between two frames still writes a video file, without a picture.
+  const empty = animated ? !(await fs.promises.stat(input.output)).size
+    : !Number((await runTool(ffprobeBinary(), ['-v', 'error', '-select_streams', 'v:0', '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', input.output], { timeoutMs: 45_000, signal: input.signal })).stdout.toString('utf8').trim())
+  if (empty) throw new Error('The clip is empty; check the selected range.')
 }
 
 export interface JoinStreams {

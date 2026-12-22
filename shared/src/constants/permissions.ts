@@ -13,7 +13,7 @@ export const PERMISSION_CATALOG = [
   page('home', '갤러리', 'Gallery', true),
   page('groups', '그룹', 'Groups', true),
   page('upload', '업로드', 'Upload'),
-  page('files', '파일 보관함', 'Files'),
+  page('files', '파일함', 'Files'),
   page('prompts', '프롬프트', 'Prompts'),
   page('wildcards', '와일드카드', 'Wildcards'),
   page('characters', '캐릭터', 'Characters'),
