@@ -258,6 +258,8 @@ buttons up one tone.
   | `--shell-bottom-inset` | phone bottom tabs + home indicator (below md), else 0 | the room `AppBottomNav` takes at the bottom of the viewport |
   | `--shell-float-bottom` | max(`--shell-bottom-inset`, safe area) | the edge a floating bar rests on |
   | `--page-bottom-bar` | set while a page shows a bar at its bottom, else unset | snackbars stay above it (`plugin-page.tsx` sets it for a plugin's bar and its review bar) |
+  | `--selection-bar-height` | set by `SelectionActionBar` while it is up, else 0px | snackbars and the column control stay above it |
+  | `--selection-bar-room` | max(6rem, bar + 1.5rem) | a list under a `SelectionActionBar` ends with `pb-(--selection-bar-room)`; `FileListSurface` pads itself |
 - Anything anchored to the bottom of the viewport keeps `--shell-bottom-inset` free: fixed bars and drawers
   `bottom-(--shell-bottom-inset)`, a floating bar or the save bar `bottom-[calc(var(--shell-float-bottom)+…)]`, a sticky
   bar in the document scroll `bottom-(--shell-bottom-inset)`. Don't add `env(safe-area-inset-bottom)` beside them; a
@@ -358,11 +360,14 @@ buttons up one tone.
 - Floating surface (`components/ui/floating-surface`): `floatingSurfaceClassName` (surface-high, elevation-2, md radius)
   is the look of every hand-positioned menu, suggestion list, hover card and floating toolbar; Popover / DropdownMenu /
   ActionMenu build on it (`floatingMenuClassName`, `floatingMenuItemClassName`, `floatingMotionClassName`). Never
-  re-type `bg-surface-high shadow-elevation-2`. `ActionMenuButton` / `ActionContextMenu` `motion="pop"`
-  (`floatingMenuPopClassName`) springs the panel open and staggers its items; keep it to quick card menus (generation
-  history cards), the standard fade stays the default. `ActionContextMenu mouseOnly` leaves touch long-press to the
-  element. `ImageList getItemMenu` uses both: mouse right-click at the pointer, a ⋯ button on touch, long-press still
-  selects.
+  re-type `bg-surface-high shadow-elevation-2`. `entries` may be a function that builds a long list only while its menu
+  is open; it counts as having actions, so pass `[]` when none applies. `ActionMenuButton` takes `trigger` for a button
+  with text. `ActionContextMenu mouseOnly` is one menu for a whole list: `entries` gets the event and returns the pressed
+  item's list, or null to leave the browser menu (Shift+right-click always does). `ImageList getItemMenu` uses it; touch
+  long-press still selects, and `touchMenuButton` adds a ⋯ to every tile on touch (generation history only).
+- Background work started from a menu or a selection reports in one keyed snackbar: `showSnackbar({ key, message: '',
+  content: <ProgressCard …/>, durationMs: null })` (`features/item-tools/progress-card.tsx`), then the result under the
+  same `key`. A card with `durationMs: null` stays until it is replaced or closed and does not count toward the three visible.
 - `CodeBlock` (`components/ui/code-block`, `size` xs|2xs, `maxHeight` none|xs|sm|md|lg|screen, `fill`, `wrap`): mono
   `<pre>` for JSON / raw responses / logs / error details; field fill, scrolls inside itself. `fill={false}` when it
   already sits in a modal or framed group.

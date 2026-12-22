@@ -14,7 +14,8 @@
 `ConfirmProvider` (`useConfirm()`).
 
 The app shell also mounts `ChatPageProvider` → `CodexChatProvider`: page registration and the chat dock share the
-current screen state. See `components/layout/app-shell.tsx`; these providers are not global route-independent providers.
+current screen state. Inside it, `ItemTransferProvider` (copies between the file store and the library) wraps
+`ImageViewModalProvider`. See `components/layout/app-shell.tsx`; these providers are not global route-independent providers.
 
 ## Routes (`src/app/router.tsx`, pages lazy-loaded in `src/app/lazy-routes.tsx`)
 | Path | Feature folder | Permission |
@@ -36,7 +37,7 @@ current screen state. See `components/layout/app-shell.tsx`; these providers are
 | `/chat/routines` | `features/codex-chat` (루틴) | `page.chat.view` + `page.settings.view` |
 | `/chat/llm` (keeps `group`), `/chat/judge` | redirects to `/settings?section=llm` and `/settings?section=chat&group=judge` (`resolveChatWorkspaceLegacyLocation`, route in `app/router.tsx`) | `page.settings.view` |
 | `/chat/mine` | `features/codex-chat` reuses `ChatSettingsMine` (내 설정) | `page.chat.view` |
-| `/files` | `features/files`. The legacy `?view=audio&folder=<id>` redirects to the audio route before rendering Files. | `page.files.view` |
+| `/files` (`?file=<id>` opens that file once in its folder) | `features/files`. The legacy `?view=audio&folder=<id>` redirects to the audio route before rendering Files. | `page.files.view` |
 | `/posts` | `features/posts` (board and knowledge) | `page.posts.view` |
 | `/audio` (tasks by default, `?group=<id>` opens a task, optional `take=<id>` selects a take once, `view=review`, `history`, `library&folder=<id>`) | `features/audio/audio-page.tsx`, `audio-folder-library.tsx`. Task and review editors open in a modal. Legacy `view=editor` opens it once over the task. The folder view uses shared Files IDs and the global `file:<id>` queue. | `page.audio.view` |
 | `/sprite` | `features/sprite` | `page.sprite.view` |
@@ -178,9 +179,29 @@ and of `resolveGenerationScreen(pathname, searchParams)`: `/generation` with `ta
 `AreaTabLayout` (`components/common/area-tab-layout.tsx`, also the chat workspace's row) for the screens the account may open (hidden
 below two). The row's height is `--page-top-offset`: sticky on the three pages (PageWithSidebar and PageToolbar stick below it), scrolling
 with the page on `/generation`, whose fixed-height layouts subtract it. The generation page's toolbar tabs follow the screen: engines
-(NAI · Codex · API · ComfyUI), ComfyUI | 모듈 그래프, or none. The ComfyUI engine tab opens the last used workflow
-(`last-comfy-workflow-store.ts`), else the list. The header's 생성 link also lights on an area page that is not pinned (`alsoActiveOn`,
+(NAI · Codex · API · ComfyUI), ComfyUI | 모듈 그래프, or none. `image-generation-tabs.ts` remembers the last engine
+tab and its ComfyUI workflow in this browser (`rememberGenerationTab`, `lastGenerationPath`; NAI when none); 생성에 쓰기 opens it. The header's 생성 link also lights on an area page that is not pinned (`alsoActiveOn`,
 `isNavLinkCurrent`). Tests: `npm run test:generation-area`.
+
+### Item tools
+
+`features/item-tools/` gives a library item and a file-store file (파일함) the same tools on every screen. Add a tool there, not on one screen.
+
+- `useItemMenu({ onLeave, onDeleted })` returns `(item, slots) => ActionMenuEntry[]`, the one ordered ⋯ list. Call the hook once per
+  screen and pass what only the screen can do as `ItemMenuSlots`. An image list passes `useTileMenu(access, onDeleted)` as `getItemMenu`.
+- `useOpenPage(onLeave)` goes to another page from a menu and closes the viewer, sheet or phone chat over it only after the address
+  changed. `useShowPage` closes them without navigating.
+- `useItemTransfer()` saves items to the library or the file store, asks for the folder and opens the copy that is already there. It is null
+  on public pages and the wallpaper: leave the entry out there. `useBulkSave` runs the same saves over a selection.
+- `LibrarySelectionActions` / `FileSelectionActions` are the selection bar buttons. `useStartMediaTagJob` starts the `media-batch-tag` job;
+  its card outlives the selection and the page, and `MediaTagJobResume` in the shell brings it back after a reload.
+- `useChatReferenceEntry` (`features/codex-chat/chat-reference.tsx`) is the one 채팅에 참조 entry outside the chat.
+- `usePaletteItem(anchor, entries)` (`components/layout/command-palette-launcher.tsx`) offers the open item's ⋯ list in the Ctrl/⌘+K palette.
+  Call it where that list is drawn, never for tiles or rows. Entries need a text label.
+- `FilePreview` shows stored pictures and videos in the gallery viewer (`file-media-viewer.tsx`). Calls on a file that may be a chat
+  attachment take the entry (`StoredFileRef` in `lib/api-files.ts`), not its id, so they reach the private routes.
+- The gallery viewer closes when the pathname changes. `ImageDetailMedia` shows the video edit tools only with `videoTools`.
+- The assistant's `page.send_item` runs entries of the same list (`send-item-page-action.tsx`); a new target needs an entry first.
 
 ## Assistant integration and performance
 

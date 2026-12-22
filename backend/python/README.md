@@ -43,7 +43,7 @@ Models download from Hugging Face into the app's `models/` folder on first use.
 ```text
 request  {"id": "1", "op": "analyze", "images": ["a.png"], "wd": {...}, "kaloscope": {...}}
 reply    {"id": "1", "ok": true, "result": {...}}  |  {"id": "1", "ok": false, "error": "...", "errorType": "..."}
-event    {"event": "ready" | "download", ...}
+event    {"event": "ready" | "download" | "loaded", ...}
 ```
 
 Ops: `status`, `load`, `unload`, `analyze` (taggers, Kaloscope), `embed` (text), `chunk` (token windows),

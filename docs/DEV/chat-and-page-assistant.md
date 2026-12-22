@@ -4,7 +4,7 @@
 
 ## 채팅과 페이지 어시스턴트
 
-채팅·플러그인과 파일 보관함을 함께 변경하는 동기 작업은 바깥쪽 경계를 `withFileStoreWrites`로 감싼다. 파일 교체 전 `files/.write-journal/`에 원본 또는 신규 파일 표시를 남기고, `user.db`에는 같은 트랜잭션에서 마지막 커밋 ID를 기록한다. HTTP·MCP는 DB를 열 때 마이그레이션보다 먼저, 기존 프로세스는 다음 쓰기 전에 저널을 확인한다. 커밋되지 않은 쓰기는 역순으로 되돌리고, 커밋된 쓰기는 본문을 보존하고 저널만 정리한다. 이는 프로세스 강제 종료 복구이며 전원 장애 보장은 아니다.
+채팅·플러그인과 파일함을 함께 변경하는 동기 작업은 바깥쪽 경계를 `withFileStoreWrites`로 감싼다. 파일 교체 전 `files/.write-journal/`에 원본 또는 신규 파일 표시를 남기고, `user.db`에는 같은 트랜잭션에서 마지막 커밋 ID를 기록한다. HTTP·MCP는 DB를 열 때 마이그레이션보다 먼저, 기존 프로세스는 다음 쓰기 전에 저널을 확인한다. 커밋되지 않은 쓰기는 역순으로 되돌리고, 커밋된 쓰기는 본문을 보존하고 저널만 정리한다. 이는 프로세스 강제 종료 복구이며 전원 장애 보장은 아니다.
 
 `GET /api/codex-chat/composer-tools?threadId=…` 또는 `?profileId=…`는 소유한 채팅/사용 가능한 프로필의 실제 MCP 등록을 카탈로그 없이 조회해 `{ presets: [{ id, name, instruction, kind }], tools: [{ name, description, scope }] }`를 반환한다(그룹은 빈 목록). 메시지 전송의 선택적 `toolDirective: { presetId } | { tool }`는 같은 턴 권한으로 검증하며, 해당 도구를 직접 노출하고 이번 턴만 사용할 지시를 덧붙인다. 사용자 메시지에는 프리셋 이름을 포함한 스냅샷을 저장한다. 재생성·수정은 현재 권한으로 다시 확인하고 사라진 선택은 실행하지 않는다. 관리자 도구 목록과 호출 시 권한 재검사는 바꾸지 않는다.
 
@@ -12,7 +12,7 @@
 
 채팅 도구는 계정 권한과 프로필 도구 설정의 교집합이고, 페이지 어시스턴트를 켠 프로필의 연결 화면만 예외다(`isAssistedPageTool`: 계정 권한만 검사, 삭제 도구는 프로필 삭제 범위 유지). `codexChatAccess.ts`의 `resolveChatProfileToolGrant`가 프로필 범위(`chatProfileScopes`)·도구 목록·생성 프리셋으로 목록을 정하고(게시판 호출·에이전트 호출도 같은 함수), `toolAccess.ts`의 `toolRequirement`가 도구 범위를 `scopeRequirement`로 계정 권한에 대응시킨다(예외는 `SIGNED_IN_TOOLS`·`UNSCOPED_TOOL_RIGHTS`·`ADMIN_ONLY_TOOLS`). 큐는 `chat_generation_links`의 실제 작업·대화·답변 연결을 검증하고 현재 권한을 다시 읽으며, 공개 페이지에서 시작한 지연 요청은 공개 경계를 보존한다. 예전 `llm_chat_profiles.delegated_permissions` 열은 남아 있지만 읽지 않는다.
 
-`chatResultMediaAccess.ts`는 대화·메시지·프로필과 실제 서버 검색/생성 결과에 결합된 `resultMediaUrl`을 제공한다. 파일·썸네일은 매번 현재 접근과 안전 정책을 검사하고 `private, no-store`로 전달하며 일반 이미지·이력 API를 열지 않는다. 가져오기 기록·본문·사용자가 제공한 해시나 서버 형식의 답변 ID만으로는 증거가 되지 않는다. 과거 검색 결과에 서버 실행 증거가 없으면 새로 검색해야 하고, 생성 결과는 기존 `chat_generation_links`를 재사용한다. `content.read`가 없는 계정의 앱 미디어 첨부(참조)는 `deliveredChatMediaHashes`가 같은 증거로 확인한, 그 대화가 전달한 결과만 `validateChatMediaAttachments`를 통과한다. 이와 별개로 `/api/codex-chat/media/:hash`(원본)·`/thumbnail`·`/image`(상세)는 채팅 접근만 요구하고 라이브러리 미디어를 해시로 연다(본문 이미지 링크·참조 칩·첨부·게시글 카드가 사용). 해시가 허용 근거이며 결과 증거는 검사하지 않는다.
+`chatResultMediaAccess.ts`는 대화·메시지·프로필과 실제 서버 검색/생성 결과에 결합된 `resultMediaUrl`을 제공한다. 파일·썸네일은 매번 현재 접근과 안전 정책을 검사하고 `private, no-store`로 전달하며 일반 이미지·이력 API를 열지 않는다. 가져오기 기록·본문·사용자가 제공한 해시나 서버 형식의 답변 ID만으로는 증거가 되지 않는다. 과거 검색 결과에 서버 실행 증거가 없으면 새로 검색해야 하고, 생성 결과는 기존 `chat_generation_links`를 재사용한다. `content.read`가 없는 계정의 앱 미디어 첨부(참조)는 `deliveredChatMediaHashes`가 같은 증거로 확인한, 그 대화가 전달한 결과만 `validateChatMediaAttachments`를 통과한다. 이와 별개로 `/api/codex-chat/media/:hash`(원본)·`/thumbnail`·`/image`(상세)는 채팅 접근만 요구하고 라이브러리 미디어를 해시로 연다(본문 이미지 링크·참조 칩·첨부·게시글 카드가 사용). 해시가 허용 근거이며 결과 증거는 검사하지 않는다. 결과 상세는 이 계정이 열 수 있는 `generation_history_id`·`graph_execution_id`를 함께 주고, 해시로 여는 상세는 주지 않는다.
 
 채팅 프로필의 `avatarThumbnailUrl`은 `content.read`가 없는 계정에 `/api/codex-chat/profiles/:profileId/avatar-thumbnail`을 반환한다. 채팅 디렉터리와 같은 접근 경계에서 서버에 저장된 아바타만 128px 이내로 축소하고, 일반 썸네일 설정과 분리된 생성 캐시를 재사용한다. 요청마다 안전 정책을 검사하며 원본으로 대체하거나 임의 해시를 받지 않는다. 브라우저는 이 썸네일만 표시하고 실패 시 원본으로 우회하지 않는다. 원본·배경·참조 이미지와 일반 라이브러리 API의 `content.read` 검사는 유지한다.
 
@@ -87,6 +87,8 @@
 - 표시 카드의 `files: <id>, …` 줄(별칭 `file:`·`audio:`·`sound:`·`sounds:`, 키가 있는 줄만)은 공용 파일 ID(32자리 hex)를 `kind: 'file'`, 오디오 후보 UUID를 `kind: 'audio'`로 읽는 `Files` 행이다(줄당 12개·카드당 24개, 키 없는 32자리 hex 줄은 그대로 `Media`, ID가 없는 `Files: 3`은 `Stat`). 요청마다 들어가는 안내 문장(`describeChatViewLines`)에도 `files: <file or audio id>, …` 예시를 포함하고, `list_files`·`search_files`·`list_audio_candidates` 설명에서도 사용자가 요청한 항목만 `files:` 줄로 제시하도록 안내한다. 화면은 쪽당 6개만 조회해 재생 가능한 오디오는 `chat-audio-cards.tsx`의 `ChatAudioFileRow`·`ChatAudioCandidateRow`(재생·파형·내려받기 또는 오디오 탭 열기), 다른 파일은 썸네일/아이콘 행(누르면 `FilePreview`, 내려받기)으로 그리며 삭제·폴더·개인 첨부·권한 밖 항목은 뺀다. 답변 아래 오디오 카드는 조회 도구(`LOOKUP_AUDIO_TOOLS`: `list_files`·`search_files`·`get_file_info`·`get_file_download`·`list_audio_candidates`·`get_audio_candidate`)만 찾은 파일·후보를 `찾아본 오디오 N` 한 줄로 접어 두고(같은 ID가 생성·저장 쪽에도 있으면 그쪽에만), 펼치기 전에는 메타 조회·파형 디코딩·플레이어 구독을 하지 않는다. 판별은 저장된 `call.tool` 이름이라 예전 메시지에도 적용된다.
 - 지원 여부는 실제 등록된 작업이 기준이다. 페이지 제목이나 이동 경로만 제공되는 상태를 기능 전체 지원으로 세지 않는다.
 - 전체 화면 이미지 편집기는 연 화면 위에 `image_editor` 종류로 등록한다(`frontend/src/features/image-editor/use-image-editor-chat-page.ts`). `image_editor.*`는 확장 경로를 제외한 모든 경로에서 허용되고, 저장은 `commit`으로 편집기의 `onSave` 경로를 그대로 쓰며, 닫기·버리기는 등록하지 않는다.
+- `page.send_item`은 화면의 라이브러리·파일함 항목을 생성·새 글·스프라이트·플러그인 화면으로 넘기는 `view` 작업이다. [send-item-page-action.tsx](../../frontend/src/features/item-tools/send-item-page-action.tsx)가 채팅을 연결한 동안만 등록하고 사람의 ⋯ 메뉴와 같은 항목을 실행한다. 새 대상은 `useItemMenu`에 먼저 넣는다. 서버는 `chatPageContext.ts`에서 대상 페이지 권한과 ID 형식을 다시 검사한다. 파일을 기다리는 플러그인 페이지는 프레임이 없어도 작업 없는 `extension` 화면(`data.files: []`)으로 등록되어 넘긴 결과를 바로 읽는다.
+- 채팅 밖의 "채팅에 참조"는 [chat-reference.tsx](../../frontend/src/features/codex-chat/chat-reference.tsx)의 `useChatReferenceEntry` 하나로 만든다. 첨부 한도, 패널 열기, 폰의 안내를 이 훅이 처리한다.
 
 사용자 흐름은 [채팅 가이드](../../docs/GUIDE/CHAT.md)에 기록한다. 변경한 기능별로 조회·입력·확정·결과 확인 중 어느 단계까지 연결했는지 확인하며 오래된 전체 지원 표를 별도로 늘리지 않는다.
 

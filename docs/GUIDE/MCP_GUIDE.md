@@ -340,7 +340,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | --- | --- | --- |
 | `upload_image` | base64 이미지·영상 `data_url`을 라이브러리에 추가(웹 업로드와 같은 형식 허용 목록·시그니처·디코딩 검사). 이름과 그룹 ID/경로 선택 가능. 새 항목은 후처리가 끝날 때까지 `processing`이라 `get_image_metadata`·`get_media_download`는 잠시 뒤 다시 호출 | `organize` |
 | `update_image_metadata` | 정지 이미지의 프롬프트·네거티브·모델·스텝·샘플러 수정(`null`은 지우기). `revision_conflict`가 나면 `get_image_metadata`로 다시 읽고 수정 | `organize` |
-| `tag_images` | 이미지·영상 최대 100개 자동 태깅. 항목별 태그 수·상위 태그 10개·등급과 실패 반환 (전체 신뢰도 맵은 `get_image_metadata`) | `organize` |
+| `tag_images` | 라이브러리 항목(`composite_hashes`)과 파일함 파일(`file_ids`)을 합쳐 최대 100개 자동 태깅. 항목별 태그 수·상위 태그 10개·등급과 실패 반환 (전체 신뢰도 맵은 `get_image_metadata`). 파일은 수정 권한이 필요하고 등급이 제한된 항목은 태그 대신 `rating_restricted: true` | `organize` |
 | `delete_images` | 사용자가 명시적으로 요청한 이미지·영상 최대 500개를 휴지통으로 이동. 복원용 `recycleBinEntries` 반환. 삭제 보호(휴지통)가 꺼져 있으면 거부 | `delete` |
 | `restore_deleted_images` | 삭제 결과의 `recycleBinEntries`를 `names`로 전달해 최대 1,000개 복원. 함께 지운 생성 이력 카드와 API 결과의 원본 `.svg`도 되살림. 새 파일을 덮어쓰지 않고 항목별 실패 반환 | `delete` |
 
@@ -432,12 +432,12 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | --- | --- | --- |
 | `list_emoticon_groups` | 이모티콘 그룹과 이미지·키워드 수 조회 | `read` |
 | `list_emoticons` | 그룹의 이미지별 키워드·파일명 조회 (채팅 기본 25건·`include_tags: false`, 필요 시 `include_tags: true`로 상위 태그 포함, `explicit: false`는 파일명 키워드) | `read` |
-| `view_images` | 이미지(composite hash) 또는 파일 보관함 이미지(file id)를 최대 6개까지 작은 미리보기로 받아 보기 | `read` |
+| `view_images` | 이미지(composite hash) 또는 파일함 이미지(file id)를 최대 6개까지 작은 미리보기로 받아 보기 | `read` |
 | `view_media_frames` | 영상이나 움직이는 GIF·WebP 하나(composite hash 또는 file id)를 시간대별 프레임으로 받아 보기. 기본 8장, 최대 16장을 전체 또는 `start_seconds`~`end_seconds` 구간에 고르게 뽑아 그림 한 장에 최대 4프레임씩(`frames_per_image`, 기본 4) 번호를 붙여 묶어 줌. 프레임별 시각은 텍스트로 함께 줌 | `read` |
 | `set_emoticon_keywords` | 이미지별 키워드 지정 (`null`은 파일명으로 되돌림, `[]`은 키워드 없음). 겹치는 키워드는 건너뛰고 `conflicts`로 알림 | `organize` |
 | `set_emoticon_group` | 커스텀 그룹을 이모티콘 그룹으로 켜고 끄기 | `organize` |
 
-- `view_media_frames`는 채팅 자체 도구라서 **이미지를 볼 수 있는 모델**(Codex, 또는 비전을 켠 API LLM·Claude)이면 프로필의 도구 사용 설정·도구 목록과 상관없이 항상 제공됩니다. 라이브러리 미디어를 열 때는 계정의 이미지 보기 권한, 보관함 파일은 파일 조회 권한을 확인합니다.
+- `view_media_frames`는 채팅 자체 도구라서 **이미지를 볼 수 있는 모델**(Codex, 또는 비전을 켠 API LLM·Claude)이면 프로필의 도구 사용 설정·도구 목록과 상관없이 항상 제공됩니다. 라이브러리 미디어를 열 때는 계정의 이미지 보기 권한, 파일함 파일은 파일 조회 권한을 확인합니다.
 - 채팅에서 `view_images`는 프로필에 **이미지를 볼 수 있는 모델**이 켜져 있을 때만 API LLM에 제공됩니다. 꺼져 있으면 모델은 파일명과 태그로 판단합니다.
 
 ### 월페이퍼
@@ -456,14 +456,14 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 - 런타임 키·`?preset` 링크·Lively/Wallpaper Engine 선택으로 고정된 화면은 일정과 라이브 지정보다 우선합니다. 일정 시각은 라이브 화면을 띄운 기기의 시계로 계산되며 `showing_now`는 서버 시계 기준입니다.
 - 열려 있는 라이브 화면은 다음 설정 새로고침(최대 약 5분) 또는 새로고침 때 바뀐 값을 반영합니다. 편집 화면에서 저장했을 때와 같습니다.
 
-### 파일 보관함
+### 파일함
 
-인스턴스 공용 파일 보관함입니다. 읽기·수정·삭제 권한으로 제한합니다. 이미지 라이브러리와 따로 저장됩니다. 계정과 연결되지 않은 HTTP 키는 권한 그룹의 읽기 권한으로 읽기 도구(`list_files`·`get_file_info`·`search_files`·`read_file_text`·`list_file_versions`·`read_file_version`·`get_file_download`)를 쓰고, 수정 권한이 있으면 `import_audio(file_id)`로 공용 오디오를 가져옵니다. HTTP 키의 `get_file_download`는 오디오 파일만 15분 서명 URL(`artifact`)로 주며, 쓰기·정리·삭제 도구와 채팅 개인 첨부는 열 수 없습니다. 계정 없는 stdio에는 제공되지 않습니다.
+인스턴스 공용 파일함입니다. 읽기·수정·삭제 권한으로 제한합니다. 이미지 라이브러리와 따로 저장됩니다. 계정과 연결되지 않은 HTTP 키는 권한 그룹의 읽기 권한으로 읽기 도구(`list_files`·`get_file_info`·`search_files`·`read_file_text`·`list_file_versions`·`read_file_version`·`get_file_download`)를 쓰고, 수정 권한이 있으면 `import_audio(file_id)`로 공용 오디오를 가져옵니다. HTTP 키의 `get_file_download`는 오디오 파일만 15분 서명 URL(`artifact`)로 주며, 쓰기·정리·삭제 도구와 채팅 개인 첨부는 열 수 없습니다. 계정 없는 stdio에는 제공되지 않습니다.
 
 | Tool | 용도 | 도구 범위 |
 | --- | --- | --- |
-| `list_files` | 폴더 내용 조회 (채팅 기본 일반 30건·오디오 20건). `media: 'audio'`면 `parent_id` 폴더(기본 하위 포함), `parent_id`를 생략하면 공용 보관함 전체의 오디오 요약(비트레이트·커버는 `get_file_info`, 하위 폴더 최대 30개, `hasMore`·`nextOffset`)을 조회(채팅 답변에는 요청한 파일만 ```` ```card ```` 블록의 `files: <id>, …` 줄로 보여 바로 재생·미리보기)(`recursive`·`query`(파일명·폴더 경로·제목·아티스트·앨범·장르, 단어 최대 8개 모두 일치)·`ext`·`min_duration`·`max_duration`(초)·`channels`·`min_sample_rate`·`codec`(색인된 파일만), 정렬 `path`·`duration`·`artist`·`album` 추가; 요약에 `channels`·`sampleRate`·`codec` 포함) | `read` |
-| `get_file_info` | 파일·폴더 정보 조회. 이미지 파일에 `include_image_metadata: true`를 주면 라이브러리에 가져오지 않고 파일에 담긴 생성 정보(프롬프트·모델·LoRA·샘플러·시드·NovelAI 원본 파라미터)를 함께 읽음(콘텐츠 등급 제한 적용). 공용 오디오 파일은 `audio_meta`(색인 전이면 null)를 함께 돌려줌 | `read` |
+| `list_files` | 폴더 내용 조회 (채팅 기본 일반 30건·오디오 20건). `media: 'audio'`면 `parent_id` 폴더(기본 하위 포함), `parent_id`를 생략하면 파일함 전체의 오디오 요약(비트레이트·커버는 `get_file_info`, 하위 폴더 최대 30개, `hasMore`·`nextOffset`)을 조회(채팅 답변에는 요청한 파일만 ```` ```card ```` 블록의 `files: <id>, …` 줄로 보여 바로 재생·미리보기)(`recursive`·`query`(파일명·폴더 경로·제목·아티스트·앨범·장르, 단어 최대 8개 모두 일치)·`ext`·`min_duration`·`max_duration`(초)·`channels`·`min_sample_rate`·`codec`(색인된 파일만), 정렬 `path`·`duration`·`artist`·`album` 추가; 요약에 `channels`·`sampleRate`·`codec` 포함) | `read` |
+| `get_file_info` | 파일·폴더 정보 조회. 이미지·영상 파일에 `include_image_metadata: true`를 주면 라이브러리에 가져오지 않고 크기와 저장된 태그 요약(`tag_count`·`top_tags`), 이미지에 담긴 생성 정보(프롬프트·모델·LoRA·샘플러·시드·NovelAI 원본 파라미터)를 함께 읽음(콘텐츠 등급 제한 적용). 태그를 뽑는 중이거나 실패했으면 `tagging`도 돌려줌. 공용 오디오 파일은 `audio_meta`(색인 전이면 null)를 함께 돌려줌 | `read` |
 | `read_file_text` | UTF-8 텍스트 파일을 나눠 읽기 | `read` |
 | `search_files` | 이름·내용으로 파일 찾기 (띄어 쓴 단어 모두 포함, `"문장"`은 그대로) | `read` |
 | `list_file_versions` | 텍스트 파일의 이전 버전 목록(최대 30개)과 누가 언제 바꿨는지 | `read` |
@@ -474,19 +474,19 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `create_file_folder` | 폴더 만들기 | `organize` |
 | `rename_file` | 이름 바꾸기 | `organize` |
 | `move_files` | 폴더로 옮기기 (폴더는 내용과 함께) | `organize` |
-| `delete_files` | 파일·폴더 삭제 (폴더는 하위 항목 포함, 휴지통 보호가 켜져 있으면 휴지통으로 이동 후 `trashed_ids` 반환; 채팅·게시물·RefMod·그림 스타일 참조 파일은 보호) | `delete` |
+| `delete_files` | 파일·폴더 삭제 (폴더는 하위 항목 포함, 휴지통 보호가 켜져 있으면 휴지통으로 이동 후 `trashed_ids` 반환; 채팅·프로필·로어북·게시물·RefMod·그림 스타일이 쓰는 항목은 거부하고 쓰는 곳을 알려줌) | `delete` |
 | `list_deleted_files` | 파일함 휴지통의 최상위 삭제 파일·폴더 목록 조회 (원래 위치·삭제 시각·하위 항목 수 포함) | `delete` |
 | `restore_deleted_files` | 파일함 휴지통의 파일·폴더 복원 (`conflict: "rename"`이면 이름 충돌 시 `(복원 N)`으로 복원) | `delete` |
 | `restore_file_version` | 이전 버전으로 되돌리기 (지금 내용은 버전으로 남음) | `organize` |
-| `get_file_download` | 보관함 파일의 로그인 필요 다운로드 경로 조회 (공개 링크 아님). HTTP 키는 오디오 파일만 15분 서명 URL(`artifact`)을 받고, 삭제·휴지통 이동 즉시 404 | `read` |
-| `write_binary_file` | base64 `data_url`을 어떤 MIME이든 보관함에 저장. 저장 MIME과 허용 확장자 정책은 `name`의 확장자로 정하며 웹 업로드와 같은 크기 한도. `overwrite`면 같은 ID로 교체하되 채팅 첨부·게시글이 참조하는 파일은 거부 | `organize` |
-| `copy_library_media_to_files` | 라이브러리 원본 최대 50개를 보관함 폴더로 복사 (숨김 등급·접근 불가 항목 제외) | `organize` |
-| `import_files_to_library` | 보관함 이미지·애니메이션·영상 최대 50개를 지정 그룹으로 복사 등록 (웹 업로드와 같은 시그니처·디코딩 검사, 미디어 외 파일 제외) | `organize` |
+| `get_file_download` | 파일함 파일의 로그인 필요 다운로드 경로 조회 (공개 링크 아님). HTTP 키는 오디오 파일만 15분 서명 URL(`artifact`)을 받고, 삭제·휴지통 이동 즉시 404 | `read` |
+| `write_binary_file` | base64 `data_url`을 어떤 MIME이든 파일함에 저장. 저장 MIME과 허용 확장자 정책은 `name`의 확장자로 정하며 웹 업로드와 같은 크기 한도. `overwrite`면 같은 ID로 교체하되 채팅 첨부·게시글이 참조하는 파일은 거부 | `organize` |
+| `copy_library_media_to_files` | 라이브러리 원본(`composite_hashes`)과 오디오 후보(`audio_candidate_ids`)를 각각 최대 50개까지 파일함 폴더로 복사 (숨김 등급·접근 불가 항목 제외). 원래 파일 이름을 쓰고 이름이 차 있으면 번호를 붙이며, 폴더에 이미 있는 라이브러리 항목은 그 파일을 `reused: true`로 알려줌 | `organize` |
+| `import_files_to_library` | 파일함 이미지·애니메이션·영상 최대 50개를 지정 그룹으로 복사 등록 (웹 업로드와 같은 시그니처·디코딩 검사, 라이브러리가 받지 않는 파일 제외). 이미 라이브러리에 있는 항목은 새로 만들지 않고 그룹에만 넣어 `reused: true`로 알려줌 | `organize` |
 
 - 문서 쓰기 도구는 텍스트 확장자(.md, .html, .txt, .json, .csv, .yaml 등)만, 2MB까지 씁니다. 고쳐도 파일 ID가 그대로라 채팅 첨부와 링크가 유지됩니다. 바이너리 파일은 `write_binary_file`로 저장하며 텍스트 버전을 만들지 않습니다. 삭제 보호가 켜져 있으면 `write_binary_file`의 `overwrite`와 2MB를 넘는 텍스트 파일 덮어쓰기(`write_text_file`·`update_file_text`)의 이전 내용은 파일함 휴지통에 남아 `list_deleted_files`·`restore_deleted_files`로 되살립니다(지금 파일과 이름이 겹치므로 `conflict: "rename"`).
-- 게시판 호출에 답하는 턴에서도 보관함 도구(버전 도구 포함)를 일반 채팅과 같이 쓸 수 있고, 페이지가 연결된 턴에서는 쓰기·정리 도구와 파일 내용·버전을 읽는 도구가 빠집니다.
+- 게시판 호출에 답하는 턴에서도 파일함 도구(버전 도구 포함)를 일반 채팅과 같이 쓸 수 있고, 페이지가 연결된 턴에서는 쓰기·정리 도구와 파일 내용·버전을 읽는 도구가 빠집니다.
 - 쓰기·정리 도구는 수정, `delete_files`는 삭제 권한이 필요합니다. 이름 변경이나 바이너리 저장으로 실행파일 등 제한 확장자를 붙이는 건 관리자만 됩니다.
-- MCP·웹 UI·HTTP API 모두 같은 공용 보관함을 다룹니다. 계정별 보관함 선택과 소유권 제한은 없으며 요청 계정의 권한은 매 호출 검사합니다.
+- MCP·웹 UI·HTTP API 모두 같은 공용 파일함을 다룹니다. 계정별 파일함 선택과 소유권 제한은 없으며 요청 계정의 권한은 매 호출 검사합니다.
 
 ### 게시판
 

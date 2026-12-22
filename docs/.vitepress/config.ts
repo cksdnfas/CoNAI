@@ -47,7 +47,7 @@ export default {
           { text: 'ComfyUI 생성', link: '/GUIDE/COMFYUI_GENERATION' },
           { text: '워크플로우 편집', link: '/GUIDE/WORKFLOW_EDITOR' },
           { text: '스프라이트와 원본 정규화', link: '/GUIDE/SPRITE' },
-          { text: '파일 보관함', link: '/GUIDE/FILES' },
+          { text: '파일함', link: '/GUIDE/FILES' },
           { text: '선택 설치 확장', link: '/GUIDE/PLUGINS' },
           { text: '플러그인 제작', link: '/GUIDE/PLUGIN_DEVELOPMENT' },
           { text: '게시판', link: '/GUIDE/POSTS' },
