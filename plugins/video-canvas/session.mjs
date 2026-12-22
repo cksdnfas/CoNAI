@@ -370,5 +370,5 @@ export function forgetProject(id) {
   if (ctx.view.last === id) ctx.view.last = null
   return saveView(true)
 }
-// Navigating away reloads the page, so edits still queued must land first.
-export const openDetail = async hash => { await task(() => {}); await saveView(true); await ctx.api.navigation.open(`/images/${hash}`) }
+// Navigating away reloads the page, so edits still queued must land first. An account without library pages sees the item here.
+export const openDetail = async hash => { if (!ctx.api.supports('navigation.images')) return ctx.hooks.viewItem(hash); await task(() => {}); await saveView(true); await ctx.api.navigation.open(`/images/${hash}`) }

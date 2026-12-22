@@ -16,7 +16,7 @@ import { openSettings, bindSettings } from './settings.mjs'
 import { bindDispatch } from './dispatch.mjs'
 import { bindInk } from './ink.mjs'
 import { bindStudio, renderStudio, renderTimelineHeader, trackItems, canUndo, canRedo, step, selectEditor, editTimeline } from './studio.mjs'
-import { openFinished } from './export.mjs'
+import { openFinished, viewItem } from './export.mjs'
 import { review } from './check.mjs'
 import { t } from './lang.mjs'
 
@@ -99,7 +99,7 @@ Object.assign(ctx.hooks, {
   render, header: renderHeader, openFinished, settings: () => openSettings(), renderInspector, focusNode, focusFrame, select, openDetail, watchExports, watchChains, reveal, playSequence: () => s.timelineView ? ctx.hooks.playTimeline() : startSequencePlayback(), markSeqSelection,
   layoutChanged() { if (!s.timelineView) drawEdges() },
   nodeRead() { if (s.project && !s.timelineView) { renderInspector(); renderNodes() } },
-  showExport: playExport,
+  showExport: playExport, viewItem,
   afterSelection() { if (!s.timelineView) { renderInspector(); renderFloat(); drawEdges() } },
 })
 function bindHeader() {

@@ -58,6 +58,7 @@ export const t = ({ ko, en }) => language.startsWith('ko') ? ko : en ?? ko
 /** A v4 UUID. crypto.randomUUID exists only on secure origins; a LAN address over HTTP has getRandomValues alone. */
 export const uuid = () => typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, digit => (digit ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> digit / 4).toString(16))
 
+const DENIED = { ko: '이 작업을 할 권한이 없어.', en: 'You are not allowed to do this.' }
 /** What to show a person for a failed request: the server's own sentence, or one for its status. Never JSON or raw English in a Korean app. */
 export function errorText(error, fallback = t({ ko: '문제가 생겼어. 잠시 뒤 다시 해줘.', en: 'Something went wrong. Try again in a moment.' })) {
   let text = typeof error === 'string' ? error : String(error?.message ?? '')
@@ -68,13 +69,14 @@ export function errorText(error, fallback = t({ ko: '문제가 생겼어. 잠시
       text = typeof inner === 'string' ? inner : typeof inner?.message === 'string' ? inner.message : ''
     } catch { break }
   }
-  text = text.replace(/^(?:\w*Error:\s*)+/, '')
+  // The app names a missing right in English ("Permission required: content.read"), also inside a plugin's own sentence.
+  text = text.replace(/^(?:\w*Error:\s*)+/, '').replace(/\bPermission required\b[^\n]*?(?= \/ |\n|$)|^Forbidden$/gi, t(DENIED))
   if (/^(failed to fetch|networkerror.*|load failed)$/i.test(text)) return t({ ko: '서버에 연결하지 못했어. 네트워크를 확인해줘.', en: 'Could not reach the server. Check the network.' })
   if (text && (/[가-힣]/.test(text) || !language.startsWith('ko'))) return text
   if (error?.name === 'TimeoutError') return t({ ko: '응답이 너무 늦어. 잠시 뒤 다시 해줘.', en: 'The answer took too long. Try again in a moment.' })
   const known = {
     401: { ko: '로그인이 끝났어. 다시 로그인해줘.', en: 'You are signed out. Sign in again.' },
-    403: { ko: '이 작업을 할 권한이 없어.', en: 'You are not allowed to do this.' },
+    403: DENIED,
     404: { ko: '찾을 수 없어. 이미 지워졌을 수 있어.', en: 'Not found. It may already be deleted.' },
     409: { ko: '다른 곳에서 먼저 바뀌었어. 새로 읽고 다시 해줘.', en: 'It changed somewhere else first. Reload and try again.' },
     413: { ko: '파일이 너무 커.', en: 'The file is too large.' },

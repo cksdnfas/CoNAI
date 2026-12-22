@@ -1,5 +1,6 @@
 import type { ImageRecord } from '@/types/image'
 import { isChatResultMedia } from '@/lib/chat-result-media'
+import { withPluginLendWindow } from '@/lib/plugin-lend-window'
 
 export type ImageListMediaKind = 'image' | 'gif' | 'video' | 'audio'
 
@@ -45,7 +46,7 @@ export function getImageListPreviewUrl(image: ImageRecord): string | null {
     }
 
     if (image.composite_hash) {
-      return `/api/images/${image.composite_hash}/file`
+      return withPluginLendWindow(`/api/images/${image.composite_hash}/file`)
     }
 
     return image.image_url || image.thumbnail_url || null

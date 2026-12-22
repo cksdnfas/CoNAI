@@ -36,7 +36,7 @@ const madeSize = (job) => job.made ?? job.size
 
 /**
  * `save(jobs)` stores the list, `changed()` tells the page the list or a count is new, `edit(job, hash)` opens a result in the editor
- * and `open(hash)` its detail page. `mode()` is 'strip', 'thumbs' or 'panel'.
+ * and `open(hash)` its detail page (false for an account that has none). `mode()` is 'strip', 'thumbs' or 'panel'.
  */
 export function createResults({ api, state, call, save, changed, edit, open, mode }) {
   const host = $('results'), preview = $('preview'), form = $('preview-form')
@@ -107,7 +107,7 @@ export function createResults({ api, state, call, save, changed, edit, open, mod
         ? `<img src="${appUrl(`/api/images/${hash}/file`)}" style="--ratio:${madeSize(job)[0] / madeSize(job)[1]};background-image:url('${appUrl(`/api/images/${hash}/thumbnail`)}')" alt="${t({ ko: `${jobName(job)} 결과`, en: `Result of ${jobName(job)}` })}">`
         : `<div class="preview-status"><span class="badge dot ${status.tone}">${status.label}</span>${isFailed(job) ? `<p>${esc(reasonOf(job))}</p>` : ''}</div>`}</div>
       <div class="conai-dialog-foot"><button type="button" class="conai-icon-button start" data-forget="${key}" title="${FORGET}">${icon('trash')}</button>${hash
-        ? `<button type="button" class="conai-icon-button" data-open="${hash}" title="${t({ ko: '상세 보기', en: 'Open details' })}">${icon('open')}</button><button type="button" class="primary" data-edit="${key}">${t({ ko: '편집기로 불러오기', en: 'Open in editor' })}</button>`
+        ? `${open ? `<button type="button" class="conai-icon-button" data-open="${hash}" title="${t({ ko: '상세 보기', en: 'Open details' })}">${icon('open')}</button>` : ''}<button type="button" class="primary" data-edit="${key}">${t({ ko: '편집기로 불러오기', en: 'Open in editor' })}</button>`
         : canRetry(job) ? retryButton(job, 'primary') : status.busy && !job.cancelRequested ? `<button type="button" data-cancel="${job.id}"${job.cancelling ? ' aria-busy="true"' : ''}>${CANCEL}</button>` : ''}</div>`, { neighbour: true })
   }
 

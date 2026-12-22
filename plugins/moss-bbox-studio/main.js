@@ -189,10 +189,13 @@ const setupIssues = () => (workflow() ? mappingIssues(workflowFields(), state.se
 /** One problem per field, without the one the editor solves. */
 const fieldProblems = () => [...new Map(setupProblems().filter((problem) => !problem.canvas).reverse().map((problem) => [problem.role, problem])).values()].reverse()
 
+let listDenied = false
+const listProblem = () => listDenied ? t({ ko: '이 계정은 워크플로우를 볼 권한이 없어', en: 'This account may not see the workflows' }) : t({ ko: '워크플로우 목록을 못 불러왔어', en: 'Could not load the workflows' })
+
 /** Why a request cannot be sent now, and where that is solved; null when it can. */
 function blocker() {
   if (state.workflowList === 'loading') return null
-  if (state.workflowList === 'failed') return { text: t({ ko: '워크플로우 목록을 못 불러왔어', en: 'Could not load the workflows' }), go: 'setup' }
+  if (state.workflowList === 'failed') return { text: listProblem(), go: 'setup' }
   if (!state.workflows.length) return { text: t({ ko: '등록된 워크플로우가 없어', en: 'No workflows yet' }), go: 'setup' }
   const problem = fieldProblems()[0] ?? setupProblems()[0]
   if (problem) return { text: problem.text, go: problem.canvas ? 'size' : 'setup', role: problem.role }
@@ -471,7 +474,7 @@ function renderSetup() {
   const host = $('setup')
   if (state.workflowList === 'loading') { patch(host, '<div class="setup-page"><div class="conai-skeleton setup-skeleton"></div><div class="conai-skeleton setup-skeleton"></div><div class="conai-skeleton setup-skeleton"></div></div>'); return }
   const reload = (look) => `<button type="button" class="${look}" data-reload title="${t({ ko: '새로 읽기', en: 'Refresh' })}" aria-label="${t({ ko: '워크플로우 새로 읽기', en: 'Refresh workflows' })}">${icon('refresh')}</button>`
-  if (state.workflowList === 'failed') { patch(host, `<div class="setup-page"><div class="conai-alert destructive" role="alert">${icon('alert')}<span>${t({ ko: '워크플로우 목록을 못 불러왔어', en: 'Could not load the workflows' })}</span><button type="button" data-reload>${TRY_AGAIN}</button></div></div>`); return }
+  if (state.workflowList === 'failed') { patch(host, `<div class="setup-page"><div class="conai-alert destructive" role="alert">${icon('alert')}<span>${listProblem()}</span><button type="button" data-reload>${TRY_AGAIN}</button></div></div>`); return }
   if (!state.workflows.length) { patch(host, `<div class="conai-empty">${icon('workflow')}<span>${t({ ko: '등록된 워크플로우가 없어', en: 'No workflows yet' })}</span><span class="toolbar"><button type="button" class="primary" data-register>${t({ ko: 'ComfyUI에 등록하기', en: 'Add one in ComfyUI' })}</button>${reload('conai-icon-button')}</span></div>`); return }
 
   const current = workflow(), fields = workflowFields(), { mapping } = state.setup
@@ -639,7 +642,7 @@ function applySource({ size, prompt, ...source }) {
   const words = String(prompt ?? '').trim()
   // An image without a prompt only becomes the background: there is nothing to replace the regions with.
   const draft = parsed?.draft ?? (words ? Object.assign(newDraft(area), { summary: words }) : { ...cloneDraft(state.draft), size: area })
-  const text = parsed
+  const text = parsed?.draft.items.length || parsed?.skipped
     ? t({ ko: `영역 ${draft.items.length}개 가져왔어${parsed.skipped ? ` · ${parsed.skipped}개는 못 읽었어` : ''}`, en: `Imported ${count(draft.items.length, 'region')}${parsed.skipped ? ` · ${parsed.skipped} could not be read` : ''}` })
     : words ? t({ ko: '프롬프트만 가져왔어', en: 'Imported the prompt only' }) : t({ ko: '프롬프트가 없어서 그림만 깔았어', en: 'No prompt in it, so only the picture was placed' })
   openDraft(draft, { ...source, original: cloneDraft(draft) }, text)
@@ -749,7 +752,8 @@ async function loadWorkflows() {
     await loadGraph(workflows.find((item) => item.id === state.setup.workflowId))
     state.workflows = workflows
     state.workflowList = 'ready'
-  } catch {
+  } catch (error) {
+    listDenied = error?.status === 403
     // The list from before still works; the saved connection is never touched by a failed read.
     state.workflowList = state.workflows.length ? 'ready' : 'failed'
     if (state.workflows.length) throw new Error(t({ ko: '워크플로우 목록을 못 불러왔어.', en: 'Could not load the workflows.' }))
@@ -1069,7 +1073,7 @@ async function boot() {
   }
   document.body.classList.remove('unread')
   history = createHistory({ read: documentText, write: restoreDocument, view: () => state.sel })
-  results = createResults({ api, state, call, save: saveJobs, changed: () => { renderResults(); publish() }, edit: editResult, open: async (hash) => { await saveDraft(); await api.navigation.open(`/images/${hash}`) }, mode: resultsMode })
+  results = createResults({ api, state, call, save: saveJobs, changed: () => { renderResults(); publish() }, edit: editResult, open: api.supports('navigation.images') && (async (hash) => { await saveDraft(); await api.navigation.open(`/images/${hash}`) }), mode: resultsMode })
   canvas = createCanvas({ canvas: $('canvas'), state, size: () => plan().size, select, moved: renderCoords, changed: (group) => changed({ group }), remove: removeAt, hovered: (index) => [...$('layers').children].forEach((row, at) => row.classList.toggle('hover', at === index)), focusPrompt })
   if (!wide.matches && state.sel >= 0) state.panel = 'region'
   bindEditor(); bindUndoKeys(); bindChrome()

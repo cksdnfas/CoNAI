@@ -77,14 +77,21 @@ function exportDialog(plan, failure) {
 
 // ---- the viewer: a finished video, a source or a frame, over the editor ----
 const size = bytes => bytes > 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
+/** The viewer for an item known only by its hash. */
+export async function viewItem(hash) {
+  try {
+    const data = (await http(`/api/images/${hash}`)).data, kind = data?.mime_type?.startsWith('video/') ? 'video' : 'image'
+    openViewer({ hash, title: await libraryName(hash, kind), kind })
+  } catch (error) { toast(error.message, { error: true }) }
+}
 /** Opens a library item over the page; closing it leaves the page as it was. `file` names the download, which else keeps the library's file name. */
 export function openViewer({ hash, title, kind = 'video', meta = '', file }) {
   const viewer = $('viewer')
   viewer.innerHTML = `<div class="conai-dialog"><div class="conai-dialog-head"><div class="viewer-name"><h2 id="viewer-title" class="conai-title" title="${esc(title)}">${esc(title)}</h2><span class="muted" id="viewer-meta">${esc(meta)}</span></div>
-    ${iconButton('open', t({ ko: '라이브러리에서 열기', en: 'Open in Library' }), 'id="viewer-open"')}<button id="viewer-save" class="primary" aria-label="${t({ ko: '다운로드', en: 'Download' })}">${icon('download')}<span class="vc-word">${t({ ko: '다운로드', en: 'Download' })}</span></button>${iconButton('x', t({ ko: '닫기', en: 'Close' }), 'id="viewer-close"')}</div>
+    ${ctx.api.supports('navigation.images') ? iconButton('open', t({ ko: '라이브러리에서 열기', en: 'Open in Library' }), 'id="viewer-open"') : ''}<button id="viewer-save" class="primary" aria-label="${t({ ko: '다운로드', en: 'Download' })}">${icon('download')}<span class="vc-word">${t({ ko: '다운로드', en: 'Download' })}</span></button>${iconButton('x', t({ ko: '닫기', en: 'Close' }), 'id="viewer-close"')}</div>
     <div class="viewer-stage">${kind === 'image' ? `<img src="${fileUrl(hash)}" alt="">` : `<video controls playsinline autoplay src="${fileUrl(hash)}" poster="${thumbUrl(hash)}"></video>`}</div></div>`
   $('viewer-close').onclick = () => viewer.close()
-  $('viewer-open').onclick = () => void openDetail(hash)
+  if ($('viewer-open')) $('viewer-open').onclick = () => void openDetail(hash)
   $('viewer-save').onclick = () => void (async () => ctx.api.app.download(fileUrl(hash), file ?? await libraryName(hash, kind)))().catch(error => toast(error.message, { error: true }))
   viewer.onclick = event => { if (event.target === viewer) viewer.close() }
   viewer.onclose = () => { viewer.innerHTML = ''; holdBack('viewer', false) }

@@ -37,6 +37,8 @@ import { FeaturePermissionsContext, useFeaturePermissions } from '@/features/aut
 import { getImagesBatch, IMAGE_BATCH_MAX_COUNT } from '@/lib/api-images'
 import { openPluginLendWindow } from '@/lib/plugin-lend-window'
 import { ImagePermissionsContext, useImagePermissions } from '@/features/auth/use-image-permissions'
+import { hasAuthPermission } from '@/features/auth/auth-permissions'
+import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 /** A short FNV-1a hash of a snapshot, for pages that publish without their own revision. */
 function contentRevision(text: string) {
   let hash = 0x811c9dc5
@@ -114,7 +116,7 @@ function OpenPluginPage({ pluginId, pageId }: { pluginId: string; pageId: string
   }
   const discardDraft = async () => !hasDraft || await confirm({ title: t({ ko: '지금 초안과 검토를 닫고 다시 열까?', en: 'Discard current drafts and reopen?' }) })
   if (plugins.isPending || imageParam || videoParam) return <LoadingState />
-  if (!page || !definition) return <ErrorState description={shared && plugin ? t({ ko: '공용으로 열린 페이지가 아니야.', en: 'This page is not shared.' }) : t({ ko: '플러그인이 없거나 꺼져 있어.', en: 'The plugin is unavailable or disabled.' })} />
+  if (!page || !definition) return <ErrorState className="mt-4" description={shared && plugin ? t({ ko: '공용으로 열린 페이지가 아니야.', en: 'This page is not shared.' }) : t({ ko: '플러그인이 없거나 꺼져 있어.', en: 'The plugin is unavailable or disabled.' })} />
   const reopen = async () => {
     if (!await discardDraft()) return
     setLaunch((previous) => ({ ...previous, item: null }))
@@ -198,6 +200,11 @@ function PluginFrame({ instance, onDirty, embed, app, onReopen, launch }: { inst
   const requests = useRef(new Map<string, { controller: AbortController; finish: () => void }>())
   const imagePermissions = useImagePermissions()
   const featurePermissions = useFeaturePermissions()
+  // Leaving for a page this account cannot open would lose the plugin's screen; a ref for the channel handler, bound once.
+  const pageKeys = useAuthStatusQuery().data?.permissionKeys
+  const mayOpen = (path: string) => { const key = chatPagePermission(path); return key === '' || (key !== null && hasAuthPermission(pageKeys, key)) }
+  const mayOpenPage = useRef(mayOpen)
+  useEffect(() => { mayOpenPage.current = mayOpen })
   // A shared page that declares media.pick lends the library to its picker (the server checks the same).
   const shared = useQuery({ queryKey: PLUGINS_QUERY_KEY, queryFn: listPlugins }).data?.find((item) => item.manifest.id === instance.plugin.id)?.publicPages?.includes(instance.page.id) === true
   const sharedPlugins = useQuery({ queryKey: PLUGINS_QUERY_KEY, queryFn: listPlugins })
@@ -480,6 +487,7 @@ function PluginFrame({ instance, onDirty, embed, app, onReopen, launch }: { inst
         if (message.method === 'navigation.openChat') {
           const threadId = Number(args?.threadId)
           if (!chat?.canUse || !Number.isSafeInteger(threadId) || threadId < 1) throw new ApiRequestError('열 수 있는 대화를 선택해줘.', 400)
+          if (!mayOpenPage.current('/chat')) throw new ApiRequestError(t({ ko: '이 계정으로는 열 수 없는 페이지야.', en: 'This account cannot open that page.' }), 403)
           await request(`/instances/${instance.id}`)
           await getCodexChatThread(threadId, 1)
           controller.signal.throwIfAborted()
@@ -488,6 +496,7 @@ function PluginFrame({ instance, onDirty, embed, app, onReopen, launch }: { inst
         if (message.method === 'navigation.open') {
           const path = String(args?.path ?? '')
           if (!path.startsWith('/') || path.startsWith('//') || /[\\#]/.test(path) || chatPagePermission(path.split('?')[0]) === null) throw new ApiRequestError('등록된 앱 페이지 경로를 사용해줘.', 400)
+          if (!mayOpenPage.current(path)) throw new ApiRequestError(t({ ko: '이 계정으로는 열 수 없는 페이지야.', en: 'This account cannot open that page.' }), 403)
           // Image pages go back to their source screen; without it closing an image opened here would land on Home.
           // The app uses a hash router, so the current page path is location.hash without its "#".
           navigate(path, { state: { sourcePath: window.location.hash.slice(1) } satisfies ImageSourceLocationState }); return { navigated: true }
@@ -538,7 +547,9 @@ function PluginFrame({ instance, onDirty, embed, app, onReopen, launch }: { inst
         } else respond(result)
       }).catch((reason: unknown) => { controller.abort(); respond(reason, true) }).finally(() => { if (!streaming) finish() })
     }
-    frame.current?.contentWindow?.postMessage({ type: 'conai-plugin-connect', version: 1, instance: instance.id, features: PLUGIN_SDK_FEATURES, nativeApiRoots: PLUGIN_NATIVE_API_ROOTS, files: instance.files, workspace: instance.workspace, actions: instance.page.actions, language: document.documentElement.lang || 'ko', theme: hostTheme(), layout: app ? 'app' : 'page', context: embed ? { kind: 'generation-block', surface: embed.surface } : null, launch }, '*', [connection.port2])
+    // Named only for accounts that can open those pages or edit by their own right, so a plugin can leave out what would fail.
+    const allowed = [featurePermissions.canEdit && 'account.edit', imagePermissions.canOpenDetailPage && 'navigation.images', mayOpen('/files') && 'navigation.files', mayOpen('/chat') && 'navigation.chat'].filter(Boolean)
+    frame.current?.contentWindow?.postMessage({ type: 'conai-plugin-connect', version: 1, instance: instance.id, features: [...PLUGIN_SDK_FEATURES, ...allowed], nativeApiRoots: PLUGIN_NATIVE_API_ROOTS, files: instance.files, workspace: instance.workspace, actions: instance.page.actions, language: document.documentElement.lang || 'ko', theme: hostTheme(), layout: app ? 'app' : 'page', context: embed ? { kind: 'generation-block', surface: embed.surface } : null, launch }, '*', [connection.port2])
     setConnected(true)
   }
   const apply = async (proposal: PluginProposal) => {

@@ -478,7 +478,7 @@ function sourceMenu(anchor, id, ordered) {
     ordered && { label: t({ ko: '뒤로 옮기기', en: 'Move later' }), disabled: index === last, run: () => moveAsset(index, index + 1) },
     !ordered && isVisual(asset) && composed() && { label: t({ ko: '장면 추가', en: 'Add scene' }), run: () => addScene(asset) },
     { label: t({ ko: '이름 바꾸기', en: 'Rename' }), run: () => renameDialog(asset) },
-    asset.reference.source === 'library' && { label: t({ ko: '라이브러리에서 열기', en: 'Open in Library' }), run: () => api.navigation.open(`/images/${asset.reference.compositeHash}`) },
+    asset.reference.source === 'library' && api.supports('navigation.images') && { label: t({ ko: '라이브러리에서 열기', en: 'Open in Library' }), run: () => api.navigation.open(`/images/${asset.reference.compositeHash}`) },
     '-', { label: t({ ko: '빼기', en: 'Remove' }), danger: true, run: () => dropAsset(asset) },
   ])
 }
@@ -707,7 +707,7 @@ function tile(item) {
   if (video) { const badge = el('span', 'conai-overlay-badge tl', item.duration ? t({ ko: `${Math.max(1, Math.round(item.duration))}초`, en: `${Math.max(1, Math.round(item.duration))}s` }) : t({ ko: '영상', en: 'Video' })); badge.prepend(svg('play')); face.append(badge) }
   if (item.label) face.append(el('span', 'conai-overlay-caption', item.label))
   node.append(face)
-  if (item.reference.source === 'library') node.append(iconButton('external', t({ ko: '라이브러리에서 열기', en: 'Open in Library' }), () => api.navigation.open(`/images/${item.reference.compositeHash}`), 'overlay open'))
+  if (item.reference.source === 'library' && api.supports('navigation.images')) node.append(iconButton('external', t({ ko: '라이브러리에서 열기', en: 'Open in Library' }), () => api.navigation.open(`/images/${item.reference.compositeHash}`), 'overlay open'))
   return node
 }
 function setSearch(next) {
@@ -1300,7 +1300,7 @@ function drawChat() {
       if (here) { const copy = button(t({ ko: '내 편집 복사본 저장', en: 'Save a copy' }), () => busy(copy, () => saveProject(true)), 'ghost'); actions.append(copy) }
     }
     if (here && message.changes?.length && message.before) actions.append(message.reverted ? el('span', 'muted', t({ ko: '되돌렸어', en: 'Undone' })) : button(t({ ko: '되돌리기', en: 'Undo' }), () => revertAi(message)))
-    if (message.threadId) actions.append(iconButton('chat', t({ ko: '작업 대화 열기', en: 'Open the chat' }), () => api.navigation.openChat(message.threadId)))
+    if (message.threadId && api.supports('navigation.chat')) actions.append(iconButton('chat', t({ ko: '작업 대화 열기', en: 'Open the chat' }), () => api.navigation.openChat(message.threadId)))
     if (actions.children.length) node.append(actions)
     box.append(node)
   }
@@ -1587,6 +1587,7 @@ onWork('ai-cancel', () => { aiStopping = true; if (aiJob) return api.llm.cancel(
 setInterval(() => { const reply = chat.at(-1), node = $('chat').querySelector('.elapsed'); if (reply?.since && node) node.textContent = ` · ${elapsed(reply.since)}` }, 1000)
 on('mark', openMark); on('mark-cancel', () => { $('mark-form').hidden = true; $('mark').focus() })
 $('mark-form').addEventListener('submit', event => { event.preventDefault(); addMarker($('mark-note').value) })
+$('result').hidden = !api.supports('navigation.images'); $('files').hidden = !api.supports('navigation.files')
 on('result', () => api.navigation.open(`/images/${loadedHash}`))
 on('download', () => { const items = versions(); return api.app.download(api.app.url(`/api/images/${loadedHash}/file`), t({ ko: `${$('title').value.trim()}-${items.length - items.findIndex(item => item.compositeHash === loadedHash)}차.mp4`, en: `${$('title').value.trim()}-v${items.length - items.findIndex(item => item.compositeHash === loadedHash)}.mp4` })) })
 on('renderer', openRenderer); onWork('renderer-recheck', refreshRenderer); on('rename-cancel', () => $('rename-dialog').close())
@@ -1617,7 +1618,8 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', () => { clearTimeout(timer); clearTimeout(draftTimer); clearTimeout(rendererTimer) })
 /** The AI profile is one choice for both boxes, remembered on this browser. */
 async function loadProfiles() {
-  const profiles = await api.llm.profiles(), boxes = document.querySelectorAll('.profile')
+  // The AI saves with the account's own rights: a shared page lends its rights to the page, not to a chat.
+  const mayEdit = api.supports('account.edit'), profiles = mayEdit ? await api.llm.profiles() : [], boxes = document.querySelectorAll('.profile')
   let last = ''
   try { last = localStorage.getItem('conai.hyperframes.profile') ?? '' } catch { /* private window */ }
   for (const box of boxes) {
@@ -1625,7 +1627,7 @@ async function loadProfiles() {
     if (profiles.some(profile => String(profile.id) === last)) box.value = last
     box.onchange = () => { for (const other of boxes) other.value = box.value; try { localStorage.setItem('conai.hyperframes.profile', box.value) } catch { /* private window */ } }
   }
-  for (const note of document.querySelectorAll('.no-profile')) note.hidden = !!profiles.length
+  for (const note of document.querySelectorAll('.no-profile')) { note.hidden = !!profiles.length; if (!mayEdit) note.textContent = t({ ko: 'AI 편집 권한이 없어', en: 'No right to edit with AI' }) }
   $('start-ai').disabled = $('ai').disabled = !profiles.length
 }
 let last = null
