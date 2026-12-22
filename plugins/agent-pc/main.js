@@ -1,181 +1,50 @@
 import { connectPlugin } from './conai-plugin.js'
+import { environments, topics } from './guide.js'
 
 const $ = (id) => document.getElementById(id)
 const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch])
-
-const DEPLOY_GUIDES = {
-  compose: {
-    note: 'CoNAI와 같은 호스트에서 Docker Compose로 함께 띄우는 표준 방식이야. CoNAI가 다른 Docker 네트워크(예: Coolify)에 떠 있다면 이 탭의 단독 실행 대신 Coolify 탭을 쓰거나 같은 네트워크로 연결해야 해.',
-    defaults: { id: 'agentpc', name: '메인 에이전트 PC', mcpUrl: 'http://agent-pc:8080/mcp', displayUrl: 'http://agent-pc:6080', vncUser: 'admin' },
-    steps: [
-      {
-        title: '1. CoNAI와 에이전트 PC 컨테이너 실행',
-        desc: 'CoNAI 저장소 루트에서 실행해. compose.yaml과 함께 띄우면 자동으로 같은 네트워크에 묶여 바로 통신해. 에이전트 PC만 단독으로 띄우면 별도 네트워크(conai_default)에 생기므로 아래 2번 네트워크 연결이 필요해.',
-        code: [
-          '# CoNAI와 함께 Compose로 실행 (자동으로 같은 네트워크)',
-          'docker compose -f compose.yaml -f compose.agent-pc.yaml up -d --build',
-          '',
-          '# 에이전트 PC만 단독 Compose로 띄울 때 (별도 네트워크 생성됨)',
-          'docker compose -f compose.agent-pc.yaml up -d --build',
-        ].join('\n'),
-      },
-      {
-        title: '2. (단독 실행 시 필수) CoNAI와 같은 Docker 네트워크 연결',
-        desc: 'CoNAI가 Coolify 등 다른 Docker 네트워크에 떠 있는데 1번의 단독 Compose로 띄웠다면, 서로 agent-pc 주소를 찾지 못해 타임아웃이 나. 아래 한 줄로 같은 네트워크에 붙여줘(컨테이너를 다시 만들면 풀리므로, 영구 유지하려면 Coolify 탭의 방법 A·B를 써).',
-        code: [
-          '# 예: Coolify 운영 CoNAI(coolify 네트워크)에 연결',
-          'docker network connect --alias agent-pc coolify conai-agent-pc-1',
-        ].join('\n'),
-      },
-      {
-        title: '3. 자동 생성된 MCP 토큰 · 화면 비밀번호 확인',
-        desc: '별도 환경 변수를 지정하지 않으면 첫 기동 시 /data/secrets/ 아래에 랜덤 값이 만들어져. 1번에서 쓴 compose 파일 조합 그대로 exec를 실행해.',
-        code: [
-          'docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/secrets/mcp-token',
-          'docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/secrets/vnc-password',
-          '',
-          '# 단독 Compose(compose.agent-pc.yaml)로 띄웠을 때',
-          'docker exec conai-agent-pc-1 cat /data/secrets/mcp-token',
-          'docker exec conai-agent-pc-1 cat /data/secrets/vnc-password',
-        ].join('\n'),
-      },
-      {
-        title: '4. CoNAI 연결 정보 입력 (원클릭 자동 연결)',
-        desc: '위 "이 구성으로 PC 추가하기"를 누르면 내부 주소가 자동으로 채워져. CoNAI를 Docker가 아닌 호스트에서 직접 실행 중이라면 주소의 agent-pc를 127.0.0.1(포트 18080/6080)로 바꿔 입력해.',
-        code: [
-          'MCP 주소:   http://agent-pc:8080/mcp',
-          '화면 주소:  http://agent-pc:6080',
-          '화면 아이디: admin',
-        ].join('\n'),
-      },
-    ],
-  },
-  docker: {
-    note: 'Compose 없이 일반 Docker 명령으로 직접 띄우는 방식이야. PowerShell·CMD·Linux 셸 모두 그대로 붙여넣어 실행할 수 있게 한 줄 명령으로 정리했어.',
-    defaults: { id: 'agentpc', name: '단독 에이전트 PC', mcpUrl: 'http://127.0.0.1:18080/mcp', displayUrl: 'http://127.0.0.1:6080', vncUser: 'admin' },
-    steps: [
-      {
-        title: '1. 에이전트 PC 이미지 빌드',
-        desc: 'CoNAI 저장소 루트에서 docker/agent-pc 이미지를 빌드해.',
-        code: 'docker build -t conai-agent-pc:latest ./docker/agent-pc',
-      },
-      {
-        title: '2. 격리 컨테이너 실행 (호스트 직접 실행 CoNAI용)',
-        desc: '127.0.0.1에만 바인딩해서 외부 노출을 막아. CoNAI도 Docker 컨테이너(예: coolify 네트워크)라면 아래 Coolify 탭의 네트워크 연결 명령을 쓰면 포트 공개 없이 바로 통신해.',
-        code: 'docker run -d --name agent-pc --restart unless-stopped --init --shm-size=1g --cpus=4 --memory=4g --security-opt no-new-privileges:true -p 127.0.0.1:6080:6080 -p 127.0.0.1:18080:8080 -v conai-agent-pc-data:/data conai-agent-pc:latest',
-      },
-      {
-        title: '3. 토큰 · 비밀번호 확인 후 연결',
-        desc: '자동 생성된 값을 복사해 "연결 · 셋팅" 탭에 넣고 자동 연결을 실행해.',
-        code: [
-          'docker exec agent-pc cat /data/secrets/mcp-token',
-          'docker exec agent-pc cat /data/secrets/vnc-password',
-        ].join('\n'),
-      },
-    ],
-  },
-  coolify: {
-    note: 'Coolify에서 CoNAI를 운영 중이라면 같은 coolify 네트워크에 agent-pc 별칭으로 띄워. 6080·8080 포트를 외부 공개할 필요 없이 CoNAI 관리자 세션 뒤에서 안전하게 화면을 열 수 있어.',
-    defaults: { id: 'agentpc', name: 'Coolify 에이전트 PC', mcpUrl: 'http://agent-pc:8080/mcp', displayUrl: 'http://agent-pc:6080', vncUser: 'admin' },
-    steps: [
-      {
-        title: '방법 A. Coolify 대시보드에서 서비스 추가',
-        desc: '새 Dockerfile 리소스를 만들고 아래 항목을 입력해. CPU 4 / RAM 4096M은 Resource Limits에서 지정하고, 포트·도메인은 비워 둬도 돼.',
-        code: [
-          'Build Pack:                  Dockerfile',
-          'Base Directory:              /docker/agent-pc',
-          'Dockerfile Location:         /Dockerfile',
-          'Connect To Predefined Net:   ON (coolify)',
-          'Persistent Storage:          /data',
-          'Custom Docker Options:       --shm-size=1g --network-alias agent-pc',
-        ].join('\n'),
-      },
-      {
-        title: '방법 B. 같은 호스트에서 CLI 한 줄로 coolify 네트워크에 바로 띄우기',
-        desc: 'Coolify 서버(또는 로컬 Docker Desktop) 터미널에서 바로 실행할 때 쓰는 한 줄 명령이야(PowerShell·Linux 공통, 포트 충돌 없음).',
-        code: 'docker run -d --name agent-pc --restart unless-stopped --network coolify --network-alias agent-pc --init --shm-size=1g --cpus=4 --memory=4g --security-opt no-new-privileges:true -v conai-agent-pc-data:/data conai-agent-pc:latest',
-      },
-      {
-        title: '토큰 · 비밀번호 지정(선택) 또는 자동 생성값 확인',
-        desc: '환경 변수를 안 넣었다면 방법 A는 Coolify 서비스 Terminal 탭에서, 방법 B는 docker exec agent-pc로 아래 두 파일을 확인해.',
-        code: [
-          '# 환경 변수로 직접 고정할 때 (선택)',
-          'AGENT_PC_MCP_TOKEN=<32자 이상 랜덤 토큰>',
-          'AGENT_PC_VNC_PASSWORD=<화면 비밀번호>',
-          'AGENT_PC_VNC_USER=admin',
-          'AGENT_PC_SCREEN_SIZE=1440x900',
-          '',
-          '# 자동 생성값 확인 (Coolify Terminal 내부)',
-          'cat /data/secrets/mcp-token',
-          'cat /data/secrets/vnc-password',
-          '',
-          '# 방법 B(CLI)로 띄웠을 때',
-          'docker exec agent-pc cat /data/secrets/mcp-token',
-          'docker exec agent-pc cat /data/secrets/vnc-password',
-        ].join('\n'),
-      },
-      {
-        title: 'CoNAI 내부 주소로 연결 (외부 도메인 불필요)',
-        desc: '위 "이 구성으로 PC 추가하기"를 눌러 아래 내부 주소와 토큰·비밀번호를 넣고 "저장하고 자동 연결"을 눌러줘.',
-        code: [
-          'MCP 주소:   http://agent-pc:8080/mcp',
-          '화면 주소:  http://agent-pc:6080',
-          '화면 아이디: admin',
-        ].join('\n'),
-      },
-    ],
-  },
-}
-
+const instancesPath = '/api/agent-pc/instances'
+const pcPath = (id) => `${instancesPath}/${encodeURIComponent(id)}`
+const maxPcs = 12
+const returnToRoutines = 'conai.agent-pc.routines'
 const state = {
-  tab: 'display',
-  guideEnv: 'compose',
-  sidebarOpen: true,
   instances: [],
   activeId: null,
-  creating: false,
-  profileNameEdited: false,
-  modelOptions: [],
-  loadedFrameSrc: '',
+  tab: 'display',
+  topic: 'compose',
+  draft: null,
+  models: null,
+  modelError: null,
   probes: new Map(),
+  frameId: null,
+  folder: '',
   files: [],
-  filesLoadedFor: null,
-  filesLoading: false,
-  pendingConfirm: null,
+  truncated: false,
+  routines: [],
+  routinePages: [],
+  nextBefore: null,
   busy: false,
-  forbidden: false,
-  snapshotRev: 0,
+  revision: 0,
 }
-
-const IMAGE_OR_VIDEO_EXT = /\.(?:png|jpe?g|webp|gif|bmp|avif|mp4|webm|mov)$/i
-
-function formatBytes(bytes) {
-  if (!Number.isFinite(bytes) || bytes < 0) return '-'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
-function formatDate(iso) {
-  if (!iso) return ''
-  try {
-    return new Date(iso).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-  } catch {
-    return ''
-  }
-}
-
-let api = null
+const activeInstance = () => state.instances.find((item) => item.id === state.activeId)
+const creating = () => state.draft?.id === null
+let api
+let listRequest
+let unsubscribeRoutines
 
 async function call(path, init) {
   const response = await api.app.fetch(path, init)
   const body = await response.json().catch(() => null)
-  if (!response.ok || body?.success === false) {
-    throw Object.assign(new Error(body?.error || body?.message || `요청이 실패했어 (HTTP ${response.status})`), {
-      status: response.status,
-    })
+  if (!response.ok || !body?.success) {
+    let message = body?.error?.message || body?.error || body?.message || `요청에 실패했어. (HTTP ${response.status})`
+    if (path.startsWith(instancesPath)) {
+      if (/fetch failed|ECONNREFUSED|ENOTFOUND/i.test(message)) message = 'PC 실행 상태와 주소, 포트를 확인해 줘.'
+      if (/Unauthorized/i.test(message)) message = '연결 설정에서 MCP 토큰을 다시 등록해 줘.'
+      if (response.status === 413) message = '파일당 50 MiB까지 전송할 수 있어.'
+    }
+    throw Object.assign(new Error(message), { status: response.status })
   }
-  return body
+  return body.data
 }
 
 const jsonInit = (method, payload) => ({
@@ -184,802 +53,965 @@ const jsonInit = (method, payload) => ({
   body: JSON.stringify(payload),
 })
 
-function activeInstance() {
-  return state.instances.find((item) => item.id === state.activeId) ?? null
-}
-
-function setStatus(targetId, message, kind = '') {
-  const el = $(targetId)
+function status(tab, message = '', kind = '') {
+  const el = $(`status-${tab}`)
   if (!el) return
   el.textContent = message
-  el.classList.toggle('error', kind === 'error')
-  el.classList.toggle('ok', kind === 'ok')
+  el.className = `status ${kind}`
+}
+
+function formatDate(iso) {
+  if (!iso) return '—'
+  const value = new Date(iso)
+  if (!Number.isFinite(value.getTime())) return '—'
+  return value.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
 function publishSnapshot() {
-  if (!api) return
-  state.snapshotRev += 1
-  const revision = String(state.snapshotRev)
-  api.publish(() => ({
+  const revision = String(++state.revision)
+  api.publish({
     revision,
+    dirty: Boolean(state.draft?.dirty),
     data: {
       tab: state.tab,
       activeInstanceId: state.activeId,
-      creating: state.creating,
-      instances: state.instances.map((item) => ({
-        id: item.id,
-        name: item.name,
-        mcpRegistered: item.mcp.registered,
-        mcpState: item.mcp.status?.state ?? 'unregistered',
-        mcpToolCount: item.mcp.status?.tools?.length ?? 0,
-        profileId: item.profile?.id ?? null,
-        profileName: item.profile?.name ?? null,
-      })),
+      creating: state.tab === 'setup' && creating(),
+      instances: state.instances.map((item) => {
+        const probe = state.probes.get(item.id)
+        return {
+          id: item.id,
+          name: item.name,
+          mcpRegistered: item.mcp.registered,
+          mcpState: item.mcp.status?.state ?? 'unregistered',
+          mcpToolCount: item.mcp.status?.tools?.length ?? 0,
+          profileId: item.profile?.id ?? null,
+          profileName: item.profile?.name ?? null,
+          ...(probe && { checkedAt: probe.checkedAt, displayOk: probe.display.ok, mcpHealthOk: probe.mcpHealth.ok }),
+        }
+      }),
+      ...(state.tab === 'guide' && { topic: state.topic }),
+      ...(state.tab === 'files' && { folder: state.folder, entryCount: state.files.length, truncated: state.truncated }),
+      ...(state.tab === 'routines' && {
+        routinePage: state.routinePages.length + 1,
+        routineCount: state.routines.length,
+        hasMore: Boolean(state.nextBefore),
+        routines: state.routines.slice(0, 12).map(({ id, name, status, running, nextRunAt, lastResult }) =>
+          ({ id, name, status, running, nextRunAt, lastResult })),
+      }),
     },
-  }))
-}
-
-function badgeSpecFor(instance) {
-  if (!instance) return { text: '미등록', cls: '' }
-  const probe = state.probes.get(instance.id)
-  if (probe) {
-    if (probe.display.ok && probe.mcpHealth.ok) return { text: '정상 연결', cls: 'ok' }
-    if (!probe.display.ok) return { text: '화면 응답 없음', cls: 'destructive' }
-    return { text: 'MCP 확인 필요', cls: 'warn' }
-  }
-  const mcpState = instance.mcp?.status?.state
-  if (mcpState === 'ready') return { text: `MCP 도구 ${instance.mcp.status.tools.length}개`, cls: 'ok' }
-  if (mcpState === 'error') return { text: 'MCP 오류', cls: 'destructive' }
-  if (instance.mcp?.registered) return { text: 'MCP 대기', cls: 'warn' }
-  return { text: '셋팅 전', cls: 'warn' }
-}
-
-function renderSidebar() {
-  const sidebar = $('sidebar')
-  sidebar.hidden = !state.sidebarOpen
-  $('toggle-sidebar').setAttribute('aria-pressed', String(state.sidebarOpen))
-  $('pc-count').textContent = `${state.instances.length}대`
-
-  const list = $('pc-list')
-  if (state.instances.length === 0) {
-    list.innerHTML = '<p class="conai-empty">등록된 PC 없음</p>'
-    return
-  }
-
-  list.innerHTML = state.instances
-    .map((item) => {
-      const selected = !state.creating && item.id === state.activeId
-      const badge = badgeSpecFor(item)
-      return `<button type="button" class="conai-nav-item" data-pc-id="${esc(item.id)}" ${selected ? 'aria-current="page"' : ''}>
-        <span class="pc-item-meta">
-          <span class="pc-item-name">${esc(item.name)}</span>
-          <span class="pc-item-id">${esc(item.id)}</span>
-        </span>
-        <span class="badge dot ${badge.cls}">${esc(badge.text)}</span>
-      </button>`
-    })
-    .join('')
-}
-
-function displayIframeUrl(instance, cacheBust = false) {
-  // KasmVNC builds `ws(s)://<host>/<path>`, so pass the full sub-path under CoNAI's proxy.
-  const wsPath = `${instance.displayPath.replace(/^\/+/, '')}websockify`
-  const params = new URLSearchParams({
-    autoconnect: '1',
-    resize: 'remote',
-    path: wsPath,
   })
-  if (cacheBust) params.set('_r', String(Date.now()))
-  return `${instance.displayPath}?${params.toString()}`
+}
+
+function mcpStatus(pc) {
+  if (!pc.mcp.registered) return ['MCP 미등록', '']
+  if (!pc.mcp.enabled) return ['MCP 꺼짐', 'warn']
+  if (state.probes.get(pc.id)?.mcpHealth.ok === false) return ['MCP 응답 없음', 'destructive']
+  const info = pc.mcp.status
+  if (info?.state === 'error') return ['MCP 연결 오류', 'destructive']
+  if (info?.state !== 'ready') return ['MCP 대기 중', 'warn']
+  const count = info.tools.filter((tool) => tool.enabled).length
+  return count ? [`도구 ${count}개`, 'ok'] : ['사용할 도구 없음', 'warn']
+}
+
+function renderPcMenu() {
+  const current = activeInstance()
+  $('pc-picker').hidden = !current
+  if (!current) return
+  $('pc-name').textContent = current.name
+  $('pc-picker').title = `${current.name} (${current.id}) · PC 선택`
+  $('pc-picker').setAttribute('aria-label', `PC 선택, 현재 ${current.name}`)
+  $('pc-count').textContent = `${state.instances.length} / ${maxPcs}`
+  $('btn-add-pc').disabled = state.instances.length >= maxPcs
+  $('pc-list').innerHTML = state.instances.map((pc) => {
+    const [text, cls] = state.probes.get(pc.id)?.display.ok === false ? ['화면 오류', 'destructive'] : mcpStatus(pc)
+    return `<button type="button" class="conai-nav-item" data-pc-id="${esc(pc.id)}" ${pc.id === state.activeId ? 'aria-current="true"' : ''}>
+      <span class="conai-row-main"><span class="conai-row-title">${esc(pc.name)}</span><span class="conai-row-meta">${esc(pc.id)}</span></span>
+      <span class="badge dot ${cls}">${text}</span>
+    </button>`
+  }).join('')
 }
 
 function renderHeader() {
-  document.querySelectorAll('#tabs > button').forEach((btn) => {
-    btn.setAttribute('aria-selected', String(btn.dataset.tab === state.tab))
-  })
-  const inst = !state.creating ? activeInstance() : null
-  const badgeEl = $('header-badge')
-  if (inst) {
-    const spec = badgeSpecFor(inst)
-    badgeEl.hidden = false
-    badgeEl.className = `badge dot ${spec.cls}`
-    badgeEl.textContent = spec.text
-  } else {
-    badgeEl.hidden = true
+  const pc = activeInstance()
+  $('header').hidden = !pc && state.tab === 'display'
+  $('tab-display').textContent = pc ? '원격 화면' : '시작하기'
+  $('tab-setup').textContent = pc ? (creating() ? 'PC 추가' : '연결 설정') : 'PC 연결'
+  $('tab-files').hidden = $('tab-routines').hidden = !pc
+  for (const button of $('tabs').children) {
+    const selected = button.dataset.tab === state.tab
+    button.setAttribute('aria-selected', String(selected))
+    button.tabIndex = selected ? 0 : -1
+    $(button.getAttribute('aria-controls')).hidden = !selected
   }
-
-  const showDisplayActions = state.tab === 'display' && Boolean(inst)
-  $('display-actions').hidden = !showDisplayActions
-  if (showDisplayActions && inst) {
-    $('btn-open-tab').href = displayIframeUrl(inst)
-  }
+  $('display-actions').hidden = !pc || state.tab !== 'display'
+  renderPcMenu()
 }
 
-function renderDisplayTab(forceReload = false) {
-  const inst = activeInstance()
-  const empty = $('display-empty')
-  const shell = $('display-shell')
-  if (!inst) {
-    empty.hidden = false
-    shell.hidden = true
-    if (state.loadedFrameSrc) {
-      $('display-frame').removeAttribute('src')
-      state.loadedFrameSrc = ''
+function ask(title, description, action, onConfirm) {
+  const dialog = $('confirm-dialog')
+  $('confirm-title').textContent = title
+  $('confirm-desc').textContent = description
+  $('confirm-ok').textContent = action
+  dialog.returnValue = ''
+  dialog.onclose = () => {
+    if (dialog.returnValue === 'confirm') onConfirm()
+  }
+  dialog.showModal()
+}
+
+function discardDraft() {
+  state.draft = null
+  $('setup-form').reset()
+  $('f-mcp-token').value = $('f-vnc-password').value = ''
+  status('setup')
+}
+
+function replaceDraft(next) {
+  if (!state.draft?.dirty) return next()
+  ask('입력한 내용을 버릴까?', '저장하지 않은 연결 정보와 인증 정보가 사라져.', '버리기', next)
+}
+
+function selectInstance(id) {
+  if (state.activeId === id && !creating()) return
+  discardDraft()
+  state.activeId = id
+  state.folder = ''
+  state.files = []
+  state.truncated = false
+  $('file-search').value = ''
+  state.routines = []
+  $('display-frame').removeAttribute('src')
+  state.frameId = null
+  for (const tab of ['display', 'files', 'routines']) status(tab)
+}
+
+function switchTab(tab, topic, reload = false) {
+  const pc = activeInstance()
+  let ready
+  if (!pc && (tab === 'files' || tab === 'routines')) tab = 'display'
+  state.tab = tab
+  listRequest?.abort()
+  unsubscribeRoutines?.()
+  unsubscribeRoutines = null
+  if (tab === 'setup' && !state.draft) fillSetupForm(pc)
+  renderHeader()
+  if (tab === 'display') {
+    $('display-empty').hidden = Boolean(pc)
+    $('display-shell').hidden = !pc
+    if (pc) renderDisplay(pc, reload)
+  }
+  if (tab === 'files') void refreshFiles()
+  if (tab === 'routines') {
+    state.routinePages = []
+    state.routines = []
+    state.nextBefore = null
+    $('routines-list').replaceChildren()
+    ready = refreshRoutines()
+    if (pc.profile) unsubscribeRoutines = api.events.on('chat.routine.changed', () => void refreshRoutines())
+  }
+  if (tab === 'guide') renderGuide(topic ?? state.topic)
+  publishSnapshot()
+  return ready
+}
+
+function displayIframeUrl(pc, reload = false) {
+  // KasmVNC needs the entire proxy subpath for the WebSocket.
+  const path = `${pc.displayPath.replace(/^\/+/, '')}websockify`
+  const params = new URLSearchParams({ autoconnect: '1', resize: 'remote', path })
+  if (reload) params.set('_r', String(Date.now()))
+  return `${pc.displayPath}?${params}`
+}
+
+function renderConnection(pc) {
+  const probe = state.probes.get(pc.id)
+  const display = probe?.display
+  const [mcpText, mcpClass] = mcpStatus(pc)
+  const screenText = !display ? '화면 미확인' : display.ok ? '화면 응답 정상' : '화면 오류'
+  const screenClass = !display ? '' : display.ok ? 'ok' : 'destructive'
+  $('display-status').className = `badge dot ${screenClass}`
+  $('display-status').textContent = screenText
+  $('mcp-status').className = `badge dot ${mcpClass}`
+  $('mcp-status').textContent = mcpText
+  $('btn-profile').textContent = pc.profile?.name ?? '프로필 연결'
+  $('btn-profile').title = pc.profile ? '프로필 설정 열기' : '연결 설정 열기'
+  $('btn-open-chat').hidden = !pc.profile?.enabled || state.modelError?.status === 403
+  $('screen-error').hidden = display?.ok !== false
+  $('display-frame').hidden = display?.ok === false
+  $('screen-reason').textContent = display?.error ?? ''
+  if (state.draft?.id !== pc.id) return
+  const profile = pc.profile
+  const profileText = !profile ? '미연결' : !profile.enabled ? '사용 안 함' : profile.skillLinked ? 'EGO 스킬 연결됨' : 'EGO 스킬 미연결'
+  const mcpError = probe?.mcpHealth.error
+  const commonError = display?.error && display.error === mcpError
+  $('summary-kv').innerHTML = `
+    <dt>원격 화면</dt><dd><span class="badge dot ${screenClass}">${screenText}</span> ${commonError ? '' : esc(display?.error)}</dd>
+    <dt>외부 MCP</dt><dd><span class="badge dot ${mcpClass}">${mcpText}</span> ${commonError ? '' : esc(mcpError)}</dd>
+    <dt>채팅 프로필</dt><dd>${profileText}${profile ? `<button type="button" class="ghost" data-open="/chat/profiles?profile=${profile.id}">프로필 편집</button>` : ''}</dd>
+    ${probe ? `<dt>최근 확인</dt><dd>${formatDate(probe.checkedAt)}</dd>` : ''}
+    ${commonError ? `<dt>연결 오류</dt><dd>${esc(mcpError)}</dd>` : ''}
+  `
+}
+
+function renderDisplay(pc, reload = false) {
+  $('btn-open-tab').href = displayIframeUrl(pc)
+  renderConnection(pc)
+  if (!reload && state.frameId === pc.id) return
+  state.frameId = pc.id
+  $('display-frame').src = displayIframeUrl(pc, reload)
+  if (reload || !state.probes.has(pc.id)) void checkCurrent()
+}
+
+async function runCheck(id) {
+  const pc = state.instances.find((entry) => entry.id === id)
+  if (!pc) throw new Error('연결할 PC를 선택해 줘.')
+  const probe = await call(`${pcPath(id)}/check`, { method: 'POST' })
+  if (!state.instances.includes(pc)) return
+  const recovered = state.probes.get(id)?.display.ok === false && probe.display.ok
+  state.probes.set(id, probe)
+  pc.mcp.status = probe.externalMcp
+  if (id === state.activeId) renderConnection(pc)
+  if (recovered && state.frameId === id) $('display-frame').src = displayIframeUrl(pc, true)
+  renderPcMenu()
+  publishSnapshot()
+  return probe
+}
+
+async function checkCurrent() {
+  const id = state.activeId
+  const tab = state.tab
+  status(tab, '저장된 연결을 확인하는 중…')
+  $('btn-check-header').disabled = $('btn-check-setup').disabled = true
+  try {
+    const probe = await runCheck(id)
+    if (probe && id === state.activeId) {
+      const showMcpError = tab === 'display' && probe.display.error !== probe.mcpHealth.error
+      status(tab, showMcpError ? probe.mcpHealth.error ?? '' : '', 'error')
     }
-    return
-  }
-  empty.hidden = true
-  shell.hidden = false
-
-  $('foot-pc-name').textContent = `${inst.name} (${inst.id})`
-  const mcpBadge = $('foot-mcp-badge')
-  const mcpState = inst.mcp?.status?.state
-  if (mcpState === 'ready') {
-    mcpBadge.className = 'badge dot ok'
-    mcpBadge.textContent = `MCP ${inst.mcp.status.tools.length}개 도구`
-  } else if (mcpState === 'error') {
-    mcpBadge.className = 'badge dot destructive'
-    mcpBadge.textContent = 'MCP 오류'
-  } else if (inst.mcp?.registered) {
-    mcpBadge.className = 'badge dot warn'
-    mcpBadge.textContent = 'MCP 대기 중'
-  } else {
-    mcpBadge.className = 'badge dot warn'
-    mcpBadge.textContent = 'MCP 미등록'
-  }
-
-  const profileBadge = $('foot-profile-badge')
-  const openChatBtn = $('btn-open-chat')
-  if (inst.profile) {
-    profileBadge.hidden = false
-    profileBadge.className = inst.profile.skillLinked ? 'badge ok' : 'badge'
-    profileBadge.textContent = inst.profile.skillLinked
-      ? `에이전트: ${inst.profile.name} · 스킬 연결됨`
-      : `에이전트: ${inst.profile.name}`
-    openChatBtn.hidden = false
-  } else {
-    profileBadge.hidden = false
-    profileBadge.className = 'badge'
-    profileBadge.textContent = '전용 에이전트 미생성'
-    openChatBtn.hidden = true
-  }
-
-  const targetSrc = displayIframeUrl(inst, forceReload)
-  if (forceReload || state.loadedFrameSrc !== displayIframeUrl(inst, false)) {
-    $('display-frame').src = targetSrc
-    state.loadedFrameSrc = displayIframeUrl(inst, false)
-  }
-}
-
-function renderModelOptions(selectedSlotId = null) {
-  const select = $('f-model-slot')
-  const options = ['<option value="">기본 채팅 모델 사용</option>']
-  for (const item of state.modelOptions) {
-    const suffix = item.ready ? '' : ' (미연결)'
-    const selected = selectedSlotId !== null && Number(selectedSlotId) === Number(item.id) ? ' selected' : ''
-    options.push(`<option value="${esc(item.id)}"${selected}>${esc(item.label)}${suffix}</option>`)
-  }
-  select.innerHTML = options.join('')
-}
-
-function fillSetupForm(instance, defaults = null) {
-  const editing = Boolean(instance && !state.creating)
-  $('setup-heading').textContent = editing ? `${instance.name} 설정` : '새 에이전트 PC 등록'
-  const modeBadge = $('setup-mode-badge')
-  modeBadge.textContent = editing ? '편집 중' : '새 PC'
-  modeBadge.className = editing ? 'badge ok' : 'badge'
-
-  const idInput = $('f-id')
-  idInput.readOnly = editing
-  idInput.value = editing ? instance.id : (defaults?.id ?? nextSuggestedId())
-  $('f-name').value = editing ? instance.name : (defaults?.name ?? '에이전트 PC')
-  $('f-mcp-url').value = editing ? instance.mcpUrl : (defaults?.mcpUrl ?? 'http://agent-pc:8080/mcp')
-  $('f-display-url').value = editing ? instance.displayUrl : (defaults?.displayUrl ?? 'http://agent-pc:6080')
-  $('f-vnc-user').value = editing ? instance.vncUser : (defaults?.vncUser ?? 'admin')
-
-  const mcpTokenInput = $('f-mcp-token')
-  mcpTokenInput.value = ''
-  mcpTokenInput.placeholder =
-    editing && instance.mcp?.hasAuthHeader
-      ? '저장됨 (비우면 기존 Bearer 토큰 유지)'
-      : '컨테이너 /data/secrets/mcp-token 값'
-
-  const vncPwInput = $('f-vnc-password')
-  vncPwInput.value = ''
-  vncPwInput.placeholder =
-    editing && instance.hasVncPassword
-      ? '저장됨 (비우면 기존 비밀번호 유지)'
-      : '컨테이너 /data/secrets/vnc-password 값'
-
-  $('f-mcp-scope').value = editing && instance.mcp?.scope ? instance.mcp.scope : 'configure'
-  $('f-mcp-timeout').value = String(editing && instance.mcp?.timeoutSeconds ? instance.mcp.timeoutSeconds : 180)
-  state.profileNameEdited = Boolean(editing && instance.profile?.name)
-  $('f-profile-name').value = editing && instance.profile?.name ? instance.profile.name : `${$('f-name').value} (EGO)`
-
-  renderModelOptions()
-  $('btn-check-setup').hidden = !editing
-  $('btn-go-display').hidden = !editing
-  $('btn-delete-pc').hidden = !editing
-
-  const summaryBox = $('instance-summary')
-  if (editing) {
-    summaryBox.hidden = false
-    const mcpSummary = instance.mcp.registered
-      ? `${instance.mcp.id} · ${instance.mcp.status?.state ?? 'unknown'} (${instance.mcp.status?.tools?.length ?? 0}개 도구)`
-      : '아직 등록되지 않았어'
-    const profileSummary = instance.profile
-      ? `${instance.profile.name} (#${instance.profile.id})${instance.profile.skillLinked ? ' · EGO 스킬 연결됨' : ''}`
-      : '아직 생성되지 않았어'
-    const probe = state.probes.get(instance.id)
-    const displaySummary = probe
-      ? (probe.display.ok ? `연결됨 (HTTP ${probe.display.status})` : `실패 (${probe.display.error})`)
-      : `${instance.displayPath}`
-    $('summary-kv').innerHTML = `
-      <dt>외부 MCP</dt><dd>${esc(mcpSummary)}</dd>
-      <dt>전용 에이전트</dt><dd>${esc(profileSummary)}</dd>
-      <dt>내장 화면 경로</dt><dd><code>${esc(displaySummary)}</code></dd>
-    `
-  } else {
-    summaryBox.hidden = true
+  } catch (error) {
+    if (id === state.activeId) status(tab, error.message, 'error')
+  } finally {
+    $('btn-check-header').disabled = $('btn-check-setup').disabled = false
   }
 }
 
 function nextSuggestedId() {
   const used = new Set(state.instances.map((item) => item.id))
-  if (!used.has('agentpc')) return 'agentpc'
-  for (let i = 2; i <= 12; i += 1) {
-    const candidate = `agentpc${i}`
-    if (!used.has(candidate)) return candidate
+  for (let i = 1; i <= maxPcs; i++) {
+    const id = i === 1 ? 'agentpc' : `agentpc${i}`
+    if (!used.has(id)) return id
   }
-  return 'pc1'
+  return ''
 }
 
-function renderGuideTab() {
-  const guide = DEPLOY_GUIDES[state.guideEnv] ?? DEPLOY_GUIDES.compose
-  document.querySelectorAll('#guide-env > button').forEach((btn) => {
-    btn.setAttribute('aria-pressed', String(btn.dataset.env === state.guideEnv))
-  })
-  $('guide-note').textContent = guide.note
-  $('guide-steps').innerHTML = guide.steps
-    .map(
-      (step, idx) => `<article class="guide-step">
-        <div class="guide-step-head"><h3>${esc(step.title)}</h3></div>
-        <p>${esc(step.desc)}</p>
-        <div class="code-wrap">
-          <pre><code>${esc(step.code)}</code></pre>
-          <button type="button" class="copy-btn" data-copy-idx="${idx}">복사</button>
-        </div>
-      </article>`,
-    )
-    .join('')
+function syncOptions() {
+  for (const key of ['mcp', 'profile']) {
+    const off = !$(`f-opt-${key}`).checked
+    const fields = $(`opt-${key}-detail`)
+    fields.disabled = fields.hidden = off
+  }
+  $('token-field').hidden = !$('f-opt-mcp').checked
+  $('btn-save-setup').hidden = !$('f-opt-mcp').checked && !$('f-opt-profile').checked
+  $('btn-save-only').classList.toggle('primary', $('btn-save-setup').hidden)
 }
 
-function renderFilesTab() {
-  const inst = activeInstance()
-  $('files-empty-pc').hidden = Boolean(inst)
-  $('files-shell').hidden = !inst
-  if (!inst) return
-
-  $('btn-files-pick-library').hidden = !api?.supports('pickMedia')
-  $('files-root-label').innerHTML = `${esc(inst.name)} · <code>/data/workspace</code>`
-
-  const list = $('files-list')
-  if (state.filesLoading) {
-    list.innerHTML = '<li class="conai-empty">파일 목록을 불러오는 중…</li>'
-    return
-  }
-
-  const fileEntries = state.files.filter((entry) => entry.type === 'file')
-  if (fileEntries.length === 0) {
-    list.innerHTML = '<li class="conai-empty">/data/workspace에 파일이 없어. 위 버튼으로 올리거나 채팅에서 웹 파일을 저장해 봐.</li>'
-    return
-  }
-
-  list.innerHTML = fileEntries
-    .map((entry) => {
-      const dlUrl = `/api/agent-pc/instances/${encodeURIComponent(inst.id)}/files/download?path=${encodeURIComponent(entry.path)}`
-      const isMedia = IMAGE_OR_VIDEO_EXT.test(entry.path)
-      const meta = [formatBytes(entry.size), formatDate(entry.modifiedAt)].filter(Boolean).join(' · ')
-      return `<li class="conai-list-row">
-        <div class="conai-row-main">
-          <span class="conai-row-title"><code>${esc(entry.path)}</code></span>
-          <span class="conai-row-meta">${esc(meta)}</span>
-        </div>
-        <div class="file-actions">
-          <a class="link-btn" href="${esc(dlUrl)}" download>다운로드</a>
-          <button type="button" class="ghost" data-file-pull="${esc(entry.path)}">파일함 저장</button>
-          ${isMedia ? `<button type="button" class="ghost" data-file-library="${esc(entry.path)}">라이브러리 저장</button>` : ''}
-          <button type="button" class="ghost" data-file-delete="${esc(entry.path)}">삭제</button>
-        </div>
-      </li>`
-    })
-    .join('')
+function renderModelOptions() {
+  const keep = !creating() && activeInstance()?.profile
+  const models = state.models?.filter((model) => model.model) ?? []
+  const noAccess = state.modelError?.status === 403
+  const missing = !keep && state.models !== null && !models.length
+  const notice = noAccess ? '채팅 활성화 상태와 접근 권한을 확인해 줘.'
+    : state.modelError ? '채팅 모델을 불러오지 못했어.'
+    : missing ? '전용 프로필을 만들려면 먼저 채팅 모델을 추가해 줘.' : ''
+  $('model-notice').hidden = !notice
+  $('model-issue').textContent = notice
+  $('model-settings').textContent = noAccess ? '채팅 설정' : 'AI 연결'
+  $('model-settings').dataset.open = noAccess ? '/settings?section=chat' : '/settings?section=llm'
+  if (!state.draft.dirty && !keep && (noAccess || missing)) $('f-opt-profile').checked = false
+  $('f-model-slot').innerHTML = `<option value="">${keep ? '현재 모델 유지' : '기본 채팅 모델'}</option>` +
+    models.map((model) => `<option value="${esc(model.id)}">${esc(model.label)}${model.ready ? '' : ' (미연결)'}</option>`).join('')
+  syncOptions()
 }
 
-async function refreshFiles(force = false) {
-  const inst = activeInstance()
-  if (!inst) return
-  if (!force && state.filesLoadedFor === inst.id && !state.filesLoading) {
-    renderFilesTab()
-    return
-  }
-  state.filesLoading = true
-  renderFilesTab()
-  try {
-    const res = await call(`/api/agent-pc/instances/${encodeURIComponent(inst.id)}/files?depth=4&limit=200`)
-    state.files = Array.isArray(res.data?.entries) ? res.data.entries : []
-    state.filesLoadedFor = inst.id
-    setStatus('status-files', `총 ${state.files.filter((e) => e.type === 'file').length}개 파일`)
-  } catch (error) {
-    state.files = []
-    state.filesLoadedFor = null
-    setStatus('status-files', error.message, 'error')
-  } finally {
-    state.filesLoading = false
-    renderFilesTab()
-  }
+function fillSetupForm(pc, env = 'compose') {
+  discardDraft()
+  const defaults = environments[env]
+  state.draft = { id: pc?.id ?? null, env, dirty: false, profileNameEdited: Boolean(pc?.profile) }
+  $('setup-heading').textContent = pc ? 'PC 정보' : '새 PC 연결'
+  $('f-id').readOnly = Boolean(pc)
+  $('f-id').setCustomValidity('')
+  $('f-id').value = pc?.id ?? nextSuggestedId()
+  $('id-hint').hidden = Boolean(pc)
+  $('f-name').value = pc?.name ?? (state.instances.length ? `에이전트 PC ${state.instances.length + 1}` : '에이전트 PC')
+  $('f-mcp-url').value = pc?.mcpUrl ?? defaults.mcpUrl
+  $('f-display-url').value = pc?.displayUrl ?? defaults.displayUrl
+  $('f-vnc-user').value = pc?.vncUser ?? 'admin'
+  $('f-mcp-token').placeholder = pc?.mcp.hasAuthHeader ? '비우면 저장된 토큰 유지' : '/data/secrets/mcp-token'
+  $('f-vnc-password').placeholder = pc?.hasVncPassword ? '비우면 저장된 비밀번호 유지' : '/data/secrets/vnc-password'
+  $('f-mcp-scope').value = pc?.mcp.scope ?? 'configure'
+  $('f-mcp-timeout').value = String(pc?.mcp.timeoutSeconds ?? 180)
+  $('f-profile-name').value = pc?.profile?.name ?? `${$('f-name').value} (EGO)`
+  $('f-profile-name').readOnly = Boolean(pc?.profile)
+  $('f-opt-skill').closest('label').hidden = Boolean(pc?.profile?.skillLinked)
+  renderModelOptions()
+  $('btn-cancel-add').hidden = Boolean(pc)
+  $('btn-go-display').hidden = true
+  $('btn-delete-pc').hidden = $('instance-summary').hidden = !pc
+  if (pc) renderConnection(pc)
 }
 
-async function uploadBrowserFiles(fileList) {
-  const inst = activeInstance()
-  if (!inst || !fileList || fileList.length === 0) return
-  setStatus('status-files', `${fileList.length}개 파일 올리는 중…`)
-  let okCount = 0
-  let lastError = null
-  for (const file of [...fileList]) {
-    const form = new FormData()
-    form.append('file', file, file.name)
-    form.append('dir', 'inbox')
-    try {
-      await call(`/api/agent-pc/instances/${encodeURIComponent(inst.id)}/files/upload`, {
-        method: 'POST',
-        body: form,
-      })
-      okCount += 1
-    } catch (error) {
-      lastError = error.message
-    }
-  }
-  await refreshFiles(true)
-  if (lastError) {
-    setStatus('status-files', `${okCount}개 완료 · 오류: ${lastError}`, 'error')
-  } else {
-    setStatus('status-files', `${okCount}개 파일을 /data/workspace/inbox/에 올렸어.`, 'ok')
-  }
-}
-
-async function pushPickedLibraryMedia() {
-  const inst = activeInstance()
-  if (!inst || !api?.supports('pickMedia')) return
-  const picked = await api.pickMedia({ kind: 'all', max: 10, title: '에이전트 PC로 보낼 미디어 선택' })
-  if (!Array.isArray(picked) || picked.length === 0) return
-  setStatus('status-files', `라이브러리 미디어 ${picked.length}개 보내는 중…`)
-  let okCount = 0
-  let lastError = null
-  for (const item of picked) {
-    try {
-      await call(
-        `/api/agent-pc/instances/${encodeURIComponent(inst.id)}/files/push`,
-        jsonInit('POST', { compositeHash: item.compositeHash }),
-      )
-      okCount += 1
-    } catch (error) {
-      lastError = error.message
-    }
-  }
-  await refreshFiles(true)
-  if (lastError) {
-    setStatus('status-files', `${okCount}개 전송 · 오류: ${lastError}`, 'error')
-  } else {
-    setStatus('status-files', `${okCount}개 미디어를 /data/workspace/inbox/로 보냈어.`, 'ok')
-  }
-}
-
-async function pullWorkspaceFile(remotePath, importToLibrary) {
-  const inst = activeInstance()
-  if (!inst) return
-  setStatus('status-files', importToLibrary ? '파일함 · 라이브러리로 가져오는 중…' : '공용 파일함으로 가져오는 중…')
-  try {
-    const res = await call(
-      `/api/agent-pc/instances/${encodeURIComponent(inst.id)}/files/pull`,
-      jsonInit('POST', { remotePath, importToLibrary }),
-    )
-    const d = res.data
-    if (importToLibrary && d.composite_hash) {
-      setStatus('status-files', `"${d.name}"을 파일함과 라이브러리에 저장했어.`, 'ok')
-    } else if (importToLibrary && d.library_error) {
-      setStatus('status-files', `파일함 저장 완료 · 라이브러리: ${d.library_error}`, 'error')
-    } else {
-      setStatus('status-files', `"${d.name}"을 공용 파일함(에이전트 PC/${inst.id})에 저장했어.`, 'ok')
-    }
-  } catch (error) {
-    setStatus('status-files', error.message, 'error')
-  }
-}
-
-function renderAll({ reloadFrame = false, fillForm = false, formDefaults = null } = {}) {
-  if (state.forbidden) {
-    $('access-denied').hidden = false
-    $('workspace').hidden = true
-    $('btn-add-pc').hidden = true
-    $('display-actions').hidden = true
-    $('header-badge').hidden = true
-    return
-  }
-  $('access-denied').hidden = true
-  $('workspace').hidden = false
-
-  $('view-display').hidden = state.tab !== 'display'
-  $('view-files').hidden = state.tab !== 'files'
-  $('view-setup').hidden = state.tab !== 'setup'
-  $('view-guide').hidden = state.tab !== 'guide'
-
-  renderHeader()
-  renderSidebar()
-  if (state.tab === 'display') renderDisplayTab(reloadFrame)
-  if (state.tab === 'files') void refreshFiles(false)
-  if (state.tab === 'setup' && fillForm) fillSetupForm(state.creating ? null : activeInstance(), formDefaults)
-  if (state.tab === 'guide') renderGuideTab()
-  publishSnapshot()
-}
-
-function switchTab(tab, options = {}) {
-  state.tab = tab
-  if (tab !== 'setup' && state.creating) state.creating = false
-  renderAll({
-    reloadFrame: Boolean(options.reloadFrame),
-    fillForm: tab === 'setup',
-    formDefaults: options.formDefaults ?? null,
+function openCreatePc(env = 'compose') {
+  if (state.instances.length >= maxPcs) return
+  replaceDraft(() => {
+    fillSetupForm(null, env)
+    switchTab('setup')
+    $('view-setup').scrollTop = 0
+    $('f-name').focus({ preventScroll: true })
+    $('f-name').select()
   })
 }
 
-async function refreshInstances(preferredId = null) {
-  const res = await call('/api/agent-pc/instances')
-  state.instances = Array.isArray(res.data) ? res.data : []
-  if (preferredId && state.instances.some((item) => item.id === preferredId)) {
-    state.activeId = preferredId
-  } else if (!state.instances.some((item) => item.id === state.activeId)) {
-    state.activeId = state.instances[0]?.id ?? null
+function onSetupInput(event) {
+  const draft = state.draft
+  if (!draft) return
+  if (event.target.id === 'f-id') {
+    const taken = creating() && state.instances.some((pc) => pc.id === event.target.value)
+    event.target.setCustomValidity(taken ? '이미 등록된 ID야. 다른 ID를 입력해 줘.' : '')
+  }
+  if (event.target.id === 'f-profile-name') draft.profileNameEdited = Boolean(event.target.value.trim())
+  if (!draft.profileNameEdited && ['f-id', 'f-name'].includes(event.target.id)) {
+    const base = $('f-name').value.trim() || $('f-id').value.trim() || '에이전트 PC'
+    $('f-profile-name').value = `${base} (EGO)`
+  }
+  if (event.target.type === 'checkbox') syncOptions()
+  if (!draft.dirty) {
+    draft.dirty = true
+    status('setup')
+    $('btn-go-display').hidden = true
+    publishSnapshot()
   }
 }
 
-async function loadModelOptions() {
+function setBusy(value) {
+  state.busy = value
+  $('pc-picker').disabled = value
+  $('tabs').inert = value
+  $('setup-fields').disabled = value
+  for (const button of document.querySelectorAll('#setup-form button, .pane-tools button, #files-list button, #file-path button, #btn-open-chat')) {
+    button.disabled = value
+  }
+}
+
+async function saveSetup(connect, discardToken = false) {
+  if (state.busy || !$('setup-form').reportValidity()) return
+  const id = $('f-id').value
+  const token = $('f-mcp-token').value.trim()
+  if (!connect && token && $('f-opt-mcp').checked && !discardToken) {
+    return ask('접속 정보만 저장할까?', '입력한 MCP 토큰과 자동 연결 옵션은 저장하지 않아.', '접속 정보만 저장', () => void saveSetup(false, true))
+  }
+  const payload = {
+    id, name: $('f-name').value.trim() || id,
+    mcpUrl: $('f-mcp-url').value.trim(), displayUrl: $('f-display-url').value.trim(),
+    vncUser: $('f-vnc-user').value.trim() || 'admin',
+    vncPassword: $('f-vnc-password').value || undefined,
+  }
+  const options = {
+    registerMcp: $('f-opt-mcp').checked,
+    mcpToken: $('f-opt-mcp').checked && token ? token : undefined,
+    mcpScope: $('f-mcp-scope').value,
+    mcpTimeoutSeconds: Number($('f-mcp-timeout').value),
+    createProfile: $('f-opt-profile').checked,
+    profileName: $('f-profile-name').value.trim() || undefined,
+    modelSlotId: Number($('f-model-slot').value) || undefined,
+    linkSkill: $('f-opt-skill').checked,
+  }
+  setBusy(true)
+  let saved
   try {
-    const res = await call('/api/codex-chat/model-options')
-    state.modelOptions = Array.isArray(res.data) ? res.data : []
-  } catch {
-    state.modelOptions = []
-  }
-}
-
-function readInstanceFormPayload() {
-  const id = $('f-id').value.trim()
-  const name = $('f-name').value.trim()
-  const mcpUrl = $('f-mcp-url').value.trim()
-  const displayUrl = $('f-display-url').value.trim()
-  const vncUser = $('f-vnc-user').value.trim() || 'admin'
-  const vncPasswordRaw = $('f-vnc-password').value
-  const payload = { id, name: name || id, mcpUrl, displayUrl, vncUser }
-  if (vncPasswordRaw.length > 0) {
-    payload.vncPassword = vncPasswordRaw
-  }
-  return payload
-}
-
-async function saveInstanceOnly() {
-  const payload = readInstanceFormPayload()
-  const isNew = state.creating || !state.instances.some((item) => item.id === payload.id)
-  const res = isNew
-    ? await call('/api/agent-pc/instances', jsonInit('POST', payload))
-    : await call(`/api/agent-pc/instances/${encodeURIComponent(payload.id)}`, jsonInit('PUT', payload))
-  state.creating = false
-  await refreshInstances(res.data.id)
-  return res.data
-}
-
-async function runCheck(id) {
-  const targetId = id || state.activeId
-  if (!targetId) return null
-  setStatus('status-display', '연결 확인 중…')
-  setStatus('status-setup', '연결 확인 중…')
-  const res = await call(`/api/agent-pc/instances/${encodeURIComponent(targetId)}/check`, { method: 'POST' })
-  state.probes.set(targetId, res.data)
-  const parts = [
-    `MCP ${res.data.mcpHealth.ok ? '정상' : `실패(${res.data.mcpHealth.error || '오류'})`}`,
-    `화면 ${res.data.display.ok ? '정상' : `실패(${res.data.display.error || '오류'})`}`,
-  ]
-  const allOk = res.data.mcpHealth.ok && res.data.display.ok
-  const msg = parts.join(' · ')
-  setStatus('status-display', msg, allOk ? 'ok' : 'error')
-  setStatus('status-setup', msg, allOk ? 'ok' : 'error')
-  renderAll({ fillForm: state.tab === 'setup' })
-  return res.data
-}
-
-async function handleSaveAndSetup(runAutoSetup) {
-  if (state.busy) return
-  state.busy = true
-  $('btn-save-setup').disabled = true
-  $('btn-save-only').disabled = true
-  try {
-    setStatus('status-setup', '접속 정보 저장 중…')
-    const saved = await saveInstanceOnly()
-    if (!runAutoSetup) {
-      setStatus('status-setup', '접속 정보를 저장했어.', 'ok')
-      renderAll({ fillForm: true })
+    status('setup', '접속 정보를 저장하는 중…')
+    saved = creating()
+      ? await call(instancesPath, jsonInit('POST', payload))
+      : await call(pcPath(id), jsonInit('PUT', payload))
+    const index = state.instances.findIndex((pc) => pc.id === id)
+    const slot = index < 0 ? state.instances.length : index
+    state.instances[slot] = saved
+    if (state.activeId !== id) {
+      state.folder = ''
+      $('file-search').value = ''
+    }
+    state.activeId = id
+    state.probes.delete(id)
+    state.frameId = null
+    $('display-frame').removeAttribute('src')
+    state.draft.id = id
+    $('f-id').readOnly = true
+    $('f-vnc-password').value = ''
+    $('btn-cancel-add').hidden = true
+    renderHeader()
+    if (!connect) {
+      fillSetupForm(saved)
+      $('btn-go-display').hidden = false
+      status('setup', '접속 정보만 저장했어. 외부 MCP와 채팅 프로필은 변경하지 않았어.', 'ok')
       return
     }
 
-    setStatus('status-setup', '외부 MCP · 전용 에이전트 자동 연결 중…')
-    const slotRaw = $('f-model-slot').value
-    const setupPayload = {
-      registerMcp: $('f-opt-mcp').checked,
-      mcpToken: $('f-mcp-token').value.trim() || undefined,
-      mcpScope: $('f-mcp-scope').value,
-      mcpTimeoutSeconds: Number($('f-mcp-timeout').value) || 180,
-      createProfile: $('f-opt-profile').checked,
-      profileName: $('f-profile-name').value.trim() || undefined,
-      modelSlotId: slotRaw ? Number(slotRaw) : undefined,
-      linkSkill: $('f-opt-skill').checked,
+    status('setup', '선택한 항목을 연결하는 중…')
+    const result = await call(`${pcPath(id)}/setup`, jsonInit('POST', options))
+    state.instances[slot] = result.instance
+    fillSetupForm(result.instance)
+    $('f-opt-mcp').checked = options.registerMcp
+    $('f-opt-profile').checked = options.createProfile
+    $('f-opt-skill').checked = options.linkSkill
+    syncOptions()
+    const probe = await runCheck(id).catch(() => null)
+    if (result.mcpError || !probe || !probe.display.ok || !probe.mcpHealth.ok) {
+      status('setup', result.mcpError ? `PC 저장 완료. MCP 연결 오류 · ${result.mcpError}` : 'PC를 저장했어. 연결 상태를 확인해 줘.', 'error')
+    } else if (options.createProfile && options.linkSkill && !result.instance.profile?.skillLinked) {
+      status('setup', 'PC는 연결했어. 플러그인 관리에서 EGO 스킬을 확인해 줘.', 'warn')
+    } else {
+      $('btn-go-display').hidden = false
+      status('setup', '연결 설정을 저장했어.', 'ok')
     }
-
-    const setupRes = await call(
-      `/api/agent-pc/instances/${encodeURIComponent(saved.id)}/setup`,
-      jsonInit('POST', setupPayload),
-    )
-    const data = setupRes.data
-    await refreshInstances(saved.id)
-    const probe = await runCheck(saved.id).catch(() => null)
-
-    const summary = []
-    if (setupPayload.registerMcp) {
-      summary.push(data.mcpError ? `MCP 오류(${data.mcpError})` : `MCP 도구 ${data.mcpToolCount}개 연결`)
-    }
-    if (setupPayload.createProfile) {
-      summary.push(data.profileCreated ? '전용 에이전트 생성' : data.profileUpdated ? '전용 에이전트 갱신' : '에이전트 유지')
-    }
-    if (data.linkedSkillIds?.length > 0) {
-      summary.push('EGO 스킬 연결')
-    }
-    if (probe) {
-      summary.push(probe.display.ok ? '화면 정상' : `화면 ${probe.display.error || '확인 필요'}`)
-    }
-    const hasWarn = Boolean(data.mcpError) || Boolean(probe && !probe.display.ok)
-    setStatus('status-setup', summary.join(' · ') || '설정을 적용했어.', hasWarn ? 'error' : 'ok')
-    renderAll({ fillForm: true })
   } catch (error) {
-    setStatus('status-setup', error.message, 'error')
+    if (saved) {
+      const current = await call(pcPath(id)).catch(() => saved)
+      state.instances[state.instances.findIndex((pc) => pc.id === id)] = current
+      $('btn-delete-pc').hidden = $('instance-summary').hidden = false
+      $('id-hint').hidden = true
+      $('setup-heading').textContent = 'PC 정보'
+      if (current.hasVncPassword) $('f-vnc-password').placeholder = '비우면 저장된 비밀번호 유지'
+      renderConnection(current)
+    }
+    status('setup', (saved ? '접속 정보는 저장했어. 자동 연결에 실패했어. ' : '') + error.message, 'error')
   } finally {
-    state.busy = false
-    $('btn-save-setup').disabled = false
-    $('btn-save-only').disabled = false
+    setBusy(false)
+    renderHeader()
+    publishSnapshot()
   }
 }
 
-async function copyCode(text, button) {
+function deletePc() {
+  const pc = activeInstance()
+  ask('PC 등록을 해제할까?', `${pc.name} (${pc.id})의 접속 정보가 삭제돼. 컨테이너와 파일, 외부 MCP, 채팅 프로필, 루틴은 남아.`, '등록 해제', async () => {
+    setBusy(true)
+    try {
+      await call(pcPath(pc.id), { method: 'DELETE' })
+      state.instances = state.instances.filter((item) => item.id !== pc.id)
+      state.probes.delete(pc.id)
+      selectInstance(state.instances[0]?.id ?? null)
+      switchTab('display')
+    } catch (error) {
+      status('setup', error.message, 'error')
+    } finally {
+      setBusy(false)
+    }
+  })
+}
+
+const mediaPattern = /\.(?:png|jpe?g|webp|gif|bmp|avif|mp4|webm|mov)$/i
+const basename = (path) => path.split('/').at(-1)
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+}
+
+function renderFilePath() {
+  const parts = state.folder ? state.folder.split('/') : []
+  $('file-path').innerHTML = ['작업 폴더', ...parts].map((part, index) => {
+    const name = esc(part)
+    return index === parts.length
+      ? `<span aria-current="page">${name}</span>`
+      : `<button type="button" class="ghost" data-folder="${esc(parts.slice(0, index).join('/'))}">${name}</button><span aria-hidden="true">/</span>`
+  }).join('')
+}
+
+function fileRow(entry) {
+  const path = esc(entry.path)
+  const name = esc(basename(entry.path))
+  const isFolder = entry.type === 'dir'
+  const glyph = isFolder
+    ? '<path d="M3 6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'
+    : '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5"/>'
+  const main = `<svg class="file-glyph" aria-hidden="true" viewBox="0 0 24 24">${glyph}</svg>
+    <div class="conai-row-main">
+      <span class="conai-row-title" title="${path}">${name}</span>
+      <span class="conai-row-meta">${isFolder ? '폴더' : formatBytes(entry.size)} · ${formatDate(entry.modifiedAt)}</span>
+    </div>`
+  if (isFolder) return `<li><button type="button" class="conai-list-row folder" data-folder="${path}">${main}</button></li>`
+  return `<li class="conai-list-row file-entry" data-path="${path}">${main}
+    <div class="toolbar file-actions">
+      ${mediaPattern.test(entry.path) ? '<button type="button" class="ghost" data-file="library">라이브러리 저장</button>' : ''}
+      <button type="button" class="ghost" data-file="download">다운로드</button>
+      <button type="button" class="ghost" data-file="store">파일함 저장</button>
+      <button type="button" class="conai-icon-button" data-file="delete" aria-label="${name} 삭제" title="삭제">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+      </button>
+    </div>
+  </li>`
+}
+
+function renderFiles() {
+  const query = $('file-search').value.trim().toLowerCase()
+  const shown = state.files.filter((item) => basename(item.path).toLowerCase().includes(query))
+  $('file-count').textContent = (query ? `검색 결과 ${shown.length}개` : `${shown.length}개`) + (state.truncated ? ' · 처음 500개 항목만 표시' : '')
+  $('files-list').innerHTML = shown.length
+    ? shown.map(fileRow).join('')
+    : `<li class="conai-empty">${query ? '일치하는 파일이나 폴더가 없어.' : '이 폴더에 파일이 없어.'}</li>`
+}
+
+async function refreshFiles(folder = state.folder) {
+  listRequest?.abort()
+  const request = listRequest = new AbortController()
+  if (folder !== state.folder) $('file-search').value = ''
+  state.folder = folder
+  state.files = []
+  state.truncated = false
+  renderFilePath()
+  $('file-count').textContent = ''
+  $('files-list').replaceChildren()
+  $('file-search').disabled = true
+  status('files', '폴더를 불러오는 중…')
+  try {
+    const params = new URLSearchParams({ path: folder, depth: '1', limit: '500' })
+    const result = await call(`${pcPath(state.activeId)}/files?${params}`, { signal: request.signal })
+    if (request.signal.aborted) return
+    state.files = result.entries.filter((item) => item.type === 'file' || item.type === 'dir')
+      .sort((a, b) => Number(b.type === 'dir') - Number(a.type === 'dir'))
+    state.truncated = result.truncated
+    $('file-search').disabled = false
+    status('files')
+    renderFiles()
+    publishSnapshot()
+    return true
+  } catch (error) {
+    if (request.signal.aborted) return
+    status('files', `폴더를 열 수 없어. ${error.message}`, 'error')
+    $('files-list').innerHTML = '<li class="toolbar"><button type="button" data-go="setup">연결 설정</button><button type="button" class="ghost" data-topic="trouble">문제 해결</button></li>'
+  }
+}
+
+async function sendFiles(files) {
+  if (state.busy) return
+  const base = pcPath(state.activeId)
+  setBusy(true)
+  try {
+    const items = files ?? await api.pickMedia({ kind: 'all', max: 10, title: '에이전트 PC로 보낼 미디어 선택' })
+    if (!items?.length) return
+    let done = 0
+    let failure = ''
+    for (const [index, item] of items.entries()) {
+      status('files', `inbox로 전송 중 · ${index + 1} / ${items.length}`)
+      try {
+        if (files) {
+          if (item.size > 50 * 1024 * 1024) throw new Error(`${item.name} · 50 MiB 초과`)
+          const form = new FormData()
+          form.append('file', item, item.name)
+          form.append('dir', 'inbox')
+          await call(`${base}/files/upload`, { method: 'POST', body: form })
+        } else {
+          await call(`${base}/files/push`, jsonInit('POST', { compositeHash: item.compositeHash }))
+        }
+        done++
+      } catch (error) {
+        failure = error.message
+      }
+    }
+    if (done) {
+      $('file-search').value = ''
+      if (!await refreshFiles('inbox')) return
+    }
+    status('files', failure ? `${done}개 완료 · ${items.length - done}개 실패 · ${failure}` : `inbox에 ${done}개를 올렸어.`, failure ? 'error' : 'ok')
+  } catch (error) {
+    status('files', error.message, 'error')
+  } finally {
+    setBusy(false)
+  }
+}
+
+async function handleFile(action, path, id) {
+  if (state.busy || id !== state.activeId) return
+  const base = `${pcPath(id)}/files`
+  setBusy(true)
+  try {
+    if (action === 'download') {
+      await api.app.download(`${base}/download?path=${encodeURIComponent(path)}`, basename(path))
+      return
+    }
+    if (action === 'delete') {
+      await call(`${base}?path=${encodeURIComponent(path)}`, { method: 'DELETE' })
+      if (await refreshFiles()) status('files', `${basename(path)} 삭제 완료`, 'ok')
+      return
+    }
+    const importToLibrary = action === 'library'
+    status('files', '공용 파일함에 저장하는 중…')
+    const result = await call(`${base}/pull`, jsonInit('POST', { remotePath: path, importToLibrary }))
+    if (importToLibrary && !result.composite_hash) {
+      status('files', `파일함에 저장했어. 라이브러리 저장 실패 · ${result.library_error || '지원하는 이미지나 영상인지 확인해 줘.'}`, 'error')
+    } else {
+      const target = importToLibrary ? '공용 파일함과 라이브러리' : `공용 파일함 / 에이전트 PC / ${id}`
+      status('files', `${target}에 ${result.name} 저장 완료`, 'ok')
+    }
+  } catch (error) {
+    status('files', error.message, 'error')
+  } finally {
+    setBusy(false)
+  }
+}
+
+const routineStates = {
+  active: ['예약 중', 'ok'], paused: ['일시정지', ''], completed: ['완료', ''], error_stopped: ['오류로 중지', 'destructive'],
+}
+const lastResults = { ok: '성공', skipped: '건너뜀', failed: '실패' }
+
+function routineRow(routine) {
+  const [label, cls] = routine.running ? ['실행 중', 'ok'] : routineStates[routine.status] ?? ['상태 미확인', '']
+  const schedule = routine.scheduleType === 'once' ? `한 번 · ${formatDate(routine.runAt)}`
+    : routine.scheduleType === 'interval' ? `${routine.intervalMinutes}분마다` : `매일 ${routine.dailyTime} · ${routine.timezone}`
+  const reason = routine.status === 'error_stopped' ? routine.stopReason : routine.lastResult === 'failed' && routine.lastError
+  return `<li class="conai-list-row routine-row">
+    <div class="conai-row-main">
+      <div class="toolbar"><strong>${esc(routine.name)}</strong><span class="badge dot ${cls}">${label}</span></div>
+      <span class="routine-meta">${esc(schedule)} · ${routine.runCount}${routine.maxRunCount ? ` / ${routine.maxRunCount}` : ''}회 실행</span>
+      ${reason ? `<span class="status error">${esc(reason)}</span>` : ''}
+    </div>
+    <div class="routine-times">
+      <span>다음 실행 <b>${formatDate(routine.nextRunAt)}</b></span>
+      <span>최근 결과 <b>${lastResults[routine.lastResult] ?? '기록 없음'}</b></span>
+    </div>
+    <div class="toolbar">
+      ${routine.threadId ? `<button type="button" class="ghost" data-thread="${esc(routine.threadId)}">대화 열기</button>` : ''}
+      <button type="button" data-open="/chat/routines?routine=${esc(routine.id)}">수정</button>
+    </div>
+  </li>`
+}
+
+async function refreshRoutines() {
+  listRequest?.abort()
+  const request = listRequest = new AbortController()
+  const { profile } = activeInstance()
+  const list = $('routines-list')
+  const before = state.routinePages.at(-1)
+  $('routine-pages').hidden = true
+  $('routine-profile').textContent = profile?.name ?? ''
+  $('routine-count').textContent = ''
+  $('routine-paused').hidden = true
+  $('btn-new-routine').hidden = !profile?.enabled
+  $('btn-routines-refresh').hidden = !profile
+  status('routines')
+  if (!profile) {
+    state.routines = []
+    list.removeAttribute('aria-busy')
+    list.innerHTML = '<li class="blank"><h2>먼저 채팅 프로필을 연결해 줘.</h2><button type="button" class="primary" data-go="setup">연결 설정</button></li>'
+    return
+  }
+  $('btn-new-routine').dataset.open = `/chat/routines?newProfile=${profile.id}`
+  list.setAttribute('aria-busy', 'true')
+  try {
+    const page = await call(`/api/chat-routines/profiles/${profile.id}${before ? `?before=${before}` : ''}`, { signal: request.signal })
+    if (request.signal.aborted) return
+    state.routines = page.items
+    state.nextBefore = page.nextBefore
+    $('routine-paused').hidden = !page.paused
+    $('routine-pages').hidden = !before && !page.nextBefore
+    $('routine-prev').disabled = !before
+    $('routine-next').disabled = !page.nextBefore
+    $('routine-page').textContent = `${state.routinePages.length + 1}페이지`
+    $('routine-count').textContent = $('routine-pages').hidden ? `${state.routines.length}개` : ''
+    if (!profile.enabled) status('routines', '연결된 프로필이 꺼져 있어. 채팅 프로필 설정을 확인해 줘.', 'warn')
+    list.innerHTML = state.routines.length
+      ? state.routines.map(routineRow).join('')
+      : '<li class="conai-empty">이 프로필의 전용 방과 1:1 채팅에 등록된 루틴이 없어.</li>'
+    publishSnapshot()
+  } catch (error) {
+    if (request.signal.aborted) return
+    state.routines = []
+    state.nextBefore = null
+    list.replaceChildren()
+    status('routines', `루틴을 불러오지 못했어. ${error.message}`, 'error')
+    publishSnapshot()
+  } finally {
+    if (!request.signal.aborted) list.removeAttribute('aria-busy')
+  }
+}
+
+function buildGuideMenu() {
+  $('install-list').innerHTML = Object.entries(environments).map(([key, item]) => `
+    <button type="button" class="conai-list-row" data-topic="${key}">
+      <span class="conai-row-main"><strong>${item.title}</strong><span class="muted">${item.summary}</span></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+    </button>`).join('')
+  const sections = [
+    ['설치', Object.keys(environments)],
+    ['사용 방법', ['chat', 'files', 'routines', 'trouble']],
+  ]
+  $('guide-nav').innerHTML = sections.map(([title, keys]) => `
+    <span class="conai-overline">${title}</span>
+    ${keys.map((key) => `<button type="button" class="conai-nav-item" data-topic="${key}">${topics[key].title}</button>`).join('')}`).join('')
+  $('guide-select').innerHTML = sections.map(([title, keys]) => `<optgroup label="${title}">
+    ${keys.map((key) => `<option value="${key}">${topics[key].title}</option>`).join('')}</optgroup>`).join('')
+}
+
+function guideDetails(step) {
+  const fields = step.fields?.map(([name, value]) => `<dt>${esc(name)}</dt><dd><code>${esc(value)}</code></dd>`).join('')
+  const commands = (step.commands ?? []).map(({ label, code }) => `<div class="command">
+    <div class="toolbar"><span>${esc(label)}</span><button type="button" class="ghost" data-copy aria-label="${esc(label)} 복사">복사</button></div>
+    <pre><code>${esc(code)}</code></pre>
+  </div>`).join('')
+  return `<p>${esc(step.text)}</p>${fields ? `<dl class="conai-kv">${fields}</dl>` : ''}${commands}`
+}
+
+function renderGuide(key) {
+  state.topic = key
+  const item = topics[key]
+  const installing = Object.hasOwn(environments, key)
+  const body = $('guide-body')
+  $('guide-select').value = key
+  for (const button of $('guide-nav').querySelectorAll('button')) {
+    button.setAttribute('aria-current', button.dataset.topic === key ? 'page' : 'false')
+  }
+  const steps = [...item.steps]
+  if (installing) {
+    steps.push({
+      title: 'CoNAI에 연결',
+      text: '아래 주소와 확인한 인증 정보를 입력하고 ‘저장하고 연결’을 눌러. 토큰과 비밀번호는 채팅에 붙여 넣지 마.',
+      fields: [['MCP 주소', item.mcpUrl], ['KasmVNC 주소', item.displayUrl], ['기본 사용자 이름', 'admin']],
+    })
+  }
+  const target = { chat: 'display', routines: 'routines', files: 'files', trouble: 'setup' }[key]
+  const backToDraft = state.draft?.dirty && installing
+  let action
+  if (backToDraft) {
+    action = '<button type="button" class="primary" data-go="setup">입력 중인 설정으로 돌아가기</button>'
+  } else if (installing) {
+    action = state.instances.length < maxPcs
+      ? '<button type="button" class="primary" id="btn-guide-apply">이 설정으로 PC 연결</button>'
+      : `최대 ${maxPcs}대까지 등록할 수 있어.`
+  } else if (!activeInstance()) {
+    action = '<button type="button" class="primary" data-go="setup">PC 연결</button>'
+  } else {
+    action = `<button type="button" class="primary" data-go="${target}">${$(`tab-${target}`).textContent} 열기</button>`
+  }
+  body.innerHTML = `<div class="guide-content">
+    <header class="toolbar"><h1>${item.title}</h1><span class="conai-spacer"></span>${action}</header>
+    <ol class="guide-steps">${steps.map((step) => `<li><h2>${step.title}</h2>${guideDetails(step)}</li>`).join('')}</ol>
+    ${item.alternate ? `<details><summary>${item.alternate.title}</summary>${guideDetails(item.alternate)}</details>` : ''}
+    ${installing ? '<button type="button" class="ghost" data-topic="trouble">연결 문제 해결</button>' : ''}
+  </div>`
+  body.scrollTop = 0
+  $('view-guide').scrollTop = 0
+}
+
+async function copyCode(button) {
+  const text = button.closest('.command').querySelector('code').textContent
   try {
     await navigator.clipboard.writeText(text)
   } catch {
     const area = document.createElement('textarea')
     area.value = text
-    area.style.position = 'fixed'
-    area.style.opacity = '0'
+    area.className = 'clipboard-fallback'
     document.body.appendChild(area)
     area.select()
-    document.execCommand('copy')
+    const copied = document.execCommand('copy')
     area.remove()
+    button.focus()
+    if (!copied) {
+      button.textContent = '직접 복사해 줘'
+      return
+    }
   }
-  const orig = button.textContent
   button.textContent = '복사됨'
-  setTimeout(() => {
-    button.textContent = orig
-  }, 1400)
+  setTimeout(() => { button.textContent = '복사' }, 1400)
 }
 
-function openCreatePc(defaults = null) {
-  state.creating = true
-  state.tab = 'setup'
-  setStatus('status-setup', '')
-  renderAll({ fillForm: true, formDefaults: defaults })
-  $('f-id').focus()
+async function newChat() {
+  const { profile } = activeInstance()
+  if (!profile?.enabled || state.busy) return
+  setBusy(true)
+  try {
+    const thread = await call('/api/codex-chat/threads', jsonInit('POST', { profileId: profile.id }))
+    await api.navigation.openChat(thread.id)
+  } catch (error) {
+    status('display', error.message, 'error')
+  } finally {
+    setBusy(false)
+  }
 }
 
 function bindEvents() {
-  $('toggle-sidebar').addEventListener('click', () => {
-    state.sidebarOpen = !state.sidebarOpen
-    renderSidebar()
+  $('pc-menu').addEventListener('click', (event) => {
+    const button = event.target.closest('button')
+    if (!button) return
+    $('pc-menu').hidePopover()
+    if (button.id === 'btn-add-pc') return openCreatePc()
+    const id = button.dataset.pcId
+    if (!id || (state.activeId === id && !creating())) return
+    replaceDraft(() => {
+      selectInstance(id)
+      switchTab(state.tab)
+    })
   })
-
+  $('tabs').addEventListener('keydown', (event) => {
+    const tabs = [...$('tabs').children].filter((button) => !button.hidden)
+    const index = tabs.indexOf(event.target)
+    const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1 }[event.key]
+    if (next === undefined) return
+    event.preventDefault()
+    const target = tabs[(next + tabs.length) % tabs.length]
+    target.focus()
+    switchTab(target.dataset.tab)
+  })
   $('tabs').addEventListener('click', (event) => {
-    const btn = event.target.closest('button[data-tab]')
-    if (!btn) return
-    switchTab(btn.dataset.tab)
+    const tab = event.target.closest('button')?.dataset.tab
+    if (tab && tab !== state.tab) switchTab(tab)
   })
-
-  $('btn-add-pc').addEventListener('click', () => openCreatePc())
-  $('btn-add-pc-side').addEventListener('click', () => openCreatePc())
-  $('btn-empty-guide').addEventListener('click', () => switchTab('guide'))
-  $('btn-empty-add').addEventListener('click', () => openCreatePc(DEPLOY_GUIDES.compose.defaults))
-
-  $('pc-list').addEventListener('click', (event) => {
-    const btn = event.target.closest('button[data-pc-id]')
-    if (!btn) return
-    state.creating = false
-    state.activeId = btn.dataset.pcId
-    state.filesLoadedFor = null
-    setStatus('status-display', '')
-    setStatus('status-files', '')
-    setStatus('status-setup', '')
-    renderAll({ fillForm: state.tab === 'setup' })
-  })
-
-  $('btn-files-go-setup').addEventListener('click', () => openCreatePc(DEPLOY_GUIDES.compose.defaults))
-  $('btn-files-refresh').addEventListener('click', () => void refreshFiles(true))
-  $('btn-files-upload').addEventListener('click', () => $('files-input').click())
-  $('files-input').addEventListener('change', (event) => {
-    const input = event.target
-    if (input.files?.length) void uploadBrowserFiles(input.files)
-    input.value = ''
-  })
-  $('btn-files-pick-library').addEventListener('click', () => void pushPickedLibraryMedia().catch((e) => setStatus('status-files', e.message, 'error')))
-  $('files-list').addEventListener('click', (event) => {
-    const pullBtn = event.target.closest('button[data-file-pull]')
-    if (pullBtn) { void pullWorkspaceFile(pullBtn.dataset.filePull, false); return }
-    const libBtn = event.target.closest('button[data-file-library]')
-    if (libBtn) { void pullWorkspaceFile(libBtn.dataset.fileLibrary, true); return }
-    const delBtn = event.target.closest('button[data-file-delete]')
-    if (delBtn) {
-      const targetPath = delBtn.dataset.fileDelete
-      $('confirm-title').textContent = '워크스페이스 파일을 삭제할까?'
-      $('confirm-desc').textContent = `/data/workspace/${targetPath} 파일을 삭제해. 되돌릴 수 없어.`
-      state.pendingConfirm = async () => {
-        const inst = activeInstance()
-        if (!inst) return
-        try {
-          await call(`/api/agent-pc/instances/${encodeURIComponent(inst.id)}/files?path=${encodeURIComponent(targetPath)}`, { method: 'DELETE' })
-          await refreshFiles(true)
-          setStatus('status-files', `"${targetPath}" 파일을 삭제했어.`, 'ok')
-        } catch (error) {
-          setStatus('status-files', error.message, 'error')
-        }
+  $('workspace').addEventListener('click', (event) => {
+    const button = event.target.closest('button')
+    if (!button || state.busy) return
+    const { go, topic, open, thread, folder, file } = button.dataset
+    if (topic) switchTab('guide', topic)
+    if (go) switchTab(go)
+    if (open || thread) {
+      if (state.tab === 'routines') {
+        try { sessionStorage.setItem(returnToRoutines, state.activeId) } catch { /* Browser storage is optional. */ }
       }
-      $('confirm-dialog').showModal()
+      const navigation = thread ? api.navigation.openChat(Number(thread)) : api.navigation.open(open)
+      void navigation.catch((error) => status(state.tab, error.message, 'error'))
     }
+    if (folder !== undefined) void refreshFiles(folder)
+    if (file) {
+      const path = button.closest('[data-path]').dataset.path
+      const pc = activeInstance()
+      if (file === 'delete') {
+        ask('파일을 삭제할까?', `${pc.name}에서 /data/workspace/${path} 파일을 삭제해. 되돌릴 수 없어.`, '삭제', () => void handleFile(file, path, pc.id))
+      } else void handleFile(file, path, pc.id)
+    }
+    if (button.id === 'btn-guide-apply') openCreatePc(state.topic)
+    if (button.hasAttribute('data-copy')) void copyCode(button)
   })
-
-  $('btn-check-header').addEventListener('click', () => void runCheck().catch((e) => setStatus('status-display', e.message, 'error')))
-  $('btn-check-setup').addEventListener('click', () => void runCheck().catch((e) => setStatus('status-setup', e.message, 'error')))
-  $('btn-reload-screen').addEventListener('click', () => {
-    setStatus('status-display', '화면을 다시 연결하는 중…')
-    renderDisplayTab(true)
+  $('guide-select').addEventListener('change', (event) => switchTab('guide', event.target.value))
+  $('btn-install-help').addEventListener('click', () => switchTab('guide', state.draft.env))
+  $('btn-empty-add').addEventListener('click', () => {
+    if (creating()) switchTab('setup')
+    else openCreatePc()
   })
-  $('btn-go-display').addEventListener('click', () => switchTab('display', { reloadFrame: true }))
-
+  $('btn-check-header').addEventListener('click', checkCurrent)
+  $('btn-check-setup').addEventListener('click', checkCurrent)
+  $('btn-reload-screen').addEventListener('click', () => renderDisplay(activeInstance(), true))
+  $('btn-retry-screen').addEventListener('click', () => renderDisplay(activeInstance(), true))
   $('btn-fullscreen').addEventListener('click', async () => {
-    const stage = $('display-frame-wrap')
     try {
       if (document.fullscreenElement) await document.exitFullscreen()
-      else await stage.requestFullscreen()
+      else await $('display-frame-wrap').requestFullscreen()
     } catch {
-      const inst = activeInstance()
-      if (inst) window.open(displayIframeUrl(inst), '_blank', 'noopener')
+      window.open(displayIframeUrl(activeInstance()), '_blank', 'noopener')
     }
   })
-
-  $('btn-open-chat').addEventListener('click', () => {
-    void api.navigation.open('/chat')
+  $('btn-open-chat').addEventListener('click', newChat)
+  $('btn-profile').addEventListener('click', () => {
+    const profile = activeInstance().profile
+    if (!profile) return switchTab('setup')
+    void api.navigation.open(`/chat/profiles?profile=${profile.id}`).catch((error) => status('display', error.message, 'error'))
   })
-
-  $('f-opt-mcp').addEventListener('change', () => {
-    $('opt-mcp-detail').hidden = !$('f-opt-mcp').checked
+  $('btn-files-refresh').addEventListener('click', () => void refreshFiles())
+  $('file-search').addEventListener('input', renderFiles)
+  $('btn-files-upload').addEventListener('click', () => $('files-input').click())
+  $('files-input').addEventListener('change', (event) => {
+    const files = [...event.target.files]
+    event.target.value = ''
+    if (files.length) void sendFiles(files)
   })
-  $('f-opt-profile').addEventListener('change', () => {
-    $('opt-profile-detail').hidden = !$('f-opt-profile').checked
+  $('btn-files-pick-library').addEventListener('click', () => void sendFiles())
+  $('btn-routines-refresh').addEventListener('click', () => void refreshRoutines())
+  $('routine-prev').addEventListener('click', () => {
+    state.routinePages.pop()
+    $('view-routines').scrollTop = 0
+    void refreshRoutines()
   })
-  $('f-name').addEventListener('input', () => {
-    if (!state.profileNameEdited) {
-      const base = $('f-name').value.trim() || $('f-id').value.trim() || '에이전트 PC'
-      $('f-profile-name').value = `${base} (EGO)`
-    }
+  $('routine-next').addEventListener('click', () => {
+    state.routinePages.push(state.nextBefore)
+    $('view-routines').scrollTop = 0
+    void refreshRoutines()
   })
-  $('f-profile-name').addEventListener('input', () => {
-    state.profileNameEdited = $('f-profile-name').value.trim().length > 0
-  })
-
+  $('setup-form').addEventListener('input', onSetupInput)
   $('setup-form').addEventListener('submit', (event) => {
     event.preventDefault()
-    void handleSaveAndSetup(true)
+    void saveSetup(!$('btn-save-setup').hidden)
   })
-  $('btn-save-only').addEventListener('click', () => {
-    if (!$('setup-form').reportValidity()) return
-    void handleSaveAndSetup(false)
-  })
+  $('btn-save-only').addEventListener('click', () => void saveSetup(false))
+  $('btn-delete-pc').addEventListener('click', deletePc)
+  $('btn-cancel-add').addEventListener('click', () => replaceDraft(() => {
+    discardDraft()
+    switchTab('display')
+  }))
+  $('confirm-cancel').addEventListener('click', () => $('confirm-dialog').close())
+  $('confirm-ok').addEventListener('click', () => $('confirm-dialog').close('confirm'))
+  $('btn-retry').addEventListener('click', loadInstances)
+}
 
-  const dialog = $('confirm-dialog')
-  $('btn-delete-pc').addEventListener('click', () => {
-    const inst = activeInstance()
-    if (!inst) return
-    $('confirm-title').textContent = '에이전트 PC를 삭제할까?'
-    $('confirm-desc').textContent = `"${inst.name}" (${inst.id}) 연결 설정을 지워. 이미 등록된 외부 MCP 서버와 채팅 프로필은 그대로 남아.`
-    state.pendingConfirm = async () => {
-      try {
-        await call(`/api/agent-pc/instances/${encodeURIComponent(inst.id)}`, { method: 'DELETE' })
-        state.probes.delete(inst.id)
-        await refreshInstances()
-        setStatus('status-setup', '에이전트 PC 설정을 삭제했어.', 'ok')
-        switchTab(state.instances.length > 0 ? 'display' : 'guide')
-      } catch (error) {
-        setStatus('status-setup', error.message, 'error')
-      }
+async function loadInstances() {
+  $('btn-retry').hidden = true
+  $('startup-message').textContent = 'PC 목록을 불러오는 중…'
+  try {
+    state.instances = await call(instancesPath)
+    let previous
+    try {
+      previous = sessionStorage.getItem(returnToRoutines)
+      sessionStorage.removeItem(returnToRoutines)
+    } catch { /* Open the first PC when storage is disabled. */ }
+    const resume = state.instances.find((item) => item.id === previous)
+    state.activeId = resume?.id ?? state.instances[0]?.id ?? null
+    if (state.activeId) state.topic = 'chat'
+    $('startup').hidden = true
+    switchTab(resume ? 'routines' : 'display')
+    try {
+      state.models = await call('/api/codex-chat/model-options')
+    } catch (error) {
+      state.modelError = error
     }
-    dialog.showModal()
-  })
-  $('confirm-cancel').addEventListener('click', () => {
-    state.pendingConfirm = null
-    dialog.close()
-  })
-  $('confirm-ok').addEventListener('click', async () => {
-    const action = state.pendingConfirm
-    state.pendingConfirm = null
-    dialog.close()
-    if (action) await action()
-  })
-
-  $('guide-env').addEventListener('click', (event) => {
-    const btn = event.target.closest('button[data-env]')
-    if (!btn) return
-    state.guideEnv = btn.dataset.env
-    renderGuideTab()
-  })
-  $('btn-guide-apply').addEventListener('click', () => {
-    const guide = DEPLOY_GUIDES[state.guideEnv] ?? DEPLOY_GUIDES.compose
-    openCreatePc(guide.defaults)
-  })
-  $('guide-steps').addEventListener('click', (event) => {
-    const btn = event.target.closest('button[data-copy-idx]')
-    if (!btn) return
-    const guide = DEPLOY_GUIDES[state.guideEnv] ?? DEPLOY_GUIDES.compose
-    const step = guide.steps[Number(btn.dataset.copyIdx)]
-    if (step) void copyCode(step.code, btn)
-  })
+    if (state.draft) renderModelOptions()
+    if (activeInstance()) renderConnection(activeInstance())
+  } catch (error) {
+    const forbidden = error.status === 401 || error.status === 403
+    $('startup-message').textContent = forbidden ? '관리자 계정으로 로그인해야 에이전트 PC를 사용할 수 있어.' : error.message
+    $('btn-retry').hidden = forbidden
+  }
 }
 
 async function boot() {
-  bindEvents()
+  function requireAccess() {
+    if (!$('startup').hidden) throw new Error('PC 목록에 접근할 수 없어.')
+    if (state.busy || $('confirm-dialog').open) throw new Error('진행 중인 작업을 먼저 마쳐 줘.')
+  }
   api = await connectPlugin({
-    'agent-pc.select_instance': async (args = {}) => {
-      if (typeof args.id === 'string' && state.instances.some((item) => item.id === args.id)) {
-        state.creating = false
-        state.activeId = args.id
+    'agent-pc.select_instance': async ({ id, tab, topic } = {}) => {
+      requireAccess()
+      if (id && !state.instances.some((item) => item.id === id)) throw new Error('등록된 PC를 선택해 줘.')
+      if (id && (id !== state.activeId || creating())) {
+        if (state.draft?.dirty) throw new Error('연결 설정에 저장하지 않은 내용이 있어.')
+        selectInstance(id)
       }
-      if (args.tab === 'display' || args.tab === 'files' || args.tab === 'setup' || args.tab === 'guide') {
-        state.tab = args.tab
-      }
-      renderAll({ fillForm: state.tab === 'setup' })
+      const target = topic ? 'guide' : tab ?? state.tab
+      if (!$(`tab-${target}`) || (topic && !Object.hasOwn(topics, topic))) throw new Error('열 수 없는 항목이야.')
+      await switchTab(target, topic)
     },
-    'agent-pc.check_status': async (args = {}) => {
-      await runCheck(typeof args.id === 'string' ? args.id : state.activeId)
+    'agent-pc.check_status': async ({ id } = {}) => {
+      requireAccess()
+      await runCheck(id || state.activeId)
     },
     'agent-pc.reload_screen': async () => {
-      state.tab = 'display'
-      renderAll({ reloadFrame: true })
+      requireAccess()
+      if (!activeInstance()) throw new Error('다시 연결할 PC가 없어.')
+      switchTab('display', undefined, true)
     },
   })
-
-  try {
-    await Promise.all([refreshInstances(), loadModelOptions()])
-    if (state.instances.length === 0) {
-      state.tab = 'display'
-    }
-  } catch (error) {
-    if (error.status === 401 || error.status === 403) {
-      state.forbidden = true
-    } else {
-      setStatus('status-display', error.message, 'error')
-    }
-  }
-
-  renderAll({ fillForm: state.tab === 'setup' })
+  buildGuideMenu()
+  bindEvents()
+  $('btn-files-pick-library').hidden = !api.supports('pickMedia')
+  await loadInstances()
 }
 
-void boot()
+void boot().catch(() => {
+  $('startup-message').textContent = 'CoNAI에 연결하지 못했어. 페이지를 새로고침해 줘.'
+})

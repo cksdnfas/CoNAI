@@ -96,6 +96,24 @@ export const ChatRoutineStore = {
   forThread(threadId: number) {
     return (table().prepare('SELECT * FROM chat_routines WHERE thread_id = ? ORDER BY id').all(threadId) as RoutineRow[]).map(toRoutine)
   },
+  /** A group's representative profile does not own its routines. Only link rooms the requester can open. */
+  forProfile(profileId: number, accountId: number | null, before: number) {
+    const pageSize = 50
+    const rows = table().prepare(`
+      SELECT r.id, r.name, r.status, r.schedule_type AS scheduleType, r.run_at AS runAt,
+        r.daily_time AS dailyTime, r.timezone, r.interval_minutes AS intervalMinutes,
+        r.run_count AS runCount, r.max_run_count AS maxRunCount, r.next_run_at AS nextRunAt,
+        r.last_result AS lastResult, r.last_error AS lastError, r.stop_reason AS stopReason,
+        CASE WHEN t.account_id IS ? THEN t.id END AS threadId
+      FROM chat_routines r LEFT JOIN codex_chat_threads t ON t.id = r.thread_id
+      WHERE r.id < ? AND ((r.target = 'dedicated' AND r.profile_id = ?)
+        OR (r.target = 'room' AND t.kind = 'direct' AND t.profile_id = ?))
+      ORDER BY r.id DESC LIMIT ?
+    `).all(accountId, before, profileId, profileId, pageSize + 1) as Array<Pick<ChatRoutine,
+      'id' | 'name' | 'status' | 'scheduleType' | 'runAt' | 'dailyTime' | 'timezone' | 'intervalMinutes' |
+      'runCount' | 'maxRunCount' | 'nextRunAt' | 'lastResult' | 'lastError' | 'stopReason' | 'threadId'>>
+    return { items: rows.slice(0, pageSize), nextBefore: rows.length > pageSize ? rows[pageSize - 1].id : null }
+  },
   create(values: RoutinePatch & Pick<RoutineRow, 'name' | 'target' | 'message' | 'schedule_type' | 'timezone' | 'status'>) {
     const keys = Object.keys(values) as Array<keyof RoutinePatch>
     const info = table().prepare(`INSERT INTO chat_routines (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`).run(...keys.map((key) => values[key] ?? null))

@@ -60,6 +60,18 @@ router.get('/', asyncHandler(async (req: Request, res: Response) => {
   res.json({ success: true, data: routines.map(view) })
 }))
 
+router.get('/profiles/:profileId', (req, res) => {
+  const { profileId } = req.params
+  const before = req.query.before ?? String(Number.MAX_SAFE_INTEGER)
+  if (![profileId, before].every((value) => typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)))) {
+    res.status(400).json({ success: false, error: '프로필이나 루틴 번호를 확인해 줘.' })
+    return
+  }
+  const page = ChatRoutineStore.forProfile(Number(profileId), getRequesterAccountId(req), Number(before))
+  const items = page.items.map((row) => ({ ...row, running: ChatRoutineRunner.isRunning(row.id) }))
+  res.json({ success: true, data: { items, nextBefore: page.nextBefore, paused: AutomationSwitch.isPaused() } })
+})
+
 router.post('/', asyncHandler(async (req: Request, res: Response) => {
   try {
     res.status(201).json({ success: true, data: view(saveChatRoutine(null, req.body, getRequesterAccountId(req))) })

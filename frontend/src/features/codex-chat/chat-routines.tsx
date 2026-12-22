@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type SyntheticEvent } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { MessageSquare, Pause, Play, Plus, Rocket, SquarePen, Trash2 } from 'lucide-react'
 import { CHAT_ROUTINE_LIMITS, type ChatPageData } from '@conai/shared'
@@ -191,10 +192,10 @@ type Draft = {
   active: boolean
 }
 
-function draftOf(routine: ChatRoutineView | null, presetThreadId: number | null): Draft {
+function draftOf(routine: ChatRoutineView | null, presetThreadId: number | null, presetProfileId: string): Draft {
   if (!routine) {
     return {
-      name: '', target: presetThreadId !== null ? 'room' : 'dedicated', profileId: '', threadId: presetThreadId !== null ? String(presetThreadId) : '', message: '',
+      name: '', target: presetThreadId !== null ? 'room' : 'dedicated', profileId: presetProfileId, threadId: presetThreadId !== null ? String(presetThreadId) : '', message: '',
       schedule: { type: 'daily', runAt: toDateTimeLocal(null), intervalMinutes: 60, dailyTime: '09:00', maxRuns: null },
       chainLimit: 3, active: true,
     }
@@ -211,18 +212,24 @@ function draftOf(routine: ChatRoutineView | null, presetThreadId: number | null)
 }
 
 /** Add or edit one routine. `presetThreadId` starts a new routine on that room (the chat menu). */
-export function ChatRoutineEditor({ open, routine, presetThreadId = null, onClose }: { open: boolean; routine: ChatRoutineView | null; presetThreadId?: number | null; onClose: () => void }) {
+export function ChatRoutineEditor({ open, routine, presetThreadId = null, presetProfileId = '', onClose }: {
+  open: boolean
+  routine: ChatRoutineView | null
+  presetThreadId?: number | null
+  presetProfileId?: string
+  onClose: () => void
+}) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const { showSnackbar } = useSnackbar()
-  const [draft, setDraft] = useState<Draft>(() => draftOf(routine, presetThreadId))
-  const [baseline, setBaseline] = useState(() => JSON.stringify(draftOf(routine, presetThreadId)))
+  const [draft, setDraft] = useState<Draft>(() => draftOf(routine, presetThreadId, presetProfileId))
+  const [baseline, setBaseline] = useState(() => JSON.stringify(draft))
   useEffect(() => {
     if (!open) return
-    const next = draftOf(routine, presetThreadId)
+    const next = draftOf(routine, presetThreadId, presetProfileId)
     setDraft(next)
     setBaseline(JSON.stringify(next))
-  }, [open, routine, presetThreadId])
+  }, [open, routine, presetThreadId, presetProfileId])
   const profilesQuery = useQuery({ queryKey: CHAT_PROFILES_QUERY_KEY, queryFn: listChatProfiles, staleTime: 30_000, enabled: open })
   const threadsQuery = useChatRoomSummaries(draft.threadId ? [Number(draft.threadId)] : [], open)
   const profiles = useMemo(() => profilesQuery.data ?? [], [profilesQuery.data])
@@ -259,7 +266,7 @@ export function ChatRoutineEditor({ open, routine, presetThreadId = null, onClos
   })
   const dirty = JSON.stringify(draft) !== baseline
   const scheduleReady = draft.schedule.type === 'once' ? Boolean(draft.schedule.runAt) : draft.schedule.type === 'daily' ? /^\d{2}:\d{2}$/.test(draft.schedule.dailyTime) : draft.schedule.intervalMinutes > 0
-  const canSave = !save.isPending && Boolean(draft.name.trim() && draft.message.trim() && (draft.target === 'room' ? draft.threadId : draft.profileId)) && scheduleReady && (dirty || !routine)
+  const canSave = !save.isPending && Boolean(draft.name.trim() && draft.message.trim() && (draft.target === 'room' ? draft.threadId : profilesById.has(Number(draft.profileId)))) && scheduleReady && (dirty || !routine)
   const submit = (event?: SyntheticEvent) => {
     event?.preventDefault()
     if (canSave) save.mutate()
@@ -342,13 +349,26 @@ function AutomationSwitchControl() {
 export function ChatSettingsRoutines({ active = true }: { active?: boolean }) {
   const { t } = useI18n()
   const query = useChatRoutines()
-  const [editing, setEditing] = useState<ChatRoutineView | null>(null)
-  const [editorOpen, setEditorOpen] = useState(false)
+  const [params, setParams] = useSearchParams()
+  const [editor, setEditor] = useState<{ routine: ChatRoutineView | null; profileId?: string } | null>(null)
   const routines = query.data ?? []
-  const open = (routine: ChatRoutineView | null) => {
-    setEditing(routine)
-    setEditorOpen(true)
-  }
+  const open = (routine: ChatRoutineView | null) => setEditor({ routine })
+  // Consume a link once so a background refresh cannot replace an in-progress draft.
+  useEffect(() => {
+    const id = params.get('routine')
+    const profileId = params.get('newProfile')
+    if (editor || (!id && !profileId) || (id && !query.data)) return
+    if (id) {
+      const routine = query.data?.find((item) => String(item.id) === id)
+      if (routine) setEditor({ routine })
+    } else if (profileId && /^[1-9]\d*$/.test(profileId) && Number.isSafeInteger(Number(profileId))) {
+      setEditor({ routine: null, profileId })
+    }
+    const next = new URLSearchParams(params)
+    next.delete('routine')
+    next.delete('newProfile')
+    setParams(next, { replace: true })
+  }, [params, setParams, query.data, editor])
   useRoutinesChatPage(routines, active)
   return (
     <div className="scroll-mt-36 space-y-3" data-settings-group="routines" data-setting-id="chat.routines">
@@ -361,7 +381,7 @@ export function ChatSettingsRoutines({ active = true }: { active?: boolean }) {
       {query.isLoading ? null : routines.length === 0
         ? <EmptyState title={t({ ko: '루틴이 없어', en: 'No routines' })} />
         : <div className="border-t border-line"><ChatRoutineRows routines={routines} onEdit={open} /></div>}
-      <ChatRoutineEditor open={editorOpen} routine={editing} onClose={() => setEditorOpen(false)} />
+      <ChatRoutineEditor open={editor !== null} routine={editor?.routine ?? null} presetProfileId={editor?.profileId} onClose={() => setEditor(null)} />
     </div>
   )
 }
