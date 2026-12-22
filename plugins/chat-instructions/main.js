@@ -1,4 +1,4 @@
-import { connectPlugin } from './conai-plugin.js'
+import { busy, connectPlugin, errorText } from './conai-plugin.js'
 
 const $ = (id) => document.getElementById(id)
 const status = $('status'), list = $('rules'), profileSelect = $('profile'), text = $('text'), saveButton = $('save'), cancelButton = $('cancel')
@@ -20,11 +20,13 @@ function render() {
     body.append(line, target)
     const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'ghost'
     toggle.textContent = rule.enabled ? '끄기' : '켜기'
-    toggle.onclick = () => send({ op: 'save', id: rule.id, profileId: rule.profileId, text: rule.text, enabled: !rule.enabled })
+    toggle.onclick = () => busy(toggle, () => send({ op: 'save', id: rule.id, profileId: rule.profileId, text: rule.text, enabled: !rule.enabled }))
     const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'ghost'; edit.textContent = '고치기'
     edit.onclick = () => { editing = rule.id; text.value = rule.text; profileSelect.value = rule.profileId === null ? '' : String(rule.profileId); saveButton.textContent = '저장'; cancelButton.hidden = false; text.focus(); publish() }
     const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'ghost destructive'; remove.textContent = '지우기'
-    remove.onclick = () => send({ op: 'delete', id: rule.id })
+    remove.onclick = async () => {
+      if (await api.ui.confirm({ title: '이 규칙을 지울까?', description: rule.text.slice(0, 200), confirmLabel: '지우기', danger: true })) await busy(remove, () => send({ op: 'delete', id: rule.id }))
+    }
     item.append(body, toggle, edit, remove)
     return item
   }))
@@ -43,17 +45,17 @@ async function send(body) {
     render()
     return true
   } catch (error) {
-    status.textContent = error.message
+    api.ui.notify(errorText(error), { tone: 'error' })
     return false
   }
 }
 
 // Sandboxed pages can't submit forms, so the button saves directly.
-saveButton.addEventListener('click', async () => {
+saveButton.addEventListener('click', () => busy(saveButton, async () => {
   const profileId = profileSelect.value ? Number(profileSelect.value) : null
   const current = rules.find((rule) => rule.id === editing)
   if (await send({ op: 'save', id: editing ?? undefined, profileId, text: text.value, enabled: current ? !!current.enabled : true })) reset()
-})
+}))
 cancelButton.onclick = reset
 text.addEventListener('input', publish)
 

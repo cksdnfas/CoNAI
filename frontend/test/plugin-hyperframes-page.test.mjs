@@ -1,28 +1,13 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs/promises'
 import { test } from 'node:test'
-import { build } from 'esbuild'
-import { JSDOM } from 'jsdom'
-import { fileURLToPath } from 'node:url'
 import { starter } from '../../plugins/hyperframes/project.mjs'
-
-const plugin = file => fileURLToPath(new URL(`../../plugins/hyperframes/${file}`, import.meta.url))
+import { openPluginPage } from './support/pluginPage.ts'
 
 test('editor keeps later edits and their recovery revision during save, and cancels project switching without losing the draft', async t => {
-  const dom = new JSDOM(await fs.readFile(plugin('index.html'), 'utf8'), { runScripts: 'outside-only', url: 'https://plugin.invalid/' })
-  t.after(() => dom.window.close())
-  const { window } = dom, doc = window.document
-  window.TextEncoder = TextEncoder
-  window.matchMedia = () => ({ matches: true, addEventListener: () => {} })
-  window.HTMLMediaElement.prototype.pause = () => {}
-  window.HTMLMediaElement.prototype.load = () => {}
-  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
-  window.HTMLDialogElement.prototype.close = function () { this.open = false }
-  window.ResizeObserver = class { observe() {} }
   let handlers, snapshot, stored = null, storageRevision = null, sequence = 0, finishSave, savingArgs
   const previews = [], wait = ms => new Promise(resolve => setTimeout(resolve, ms))
   const fileId = '1'.repeat(32), revision = 'a'.repeat(64)
-  window.connectForTest = registered => {
+  const dom = await openPluginPage('hyperframes', registered => {
     handlers = registered
     return {
       files: [], publish: value => { snapshot = value }, onSaved: () => {},
@@ -48,16 +33,14 @@ test('editor keeps later edits and their recovery revision during save, and canc
         if (tool === 'search_images') return { status: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({ images: [], total: 0 }) }] } }
         savingArgs = args; return new Promise(resolve => { finishSave = resolve })
       } },
+      ui: { ready() {}, keepClear() {}, notify() {}, confirm: async () => true },
     }
-  }
-  const bundle = await build({ entryPoints: [plugin('main.js')], bundle: true, write: false, format: 'esm', plugins: [{
-    name: 'host-boundary', setup(builder) {
-      builder.onResolve({ filter: /conai-plugin\.js$/ }, () => ({ path: 'host', namespace: 'test-host' }))
-      builder.onLoad({ filter: /.*/, namespace: 'test-host' }, () => ({ contents: 'export const connectPlugin = handlers => window.connectForTest(handlers)' }))
-    },
-  }] })
-  await window.eval(`(async () => {${bundle.outputFiles[0].text}\n})()`)
+  })
+  t.after(() => dom.window.close())
+  const { window } = dom, doc = window.document
   const input = (id, value) => { doc.getElementById(id).value = value; doc.getElementById(id).dispatchEvent(new window.Event('input')) }
+  // A new project starts on the start screen; leaving it draws the preview.
+  doc.getElementById('start-blank').click()
   // The live preview opens once with the runtime appended and package scripts mapped, then redraws in place only when the html changes.
   await wait(50)
   assert.equal(previews.map(item => item.method).join(), 'open')
@@ -83,14 +66,30 @@ test('editor keeps later edits and their recovery revision during save, and canc
   assert.equal(stored.project.title, '저장 중 추가 편집')
   assert.equal(JSON.parse(savingArgs.document).title, '저장 요청 시점')
 
-  await doc.getElementById('projects').onclick()
-  const opening = doc.querySelector('#project-list button').onclick()
+  await handlers['hyperframes.projects']({})
+  doc.querySelector('#project-list button').click()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(doc.getElementById('leave-dialog').open, true)
-  doc.getElementById('leave-cancel').click()
-  await opening
+  assert.equal(doc.getElementById('choice-dialog').open, true)
+  ;[...doc.querySelectorAll('#choice-foot button')].find(button => button.textContent === '계속 편집').click()
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(doc.getElementById('title').value, '저장 중 추가 편집')
   assert.equal(snapshot.dirty, true)
   await assert.rejects(handlers['hyperframes.open']({ fileId }), /미저장 초안/)
   assert.equal(stored.project.title, '저장 중 추가 편집')
+
+  // Undoing back to the saved project leaves nothing to save; redoing does.
+  const again = handlers['hyperframes.save']({})
+  await Promise.resolve()
+  finishSave({ id: 'request-2', status: 'completed', result: { fileId, revision, project: JSON.parse(savingArgs.document) } })
+  await again
+  assert.equal(snapshot.dirty, false)
+  input('title', '되돌릴 편집')
+  assert.equal(snapshot.dirty, true)
+  doc.getElementById('undo').click()
+  await wait(0)
+  assert.equal(doc.getElementById('title').value, '저장 중 추가 편집')
+  assert.equal(snapshot.dirty, false)
+  doc.getElementById('redo').click()
+  await wait(0)
+  assert.equal(snapshot.dirty, true)
 })

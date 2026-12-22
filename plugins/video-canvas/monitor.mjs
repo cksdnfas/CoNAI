@@ -1,3 +1,6 @@
+import { t } from './lang.mjs'
+import { drawOrder } from './timeline.mjs'
+
 const font = size => `700 ${size}px "Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", sans-serif`
 const ramp = (elapsed, duration) => duration ? Math.max(0, Math.min(1, elapsed / duration)) : 1
 
@@ -14,7 +17,7 @@ function fit(clip, media, canvas) {
 }
 
 /** Timeline seconds own the transport. Decoders follow their clip's source seconds. */
-export function createMonitor(canvas, { onTime, onPlaying, onError, urlFor }) {
+export function createMonitor(canvas, { onTime, onPlaying, onWaiting, onError, urlFor }) {
   const ctx = canvas.getContext('2d', { alpha: false })
   const pool = new Map()
   let plan, active = [], boundary = 0, audio, muted = false
@@ -53,7 +56,7 @@ export function createMonitor(canvas, { onTime, onPlaying, onError, urlFor }) {
     return fit(clip, pool.get(clip.id)?.media, canvas)
   }
 
-  function draw(t, incoming) {
+  function draw(now, incoming) {
     const { width: w, height: h } = canvas
     ctx.fillStyle = '#000'
     ctx.fillRect(0, 0, w, h)
@@ -63,7 +66,7 @@ export function createMonitor(canvas, { onTime, onPlaying, onError, urlFor }) {
       if (clip.track === 'video') {
         // Add weighted images on black so letterboxing dissolves along with the picture.
         if (incoming) {
-          const mix = ramp(t - incoming.at, incoming.transition)
+          const mix = ramp(now - incoming.at, incoming.transition)
           ctx.globalCompositeOperation = 'lighter'
           ctx.globalAlpha = clip === incoming ? mix : 1 - mix
         }
@@ -74,13 +77,13 @@ export function createMonitor(canvas, { onTime, onPlaying, onError, urlFor }) {
         const { x, y, width, height } = fit(clip, item?.media, canvas)
         if (item?.ready) ctx.drawImage(item.media, x * w, y * h, width * w, height * h)
         else if (!playing && (!item || item.failed)) {
-          ctx.fillStyle = '#1c2028'
+          ctx.fillStyle = '#1c1c1c'
           ctx.fillRect(x * w, y * h, width * w, height * h)
-          ctx.fillStyle = '#d5d9e2'
+          ctx.fillStyle = '#d6d3d1'
           ctx.textAlign = 'center'
           ctx.textBaseline = 'middle'
           ctx.font = font(Math.min(h * 0.038, height * h * 0.2))
-          ctx.fillText(`${clip.name} · ${clip.pendingLabel ?? '미리보기 불가'}`, (x + width / 2) * w, (y + height / 2) * h, width * w * 0.9)
+          ctx.fillText(`${clip.name} · ${clip.pendingLabel ?? t({ ko: '미리보기 불가', en: 'No preview' })}`, (x + width / 2) * w, (y + height / 2) * h, width * w * 0.9)
         }
       }
       ctx.restore()
@@ -113,6 +116,9 @@ export function createMonitor(canvas, { onTime, onPlaying, onError, urlFor }) {
       media.playsInline = true
       media.muted = true
       media.onloadedmetadata = media.onloadeddata = media.oncanplay = media.onseeked = schedule
+      // The picture can come after its event, and a canvas drawn in between stays black: draw again with every frame that arrives.
+      const arrived = () => { schedule(); media.requestVideoFrameCallback?.(arrived) }
+      arrived()
     }
     media.onerror = () => { item.failed = true; schedule() }
     media.src = url
@@ -166,14 +172,14 @@ export function createMonitor(canvas, { onTime, onPlaying, onError, urlFor }) {
     return media.readyState >= (playing && desired + clip.speed / plan.fps < end ? 3 : 2)
   }
 
-  function start(item, t, incoming) {
+  function start(item, now, incoming) {
     const { media, clip } = item
     media.muted = muted || !clip.volume
     if (clip.volume) {
-      const elapsed = Math.max(0, t - clip.at), remaining = clip.duration - elapsed
+      const elapsed = Math.max(0, now - clip.at), remaining = clip.duration - elapsed
       let level = clip.volume * ramp(elapsed, clip.fadeIn) * ramp(remaining, clip.fadeOut)
       if (clip.track === 'video' && incoming) {
-        const mix = ramp(t - incoming.at, incoming.transition)
+        const mix = ramp(now - incoming.at, incoming.transition)
         level *= clip === incoming ? mix : 1 - mix
       }
       if (audio && !item.gain) {
@@ -196,7 +202,7 @@ export function createMonitor(canvas, { onTime, onPlaying, onError, urlFor }) {
       if (item.request !== request || pool.get(clip.id) !== item || error.name === 'AbortError') return
       if (error.name === 'NotAllowedError') {
         pause()
-        onError('브라우저가 재생을 차단했습니다. 재생 버튼을 눌러 주세요.')
+        onError(t({ ko: '브라우저가 재생을 막았어. 재생을 눌러줘.', en: 'The browser blocked playback. Press Play.' }))
       } else { item.failed = true; schedule() }
     })
   }
@@ -208,13 +214,13 @@ export function createMonitor(canvas, { onTime, onPlaying, onError, urlFor }) {
 
   function render(now, retry = false) {
     const frame = Math.min(Math.floor(time * plan.fps + 1e-7), Math.round(plan.duration * plan.fps) - 1)
-    const t = Math.max(0, frame / plan.fps)
-    if (t + 1e-7 >= boundary) select(t, retry)
-    const incoming = active.find(c => c.track === 'video' && t < c.at + c.transition - 1e-7)
+    const at = Math.max(0, frame / plan.fps)
+    if (at + 1e-7 >= boundary) select(at, retry)
+    const incoming = active.find(c => c.track === 'video' && at < c.at + c.transition - 1e-7)
     let ready = true
     for (const item of pool.values()) {
-      const upcoming = item.clip.at > t + 1e-7
-      item.ready = !item.failed && prepare(item, playing ? time : t)
+      const upcoming = item.clip.at > at + 1e-7
+      item.ready = !item.failed && prepare(item, playing ? time : at)
       if (upcoming) continue
       if (playing && !item.ready && !item.failed) {
         ready = false
@@ -225,16 +231,17 @@ export function createMonitor(canvas, { onTime, onPlaying, onError, urlFor }) {
       }
       if (item.failed && !item.reported) {
         item.reported = true
-        onError(`${item.clip.name} 미리보기를 불러올 수 없습니다.`)
+        onError(t({ ko: `${item.clip.name} 미리보기를 불러오지 못했어.`, en: `Could not load the preview of ${item.clip.name}.` }))
       }
     }
     for (const item of pool.values()) {
       if (item.type === 'img') continue
-      if (playing && ready && item.ready && !item.exhausted && item.clip.at <= t + 1e-7) start(item, time, incoming)
+      if (playing && ready && item.ready && !item.exhausted && item.clip.at <= at + 1e-7) start(item, time, incoming)
       else stop(item)
     }
     clock = playing && ready ? now : null
-    draw(t, incoming)
+    draw(at, incoming)
+    onWaiting([...pool.values()].some(item => item.type !== 'audio' && item.clip.at <= at + 1e-7 && !item.ready && !item.failed))
     if (playing && ready) schedule()
     onTime(time)
   }
@@ -268,12 +275,12 @@ export function createMonitor(canvas, { onTime, onPlaying, onError, urlFor }) {
   function enableAudio() {
     if (!window.AudioContext || !plan.clips.some(c => c.ref && c.volume && (c.kind === 'audio' || c.kind === 'video'))) return
     audio ??= new AudioContext()
-    if (audio.state === 'suspended') audio.resume().catch(() => { if (!destroyed) onError('오디오를 재생할 수 없습니다.') })
+    if (audio.state === 'suspended') audio.resume().catch(() => { if (!destroyed) onError(t({ ko: '소리를 재생하지 못했어.', en: 'Could not play the audio.' })) })
   }
 
   function setPlan(next) {
     if (destroyed) return
-    plan = next
+    plan = { ...next, clips: drawOrder(next.clips) }
     if (canvas.width !== plan.width) canvas.width = plan.width
     if (canvas.height !== plan.height) canvas.height = plan.height
     if (playing && !audio) enableAudio()

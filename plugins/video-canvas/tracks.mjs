@@ -1,9 +1,13 @@
-import { icon, iconButton, esc, clamp, patch, sourceUrl } from './util.mjs'
+import { patch } from './conai-plugin.js'
+import { t } from './lang.mjs'
+import { icon, iconButton, esc, clamp, sourceUrl } from './util.mjs'
 
 const NODE = 'application/x-conai-node'
 const TRACKS = {
-  video: ['영상', 'video'], overlay: ['겹치기', 'layers'], audio: ['오디오', 'music'], text: ['자막', 'type'],
+  video: [t({ ko: '영상', en: 'Video' }), 'video'], overlay: [t({ ko: '겹치기', en: 'Overlay' }), 'layers'],
+  audio: [t({ ko: '소리', en: 'Audio' }), 'music'], text: [t({ ko: '자막', en: 'Caption' }), 'type'],
 }
+const clipSound = t({ ko: '원본 소리', en: 'Clip audio' })
 const pad = n => String(n).padStart(2, '0')
 function clock(seconds, precise = true) {
   const ticks = Math.round(seconds * 100)
@@ -22,7 +26,7 @@ function stack(clips) {
 
 function waveform(canvas, clip, values) {
   if (!canvas.isConnected || !values?.length) return
-  const width = canvas.width = Math.min(4096, canvas.clientWidth)
+  const width = canvas.width = Math.min(16384, canvas.clientWidth)
   const height = canvas.height = canvas.clientHeight
   const context = canvas.getContext('2d')
   context.fillStyle = window.getComputedStyle(canvas).color
@@ -78,20 +82,27 @@ function sampleStrip(clip, count, signal) {
   })
 }
 
-export function createTracks(root, { seek, select, edit, dropAsset, notice, thumb, peaks, onZoom, transition }) {
+export function createTracks(root, { seek, select, clear, edit, dropAsset, notice, thumb, peaks, onZoom, transition, locked, onLock, menu }) {
   root.innerHTML = `<div class="vc-track-space">
     <div class="vc-track-row vc-track-top"><div class="vc-track-label"><time></time></div>
-      <div class="vc-track-ruler" role="slider" tabindex="0" aria-label="재생 위치" aria-valuemin="0">
+      <div class="vc-track-ruler" role="slider" tabindex="0" aria-label="${t({ ko: '재생 위치', en: 'Playhead' })}" aria-valuemin="0">
         <div class="vc-track-labels"></div><i></i>
       </div>
     </div>
-    <div class="vc-track-lanes"></div><div class="vc-track-playhead"></div><div class="vc-track-marker" hidden></div>
+    <div class="vc-track-lanes"></div><div class="vc-track-playhead"></div><div class="vc-track-marker" hidden><b></b></div>
   </div>`
   const space = root.firstElementChild, ruler = root.querySelector('.vc-track-ruler'), time = root.querySelector('time')
   const lanes = root.querySelector('.vc-track-lanes'), labels = ruler.firstElementChild, marker = root.querySelector('.vc-track-marker')
-  const controller = new window.AbortController(), locked = new Set()
-  const on = (name, fn) => root.addEventListener(name, fn, { signal: controller.signal })
-  let plan, selected, clips, videos, drag, scale = 1, pixels = 1, now = 0, snap = true
+  const controller = new window.AbortController(), playhead = root.querySelector('.vc-track-playhead'), heads = [playhead, ruler.querySelector('i')]
+  const on = (name, fn, options) => root.addEventListener(name, fn, { signal: controller.signal, ...options })
+  const isLocked = track => locked.includes(track)
+  function lock(track) {
+    const at = locked.indexOf(track)
+    if (at < 0) locked.push(track)
+    else locked.splice(at, 1)
+    render(plan, selected); onLock()
+  }
+  let plan, selected, clips, videos, drag, hold, pinch, touched = false, scale = 1, pixels = 1, now = 0, snap = true
   const grid = sec => Math.round(sec * plan.fps) / plan.fps
   const pointer = e => (e.clientX - ruler.getBoundingClientRect().left) / pixels
   const visible = () => root.clientWidth - ruler.offsetLeft
@@ -104,9 +115,10 @@ export function createTracks(root, { seek, select, edit, dropAsset, notice, thum
     const cells = Math.max(1, Math.round(poster.clientWidth / tile))
     if (poster.clientWidth < 50 || !sourceUrl(clip.ref)) return
     const count = Math.min(10, cells)
-    const key = [clip.id, clip.fingerprint, clip.takeId, clip.in, clip.out, count].join(':')
-    if (poster.dataset.strip === key) return
-    poster.dataset.strip = key
+    const key = [clip.id, clip.fingerprint, clip.takeId, clip.in, clip.out, count].join(':'), drawn = `${key}:${cells}`
+    // The same samples are laid out again when the clip got wider or narrower, so a picture always keeps its 16:9.
+    if (poster.dataset.strip === drawn) return
+    poster.dataset.strip = drawn
     let entry = strips.get(key)
     if (!entry) {
       entry = {}
@@ -129,9 +141,9 @@ export function createTracks(root, { seek, select, edit, dropAsset, notice, thum
     entry.poster = poster
     const strip = await entry.promise
     entry.poster = null
-    if (!strip || !poster.isConnected || poster.dataset.strip !== key) return
+    if (!strip || !poster.isConnected || poster.dataset.strip !== drawn) return
     const canvas = document.createElement('canvas')
-    canvas.width = Math.min(2048, cells * 128)
+    canvas.width = Math.min(16384, cells * 128)
     canvas.height = 72
     const ctx = canvas.getContext('2d')
     for (let i = 0; i < cells; i++) {
@@ -163,35 +175,39 @@ export function createTracks(root, { seek, select, edit, dropAsset, notice, thum
   function clipButton(clip, index, original, previous) {
     const { id, name, track, duration, at, volume, transition } = clip
     const sound = original || track === 'audio', poster = !sound && track !== 'text'
-    const level = volume ? Math.round(20 * Math.log10(volume)) + ' dB' : '음소거'
-    const label = original ? '원본 오디오' : track === 'text' ? clip.text : name
-    const title = `${label} · ${clock(at)} – ${clock(at + duration)}${sound ? ' · ' + level : ''}${transition ? ' · 디졸브 ' + transition.toFixed(2) + '초' : ''}`
-    const state = clip.pendingLabel || (sound ? level : clip.speed !== 1 ? clip.speed + '×' : '')
+    const level = volume ? Math.round(volume * 100) + '%' : t({ ko: '음소거', en: 'Muted' })
+    const label = original ? clipSound : track === 'text' ? clip.text : name
+    const title = `${label} · ${clock(at)} – ${clock(at + duration)}${sound ? ' · ' + level : ''}${transition ? t({ ko: ` · 디졸브 ${transition.toFixed(2)}초`, en: ` · Dissolve ${transition.toFixed(2)}s` }) : ''}`
+    const state = (!original || !clip.ref) && clip.pendingLabel || (sound ? volume === 1 ? '' : level : clip.speed !== 1 ? clip.speed + '×' : '')
     const version = [clip.takeId, clip.fingerprint, clip.in, clip.out, clip.fadeIn, clip.fadeOut, clip.sourceDuration, volume].join(':')
     const media = sound ? '<canvas aria-hidden="true"></canvas>' : poster ? '<span class="vc-track-poster"></span>' : ''
     const continuous = original && previous && previous.volume === volume && !!previous.ref === !!clip.ref && previous.at + previous.duration >= at - 1e-7
-    return `<button type="button" class="vc-track-clip" data-track-clip="${esc(id)}" ${original ? 'data-original' : ''}
-      ${media && clip.ref ? 'data-media="' + esc(version) + '"' : ''} style="--at:${at};--duration:${duration}" title="${esc(title)}" aria-label="${esc(title)}">
-      <span class="vc-track-name">${continuous ? '' : (track === 'video' && !original ? pad(index + 1) + '　' : '') + esc(label) + (state ? ' · ' + esc(state) : '')}</span>
-      ${media}${original ? '' : '<i data-trim="in" title="시작 조절"></i><i data-trim="out" title="끝 조절"></i>'}
+    return `<button type="button" class="vc-track-clip" data-track-clip="${esc(id)}" ${original ? 'data-original' : ''} ${clip.state && !original ? `data-state="${clip.state}"` : ''}
+      ${media && clip.ref ? 'data-media="' + esc(version) + '"' : ''} style="--at:${at};--duration:${duration};--lap:${transition || 0}" title="${esc(title)}" aria-label="${esc(title)}">
+      <span class="vc-track-name">${continuous ? '' : esc((clip.state && !original ? [state, label] : [label, state]).filter(Boolean).join(' · '))}</span>
+      ${media}${original ? '' : '<i data-trim="in"></i><i data-trim="out"></i>'}
     </button>`
   }
 
   function lane(track, list, original = false) {
     const [label, glyph] = TRACKS[track], key = original ? 'video' : track
-    const overlaps = track === 'video' ? list.filter(c => c.transition).map(c =>
-      `<button class="vc-track-dissolve" data-transition="${esc(c.id)}" style="--at:${c.at};--duration:${c.transition}" title="디졸브 ${c.transition.toFixed(2)}초 조절" aria-label="${esc(c.name)} 디졸브 ${c.transition.toFixed(2)}초 조절"></button>`).join('') : ''
-    const lock = original ? '' : iconButton(locked.has(key) ? 'lock' : 'unlock', label + ' 드래그 잠금',
-      `data-track-lock="${key}" aria-pressed="${locked.has(key)}"`, 'sm')
-    return `<div class="vc-track-row" data-lane="${track}" ${locked.has(key) ? 'data-locked' : ''}>
-      <div class="vc-track-label">${icon(glyph, 14)}<span>${original ? '원본 소리' : label}</span>${lock}</div>
+    // For a finger the area to press is wider than the button. `--short` (the shorter of the two clips) keeps it from covering them, `data-between` (one of them is selected) from covering their handles.
+    const overlaps = track === 'video' ? list.map((c, i) => {
+      if (!c.transition) return ''
+      const adjust = t({ ko: `디졸브 ${c.transition.toFixed(2)}초 조절`, en: `Adjust ${c.transition.toFixed(2)}s dissolve` })
+      return `<button class="vc-track-dissolve" data-transition="${esc(c.id)}" ${[c.id, list[i - 1].id].includes(selected) ? 'data-between' : ''} style="--at:${c.at};--duration:${c.transition};--short:${Math.min(c.duration, list[i - 1].duration)}" title="${adjust}" aria-label="${esc(t({ ko: `${c.name} ${adjust}`, en: `${adjust}, ${c.name}` }))}"></button>`
+    }).join('') : ''
+    const lock = original ? '' : iconButton(isLocked(key) ? 'lock' : 'unlock', isLocked(key) ? t({ ko: `${label} 트랙 잠금 풀기`, en: `Unlock ${label.toLowerCase()} track` }) : t({ ko: `${label} 트랙 잠그기`, en: `Lock ${label.toLowerCase()} track` }),
+      `data-track-lock="${key}" aria-pressed="${isLocked(key)}"`, 'sm')
+    return `<div class="vc-track-row" data-lane="${track}" ${isLocked(key) ? 'data-locked' : ''}>
+      <div class="vc-track-label">${icon(glyph, 14)}<span>${original ? clipSound : label}</span>${lock}</div>
       <div class="vc-track-bed" data-track="${track}">${list.map((clip, i) => clipButton(clip, i, original, list[i - 1])).join('')}${overlaps}
-        ${track === 'video' ? '<div class="vc-track-overlay-drop" data-track="overlay">오버레이</div>' : ''}
+        ${track === 'video' ? `<div class="vc-track-overlay-drop" data-track="overlay">${TRACKS.overlay[0]}</div>` : ''}
       </div></div>`
   }
 
   function render(next, selectedId) {
-    const reveal = selected !== selectedId
+    const reveal = selected !== selectedId, focused = lanes.contains(document.activeElement), length = plan?.duration
     plan = next
     selected = selectedId
     clips = new Map(plan.clips.map(clip => [clip.id, clip]))
@@ -207,9 +223,12 @@ export function createTracks(root, { seek, select, edit, dropAsset, notice, thum
     const changed = patch(lanes, rows.join(''), { neighbour: true })
     for (const item of lanes.querySelectorAll('[data-track-clip]')) item.setAttribute('aria-pressed', String(item.dataset.trackClip === selected))
     ruler.setAttribute('aria-valuemax', plan.duration)
+    // An edit that changes the length leaves the zoom alone: the clips keep their width on screen.
+    if (length && plan.duration && length !== plan.duration) { scale = clamp(pixels * plan.duration / room(), .02, 64); onZoom(scale) }
     resize(changed)
-    if (reveal && selectedId) {
-      const current = lanes.querySelector('[aria-pressed=true]:not([data-original],[data-track-lock])')
+    const current = selectedId && lanes.querySelector('[aria-pressed=true]:not([data-original],[data-track-lock])')
+    if (current && focused && reveal) current.focus({ preventScroll: true })
+    if (reveal) {
       if (current) {
         const { top, bottom, left, right } = current.getBoundingClientRect(), view = root.getBoundingClientRect()
         const start = view.top + ruler.offsetHeight, end = view.top + root.clientHeight
@@ -226,14 +245,16 @@ export function createTracks(root, { seek, select, edit, dropAsset, notice, thum
     const start = Math.floor(root.scrollLeft / pixels / step)
     const end = Math.ceil((root.scrollLeft + visible()) / pixels / step)
     const html = []
-    for (let i = start; i <= end && i * step * pixels < (plan.duration || 10) * pixels - 26; i++) html.push(`<span style="left:${i * step * pixels}px">${clock(i * step, step < 1)}</span>`)
+    for (let i = start; i <= end && i * step * pixels < (plan.duration || 10) * pixels - (step < 1 ? 52 : 38); i++) html.push(`<span style="left:${i * step * pixels}px">${clock(i * step, step < 1)}</span>`)
     labels.style.setProperty('--tick', step * pixels + 'px')
     patch(labels, html.join(''))
   }
 
+  /** The width the whole timeline takes at 맞춤. */
+  const room = () => Math.max(1, visible() - Math.min(48, root.clientWidth * .035))
   function resize(refresh = false) {
     if (!plan || !root.clientWidth) return
-    const width = Math.max(1, visible() - Math.min(48, root.clientWidth * .035)) * scale
+    const width = room() * scale
     const next = width / (plan.duration || 10)
     if (refresh || next !== pixels || !space.style.getPropertyValue('--span')) {
       pixels = next
@@ -248,20 +269,28 @@ export function createTracks(root, { seek, select, edit, dropAsset, notice, thum
 
   function position(seconds, playing = false) {
     if (!plan) return
+    const moved = Math.abs(seconds - now) > 1e-6
     now = clamp(seconds, 0, plan.duration)
     const x = now * pixels
-    space.style.setProperty('--head', x + 'px')
+    // Only on what follows it: on the whole area every clip would be restyled in every frame of the playback.
+    for (const el of heads) el.style.setProperty('--head', x + 'px')
     time.textContent = clock(now)
     ruler.setAttribute('aria-valuenow', now)
     ruler.setAttribute('aria-valuetext', time.textContent)
-    if (playing && (x < root.scrollLeft || x > root.scrollLeft + visible() - 5)) root.scrollLeft = x - visible() * .15
+    // The view follows the playhead when it moves out of sight, but never while a finger or the pointer holds something.
+    if (moved && !drag && !pinch && (x < root.scrollLeft || x > root.scrollLeft + visible() - 5)) root.scrollLeft = x - visible() * (playing ? .15 : .5)
+    showHead()
   }
+  /** The playhead does not run over the track names once it is scrolled past them. */
+  function showHead() { playhead.hidden = now * pixels < root.scrollLeft - 1 }
 
-  function zoom(factor) {
-    const anchor = now * pixels - root.scrollLeft
-    scale = clamp(scale * factor, 1, 64)
+  /** Zooms around a point of the view (`x` from the left edge of the tracks), the playhead when none is given. */
+  function zoom(factor, x) {
+    const head = now * pixels - root.scrollLeft, at = x ?? (head >= 0 && head <= visible() ? head : visible() / 2)
+    const time = x === undefined && (head < 0 || head > visible()) ? now : (root.scrollLeft + at) / pixels
+    scale = clamp(scale * factor, Math.min(1, scale), 64)
     resize()
-    root.scrollLeft = now * pixels - (anchor >= 0 && anchor <= visible() ? anchor : visible() / 2)
+    root.scrollLeft = time * pixels - at
     onZoom(scale)
   }
 
@@ -291,7 +320,7 @@ export function createTracks(root, { seek, select, edit, dropAsset, notice, thum
   function mark(at) {
     marker.hidden = false
     marker.style.setProperty('--mark', at * pixels + 'px')
-    marker.textContent = clock(at)
+    marker.firstChild.textContent = clock(at)
   }
 
   function trim(clip, edge, delta) {
@@ -339,28 +368,66 @@ export function createTracks(root, { seek, select, edit, dropAsset, notice, thum
 
   function finish(save) {
     if (!drag) return
-    const { button, clip, action, pointerId, origin } = drag
+    const { button, clip, action, pointerId, origin, touch, bed } = drag
     drag = null
     if (root.hasPointerCapture(pointerId)) root.releasePointerCapture(pointerId)
     marker.hidden = true
-    if (!clip) return
+    if (!clip) { if (save && bed) clear(); return }
     button.classList.remove('vc-track-moving')
-    button.style.setProperty('--at', clip.at)
-    button.style.setProperty('--duration', clip.duration)
-    if (!save) return
+    const settle = () => {
+      const kept = clips.get(clip.id)
+      if (!kept || drag?.clip?.id === clip.id) return
+      button.style.setProperty('--at', kept.at)
+      button.style.setProperty('--duration', kept.duration)
+    }
+    if (!save || (action?.index !== undefined && action.index === videos.indexOf(clip))) return settle()
     select(clip.id)
-    if (!action) seek(clamp(grid(origin), clip.at, clip.at + clip.duration - 1 / plan.fps))
-    else if (action.index === undefined || action.index !== videos.indexOf(clip)) Promise.resolve(edit([action])).catch(report)
+    if (!action) return touch ? undefined : seek(clamp(grid(origin), clip.at, clip.at + clip.duration - 1 / plan.fps))
+    // The clip stays where it was dropped until the server answers, and goes back only when it refuses.
+    Promise.resolve(edit([action], touch)).catch(report).then(settle)
   }
 
-  on('pointerdown', e => {
-    if (drag || e.button !== 0 || e.target.closest('[data-transition]') || !e.target.closest('.vc-track-bed,.vc-track-ruler')) return
-    const button = e.target.closest('[data-track-clip]')
-    const clip = button && clips.get(button.dataset.trackClip)
-    if (button && (button.hasAttribute('data-original') || locked.has(clip.track))) return
-    drag = { button, clip, pointerId: e.pointerId, origin: pointer(e), edge: e.target.dataset.trim }
+  function begin(e, button, clip, touch) {
+    drag = { button, clip, touch, pointerId: e.pointerId, origin: pointer(e), edge: e.target.dataset.trim, bed: Boolean(e.target.closest('.vc-track-bed')) }
     root.setPointerCapture(e.pointerId)
     if (!clip) move(e)
+  }
+  const letGo = () => { clearTimeout(hold?.timer); hold = null }
+  on('pointerdown', e => {
+    touched = e.pointerType === 'touch'
+    letGo()
+    if (drag || pinch || e.button !== 0 || e.target.closest('[data-transition]') || !e.target.closest('.vc-track-bed,.vc-track-ruler')) return
+    const button = e.target.closest('[data-track-clip]')
+    const clip = button && clips.get(button.dataset.trackClip)
+    if (button && (button.hasAttribute('data-original') || isLocked(clip.track))) return
+    if (!touched || e.target.dataset.trim || e.target.closest('.vc-track-ruler')) return begin(e, button, clip, touched)
+    // A finger on the tracks scrolls them. Only one that rests on a clip picks it up.
+    if (button) hold = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { hold = null; begin(e, button, clip, true); button.classList.add('vc-track-moving'); navigator.vibrate?.(12) }, 350) }
+  })
+  on('pointermove', e => { if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 8) letGo() })
+  for (const name of ['pointerup', 'pointercancel']) on(name, letGo)
+  // While a clip is held or two fingers zoom, the browser must not scroll with them.
+  const span = touches => ({ x: (touches[0].clientX + touches[1].clientX) / 2, size: Math.max(1, Math.abs(touches[0].clientX - touches[1].clientX), Math.abs(touches[0].clientY - touches[1].clientY)) })
+  on('touchstart', e => {
+    if (e.touches.length !== 2) return
+    letGo(); finish(false)
+    pinch = span(e.touches)
+    e.preventDefault()
+  }, { passive: false })
+  on('touchmove', e => {
+    if (drag || pinch) e.preventDefault()
+    if (!pinch || e.touches.length !== 2) return
+    const next = span(e.touches), x = next.x - root.getBoundingClientRect().left - ruler.offsetLeft
+    root.scrollLeft += pinch.x - next.x
+    zoom(next.size / pinch.size, x)
+    pinch = next
+  }, { passive: false })
+  for (const name of ['touchend', 'touchcancel']) on(name, e => { if (e.touches.length < 2) pinch = null })
+  on('contextmenu', e => {
+    const button = e.target.closest('[data-track-clip]:not([data-original])')
+    if (!button) return
+    e.preventDefault()
+    if (!touched) menu(button.dataset.trackClip, { x: e.clientX, y: e.clientY })
   })
   on('pointermove', move)
   on('pointerup', e => { if (drag?.pointerId === e.pointerId) finish(true) })
@@ -368,17 +435,15 @@ export function createTracks(root, { seek, select, edit, dropAsset, notice, thum
   on('click', e => {
     if (e.target.dataset.transition) return transition(e.target.dataset.transition)
     const key = e.target.closest('[data-track-lock]')?.dataset.trackLock
-    if (key) {
-      if (locked.has(key)) locked.delete(key)
-      else locked.add(key)
-      render(plan, selected)
-      return
-    }
+    if (key) return lock(key)
     const button = e.target.closest('[data-track-clip]')
     if (button) {
       const clip = clips.get(button.dataset.trackClip)
       select(clip.id)
       seek(e.detail ? clamp(grid(pointer(e)), clip.at, clip.at + clip.duration - 1 / plan.fps) : clip.at)
+    } else if (e.target.closest('.vc-track-bed')) {
+      clear()
+      seek(clamp(grid(pointer(e)), 0, plan.duration))
     }
   })
   on('keydown', e => {
@@ -393,14 +458,19 @@ export function createTracks(root, { seek, select, edit, dropAsset, notice, thum
     }
   })
   on('wheel', e => {
-    if (!e.ctrlKey) return
-    e.preventDefault()
-    zoom(Math.exp(-e.deltaY / 300))
-  })
+    if (e.ctrlKey) {
+      e.preventDefault()
+      zoom(Math.exp(-e.deltaY / 300), clamp(e.clientX - root.getBoundingClientRect().left - ruler.offsetLeft, 0, visible()))
+    } else if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX) && root.scrollHeight <= root.clientHeight && root.scrollWidth > root.clientWidth) {
+      // With every track in view the plain wheel moves along the time.
+      e.preventDefault()
+      root.scrollLeft += e.deltaY
+    }
+  }, { passive: false })
 
   function dragTarget(e) {
     const bed = e.target.closest('[data-track]')
-    if (!bed || locked.has(bed.dataset.track)) return
+    if (!bed || isLocked(bed.dataset.track)) return
     const track = bed.dataset.track
     const node = e.dataTransfer.types.includes(NODE)
     if (track === 'text' ? node || !e.dataTransfer.types.includes('text/plain') : !node) return
@@ -416,7 +486,7 @@ export function createTracks(root, { seek, select, edit, dropAsset, notice, thum
 
   on('dragover', e => {
     clearDrop()
-    root.classList.toggle('vc-track-importing', e.dataTransfer.types.includes(NODE) && !locked.has('overlay'))
+    root.classList.toggle('vc-track-importing', e.dataTransfer.types.includes(NODE) && !isLocked('overlay'))
     const target = dragTarget(e)
     if (!target) return
     e.preventDefault()
@@ -437,13 +507,13 @@ export function createTracks(root, { seek, select, edit, dropAsset, notice, thum
     } catch (error) { report(error) }
   })
 
-  on('scroll', () => { if (plan) ticks() })
+  on('scroll', () => { if (plan) { ticks(); showHead() } })
   const resizer = new ResizeObserver(() => resize())
   resizer.observe(root)
   return {
-    render, position, zoom, get scale() { return scale }, fit: () => zoom(1 / scale), toggleSnap: () => (snap = !snap),
+    render, position, zoom, get scale() { return scale }, fit: () => zoom(1 / scale), toggleSnap: () => (snap = !snap), get snap() { return snap }, unlock: track => { if (isLocked(track)) lock(track) },
     destroy() {
-      finish(false)
+      letGo(); finish(false)
       controller.abort()
       resizer.disconnect()
       observer.disconnect()

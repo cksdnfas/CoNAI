@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ChevronDown, Files, RefreshCw, TriangleAlert } from 'lucide-react'
@@ -13,17 +13,20 @@ import { PageToolbar } from '@/components/common/page-toolbar'
 import type { ImageSourceLocationState } from '@/features/images/image-source-navigation'
 import { useChatPage, useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
 import { closePlugin, listPlugins, openPlugin, pluginRequest, proposePluginWrite, PLUGINS_QUERY_KEY } from '@/lib/api-plugins'
+import { usePluginList } from './use-plugin-list'
 import { ApiRequestError } from '@/lib/api-request'
 import { FILES_QUERY_KEY } from '@/lib/api-files'
 import { useI18n } from '@/i18n'
 import { useUnsavedSettingsGuard } from '@/features/settings/use-unsaved-settings-guard'
 import { createRandomUuid } from '@/lib/random-uuid'
 import { useConfirm } from '@/components/ui/confirm-dialog'
+import { useSnackbar } from '@/components/ui/snackbar-context'
 import { APP_REQUESTS_KEY, AppRequestJob, useAppRequestsById } from './plugin-app-requests'
 import { PluginReviewBar, PluginReviewModal, type PluginMediaJob, type PluginProposal } from './plugin-review'
-import { PLUGIN_NATIVE_API_ROOTS, PLUGIN_REQUEST_TIMEOUT_MS, PLUGIN_SDK_FEATURES, chatPagePermission, pluginNativeApiPath } from '@conai/shared'
+import { PLUGIN_NATIVE_API_ROOTS, PLUGIN_REQUEST_TIMEOUT_MS, PLUGIN_SDK_FEATURES, chatPagePermission, pluginInLanguage, pluginNativeApiPath } from '@conai/shared'
 import { buildApiUrl } from '@/lib/api-url'
 import { cn } from '@/lib/utils'
+import { listAppFontFaces } from '@/lib/appearance-theme'
 import { fetchPluginNative, pluginNativeResponse } from './plugin-native-api'
 import { createRuntimeEventStream } from '@/lib/runtime-event-stream'
 import { useCodexChat } from '@/features/codex-chat/codex-chat-context'
@@ -51,7 +54,7 @@ function appResultSummary(result: unknown) {
 }
 
 /** App tokens a plugin's conai-plugin.css reads, so its page follows the app's theme and fonts. */
-const THEME_VARS = ['background', 'foreground', 'muted-foreground', 'primary', 'primary-foreground', 'line', 'field', 'fill', 'surface-high', 'destructive', 'success', 'warning', 'font-sans', 'font-mono'] as const
+const THEME_VARS = ['background', 'foreground', 'muted-foreground', 'primary', 'primary-foreground', 'primary-text', 'line', 'field', 'fill', 'surface-high', 'destructive', 'success', 'warning', 'font-sans', 'font-mono'] as const
 function hostTheme() {
   const root = document.documentElement
   const style = getComputedStyle(root)
@@ -60,23 +63,41 @@ function hostTheme() {
     const value = style.getPropertyValue(`--${name}`).trim()
     if (value) vars[name] = value
   }
-  return { scheme: root.classList.contains('light') ? 'light' as const : 'dark' as const, vars }
+  // The appearance settings a page cannot inherit: corners, UI and text scale, and the font files themselves.
+  const scale = (name: string) => Number(style.getPropertyValue(name)) || 1
+  const uiScale = scale('--theme-ui-scale')
+  vars['app-radius'] = style.getPropertyValue('--radius').trim() || '0.5rem'
+  vars['ui-scale'] = String(uiScale)
+  vars['text-scale'] = String(Math.round(uiScale * scale('--theme-text-scale') * 1000) / 1000)
+  return { scheme: root.classList.contains('light') ? 'light' as const : 'dark' as const, vars, fonts: listAppFontFaces(`${vars['font-sans']} ${vars['font-mono']}`) }
 }
 
 export function PluginPage() {
   const { pluginId = '', pageId = '' } = useParams()
+  // One plugin page's drafts, reopen count and handed-over image never carry over to the next one on the same route.
+  return <OpenPluginPage key={`${pluginId}/${pageId}`} pluginId={pluginId} pageId={pageId} />
+}
+
+function OpenPluginPage({ pluginId, pageId }: { pluginId: string; pageId: string }) {
   const [params, setParams] = useSearchParams()
+  const location = useLocation()
   const files = params.get('files') ?? ''
-  // The image detail view opens image-aware pages with the library image's hash; anything else is ignored.
+  // The image detail view opens image-aware pages with ?image=<library hash>. It is taken out of the address and handed
+  // over once: a reload or the way back opens the page with its own draft, not with the image again.
   const imageParam = params.get('image') ?? ''
-  const imageHash = LIBRARY_HASH_PATTERN.test(imageParam) ? imageParam.toLowerCase() : ''
+  const [launch, setLaunch] = useState({ hash: '', count: 0 })
+  useEffect(() => {
+    if (!imageParam) return
+    setLaunch((previous) => ({ hash: LIBRARY_HASH_PATTERN.test(imageParam) ? imageParam.toLowerCase() : '', count: previous.count + 1 }))
+    setParams((previous) => { const next = new URLSearchParams(previous); next.delete('image'); return next }, { replace: true, state: location.state })
+  }, [imageParam, setParams, location.state])
   const [hasDraft, setHasDraft] = useState(false)
   const [reload, setReload] = useState(0)
   const confirm = useConfirm()
-  const plugins = useQuery({ queryKey: PLUGINS_QUERY_KEY, queryFn: listPlugins })
+  const plugins = usePluginList()
   const plugin = plugins.data?.find((item) => item.enabled && item.manifest.id === pluginId)
   // The shared address (/public/ext/…) opens only while an administrator keeps that page shared.
-  const shared = useLocation().pathname.startsWith('/public/ext/')
+  const shared = location.pathname.startsWith('/public/ext/')
   const definition = shared && !plugin?.publicPages?.includes(pageId) ? undefined : plugin?.manifest
   const page = definition?.pages.find((item) => item.id === pageId)
   const [picker, setPicker] = useState(false)
@@ -87,8 +108,16 @@ export function PluginPage() {
     setPicker(false)
   }
   const discardDraft = async () => !hasDraft || await confirm({ title: t({ ko: '지금 초안과 검토를 닫고 다시 열까?', en: 'Discard current drafts and reopen?' }) })
-  if (plugins.isPending) return <LoadingState />
+  if (plugins.isPending || imageParam) return <LoadingState />
   if (!page || !definition) return <ErrorState description={shared && plugin ? t({ ko: '공용으로 열린 페이지가 아니야.', en: 'This page is not shared.' }) : t({ ko: '플러그인이 없거나 꺼져 있어.', en: 'The plugin is unavailable or disabled.' })} />
+  const reopen = async () => {
+    if (!await discardDraft()) return
+    setLaunch((previous) => ({ ...previous, hash: '' }))
+    setReload(value => value + 1)
+  }
+  const opened = { onDirty: setHasDraft, pluginId, pageId, imageHash: page.opensImages ? launch.hash : '' }
+  // An "app" page draws its own title row; a page that declares file types keeps the host's row for the file picker.
+  if (page.layout === 'app' && page.accepts.length === 0) return <PluginConnection key={`${launch.count}/${reload}`} {...opened} fileIds="" app={{ title: page.title, onReopen: () => void reopen() }} />
   // Only pages that declare the file types they open need a host file picker; other plugins manage their own inputs.
   const usesFiles = canBrowseLibrary && page.accepts.length > 0
   const fileCount = files ? files.split(',').filter(Boolean).length : 0
@@ -96,17 +125,31 @@ export function PluginPage() {
     <PageToolbar
       title={<span className="flex min-w-0 items-baseline gap-2"><span className="truncate">{page.title}</span>{definition.name !== page.title ? <span className="truncate text-sm font-normal text-muted-foreground">{definition.name}</span> : null}</span>}
       start={usesFiles ? <div className="flex min-w-0 flex-wrap items-center gap-1"><Button variant="field" size="field" onClick={() => setPicker(true)}><Files />{t({ ko: '파일 {count}개', en: '{count} files' }, { count: fileCount })}<ChevronDown /></Button></div> : undefined}
-      actions={<IconButton variant="ghost" label={t({ ko: '다시 열기', en: 'Reopen' })} onClick={() => { void (async () => { if (await discardDraft()) setReload(value => value + 1) })() }}><RefreshCw /></IconButton>}
+      actions={<IconButton variant="ghost" label={t({ ko: '다시 열기', en: 'Reopen' })} onClick={() => void reopen()}><RefreshCw /></IconButton>}
     />
-    {files || page.accepts.length === 0 ? <PluginConnection key={`${pluginId}/${pageId}/${files}/${imageHash}/${reload}`} pluginId={pluginId} pageId={pageId} fileIds={files} imageHash={page.opensImages ? imageHash : ''} onDirty={setHasDraft} /> : <EmptyState icon={Files} title={t({ ko: '열린 파일이 없어', en: 'No files open' })} action={canBrowseLibrary ? <IconButton label={t({ ko: '파일 고르기', en: 'Choose files' })} onClick={() => setPicker(true)}><Files /></IconButton> : undefined} />}
+    {files || page.accepts.length === 0 ? <PluginConnection key={`${files}/${launch.count}/${reload}`} {...opened} fileIds={files} onReopen={() => void reopen()} /> : <EmptyState icon={Files} title={t({ ko: '열린 파일이 없어', en: 'No files open' })} action={canBrowseLibrary ? <IconButton label={t({ ko: '파일 고르기', en: 'Choose files' })} onClick={() => setPicker(true)}><Files /></IconButton> : undefined} />}
     {picker ? <AttachModal title={t({ ko: '플러그인에 연결할 파일', en: 'Files for this plugin' })} onClose={() => setPicker(false)} files={{ accept: page.accepts.length ? page.accepts : undefined, pickLabel: (count) => t({ ko: '{count}개 연결', en: 'Connect {count}' }, { count }), onPick: pick }} /> : null}
   </div>
 }
 
 /** Shown inside a generation layout instead of on its own page: fixed height, no chat registration, reads the screen's form. */
 export type PluginEmbed = { surface: GenerationLayoutSurface; height: number }
+/** A page with `layout: 'app'`: the host shows the title and a way to reopen only while the page itself is not there. */
+type PluginApp = { title: string; onReopen: () => void }
 
-export function PluginConnection({ pluginId, pageId, fileIds, imageHash = '', onDirty, embed }: { pluginId: string; pageId: string; fileIds: string; imageHash?: string; onDirty: (value: boolean) => void; embed?: PluginEmbed }) {
+/** The area an "app" page fills, and the host's title row over it until the page has drawn its own. */
+function AppFrame({ app, cover, children }: { app: PluginApp; cover: ReactNode; children?: ReactNode }) {
+  const { t } = useI18n()
+  return <div className="page-bleed relative flex h-[max(420px,var(--shell-content-height))] flex-col">
+    {children}
+    {cover ? <div className="absolute inset-0 z-10 bg-background px-(--theme-shell-inline-padding)">
+      <PageToolbar sticky={false} title={app.title} actions={<IconButton variant="ghost" label={t({ ko: '다시 열기', en: 'Reopen' })} onClick={app.onReopen}><RefreshCw /></IconButton>} />
+      {cover}
+    </div> : null}
+  </div>
+}
+
+export function PluginConnection({ pluginId, pageId, fileIds, imageHash = '', onDirty, embed, app, onReopen = app?.onReopen }: { pluginId: string; pageId: string; fileIds: string; imageHash?: string; onDirty: (value: boolean) => void; embed?: PluginEmbed; app?: PluginApp; onReopen?: () => void }) {
   const [instance, setInstance] = useState<PluginInstance | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -120,13 +163,26 @@ export function PluginConnection({ pluginId, pageId, fileIds, imageHash = '', on
     window.addEventListener('pagehide', onHide)
     return () => { disposed = true; window.removeEventListener('pagehide', onHide); if (active) void closePlugin(active.id) }
   }, [pluginId, pageId, fileIds])
-  return error ? <ErrorState description={error} /> : instance ? <PluginFrame instance={instance} onDirty={onDirty} embed={embed} launch={imageHash ? { image: { compositeHash: imageHash } } : null} /> : <LoadingState />
+  if (app && (error || !instance)) return <AppFrame app={app} cover={error ? <ErrorState description={error} onRetry={app.onReopen} /> : <LoadingState />} />
+  return error ? <ErrorState description={error} /> : instance ? <PluginFrame instance={instance} onDirty={onDirty} embed={embed} app={app} onReopen={onReopen} launch={imageHash ? { image: { compositeHash: imageHash } } : null} /> : <LoadingState />
 }
 
-function PluginFrame({ instance, onDirty, embed, launch }: { instance: PluginInstance; onDirty: (value: boolean) => void; embed?: PluginEmbed; launch: PluginLaunch | null }) {
+function PluginFrame({ instance, onDirty, embed, app, onReopen, launch }: { instance: PluginInstance; onDirty: (value: boolean) => void; embed?: PluginEmbed; app?: PluginApp; onReopen?: () => void; launch: PluginLaunch | null }) {
   const chat = useCodexChat()
+  const { showSnackbar, closeSnackbar } = useSnackbar()
+  const confirm = useConfirm()
+  const [barHeight, setBarHeight] = useState(0)
+  // An "app" page is covered until it says its first screen is drawn (or, for a page that never does, a moment after connecting).
+  const [drawn, setDrawn] = useState(!app)
+  const [connected, setConnected] = useState(false)
+  useEffect(() => {
+    if (!connected || drawn) return
+    const timer = setTimeout(() => setDrawn(true), 4000)
+    return () => clearTimeout(timer)
+  }, [connected, drawn])
   const hostPage = useChatPage()
-  const { t } = useI18n()
+  const { t, language } = useI18n()
+  const page = pluginInLanguage(instance.plugin, language).pages.find((item) => item.id === instance.page.id) ?? instance.page
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const frame = useRef<HTMLIFrameElement>(null)
@@ -144,6 +200,11 @@ function PluginFrame({ instance, onDirty, embed, launch }: { instance: PluginIns
   const pickLends = useRef(false)
   pickLends.current = instance.plugin.capabilities.includes('media.pick')
     && !!sharedPlugins.data?.find((item) => item.manifest.id === instance.plugin.id)?.publicPages?.includes(instance.page.id)
+  // The channel handler is bound once; the current callback knows whether there is a draft to ask about.
+  const reopen = useRef(onReopen)
+  useEffect(() => { reopen.current = onReopen })
+  // Notices whose button runs in this page: they go when its connection does.
+  const actionNotices = useRef(new Set<string>())
   const eventSubscription = useRef<(() => void) | null>(null)
   // Snapshots follow typing; the latest one is taken at most every 150 ms and never counts as a request.
   const latestSnapshot = useRef<PluginSnapshot | null>(null)
@@ -180,7 +241,9 @@ function PluginFrame({ instance, onDirty, embed, launch }: { instance: PluginIns
     channel.current?.close(); channel.current = null
     for (const pending of commands.current.values()) pending.reject(new Error('플러그인 연결이 닫혔어.'))
     commands.current.clear()
-  }, [])
+    for (const key of actionNotices.current) closeSnackbar(key)
+    actionNotices.current.clear()
+  }, [closeSnackbar])
   const checkConnection = useCallback(async () => {
     if (checking.current || closed) return
     checking.current = true
@@ -238,8 +301,8 @@ function PluginFrame({ instance, onDirty, embed, launch }: { instance: PluginIns
   })
   // An embedded block is part of the screen it sits on; that screen's own editor stays the chat's page.
   useChatPageRegistration(closed || embed ? null : {
-    title: instance.page.title,
-    kind: 'extension', resourceId: instance.plugin.version, fields: [], actions: instance.page.actions,
+    title: page.title,
+    kind: 'extension', resourceId: instance.plugin.version, fields: [], actions: page.actions,
     localRevision: `${snapshot.revision}:${proposals.map(item => item.id.slice(0, 6)).join(',')}:${jobs.map(item => item.status).join(',')}`,
     data: { ...snapshot.data, extensionHost: {
       pendingReviews: proposals.map(item => ({ proposalId: item.id, name: item.name, state: 'awaiting_user_apply' })),
@@ -275,9 +338,11 @@ function PluginFrame({ instance, onDirty, embed, launch }: { instance: PluginIns
     channel.current = connection.port1
     connection.port1.onmessage = (event: MessageEvent) => {
       if (!alive.current) return
-      const message = event.data as { type?: string; id?: string; method?: string; args?: unknown; error?: string; snapshot?: PluginSnapshot; timeoutMs?: number }
+      const message = event.data as { type?: string; id?: string; method?: string; args?: unknown; error?: string; snapshot?: PluginSnapshot; timeoutMs?: number; height?: number }
       if (!message || typeof message !== 'object') return
       if (message.type === 'cancel' && typeof message.id === 'string') { requests.current.get(message.id)?.controller.abort(); return }
+      if (message.type === 'ready') { setDrawn(true); return }
+      if (message.type === 'bar') { if (app) setBarHeight(Math.max(0, Math.min(window.innerHeight - 160, Number(message.height) || 0))); return }
       if (message.type === 'snapshot') {
         latestSnapshot.current = message.snapshot ?? null
         snapshotTimer.current ??= setTimeout(() => { snapshotTimer.current = null; if (alive.current) takeSnapshot(latestSnapshot.current) }, 150)
@@ -315,6 +380,31 @@ function PluginFrame({ instance, onDirty, embed, launch }: { instance: PluginIns
         if (message.method === 'app.fetch') return fetchPluginNative(instance.id, message.args, controller.signal)
         if (JSON.stringify(message.args ?? null).length > 4_500_000) throw new Error('요청이 너무 커.')
         const args = message.args as Record<string, unknown> | undefined
+        if (message.method === 'ui.notify') {
+          const text = typeof args?.message === 'string' ? args.message.slice(0, 500) : ''
+          const key = typeof args?.key === 'string' ? `plugin:${instance.plugin.id}:${args.key.slice(0, 100)}` : undefined
+          if (!text && key) { closeSnackbar(key); return { shown: false } }
+          if (!text) throw new ApiRequestError('알릴 문구가 비어 있어.', 400)
+          const noticeId = typeof args?.id === 'string' ? args.id.slice(0, 100) : ''
+          const actionLabel = typeof args?.actionLabel === 'string' ? args.actionLabel.slice(0, 40) : ''
+          const durationMs = Number(args?.durationMs)
+          const hasAction = !!noticeId && !!actionLabel
+          const cardKey = key ?? (hasAction ? `plugin:${instance.id}:${noticeId}` : undefined)
+          if (cardKey) { if (hasAction) actionNotices.current.add(cardKey); else actionNotices.current.delete(cardKey) }
+          showSnackbar({
+            message: text, tone: args?.tone === 'error' ? 'error' : 'info', key: cardKey,
+            durationMs: durationMs > 0 ? Math.min(60_000, durationMs) : undefined,
+            action: hasAction ? { label: actionLabel, onClick: () => channel.current?.postMessage({ type: 'notice-action', id: noticeId }) } : undefined,
+          })
+          return { shown: true }
+        }
+        if (message.method === 'ui.confirm') {
+          const text = (key: string, limit: number) => typeof args?.[key] === 'string' && args[key] ? args[key].slice(0, limit) : undefined
+          const title = text('title', 200)
+          if (!title) throw new ApiRequestError('물어볼 문구가 비어 있어.', 400)
+          return confirm({ title, description: text('description', 1000), confirmLabel: text('confirmLabel', 40), cancelLabel: text('cancelLabel', 40), tone: args?.danger === true ? 'destructive' : 'default' })
+        }
+        if (message.method === 'ui.reopen') { reopen.current?.(); return { reopening: !!reopen.current } }
         if (message.method === 'pickMedia') {
           if ((args?.kind !== undefined && (typeof args.kind !== 'string' || !['image', 'video', 'all'].includes(args.kind)))
             || (args?.max !== undefined && (typeof args.max !== 'number' || !Number.isInteger(args.max) || args.max < 0))
@@ -442,7 +532,8 @@ function PluginFrame({ instance, onDirty, embed, launch }: { instance: PluginIns
         } else respond(result)
       }).catch((reason: unknown) => { controller.abort(); respond(reason, true) }).finally(() => { if (!streaming) finish() })
     }
-    frame.current?.contentWindow?.postMessage({ type: 'conai-plugin-connect', version: 1, instance: instance.id, features: PLUGIN_SDK_FEATURES, nativeApiRoots: PLUGIN_NATIVE_API_ROOTS, files: instance.files, workspace: instance.workspace, actions: instance.page.actions, language: document.documentElement.lang || 'ko', theme: hostTheme(), context: embed ? { kind: 'generation-block', surface: embed.surface } : null, launch }, '*', [connection.port2])
+    frame.current?.contentWindow?.postMessage({ type: 'conai-plugin-connect', version: 1, instance: instance.id, features: PLUGIN_SDK_FEATURES, nativeApiRoots: PLUGIN_NATIVE_API_ROOTS, files: instance.files, workspace: instance.workspace, actions: instance.page.actions, language: document.documentElement.lang || 'ko', theme: hostTheme(), layout: app ? 'app' : 'page', context: embed ? { kind: 'generation-block', surface: embed.surface } : null, launch }, '*', [connection.port2])
+    setConnected(true)
   }
   const apply = async (proposal: PluginProposal) => {
     setBusy(true); setError('')
@@ -464,11 +555,34 @@ function PluginFrame({ instance, onDirty, embed, launch }: { instance: PluginIns
     setProposals((items) => items.filter((item) => item.id !== proposal.id))
   }
   const closeReview = useCallback(() => setReview(false), [])
-  return <>
+  const notices = <>
     {error ? <Alert variant="destructive" className="mb-2"><TriangleAlert /><AlertDescription>{error}</AlertDescription></Alert> : null}
-    {connectionError ? <Alert variant="warning" className="mb-2"><TriangleAlert /><AlertDescription className="flex flex-wrap items-center gap-2"><span className="min-w-0 flex-1">{connectionError}</span>{closed ? null : <Button size="sm" variant="secondary" onClick={() => void checkConnection()}>{t({ ko: '다시 확인', en: 'Retry' })}</Button>}</AlertDescription></Alert> : null}
-    {blockedFrame ? null : <iframe ref={frame} title={instance.page.title} allow="autoplay; fullscreen; clipboard-read; clipboard-write" referrerPolicy="no-referrer" src={`/api/plugin-assets/${instance.plugin.id}/${instance.plugin.version}/${instance.page.entry}`} onLoad={connect} style={embed ? { height: embed.height } : undefined} className={cn('w-full rounded-sm border-0', !embed && // Everything around the frame: shell header, page toolbar (3.5rem) and the shell's bottom padding.
-      'h-[max(420px,calc(100dvh-var(--theme-shell-header-height)-var(--theme-shell-main-padding-bottom)-var(--shell-bottom-inset,0px)-3.5rem))]')} />}
+    {connectionError ? <Alert variant="warning" className="mb-2"><TriangleAlert /><AlertDescription className="flex flex-wrap items-center gap-2"><span className="min-w-0 flex-1">{connectionError}</span>{closed ? app ? <Button size="sm" variant="secondary" onClick={app.onReopen}>{t({ ko: '다시 열기', en: 'Reopen' })}</Button> : null : <Button size="sm" variant="secondary" onClick={() => void checkConnection()}>{t({ ko: '다시 확인', en: 'Retry' })}</Button>}</AlertDescription></Alert> : null}
+  </>
+  const view = blockedFrame ? null : <iframe ref={frame} title={page.title} allow="autoplay; fullscreen; clipboard-read; clipboard-write" referrerPolicy="no-referrer" src={`/api/plugin-assets/${instance.plugin.id}/${instance.plugin.version}/${instance.page.entry}`} onLoad={connect} style={embed ? { height: embed.height } : undefined} className={cn('w-full border-0', !embed && 'min-h-0 flex-1', !app && 'rounded-sm')} />
+  // The review bar floats over the bottom of the page: while it shows, the frame ends above it.
+  const reviewing = proposals.length > 0 || appRequests.some((request) => request.status === 'pending') || jobs.some((job) => job.status === 'running')
+  const bottomBar = `calc(${barHeight}px + ${reviewing ? 5 : 0}rem)`
+  // The app's notices stay above both.
+  useEffect(() => {
+    document.documentElement.style.setProperty('--page-bottom-bar', bottomBar)
+    return () => { document.documentElement.style.removeProperty('--page-bottom-bar') }
+  }, [bottomBar])
+  const barRoom = reviewing ? <div className="h-20 shrink-0" /> : null
+  return <>
+    {app ? <AppFrame app={app} cover={blockedFrame ? <ErrorState description={error} onRetry={app.onReopen} /> : drawn ? null : <LoadingState />}>
+      <div className="px-(--theme-shell-inline-padding) pt-2 empty:hidden">{blockedFrame ? null : notices}</div>
+      {view}
+      {barRoom}
+    </AppFrame> : embed ? <>{notices}{view}</> : (
+      // A notice takes its room from the frame, so the window never scrolls beside it. The height is everything but the
+      // shell header, the page toolbar (3.5rem) and the shell's bottom padding.
+      <div className="flex h-[max(420px,calc(100dvh-var(--theme-shell-header-height)-var(--theme-shell-main-padding-bottom)-var(--shell-bottom-inset,0px)-3.5rem))] flex-col">
+        {notices}
+        {view}
+        {barRoom}
+      </div>
+    )}
     {mediaPicks[0] ? <FeaturePermissionsContext.Provider value={pickLends.current && shared ? { ...featurePermissions, canBrowseLibrary: true } : featurePermissions}><ImagePermissionsContext.Provider value={pickLends.current ? { ...imagePermissions, canViewImages: true } : imagePermissions}>
       <AttachModal key={mediaPicks[0].id} title={mediaPicks[0].input.title ?? t({ ko: '라이브러리에서 고르기', en: 'Choose from the library' })} onClose={() => mediaPicks[0].resolve([])} library={{ mediaKind: mediaPicks[0].input.kind ?? 'all', maxCount: mediaPicks[0].input.max ?? Infinity, onPick: mediaPicks[0].resolve }} />
     </ImagePermissionsContext.Provider></FeaturePermissionsContext.Provider> : null}

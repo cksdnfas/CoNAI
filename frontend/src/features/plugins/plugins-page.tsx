@@ -1,6 +1,5 @@
 import { CONTENT_PERMISSIONS } from '@conai/shared'
 import { useCallback, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ChevronRight, Files, History, Puzzle, ShieldCheck } from 'lucide-react'
 import { pluginPageIcon } from './plugin-page-icon'
@@ -18,7 +17,7 @@ import { Modal, ModalBody } from '@/components/ui/modal'
 import { RowGroup } from '@/components/ui/row-group'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useI18n } from '@/i18n'
-import { listPlugins, PLUGINS_QUERY_KEY } from '@/lib/api-plugins'
+import { usePluginList } from './use-plugin-list'
 import { PluginAppRequestList, usePendingAppRequests, usePluginAppRequests } from './plugin-app-requests'
 import { PluginManagement } from './plugin-management'
 import { PluginReviewModal } from './plugin-review'
@@ -55,7 +54,7 @@ export function PluginsPage() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const auth = useAuthStatusQuery()
-  const plugins = useQuery({ queryKey: PLUGINS_QUERY_KEY, queryFn: listPlugins })
+  const plugins = usePluginList()
   const requests = usePendingAppRequests()
   const [history, setHistory] = useState(false)
   const [reviewId, setReviewId] = useState<string | null>(null)

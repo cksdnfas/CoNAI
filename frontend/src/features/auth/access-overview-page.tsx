@@ -119,7 +119,7 @@ function BlockedRouteNotice({ path, permissionKey, isAnonymous, onDismiss }: { p
  * The logo and the phone's 전체 tab open it; a blocked route lands here with its reason.
  */
 export function AccessOverviewPage() {
-  const { t } = useI18n()
+  const { t, language } = useI18n()
   const location = useLocation()
   const navigate = useNavigate()
   const authStatusQuery = useAuthStatusQuery()
@@ -206,7 +206,7 @@ export function AccessOverviewPage() {
             <section className="space-y-2">
               <Heading level={3}>{t({ ko: '공용 플러그인', en: 'Shared plugins' })}</Heading>
               <div className="grid md:grid-cols-2 md:gap-x-8 xl:grid-cols-3">
-                {publicPluginPages.map((page) => (
+                {publicPluginPages.map((page) => ({ ...page, ...(language === 'ko' ? {} : page.en) })).map((page) => (
                   <AccessEntryCard
                     key={`${page.pluginId}/${page.pageId}`}
                     href={`/public/ext/${page.pluginId}/${page.pageId}`}

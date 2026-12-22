@@ -1,18 +1,32 @@
 import { appUrl } from './conai-plugin.js'
+import { t, count } from './lang.mjs'
 export const $ = id => document.getElementById(id)
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
-export const names = { image: '이미지', video: '비디오', audio: '오디오', bundle: '레퍼런스 번들', cut: '영상 컷', frame: '프레임', gen: '생성 노드' }
-export const ports = { start: '시작 프레임', end: '끝 프레임', ref_image: '참조 이미지', ref_video: '참조 영상', ref_audio: '참조 오디오', refmod: '번들', image: '입력 이미지' }
+export const names = {
+  image: t({ ko: '이미지', en: 'Image' }), video: t({ ko: '영상', en: 'Video' }), audio: t({ ko: '소리', en: 'Audio' }), bundle: t({ ko: '레퍼런스 번들', en: 'Reference bundle' }),
+  cut: t({ ko: '영상 컷', en: 'Cut' }), frame: t({ ko: '프레임', en: 'Frame' }), gen: t({ ko: '생성 노드', en: 'Generation node' }),
+}
+export const ports = {
+  start: t({ ko: '시작 프레임', en: 'Start frame' }), end: t({ ko: '끝 프레임', en: 'End frame' }), ref_image: t({ ko: '참조 이미지', en: 'Reference image' }), ref_video: t({ ko: '참조 영상', en: 'Reference video' }),
+  ref_audio: t({ ko: '참조 소리', en: 'Reference audio' }), refmod: t({ ko: '번들', en: 'Bundle' }), image: t({ ko: '입력 이미지', en: 'Input image' }),
+}
 /** What a generation node makes (a profile's output kind). */
-export const outputNames = { video: '영상', image: '이미지', audio: '오디오' }
-export const reviewNames = { pending: '대기', pass: '통과', redo: '다시' }
-export const statusNames = { preparing: '준비 중', submitting: '제출 중', starting: '시작 중', pending: '대기', queued: '대기', running: '진행 중', processing: '처리 중', completed: '완료', failed: '실패', cancelled: '취소됨', proposed: '제안', discarded: '폐기됨' }
-export const assetStates = { ready: ['확인됨', 'ok'], changed: ['변경됨', 'warn'], 'no-permission': ['권한 없음', 'destructive'], missing: ['없음', 'destructive'], unverified: ['확인 실패', 'warn'] }
+export const outputNames = { video: names.video, image: names.image, audio: names.audio }
+export const reviewNames = { pending: t({ ko: '대기', en: 'Pending' }), pass: t({ ko: '통과', en: 'Pass' }), redo: t({ ko: '다시', en: 'Redo' }) }
+export const statusNames = {
+  preparing: t({ ko: '준비 중', en: 'Preparing' }), submitting: t({ ko: '제출 중', en: 'Submitting' }), starting: t({ ko: '시작 중', en: 'Starting' }), pending: t({ ko: '대기', en: 'Queued' }),
+  queued: t({ ko: '대기', en: 'Queued' }), running: t({ ko: '진행 중', en: 'Running' }), processing: t({ ko: '처리 중', en: 'Processing' }), completed: t({ ko: '완료', en: 'Completed' }),
+  failed: t({ ko: '실패', en: 'Failed' }), cancelled: t({ ko: '취소됨', en: 'Cancelled' }), proposed: t({ ko: '제안', en: 'Proposed' }), discarded: t({ ko: '폐기됨', en: 'Discarded' }),
+}
+export const assetStates = {
+  ready: [t({ ko: '확인됨', en: 'Verified' }), 'ok'], changed: [t({ ko: '변경됨', en: 'Changed' }), 'warn'], 'no-permission': [t({ ko: '권한 없음', en: 'No access' }), 'destructive'],
+  missing: [t({ ko: '없음', en: 'Missing' }), 'destructive'], unverified: [t({ ko: '확인 실패', en: 'Not verified' }), 'warn'],
+}
 export const badge = (label, cls = '') => `<span class="badge ${cls}">${esc(label)}</span>`
 export const statusBadge = status => badge(statusNames[status] ?? status, status === 'completed' ? 'ok' : status === 'failed' ? 'destructive' : '')
 export const assetBadge = check => check ? badge(...(assetStates[check.status] ?? [check.status])) : ''
 export const progressText = progress => progress?.total ? `${progress.processed}/${progress.total}` : ''
-export const seconds = value => `${Number(Number(value).toFixed(1))}초`
+export const seconds = value => `${Number(Number(value).toFixed(1))}${t({ ko: '초', en: 's' })}`
 export const clamp = (value, low, high) => Math.min(high, Math.max(low, value))
 export const isTerminal = status => ['completed', 'failed', 'cancelled'].includes(status)
 /** 0..1 from a progress that may be a ratio, a percentage or { processed, total }; null while unknown. */
@@ -30,8 +44,6 @@ const ICONS = {
   snap: '<path d="M5 4v9a7 7 0 0 0 14 0V4h-5v9a2 2 0 0 1-4 0V4zM5 8h5m4 0h5"/>',
   video: '<path d="M3 5h13v14H3zM16 10l5-3v10l-5-3"/>',
   type: '<path d="M5 7V4h14v3m-7-3v16m-4 0h8"/>',
-  eye: '<path d="M2 12q10-15 20 0-10 15-20 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/>',
-  bars: '<path d="M3 9v6m5-11v16m4-14v12m4-15v18m5-13v8"/>',
   center: '<path d="M3 5h18M6 10h12M3 15h18M6 20h12"/>',
   play: '<path d="M7 4.5l12 7.5-12 7.5z" fill="currentColor"/>',
   pause: '<path d="M7 4h3.5v16H7zM13.5 4H17v16h-3.5z" fill="currentColor" stroke="none"/>',
@@ -52,6 +64,11 @@ const ICONS = {
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   check: '<path d="M5 12l5 5 9-10"/>',
+  checks: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/>',
+  alert: '<path d="M12 4L2.5 20h19zM12 10v4.5M12 17.3v.2"/>',
+  tracks: '<path d="M3 6h11M8 12h13M3 18h8"/>',
+  export: '<path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 14v5h14v-5"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/>',
   dice: '<rect x="3.5" y="3.5" width="17" height="17" rx="3"/><circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/>',
   sliders: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
   refresh: '<path d="M20 12a8 8 0 11-2.3-5.7L20 8.6"/><path d="M20 3.5v5.1h-5.1"/>',
@@ -65,8 +82,6 @@ const ICONS = {
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
   download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
-  wand: '<path d="M4 20L15 9M17 3v4M15 5h4M20 10v3M18.5 11.5h3"/>',
-  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/>',
 }
 /** A square icon-only button: the label is its name for assistive technology and its tooltip. */
 export const iconButton = (name, label, attrs = '', cls = '') => `<button type="button" class="conai-icon-button${cls ? ` ${cls}` : ''}" ${attrs} aria-label="${esc(label)}" title="${esc(label)}">${icon(name)}</button>`
@@ -79,57 +94,52 @@ export const thumbUrl = hash => appUrl(`/api/images/${encodeURIComponent(hash)}/
 export const audioUrl = id => appUrl(`/api/audio/candidates/${encodeURIComponent(id)}/file`)
 export const sourceUrl = ref => ref?.source === 'library' ? fileUrl(ref.compositeHash) : ref?.source === 'audio' ? audioUrl(ref.candidateId)
   : ref?.source === 'files' ? appUrl(`/api/files/${encodeURIComponent(ref.fileId)}/download`) : ''
-const rendered = new WeakMap()
-const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
-/**
- * Sets el's content only when it changed. The focused field, its typed text, caret and scroll, and the open `details[data-keep]`
- * sections survive the redraw, so a background refresh never costs the user their place. With `neighbour`, a focused control the
- * new content no longer has hands the focus to the control now in its place (the nearest one that survived), not to the page.
- */
-export function patch(el, html, { neighbour = false } = {}) {
-  if (rendered.get(el) === html) return false
-  rendered.set(el, html)
-  const active = document.activeElement
-  const field = active && active !== el && el.contains(active) ? active : null
-  const snap = field && {
-    selector: field.tagName.toLowerCase() + [...field.attributes].filter(attr => attr.name.startsWith('data-')).map(attr => `[${attr.name}="${CSS.escape(attr.value)}"]`).join(''),
-    value: field.value, start: field.selectionStart, end: field.selectionEnd, scroll: field.scrollTop,
-    index: neighbour ? [...el.querySelectorAll(FOCUSABLE)].indexOf(field) : -1,
-  }
-  const open = new Set([...el.querySelectorAll('details[open][data-keep]')].map(item => item.dataset.keep))
-  el.innerHTML = html
-  el.querySelectorAll('details[data-keep]').forEach(item => { if (open.has(item.dataset.keep)) item.open = true })
-  const found = snap && el.querySelector(snap.selector)
-  if (snap && !found && snap.index >= 0) {
-    const all = [...el.querySelectorAll(FOCUSABLE)]
-    all[Math.min(snap.index, all.length - 1)]?.focus({ preventScroll: true })
-    return true
-  }
-  const next = found
-  if (next) {
-    if (snap.value !== undefined && next.value !== snap.value) {
-      // Text typed while an earlier edit was saving is kept and saved on leaving the field, even if nothing more is typed.
-      next.value = snap.value
-      let saved = false
-      next.addEventListener('change', () => { saved = true }, { once: true })
-      next.addEventListener('blur', () => { if (!saved && next.isConnected) next.dispatchEvent(new Event('change', { bubbles: true })) }, { once: true })
-    }
-    next.focus({ preventScroll: true })
-    try { if (snap.start !== null && snap.start !== undefined) next.setSelectionRange(snap.start, snap.end) } catch { /* not a text field */ }
-    if (snap.scroll) next.scrollTop = snap.scroll
-  }
-  return true
-}
 export function ago(value) {
   // SQLite timestamps are UTC without a zone marker.
   const time = new Date(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(value) ? `${value.replace(' ', 'T')}Z` : value).getTime()
   if (!Number.isFinite(time)) return ''
   const diff = Math.max(0, Date.now() - time) / 1000
-  if (diff < 60) return '방금 전'
-  if (diff < 3600) return `${Math.floor(diff / 60)}분 전`
-  if (diff < 86400) return `${Math.floor(diff / 3600)}시간 전`
-  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)}일 전`
-  return new Date(time).toLocaleDateString('ko-KR')
+  if (diff < 60) return t({ ko: '방금 전', en: 'just now' })
+  if (diff < 3600) return t({ ko: `${Math.floor(diff / 60)}분 전`, en: `${Math.floor(diff / 60)} min ago` })
+  if (diff < 86400) return t({ ko: `${Math.floor(diff / 3600)}시간 전`, en: `${Math.floor(diff / 3600)} hr ago` })
+  if (diff < 86400 * 30) return t({ ko: `${Math.floor(diff / 86400)}일 전`, en: `${count(Math.floor(diff / 86400), 'day')} ago` })
+  return new Date(time).toLocaleDateString(document.documentElement.lang)
 }
-/** A v4 UUID that also works on HTTP LAN origins, where crypto.randomUUID is missing. */
-export const uuid = () => typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, digit => (digit ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> digit / 4).toString(16))
+/** "3.4초", "1분 20초": a length in words. */
+export const lengthText = value => {
+  const minutes = Math.floor(Math.round(value) / 60), rest = Math.round(value) % 60
+  return value < 60 ? seconds(value) : t({ ko: `${minutes}분 ${rest}초`, en: `${minutes}m ${rest}s` })
+}
+export const phone = () => window.innerWidth < 600
+
+// ---- the browser's back button closes what is open (a sheet, the viewer, the project) before it leaves the page ----
+const held = new Map()
+let depth = 0, spare = null
+/** Holds one step of history under `name` while `open`; going back calls `close`. Closing it by hand gives the step back. */
+export function holdBack(name, open, close) {
+  if (Boolean(open) === held.has(name)) return
+  if (open) {
+    // What opens as another layer closes takes over its step: going back lands later and would close the new one.
+    if (spare !== null) { held.set(name, { depth: spare, close }); spare = null; return }
+    held.set(name, { depth: ++depth, close }); history.pushState({ vc: depth }, '')
+    return
+  }
+  const step = held.get(name)
+  held.delete(name)
+  if (history.state?.vc !== step.depth) return
+  spare = step.depth
+  setTimeout(() => { if (spare !== null) { spare = null; history.back() } })
+}
+window.addEventListener('popstate', () => {
+  depth = history.state?.vc ?? 0
+  for (const [name, step] of [...held].reverse()) if (step.depth > depth) { held.delete(name); step.close() }
+})
+/** A sheet follows a finger that pulls its head down and closes when it was pulled far enough. */
+export function pullToClose(head, sheet, close) {
+  let start = null
+  const settle = () => { start = null; sheet.style.transform = '' }
+  head.addEventListener('pointerdown', event => { if (event.pointerType === 'touch' && sheet.classList.contains('conai-sheet')) start = { id: event.pointerId, y: event.clientY } })
+  window.addEventListener('pointermove', event => { if (start && start.id === event.pointerId) sheet.style.transform = `translateY(${Math.max(0, event.clientY - start.y)}px)` })
+  window.addEventListener('pointerup', event => { if (!start || start.id !== event.pointerId) return; const far = event.clientY - start.y > 70; settle(); if (far) close() })
+  window.addEventListener('pointercancel', settle)
+}

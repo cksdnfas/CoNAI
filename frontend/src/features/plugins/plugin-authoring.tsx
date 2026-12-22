@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { Code, FilePlus, Plus, RefreshCw, Upload } from 'lucide-react'
@@ -6,7 +6,6 @@ import type { ChatPageAction, ChatPageData, PluginDraft, PluginPackageReview } f
 import { Button } from '@/components/ui/button'
 import { EditorFooter } from '@/components/ui/editor-footer'
 import { IconButton } from '@/components/ui/icon-button'
-import { EmptyState } from '@/components/ui/empty-state'
 import { Input } from '@/components/ui/input'
 import { ListRow } from '@/components/ui/list-row'
 import { LoadingState } from '@/components/ui/loading-state'
@@ -40,7 +39,8 @@ function usePluginPageKind() {
   return useLocation().pathname === '/settings' ? 'settings' as const : 'page' as const
 }
 
-export function PluginAuthoring({ page }: { page?: PluginManagementPage }) {
+/** The 제작 section at the end of plugin management: `actions` (install, updates) and the source drafts. */
+export function PluginAuthoring({ page, actions }: { page?: PluginManagementPage; actions?: ReactNode }) {
   const { t } = useI18n()
   const kind = usePluginPageKind()
   const cache = useQueryClient()
@@ -81,13 +81,14 @@ export function PluginAuthoring({ page }: { page?: PluginManagementPage }) {
     },
   } : null)
   return <>
-    <RowGroup heading={t({ ko: '제작 중인 플러그인', en: 'Plugin drafts' })} count={drafts.data?.length} actions={<>
+    <RowGroup heading={t({ ko: '제작', en: 'Authoring' })} count={drafts.data?.length || undefined} actions={<div className="flex items-center gap-1 pointer-coarse:gap-2">
+      {actions}
       <IconButton variant="ghost" size="icon-sm" label={t({ ko: '초안 새로고침', en: 'Refresh drafts' })} onClick={() => void drafts.refetch()}><RefreshCw /></IconButton>
-      <IconButton size="icon-sm" label={t({ ko: '새 플러그인', en: 'New plugin' })} onClick={() => setCreating(true)}><Plus /></IconButton>
-    </>}>
+      <IconButton variant="ghost" size="icon-sm" label={t({ ko: '새 플러그인', en: 'New plugin' })} onClick={() => setCreating(true)}><Plus /></IconButton>
+    </div>}>
       {error || drafts.error ? <p role="alert" className="text-sm text-destructive">{error || getErrorMessage(drafts.error, t({ ko: '초안을 읽지 못했어.', en: 'Could not load drafts.' }))}</p> : null}
-      {drafts.isSuccess && drafts.data.length === 0 ? <EmptyState size="compact" icon={Code} title={t({ ko: '제작 중인 플러그인이 없어', en: 'No plugin drafts' })} /> : null}
-      {drafts.data?.map(item => <ResourceRow key={item.id} leading={<Code />} name={item.name} aside={<span className="text-xs text-muted-foreground">{item.pluginId} · r{item.revision}</span>} onOpen={() => open(item.id)} />)}
+      {drafts.isSuccess && drafts.data.length === 0 ? <ListRow leading={<Code className="size-5 text-muted-foreground opacity-50" aria-hidden />}><span className="text-muted-foreground">{t({ ko: '제작 중인 플러그인이 없어', en: 'No plugin drafts' })}</span></ListRow> : null}
+      {drafts.data?.map(item => <ResourceRow key={item.id} leading={<Code className="size-5" />} name={item.name} description={`${item.pluginId} · r${item.revision}`} onOpen={() => open(item.id)} />)}
     </RowGroup>
     <Modal open={creating} onClose={() => setCreating(false)} title={t({ ko: '새 플러그인', en: 'New plugin' })} size="md">
       <ModalBody spacing="sm">

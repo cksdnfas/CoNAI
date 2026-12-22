@@ -3,7 +3,7 @@ import path from 'path'
 import { createHash, randomBytes } from 'crypto'
 import AdmZip from 'adm-zip'
 import { z } from 'zod'
-import { GENERATION_LAYOUT_SURFACES, PLUGIN_PAGE_ICONS, normalizeChatPageSchema, normalizeChatPageActions, pluginPageRoute, validateChatPageArguments, type ChatPageSnapshot, type GenerationLayoutSurface, type PluginManifest, type InstalledPlugin, type PublicPluginPage } from '@conai/shared'
+import { GENERATION_LAYOUT_SURFACES, PLUGIN_PAGE_ICONS, normalizeChatPageSchema, normalizeChatPageActions, pluginInLanguage, pluginPageRoute, validateChatPageArguments, type ChatPageSnapshot, type GenerationLayoutSurface, type PluginManifest, type InstalledPlugin, type PublicPluginPage } from '@conai/shared'
 import { runtimePaths } from '../../config/runtimePaths'
 import { WINDOWS_RESERVED_NAME } from '../../utils/pathResolver'
 import { pluginChanged, pluginDb, PluginError } from './pluginStore'
@@ -30,6 +30,10 @@ const imagePromptPatternSchema = z.string().refine((source) => {
 const manifestSchema = z.object({
   apiVersion: z.literal(1), id: pluginIdSchema, name: z.string().min(1).max(100),
   version: z.string().regex(/^\d{1,4}\.\d{1,4}\.\d{1,4}$/), description: z.string().max(1000),
+  en: z.object({
+    name: z.string().min(1).max(100).optional(), description: z.string().max(1000).optional(), pages: z.record(z.string(), z.string().min(1).max(160)).optional(),
+    actions: z.record(z.string(), z.object({ label: z.string().min(1).max(160), description: z.string().max(PLUGIN_ACTION_DESCRIPTION_LIMIT).optional() }).strict()).optional(),
+  }).strict().optional(),
   capabilities: z.array(z.enum(['files.read', 'files.write', 'files.media', 'workspace.read', 'workspace.write', 'workspace.media', 'media.process', 'media.read', 'media.save', 'media.pick', 'jobs', 'server'])).max(12).default([]),
   server: z.object({ entry: z.string().min(1).max(200) }).strict().optional(),
   appTools: z.array(z.string().regex(/^[a-z][a-z0-9_]{1,63}$/)).optional(),
@@ -39,6 +43,7 @@ const manifestSchema = z.object({
     id: pluginIdSchema, title: z.string().min(1).max(160), entry: z.string().min(1).max(200),
     accepts: z.array(z.string().regex(/^\.[a-z0-9]{1,16}$/)).max(40), actions: z.array(actionSchema), serverActions: z.array(z.string().max(100)).optional(),
     menu: z.boolean().optional(), icon: z.enum(PLUGIN_PAGE_ICONS).optional(), opensImages: z.union([z.boolean(), z.object({ prompt: imagePromptPatternSchema }).strict()]).optional(),
+    layout: z.literal('app').optional(),
   }).strict()).min(1),
   generation: z.object({
     blocks: z.array(z.object({ id: pluginIdSchema, page: pluginIdSchema, surfaces: surfacesSchema, height: z.number().int().min(120).max(1200).optional() }).strict()).max(8).default([]),
@@ -94,6 +99,10 @@ export function parsePluginManifest(value: unknown, stored = false): PluginManif
     if (new Set(raw.skills.map((folder) => folder.toLowerCase())).size !== raw.skills.length) throw new PluginError('스킬 폴더가 겹쳐.')
   }
   const generation = raw.generation ? parseGeneration(raw.generation, raw.pages.map(page => page.id), !!raw.server) : undefined
+  // An English text for something the package does not have is a mistyped id.
+  const named = new Set([...raw.pages.flatMap(page => page.actions), ...(raw.serverActions ?? []), ...(raw.generation?.actions ?? [])].map(action => action.id))
+  const unnamed = [...Object.keys(raw.en?.pages ?? {}).filter(id => !raw.pages.some(page => page.id === id)), ...Object.keys(raw.en?.actions ?? {}).filter(id => !named.has(id))]
+  if (unnamed.length && !stored) throw new PluginError(`en에 없는 페이지나 작업 ID가 있어: ${unnamed.join(', ')}`)
   return { ...raw, appTools, ...(appRoutes.length ? { appRoutes } : {}), serverActions, generation, pages: raw.pages.map((page) => {
     pluginAssetName(page.entry)
     if (!page.entry.endsWith('.html')) throw new PluginError('페이지 진입 파일은 HTML이어야 해.')
@@ -185,6 +194,7 @@ export function setPluginPagePublic(pluginId: string, pageId: string, value: boo
 export function listPublicPluginPages(): PublicPluginPage[] {
   return listPlugins().flatMap(({ manifest, publicPages }) => manifest.pages.filter((page) => publicPages?.includes(page.id)).map((page) => ({
     pluginId: manifest.id, pageId: page.id, title: page.title, pluginName: manifest.name, ...(page.icon ? { icon: page.icon } : {}),
+    ...(manifest.en ? { en: { title: manifest.en.pages?.[page.id] ?? page.title, pluginName: manifest.en.name ?? manifest.name } } : {}),
   })))
 }
 export function listPlugins(includeDisabled = false): InstalledPlugin[] {
@@ -421,22 +431,23 @@ export async function removePlugin(id: string) {
   }
 }
 
-export function requirePluginPage(page: Pick<ChatPageSnapshot, 'path'> & Partial<Pick<ChatPageSnapshot, 'resourceId'>>) {
+export function requirePluginPage(page: Pick<ChatPageSnapshot, 'path'> & Partial<Pick<ChatPageSnapshot, 'resourceId'>>, language = 'ko') {
   const route = pluginPageRoute(page.path)
   if (!route) throw new PluginError('확장 페이지 경로가 올바르지 않아.', 403)
   const plugin = getPlugin(route.pluginId)
   if (page.resourceId !== undefined && page.resourceId !== plugin.version) throw new PluginError('확장 버전이 바뀌었어.', 409)
   if (route.public && !isPublicPluginPage(route.pluginId, route.pageId)) throw new PluginError('공개가 해제된 확장 페이지야.', 403)
-  const definition = plugin.definition.pages.find((item) => item.id === route.pageId)
+  const definition = pluginInLanguage(plugin.definition, language).pages.find((item) => item.id === route.pageId)
   if (!definition) throw new PluginError('등록되지 않은 확장 페이지야.', 403)
   return definition
 }
 export function validatePluginPageSnapshot(page: ChatPageSnapshot) {
-  const definition = requirePluginPage(page)
+  // The screen names its actions in the app's language; everything else must match the installed manifest.
+  const definitions = ['ko', 'en'].map((language) => requirePluginPage(page, language))
   for (const action of page.actions ?? []) {
     if (action.id === 'page.navigate' || action.id === 'page.refresh') continue
-    const registered = definition.actions.find((item) => item.id === action.id)
-    if (!registered || JSON.stringify(normalizeChatPageActions(page.path, [registered])[0]) !== JSON.stringify(action)) throw new PluginError('설치된 확장 작업과 화면의 정의가 달라.', 403)
+    const registered = definitions.flatMap((definition) => definition.actions.filter((item) => item.id === action.id))
+    if (!registered.some((item) => JSON.stringify(normalizeChatPageActions(page.path, [item])[0]) === JSON.stringify(action))) throw new PluginError('설치된 확장 작업과 화면의 정의가 달라.', 403)
   }
 }
 export function requirePluginPageAction(page: Pick<ChatPageSnapshot, 'path'> & Partial<Pick<ChatPageSnapshot, 'resourceId'>>, id: string, args?: Record<string, unknown>) {

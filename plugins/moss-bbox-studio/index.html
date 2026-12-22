@@ -1,63 +1,109 @@
 <!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MOSS BBox Studio</title><link rel="stylesheet" href="conai-plugin.css"><link rel="stylesheet" href="style.css"><script type="module" src="main.js"></script></head>
-<body class="conai-app">
-<header class="conai-header">
-  <nav class="conai-tabs" id="tabs" aria-label="화면">
-    <button type="button" data-tab="editor">편집기</button>
-    <button type="button" data-tab="setup">연결 설정</button>
+<body class="conai-app" data-view="editor" data-panel="scene">
+<header class="conai-appbar">
+  <div class="conai-appbar-lead">
+    <button type="button" id="back" class="conai-icon-button" title="편집기" aria-label="편집기" data-en-title="Editor" data-icon="back"></button>
+    <h1 class="conai-title" id="title">MOSS BBox Studio</h1>
+    <button type="button" id="save-state" class="badge dot" hidden></button>
+  </div>
+  <nav class="conai-segmented conai-appbar-view" id="views" role="tablist" aria-label="화면" data-en-aria-label="View">
+    <button type="button" role="tab" data-view="editor" aria-controls="editor" data-en="Editor">편집기</button>
+    <button type="button" role="tab" data-view="setup" aria-controls="setup" data-en="Connection">연결 설정<span class="count" id="setup-count" hidden></span></button>
   </nav>
-  <span class="conai-spacer"></span>
-  <button type="button" id="pick-library" hidden>라이브러리에서 고르기</button>
-  <button type="button" id="pick-file">파일 올리기</button>
-  <input type="file" id="file" accept="image/*" hidden>
-  <button type="button" id="new-draft" class="ghost">새로 시작</button>
+  <div class="conai-appbar-tools">
+    <button type="button" id="undo" class="conai-icon-button" title="실행 취소" aria-label="실행 취소" data-en-title="Undo" data-icon="undo"></button>
+    <button type="button" id="redo" class="conai-icon-button" title="다시 실행" aria-label="다시 실행" data-en-title="Redo" data-icon="redo"></button>
+    <button type="button" id="import" class="conai-icon-button" title="이미지 가져오기" aria-label="이미지 가져오기" data-en-title="Import image" aria-haspopup="menu" aria-expanded="false" data-icon="image"></button>
+    <button type="button" id="new-draft" class="conai-icon-button" title="새로 시작" aria-label="새로 시작" data-en-title="Start over" data-icon="new"></button>
+    <button type="button" id="setup-open" class="conai-icon-button" title="연결 설정" aria-label="연결 설정" data-en-title="Connection" data-icon="sliders"></button>
+    <button type="button" id="more" class="conai-icon-button" title="더보기" aria-label="더보기" data-en-title="More" aria-haspopup="menu" aria-expanded="false" data-icon="more"></button>
+    <input type="file" id="file" accept="image/*" hidden>
+  </div>
 </header>
-<div id="banner" class="banner toolbar" hidden></div>
+<div id="alert" class="conai-alert" role="alert" hidden></div>
 
-<div id="view-editor" class="conai-split">
-  <aside class="conai-sidebar" aria-label="영역 목록">
-    <p class="conai-overline">영역 <span id="region-count"></span></p>
+<main id="editor" class="editor">
+  <aside class="regions" aria-label="영역 목록" data-en-aria-label="Regions">
+    <p class="conai-overline" data-en="Regions">영역 <span id="region-count"></span></p>
     <ul id="layers" class="layers"></ul>
-    <button type="button" id="add-region">+ 영역 추가</button>
+    <button type="button" id="add-region" aria-label="영역 추가" data-en-aria-label="Add region" data-icon="plus"><span data-en="Add region">영역 추가</span></button>
   </aside>
-  <section class="conai-pane stage" aria-label="캔버스">
-    <div class="stage-bar">
-      <div class="size-ctl" id="size-ctl"></div>
-      <label class="tool" id="img-toggle" hidden><input type="checkbox" id="show-img" checked> 원본 이미지</label>
-    </div>
-    <div class="cvwrap"><div id="canvas" class="cv"></div></div>
-  </section>
-  <aside class="conai-sidebar end insp" aria-label="프롬프트">
-    <nav class="conai-tabs side-tabs" id="side-tabs" aria-label="프롬프트 보기">
-      <button type="button" data-side="prompt">프롬프트</button>
-      <button type="button" data-side="json">레이아웃 JSON</button>
-    </nav>
-    <div class="insp-main">
-      <div id="side-prompt">
-        <section class="panel">
-          <label>메인 프롬프트<textarea id="summary"></textarea></label>
-          <label>메타 태그<input id="meta"></label>
-        </section>
-        <section class="panel" id="inspector" hidden></section>
-        <section class="panel" id="negative-box" hidden>
-          <label>네거티브 프롬프트<textarea id="negative"></textarea></label>
-        </section>
-      </div>
-      <pre id="json" class="json-view" tabindex="0" hidden></pre>
-    </div>
-    <div class="insp-run">
-      <label>시드<input type="number" id="seed" min="0" placeholder="비우면 새 시드"></label>
-      <section id="options-box" aria-label="워크플로우 옵션" hidden></section>
-    </div>
-  </aside>
-</div>
-<div id="view-setup" class="conai-pane" hidden></div>
 
-<footer class="genbar" id="genbar">
-  <button type="button" id="results-toggle" class="ghost" aria-controls="results" hidden></button>
-  <p id="status" role="status" class="status">연결 중…</p>
-  <button type="button" id="wf-open" class="ghost">워크플로우 <span id="wf-name" class="wf-name"></span></button>
-  <button type="button" id="generate" class="primary">생성 요청</button>
+  <div class="canvas-bar">
+    <div class="size" id="size">
+      <select id="ratio" aria-label="종횡비" data-en-aria-label="Aspect ratio"></select>
+      <span class="megapixels"><input type="number" id="megapixels" min="0.1" max="16" step="0.1" aria-label="메가픽셀" data-en-aria-label="Megapixels"><span aria-hidden="true">MP</span></span>
+      <span class="sides"><input type="number" id="width" min="64" max="4096" step="16" aria-label="너비" data-en-aria-label="Width"><span aria-hidden="true">×</span><input type="number" id="height" min="64" max="4096" step="16" aria-label="높이" data-en-aria-label="Height"></span>
+      <output id="output-size"></output>
+    </div>
+    <div class="source" id="source" hidden>
+      <img id="source-thumb" alt=""><span id="source-name"></span>
+      <button type="button" class="conai-icon-button" id="source-show"></button>
+      <button type="button" class="conai-icon-button" id="source-reset" title="원본으로 되돌리기" aria-label="원본으로 되돌리기" data-en-title="Revert to original" data-icon="reset"></button>
+      <button type="button" class="conai-icon-button" id="source-detach" title="이미지 떼기" aria-label="이미지 떼기" data-en-title="Remove image" data-icon="detach"></button>
+    </div>
+  </div>
+  <section class="stage" aria-label="캔버스" data-en-aria-label="Canvas"><div id="canvas" class="cv"></div></section>
+
+  <div class="tabs-row">
+    <nav class="conai-tabs line" id="tabs" role="tablist" aria-label="편집 내용" data-en-aria-label="Editor panels">
+      <button type="button" role="tab" data-panel="scene" aria-controls="panel-scene" data-en="Scene">장면</button>
+      <button type="button" role="tab" data-panel="region" aria-controls="panel-region" data-en="Region">영역</button>
+      <button type="button" role="tab" data-panel="options" aria-controls="panel-options" data-en="Options">옵션</button>
+      <button type="button" role="tab" data-panel="json" aria-controls="panel-json">JSON</button>
+      <button type="button" role="tab" data-panel="results" aria-controls="panel-results" data-en="Results">결과 <span class="conai-tabs-count" id="results-count"></span></button>
+    </nav>
+    <button type="button" id="size-chip" class="conai-chip" aria-haspopup="dialog"></button>
+  </div>
+  <div class="panel" id="panel">
+    <section id="panel-scene" role="tabpanel" aria-label="장면" data-en-aria-label="Scene">
+      <label data-en="Main prompt">메인 프롬프트<textarea id="summary" data-doc></textarea></label>
+      <label data-en="Meta tags">메타 태그<input id="meta" data-doc></label>
+      <label id="negative-box" data-en="Negative prompt">네거티브 프롬프트<textarea id="negative" data-doc></textarea></label>
+    </section>
+    <section id="panel-region" role="tabpanel" aria-label="영역" data-en-aria-label="Region">
+      <div id="region-form">
+        <div class="region-head">
+          <span class="number" id="region-number"></span>
+          <div class="conai-segmented" id="kinds" role="group" aria-label="영역 종류" data-en-aria-label="Region kind"></div>
+          <div class="region-tools">
+            <button type="button" class="conai-icon-button" id="region-up" title="위로" aria-label="위로" data-en-title="Move up" data-icon="up"></button>
+            <button type="button" class="conai-icon-button" id="region-down" title="아래로" aria-label="아래로" data-en-title="Move down" data-icon="down"></button>
+            <button type="button" class="conai-icon-button" id="region-remove" title="지우기" data-en-title="Delete" aria-label="영역 지우기" data-en-aria-label="Delete region" data-icon="trash"></button>
+          </div>
+        </div>
+        <label id="text-box" data-en="Text to draw">그릴 글자<input id="region-text" data-doc aria-describedby="text-note"><span class="note" id="text-note" data-en="The text is empty">글자가 비어 있어</span></label>
+        <label data-en="Region prompt">영역 프롬프트<textarea id="caption" data-doc></textarea></label>
+        <div class="geo" id="geo">
+          <label>X<input type="number" data-geo="x"></label><label>Y<input type="number" data-geo="y"></label><label data-en="Width">너비<input type="number" data-geo="w" min="1"></label><label data-en="Height">높이<input type="number" data-geo="h" min="1"></label>
+        </div>
+      </div>
+      <div class="conai-empty" id="region-empty"><span data-en="No region selected">고른 영역이 없어</span><button type="button" id="region-empty-add" data-en="Add region">영역 추가</button></div>
+    </section>
+    <section id="panel-options" role="tabpanel" aria-label="옵션" data-en-aria-label="Options"></section>
+    <section id="panel-json" role="tabpanel" aria-label="JSON">
+      <button type="button" class="conai-icon-button" id="json-copy" title="복사" data-en-title="Copy" aria-label="JSON 복사" data-en-aria-label="Copy JSON" data-icon="copy"></button>
+      <pre id="json" tabindex="0"></pre>
+    </section>
+    <section id="panel-results" role="tabpanel" aria-label="결과" data-en-aria-label="Results"></section>
+  </div>
+  <div class="seed" id="seed-row"></div>
+</main>
+<section id="setup" class="setup" aria-label="연결 설정" data-en-aria-label="Connection" hidden></section>
+
+<footer class="bar" id="bar">
+  <button type="button" id="results-toggle" class="ghost" aria-controls="results" data-icon="chevron"><span id="results-label"></span></button>
+  <div id="results"></div>
+  <span class="conai-spacer"></span>
+  <button type="button" id="blocked" class="ghost" hidden></button>
+  <button type="button" id="workflow-open" class="ghost" data-icon="workflow"><span id="workflow-name"></span></button>
+  <button type="button" id="generate" class="primary" data-en="Generate">생성 요청</button>
 </footer>
-<div id="results" class="tiles" hidden></div>
+
+<dialog id="size-sheet" aria-labelledby="size-title"><form method="dialog" novalidate class="conai-dialog">
+  <div class="conai-dialog-head"><h2 id="size-title" data-en="Size">크기</h2><button class="conai-icon-button" title="닫기" aria-label="닫기" data-en-title="Close" data-icon="close"></button></div>
+  <div class="conai-dialog-body" id="size-sheet-body"></div>
+</form></dialog>
+<dialog id="preview" aria-label="결과" data-en-aria-label="Results"><form method="dialog" novalidate class="conai-dialog" id="preview-form"></form></dialog>
 </body></html>

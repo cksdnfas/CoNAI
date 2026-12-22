@@ -1,256 +1,425 @@
-/* HyperFrames studio: sources | preview + timeline | AI / adjust / HTML panel. Layout, tabs, chips, search, icon buttons,
-   media cards, rows, drawer and dialog come from conai-plugin.css; this file places them and styles only the parts
-   unique to the studio (player, timeline, chat, adjust fields, toasts).
-   From 900 to 1199px main.js makes the sources the panel's first tab; below 900px the sources and the panel sit under
-   the timeline and the mobile tabs choose what shows next to the capped preview. */
+/* HyperFrames studio. The header, tabs, chips, fields, cards, rows, menus, drawer and dialogs come from conai-plugin.css;
+   this file places them and styles what only the studio has: the player, the timeline, the picked strip and the chat.
+   body[data-screen] is start | edit | result and body[data-panel] is sources | adjust | ai | html (main.js drawScreen()).
+   1200px and up: sources | player and timeline | panel. 900-1199px: the sources are the panel's first tab. Below 900px:
+   one column under four tabs, where the player shrinks to a row beside the sources and the AI. */
 .sprite { position: absolute; width: 0; height: 0 }
 svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
-label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12px }
-label.inline input:not([type=checkbox]):not([type=radio]):not([type=range]) { display: inline-block; width: 72px; margin: 0 }
+button svg { pointer-events: none }
+.workspace h2, .drawer-head h2, .current h2 { margin: 0; font-size: calc(13px * var(--conai-text-scale)); font-weight: 700 }
+.unit { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-weight: 400 }
+/* The ids outweigh the SDK's field rule, which would restore its own width and fill. */
+#scene-seconds-text, #duration { display: block; width: 58px; margin: 0; padding-inline: 8px; text-align: right; font-variant-numeric: tabular-nums }
+#duration { width: 80px }
 
-/* Header: one row that never wraps. */
-.top { position: relative; flex-wrap: nowrap }
-/* The spacer is what pushes undo / save / export to the right end, so it keeps its grow. */
-.top > :not(.conai-spacer) { flex: none }
-#title { flex: 0 1 auto; min-width: 60px; max-width: min(360px, 34vw); background: transparent; font-size: 15px; font-weight: 700; field-sizing: content }
+/* Header */
+#title { flex: 0 1 auto; min-width: 60px; max-width: 340px; min-height: var(--conai-control-height); padding: 0 var(--conai-text-inset); background: transparent; font-size: var(--conai-text-base); font-weight: 700; field-sizing: content }
 #title:hover, #title:focus-visible { background: var(--conai-field) }
-.export { position: relative }
-.menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 30; display: flex; flex-direction: column; gap: 2px; min-width: 150px; max-width: min(280px, 86vw); max-height: 50vh; padding: 4px; overflow-y: auto; border: 1px solid var(--conai-line); border-radius: var(--conai-radius-md); background: var(--conai-surface-high); box-shadow: var(--conai-float-shadow) }
-.menu.up { top: auto; right: auto; bottom: calc(100% + 4px); left: 0 }
-.menu > button { justify-content: flex-start; width: 100%; white-space: normal; text-align: left }
-.job { display: flex; align-items: center; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap }
-.job progress { width: 90px; height: 4px; overflow: hidden; border: 0; border-radius: 2px; background: var(--conai-fill); accent-color: var(--conai-primary); appearance: none }
-.job progress::-webkit-progress-bar { background: var(--conai-fill) }
-.job progress::-webkit-progress-value { background: var(--conai-primary) }
-.job progress::-moz-progress-bar { background: var(--conai-primary) }
+#app-name { padding-left: var(--conai-text-inset) }
+.job { display: flex; align-items: center; gap: 8px; margin-right: 4px; font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums }
+.job progress { width: 88px }
+#save { position: relative }
+#save[data-state]:not([data-state='']):not([aria-busy=true])::after { content: ""; position: absolute; top: calc(50% - 12px); right: calc(50% - 12px); width: 7px; height: 7px; border-radius: 50%; background: var(--conai-warning); box-shadow: 0 0 0 2px var(--conai-background) }
+#save[data-state=failed]:not([aria-busy=true])::after { background: var(--conai-destructive) }
+#export svg { display: none }
+@media (min-width: 900px) { #save::after { display: none } } /* the badge beside the title says it there */
 
-/* Toasts float and never move the layout. The recovery notice is a banner row between the header and the workspace: it
-   covers no control, and the workspace (inert while it shows) keeps the rest of the height. */
-.toasts { position: fixed; bottom: 16px; left: 50%; z-index: 40; display: flex; flex-direction: column; gap: 8px; width: min(520px, calc(100vw - 24px)); transform: translateX(-50%); pointer-events: none }
-.toast { display: flex; align-items: flex-start; gap: 8px; padding: 10px 6px 10px 14px; border: 1px solid var(--conai-line); border-radius: var(--conai-radius-md); background: var(--conai-surface-high); box-shadow: var(--conai-float-shadow); font-size: 13px; overflow-wrap: anywhere; pointer-events: auto }
-.toast > span { flex: 1; min-width: 0; padding-top: 3px }
-.toast.error { color: var(--conai-destructive) }
-.recovery { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px var(--conai-edge); border-bottom: 1px solid var(--conai-line); background: var(--conai-surface-high); color: var(--conai-warning); font-size: 13px; overflow-wrap: anywhere }
-.recovery > span { flex: 1 1 260px; min-width: 0 }
-.workspace[inert] { opacity: .5 }
-
-.workspace { min-height: 0 }
-.panel, .sources { min-height: 0 }
-/* The SDK puts 24px above a section that follows another section, hidden ones included (the start screen, the tabs not shown). */
-.workspace > section, .panel > section, .sources > section { margin-top: 0 }
-body[data-start] #pane-center, body[data-start] #panel { display: none }
-
-/* Sources: this video's sources over the library. */
-.sources { --conai-sidebar-width: 290px; display: flex; flex-direction: column; gap: 14px; overflow: hidden }
-.tray { display: flex; flex: none; flex-direction: column; max-height: 38%; min-height: 0 }
-#source-list { overflow-y: auto }
-.src { gap: 10px }
-.src .cover { position: relative; display: grid; flex: none; place-items: center; width: 44px; height: 30px; overflow: hidden; border-radius: 3px; background: var(--conai-field); color: var(--conai-muted-foreground) }
-.src .cover img { width: 100%; height: 100%; object-fit: cover }
-/* The id outweighs the SDK's input rule, which would otherwise restore its own padding and fill. */
-#source-list .src-name { width: 100%; min-height: 26px; padding: 0 var(--conai-text-inset); background: transparent; font-weight: 500 }
-#source-list .src-name:hover, #source-list .src-name:focus-visible { background: var(--conai-field) }
-.src .conai-row-meta { padding-left: var(--conai-text-inset) }
+/* Library: tools over a masonry of tiles. The wide start screen puts the tools in one row. */
 .library { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0 }
-/* The 4px frame keeps tile focus rings inside the scroll box. */
-.lib-scroll { position: relative; flex: 1; min-height: 0; margin: 0 -4px; padding: 4px 4px 8px; overflow-x: hidden; overflow-y: auto }
-.masonry { display: flex; align-items: flex-start; gap: 6px }
+/* The 4px frame keeps the tiles' focus rings inside the scroll box. */
+.lib-scroll { position: relative; flex: 1; min-height: 0; margin: 0 -4px; padding: 4px 4px 12px; overflow: hidden auto }
+.start .lib-scroll { margin-right: -12px; scrollbar-gutter: stable }
+.masonry { display: flex; align-items: flex-start; gap: 6px; transition: opacity .15s }
+.masonry.stale { opacity: .4; transition-delay: .3s }
 .masonry-col { display: flex; flex: 1; flex-direction: column; gap: 6px; min-width: 0 }
-.masonry > .conai-empty { flex: 1 }
+.masonry .conai-skeleton { width: 100% }
 /* Sits well above the end of the list so the next page starts loading before the bottom is reached. */
 .sentinel { position: relative; top: -600px; height: 1px; pointer-events: none }
-.loading { padding: 12px 0; color: var(--conai-muted-foreground); font-size: 12px; text-align: center }
-.tile { width: 100% }
-.tile .conai-media > img { opacity: 0; transition: opacity .2s }
-.tile .conai-media > img.loaded { opacity: 1 }
-.tile .order { position: absolute; top: 6px; right: 6px; z-index: 1; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--conai-primary); color: var(--conai-primary-foreground); font-size: 11px; font-weight: 700 }
-.tile .open { position: absolute; right: 6px; bottom: 6px; z-index: 1; opacity: 0 }
-.tile:hover .open, .tile .open:focus-visible { opacity: 1 }
-.tile .open svg { width: 14px; height: 14px }
+.library-state { padding: 12px 0; text-align: center }
+.library-state .conai-alert { text-align: left }
+.tile { position: relative }
+.tile > .conai-media { width: 100%; min-height: 0; padding: 0; background: var(--conai-field) }
+.tile > .conai-media > svg { position: absolute; inset: 0; width: 20px; height: 20px; margin: auto; color: var(--conai-muted-foreground) }
+.tile > .conai-media > img { position: relative }
+.tile .order { position: absolute; top: 6px; right: 6px; z-index: 1; display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 4px; border-radius: 11px; background: var(--conai-primary); color: var(--conai-primary-foreground); font-size: var(--conai-text-2xs); font-weight: 700 }
+.tile > .open { position: absolute; right: 6px; bottom: 6px; z-index: 2; opacity: 0; pointer-events: none }
+.tile:hover > .open, .tile > .open:focus-visible { opacity: 1; pointer-events: auto }
+.tile.busy > .conai-media { opacity: .55 }
+.tile.busy::after { content: ""; position: absolute; inset: 0; width: 20px; height: 20px; margin: auto; border: 2px solid rgba(255, 255, 255, .35); border-top-color: #fff; border-radius: 50%; animation: conai-spin .8s linear infinite }
+.conai-media > img, .cover > img { opacity: 0; transition: opacity .15s }
+.conai-media > img.loaded, .cover > img.loaded { opacity: 1 }
 
-/* Centre: the preview and timeline never scroll away; only the panel and the sources scroll. */
-.center { display: flex; flex-direction: column; min-width: 0; padding-top: 12px; padding-bottom: 12px; overflow: hidden }
-.stage-bar { flex: none; padding-bottom: 6px }
-.stage-bar:empty { display: none }
-.stage { display: grid; flex: 1 1 0; place-items: center; min-height: 80px; container-type: size }
-/* The player is the largest box of the video's aspect ratio that fits, so it is never cropped. */
-.viewer { position: relative; width: min(100cqw, calc(100cqh * var(--ar, 1.7778))); aspect-ratio: var(--ar, 1.7778); overflow: hidden; border-radius: var(--conai-radius); background: #000 }
-.viewer video { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0; object-fit: contain }
-.viewer .empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; color: var(--conai-muted-foreground); font-size: 13px; text-align: center }
-.live { position: absolute; inset: 0; overflow: hidden }
-.live iframe { position: absolute; top: 50%; left: 50%; border: 0; background: #000; transform-origin: center }
-.live iframe.incoming { visibility: hidden }
-.transport { display: flex; flex: none; align-items: center; gap: 8px; min-height: 36px; padding-top: 4px }
-#scrub { flex: 1; min-width: 0; min-height: 0; height: 20px; margin: 0; padding: 0; border: 0; background: transparent; box-shadow: none; accent-color: var(--conai-primary); cursor: pointer }
-.clock { color: var(--conai-muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap }
-
-/* Timeline: one clip per scene, as wide as its length. */
-.board { flex: none; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--conai-line) }
-.board-head { display: flex; align-items: center; min-height: 22px; margin-bottom: 6px; font-size: 12px }
-.track-wrap { position: relative }
-/* The 4px frame keeps focus rings and the drop marker inside the scroll box. */
-.track { position: relative; display: flex; gap: 4px; margin: -4px; padding: 4px; overflow-x: auto; overflow-y: hidden }
-.track > .conai-empty { flex: 1; padding-block: 14px }
-.clip { flex: 1 1 0; min-width: 76px }
-.clip .conai-media { height: 54px }
-.clip .conai-overlay-caption { padding: 12px 6px 3px }
-.clip.dragging { opacity: .4 }
-.clip.drop-before .conai-media { box-shadow: -4px 0 0 var(--conai-primary) }
-.add { flex: none; width: 54px; min-height: 54px; border: 1px dashed color-mix(in srgb, var(--conai-foreground) 25%, transparent); background: transparent; color: var(--conai-muted-foreground) }
-.playhead { position: absolute; top: 0; bottom: 0; z-index: 2; width: 2px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .45); pointer-events: none }
-/* Two music rows show; more scroll, so the timeline never grows past what the column can hold. */
-.music-list { display: flex; flex-direction: column; gap: 4px; max-height: 56px; margin-top: 6px; overflow-y: auto }
-.music-list:empty { display: none }
-.music { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 0 2px 0 var(--conai-text-inset); border-radius: var(--conai-radius); background: color-mix(in srgb, var(--conai-success) 14%, transparent); color: var(--conai-success); font-size: 12px; font-weight: 600 }
-.music > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-
-/* Result view: the output plays in the player; versions below, marks on a bar. */
-.result-bar { display: flex; flex: none; flex-direction: column; gap: 6px; padding-top: 6px }
-.result-row, .mark-form { display: flex; align-items: center; gap: 8px }
-.mark-form input { flex: 1; min-width: 0 }
-.pins { position: relative; height: 22px; border-radius: var(--conai-radius); background: var(--conai-fill) }
-.pin { position: absolute; top: 2px; width: 18px; min-height: 18px; height: 18px; padding: 0; border-radius: 50%; background: var(--conai-warning); color: #201400; font-size: 11px; font-weight: 800; transform: translateX(-50%) }
-.pin:hover:not(:disabled) { background: color-mix(in srgb, var(--conai-warning) 85%, #fff 15%) }
-.versions { display: flex; flex: none; gap: 10px; margin: 6px -4px 0; padding: 4px 4px 2px; overflow-x: auto }
-.versions:empty { display: none }
-.versions > .conai-empty { padding-block: 10px }
-.ver { flex: none; width: 132px }
-.ver .conai-media { aspect-ratio: 16 / 10 }
-.ver.running .conai-media { display: grid; place-items: center; align-content: center; gap: 6px; padding: 0 10px }
-.ver progress { width: 100%; height: 4px; overflow: hidden; border: 0; border-radius: 2px; background: var(--conai-fill); accent-color: var(--conai-primary); appearance: none }
-.ver progress::-webkit-progress-bar { background: var(--conai-fill) }
-.ver progress::-webkit-progress-value { background: var(--conai-primary) }
-.ver progress::-moz-progress-bar { background: var(--conai-primary) }
-.ver .conai-media-meta { gap: 4px }
-
-/* Right panel: tabs over one pane each; the composer stays at the bottom of the AI pane. */
-.panel { --conai-sidebar-width: 360px; display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden }
-.panel-tabs { flex: none; padding: 0 var(--conai-sidebar-pad-x); gap: 0 18px }
-.panel-tabs > button { font-weight: 700 }
-.ptab { display: flex; flex: 1; flex-direction: column; min-height: 0 }
-.ai-scroll, .adjust-scroll { flex: 1; min-height: 0; overflow-y: auto }
-.ai-scroll { padding: 12px var(--conai-sidebar-pad-x) 4px }
-.block { margin-bottom: 14px }
-.chat > .conai-empty { padding-block: 18px }
-.msg { margin: 0 0 14px }
-.msg .who { margin-bottom: 3px; color: var(--conai-muted-foreground); font-size: 11.5px; font-weight: 600 }
-.msg p { margin: 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap }
-.msg.me p { padding: 8px 10px; border-radius: var(--conai-radius-md); background: var(--conai-fill) }
-.msg.error p { color: var(--conai-destructive) }
-.msg-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px }
-.changes { margin: 8px 0 0; padding: 0; border: 1px solid var(--conai-line); border-radius: var(--conai-radius-md); list-style: none }
-.changes li { display: flex; justify-content: space-between; gap: 10px; padding: 6px 9px; font-size: 12.5px; overflow-wrap: anywhere }
-.changes li + li { border-top: 1px solid var(--conai-line) }
-.changes em { flex: none; max-width: 55%; color: var(--conai-muted-foreground); font-style: normal; text-align: right }
-.ref { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px 0 3px; border-radius: 11px; background: color-mix(in srgb, var(--conai-primary) 14%, transparent); color: var(--conai-primary); font-size: 12px; font-weight: 600; vertical-align: middle; white-space: nowrap }
-.ref img { width: 16px; height: 16px; border-radius: 50%; object-fit: cover }
-.composer { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 10px var(--conai-sidebar-pad-x) 12px; border-top: 1px solid var(--conai-line) }
-.scope { display: flex; flex-wrap: wrap; align-items: center; gap: 6px }
-.scope select { max-width: 150px; min-height: 26px; padding-block: 0 }
-#brief { min-height: 66px; resize: none }
-.composer-row { display: flex; align-items: center; gap: 8px }
-.mention { position: relative }
-
-/* Adjust */
-.group { padding: 12px var(--conai-sidebar-pad-x) 6px; border-bottom: 1px solid var(--conai-line) }
-.group:last-child { border-bottom: 0 }
-.note { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px var(--conai-sidebar-pad-x); border-bottom: 1px solid var(--conai-line); color: var(--conai-warning); font-size: 12.5px }
-.field { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 10px; margin: 0 0 10px }
-.field > .fl { color: var(--conai-muted-foreground); font-size: 12.5px }
-.field > select, .field > input { width: 100% }
-.slider { display: grid; grid-template-columns: minmax(0, 1fr) 54px; align-items: center; gap: 8px }
-.slider input[type=range] { width: 100%; min-height: 0; margin: 0 }
-.slider output { color: var(--conai-muted-foreground); font: 12px var(--conai-font-mono); text-align: right }
-.color-row { display: flex; align-items: center; gap: 8px }
-#tab-adjust input[type=color] { width: 48px; min-height: 30px; padding: 2px; cursor: pointer }
-.scene-tools { display: inline-flex; margin-left: auto }
-#scene-group .conai-group-head { justify-content: flex-start }
-/* One line, so a long source name cannot stretch the heading and push "장면 N" down inside it. */
-#scene-group .conai-group-head .muted { flex: 1 1 0; min-width: 0; overflow: hidden; font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap }
-#scene-title { flex: none }
-#scene-empty { padding-block: 14px }
-#tab-html { padding: 10px var(--conai-sidebar-pad-x) 12px }
-#html { flex: 1; width: 100%; min-height: 0; margin: 0; font-family: var(--conai-font-mono); font-size: 12px; line-height: 1.5; resize: none }
+/* A source's small picture, and the row of them on the start bar and on phones. */
+.cover { position: relative; display: grid; flex: none; place-items: center; width: 48px; min-height: 32px; height: 32px; padding: 0; overflow: hidden; border-radius: 3px; background: var(--conai-field); color: var(--conai-muted-foreground) }
+.cover > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
+button.cover:disabled { opacity: 1 }
+.strip { display: flex; gap: 6px; min-width: 0; margin: -4px; padding: 4px; overflow: auto hidden; scrollbar-width: none }
+.strip:empty { display: none }
+.thumb { position: relative; flex: none; width: 56px; height: 36px }
+.thumb > .conai-media { display: grid; place-items: center; width: 100%; height: 100%; min-height: 0; padding: 0; background: var(--conai-field) }
+.thumb > .conai-media > img { position: absolute; inset: 0 }
+.thumb > .overlay { position: absolute; top: 2px; right: 2px; width: 18px; min-height: 18px; opacity: 0 }
+.thumb > .overlay svg { width: 10px; height: 10px; stroke-width: 3 }
+.thumb:hover > .overlay, .thumb > .overlay:focus-visible { opacity: 1 }
+.dragging { opacity: .4 }
+.drop-before { box-shadow: -4px 0 0 -1px var(--conai-primary) }
+.drop-after { box-shadow: 4px 0 0 -1px var(--conai-primary) }
 
 /* Start screen */
-.start { overflow-y: auto }
-.start-inner { display: flex; flex-direction: column; gap: 14px; width: min(760px, 100%); margin: 0 auto; padding-block: 16px 24px }
-.start h2 { margin: 0; font-size: 20px }
-.ways { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px }
-.way { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: var(--conai-radius-md); background: var(--conai-field) }
-.way h3 { margin: 0; font-size: 14px }
-.way textarea { width: 100%; resize: none }
-.way-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
-.start-sources { display: flex; flex-wrap: wrap; gap: 6px; min-height: 48px }
-.start-sources .conai-empty { padding: 12px 0; text-align: left }
-.start-thumb { position: relative; width: 74px; height: 48px }
-.start-thumb .conai-media { width: 100%; height: 100% }
-.start-thumb .conai-icon-button { position: absolute; top: 2px; right: 2px; z-index: 1 }
-.recent { display: flex; flex-wrap: wrap; gap: 12px }
-.recent .conai-media-card { width: 150px }
-.recent .conai-media { aspect-ratio: 16 / 10 }
+.start { display: flex; flex: 1; flex-direction: column; min-height: 0 }
+.start h2 { margin: 0; font-size: var(--conai-text-base); font-weight: 700 }
+.start-scroll { display: flex; flex: 1; flex-direction: column; gap: 24px; width: 100%; max-width: calc(1080px + 2 * var(--conai-edge)); min-height: 0; margin: 0 auto; padding: 20px var(--conai-edge) 0 }
+.start-scroll > section { margin: 0 }
+.start-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; margin-bottom: 8px }
+.start-head > .ghost { margin-right: calc(-1 * 12px); color: var(--conai-muted-foreground) }
+.recent { display: flex; gap: 12px }
+.recent > .conai-media-card { position: relative; flex: 1 1 0; max-width: 170px }
+.recent > :nth-child(n + 7) { display: none }
+.recent .conai-media { display: grid; place-items: center; aspect-ratio: 16 / 9; color: var(--conai-muted-foreground) }
+.recent .conai-media > img { position: absolute; inset: 0 }
+.start-library { display: grid; flex: 1; grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr); gap: 0 28px; min-height: 0 }
+.start-library > h2 { grid-area: 1 / 1; align-self: start; line-height: 40px }
+.start-library > .library { display: grid; grid-column: 1 / -1; grid-row: 1 / -1; grid-template: 40px minmax(0, 1fr) / minmax(0, 1fr) minmax(160px, 280px) auto; align-items: center; gap: 10px 16px; min-height: 0 }
+.start-library > .library > .conai-tabs { margin-left: 84px; border: 0 }
+:where(:lang(en)) .start-library > .library > .conai-tabs { margin-left: 108px }
+/* Without the filter the search takes its place at the end of the row. */
+.start-library > .library > .conai-search:has(+ [hidden]) { grid-column: 2 / -1; justify-self: end; width: min(280px, 100%) }
+.start-library > .library > .lib-scroll { grid-column: 1 / -1; align-self: stretch }
+.start-bar { position: relative; z-index: 2; flex: none; border-top: 1px solid var(--conai-line); background: var(--conai-background) }
+.start-bar-inner { display: flex; align-items: center; gap: 8px; max-width: calc(1080px + 2 * var(--conai-edge)); height: 64px; margin: 0 auto; padding: 0 var(--conai-edge) }
+.start-bar .strip { flex: 0 1 auto }
+.start-bar .aspect { flex-wrap: nowrap; margin-right: 8px }
+.start-count { flex: none; margin-left: 4px; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums }
+.start-count:empty { display: none }
+.draft { position: absolute; right: max(var(--conai-edge), calc((100% - 1080px) / 2)); bottom: calc(100% + 8px); z-index: 3; display: flex; flex-direction: column; gap: 12px; width: 460px; padding: 14px 16px 16px; border-radius: var(--conai-radius-md); background: var(--conai-surface-high); box-shadow: var(--conai-float-shadow) }
+.draft > .aspect { display: none; margin: 0 }
+.draft textarea { width: 100%; resize: none; field-sizing: content; min-height: 84px; max-height: 220px }
+.draft-head, .draft-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px }
+.draft-head > .conai-icon-button { margin-right: -6px }
+.draft-foot > .profile { flex: 1; min-width: 0; max-width: 220px }
+.no-profile { color: var(--conai-warning); font-size: var(--conai-text-xs) }
+.opening > .conai-media::after, .prow.opening > .cover::after { content: ""; position: absolute; inset: 0; width: 18px; height: 18px; margin: auto; border: 2px solid rgba(255, 255, 255, .35); border-top-color: #fff; border-radius: 50%; animation: conai-spin .8s linear infinite }
+.opening img { filter: brightness(.45) }
+
+/* Workspace */
+.workspace { display: grid; flex: 1; grid-template: minmax(0, 1fr) / 290px minmax(0, 1fr) 360px; min-height: 0 }
+body[data-assets=closed] .workspace { grid-template-columns: 48px minmax(0, 1fr) 360px }
+body[data-screen=result] .workspace { grid-template-columns: minmax(0, 1fr) 360px }
+.workspace > section, .panel > section { margin: 0 }
+.phone-tabs, #source-strip, #expand, .tab-sources { display: none }
+
+/* Sources column: the picked list keeps three rows of room, so a pick never moves the library under it. */
+.assets { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; padding: 8px 10px 0; border-right: 1px solid var(--conai-line) }
+body[data-screen=result] .assets { display: none }
+.assets-rail { display: none; flex-direction: column; align-items: center; gap: 8px }
+.assets-rail .source-count { color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums }
+.assets-head { display: flex; align-items: center; justify-content: space-between; min-height: 28px }
+.assets-head .conai-icon-button { margin-right: -4px }
+body[data-assets=closed] .assets { padding: 8px 0 }
+body[data-assets=closed] .assets > :not(.assets-rail) { display: none }
+body[data-assets=closed] .assets-rail { display: flex }
+.picking { display: flex; flex: none; align-items: center; gap: 8px; min-height: 36px; padding-left: 10px; border-radius: var(--conai-radius); background: color-mix(in srgb, var(--conai-primary) 12%, transparent); font-size: var(--conai-text-xs); font-weight: 600 }
+.picking > span { flex: 1; min-width: 0 }
+.tray { flex: none; height: 139px; overflow: hidden auto; border-bottom: 1px solid var(--conai-line) }
+.tray[data-empty]:not([data-empty=''])::before { content: attr(data-empty); display: grid; place-items: center; height: 100%; color: var(--conai-muted-foreground); font-size: calc(13px * var(--conai-text-scale)) }
+.tray .src { gap: 2px; min-height: 44px; padding-block: 2px }
+.tray .cover { margin-right: 4px }
+#source-list .src-name { width: 100%; min-height: 24px; padding: 0 6px; background: transparent; font-weight: 500; text-overflow: ellipsis }
+#source-list .src-name:hover, #source-list .src-name:focus-visible { background: var(--conai-field) }
+.tray .conai-row-meta { padding-left: 7px; line-height: 16px }
+.tray .conai-row-meta.destructive { color: var(--conai-destructive) }
+
+/* Player: the largest box of the video's shape that fits, so it is never cropped. */
+.center { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 16px 20px 14px }
+.stage { display: grid; flex: 1 1 0; place-items: center; min-height: 80px; container-type: size }
+.viewer { position: relative; width: min(100cqw, calc(100cqh * var(--ar, 1.7778))); aspect-ratio: var(--ar, 1.7778); overflow: hidden; border-radius: var(--conai-radius); background: #000; box-shadow: 0 0 0 1px var(--conai-line); cursor: pointer }
+.viewer video { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0; object-fit: contain }
+.live { position: absolute; inset: 0; overflow: hidden }
+/* The frame never takes the pointer or the keyboard, so a press on the picture plays it and shortcuts keep working. A new
+   frame waits under the old one: hidden with visibility it would not run and never report ready. */
+.live iframe { position: absolute; top: 50%; left: 50%; border: 0; background: #000; transform-origin: center; pointer-events: none }
+.live iframe.incoming { opacity: 0 }
+.viewer-note { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; background: color-mix(in srgb, var(--conai-surface-high) 45%, var(--conai-background)); color: var(--conai-muted-foreground); font-size: calc(13px * var(--conai-text-scale)); text-align: center; cursor: default; overflow-wrap: anywhere }
+.viewer-note > svg { width: 22px; height: 22px }
+.viewer-note > progress { width: min(260px, 70%) }
+.viewer-note.corner { inset: auto 10px 10px auto; padding: 7px; border-radius: 50%; background: var(--conai-scrim); color: #fff }
+.viewer-note.corner > .conai-spinner { width: 14px; height: 14px }
+.note-percent { color: var(--conai-foreground); font-size: var(--conai-text-lg); font-variant-numeric: tabular-nums }
+.transport { position: relative; display: flex; flex: none; align-items: center; gap: 6px; min-height: 40px; margin-top: 8px }
+.transport.idle { visibility: hidden }
+.transport > #play { margin-left: -8px }
+.seek { position: relative; display: flex; flex: 1; align-items: center; min-width: 0 }
+.seek > input { width: 100% }
+.clock { flex: none; padding: 0 6px; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums; white-space: nowrap }
+.pins { position: absolute; inset: 0; pointer-events: none }
+.pin { display: grid; flex: none; place-items: center; width: 22px; min-height: 22px; height: 22px; padding: 0; border-radius: 50%; background: var(--conai-warning); color: #201400; font-size: var(--conai-text-2xs); font-weight: 800 }
+.pins > .pin { position: absolute; top: 50%; left: calc(7px + (100% - 14px) * var(--at)); box-shadow: 0 0 0 2px var(--conai-background); transform: translate(-50%, -50%); pointer-events: auto }
+.pins > .pin::before { content: ""; position: absolute; inset: -6px }
+.pin:hover:not(:disabled) { background: color-mix(in srgb, var(--conai-warning) 85%, #fff 15%) }
+.result-tools { display: none; align-items: center; gap: 4px }
+.result-tools > #download { margin-left: 4px }
+body[data-screen=result] .result-tools { display: flex }
+body:not([data-screen=result]) #fullscreen { display: none }
+.mark-form { position: absolute; right: 0; bottom: calc(100% + 16px); z-index: 3; display: flex; align-items: center; gap: 6px; width: min(420px, 100%); padding: 8px; border-radius: var(--conai-radius-md); background: var(--conai-surface-high); box-shadow: var(--conai-float-shadow) }
+.mark-form > input { flex: 1; min-width: 0 }
+
+/* Timeline: one clip per scene, as wide as its length. */
+.board { flex: none; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--conai-line) }
+body[data-screen=result] .board { display: none }
+.board-head { display: flex; align-items: center; min-height: 26px; margin-bottom: 8px }
+.board-summary { color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums }
+.board-summary.over { color: var(--conai-warning); font-weight: 600 }
+/* The 4px frame keeps focus rings and the drop mark inside the scroll box. */
+.track { position: relative; display: flex; gap: 4px; margin: -4px; padding: 4px; overflow: auto hidden }
+.clips { display: contents }
+.clip { flex: 1 1 0; min-width: 84px; border-radius: var(--conai-radius) }
+.clip .conai-media { height: 56px }
+.clip .conai-media > img { position: absolute; inset: 0 }
+.clip .conai-overlay-badge { pointer-events: none }
+.clip .conai-overlay-badge.xs { top: 4px; font-size: var(--conai-text-2xs) }
+.clip .conai-overlay-badge.xs.tl { left: 4px }
+.clip .conai-overlay-badge.xs.tr { right: 4px; background: none; backdrop-filter: none; text-shadow: 0 0 3px #000, 0 1px 2px #000 }
+.clip .conai-media:not(:has(> img)) > .conai-overlay-badge.xs.tr { color: var(--conai-muted-foreground); text-shadow: none }
+.clip .conai-overlay-caption { padding: 12px 6px 4px }
+.add { flex: none; width: 48px; min-height: 56px; background: var(--conai-field) !important; color: var(--conai-muted-foreground) }
+.playhead { position: absolute; top: 0; bottom: 0; z-index: 2; width: 2px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .45); pointer-events: none }
+/* Two music rows show; more scroll, so the timeline never grows past what the column can hold. */
+.music-list { display: flex; flex-direction: column; gap: 4px; max-height: 64px; margin-top: 8px; overflow-y: auto }
+.music-list:empty { display: none }
+.music { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 2px 0 var(--conai-text-inset); border-radius: var(--conai-radius); background: color-mix(in srgb, var(--conai-success) 14%, transparent); color: var(--conai-success); font-size: var(--conai-text-xs); font-weight: 600 }
+.music > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+
+/* Panel */
+.panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--conai-line) }
+.panel > section { display: none; flex: 1; flex-direction: column; min-height: 0 }
+body[data-screen=edit][data-panel=adjust] #tab-adjust, body[data-screen=edit][data-panel=ai] #tab-ai, body[data-screen=edit][data-panel=html] #tab-html, body[data-screen=result] #review { display: flex }
+.panel-head { display: flex; flex: none; align-items: center; height: 44px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--conai-line) }
+.panel-head > .conai-tabs > button { min-width: 28px }
+.panel-head > .conai-tabs { flex: 1; align-self: stretch; align-items: stretch; border: 0 }
+body[data-screen=result] .panel-head { display: none }
+.ai-tab::before { content: ""; position: absolute; top: 9px; right: -9px; width: 6px; height: 6px; border-radius: 50%; background: var(--conai-primary); opacity: 0 }
+body[data-ai=done] .ai-tab::before { opacity: 1 }
+body[data-ai=running] .ai-tab::before { opacity: 1; animation: conai-pulse 1.2s ease-in-out infinite }
+
+.adjust { overflow-y: auto }
+.group { padding: 10px 16px 14px }
+:is(.group, .adjust-note):not([hidden]) ~ :is(.group, .adjust-note):not([hidden]) { border-top: 1px solid var(--conai-line) }
+.group-head { display: flex; flex: none; align-items: center; gap: 2px; min-height: 32px; margin-bottom: 4px }
+.group-head > h2 { flex: 1 }
+.scene-meta { flex: 1; min-width: 0; margin-left: 6px; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs) }
+#scene-group .group-head > h2 { flex: none }
+.group .conai-field-row { --conai-label-width: 64px }
+:where(:lang(en)) .group .conai-field-row { --conai-label-width: 88px }
+.group .conai-field-row > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+/* The AI names its own controls, so their names may need two lines. */
+#controls-group .conai-field-row { --conai-label-width: 96px }
+#controls-group .conai-field-row > :first-child { white-space: normal }
+.slider { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px }
+.slider > output { min-width: 40px; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums; text-align: right }
+.scene-source { display: flex; align-items: center; gap: 10px; min-width: 0 }
+.scene-source > .cover { width: 56px; height: 36px }
+.scene-source-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.color-row { display: flex; align-items: center; gap: 4px }
+.group input[type=color] { width: 48px; min-height: 30px; padding: 3px; cursor: pointer }
+.adjust-note { display: flex; align-items: center; gap: 12px; padding: 10px 16px; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs) }
+.adjust-note > span { flex: 1 }
+
+.html { padding: 8px 16px 14px }
+#html { flex: 1; width: 100%; min-height: 0; margin: 0; font-family: var(--conai-font-mono); font-size: var(--conai-text-xs); line-height: 1.5; resize: none }
+.html-note { margin: 8px 0 0; color: var(--conai-warning); font-size: var(--conai-text-xs) }
+
+/* AI: the conversation takes the height, the box under it starts as one line and grows. */
+.chat { flex: 1; min-height: 0; padding: 16px 16px 4px; overflow-y: auto }
+.chat > .conai-empty { height: 100% }
+.msg { margin: 0 0 18px }
+.msg .who { margin-bottom: 4px; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-weight: 600 }
+.msg p { margin: 0; font-size: calc(13px * var(--conai-text-scale)); line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap }
+.msg.me { display: flex; flex-direction: column; align-items: flex-end }
+.msg.me p { max-width: 92%; padding: 8px 12px; border-radius: var(--conai-radius-md); background: var(--conai-fill) }
+.msg.error p { color: var(--conai-destructive) }
+.msg .conai-spinner { width: 13px; height: 13px; margin-right: 8px; vertical-align: -2px }
+.elapsed { color: var(--conai-muted-foreground); font-variant-numeric: tabular-nums }
+.msg .msg-note { margin-top: 6px; color: var(--conai-warning); font-size: var(--conai-text-xs) }
+.msg-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px }
+.changes { margin: 10px 0 0; padding: 0; border-block: 1px solid var(--conai-line); list-style: none }
+.changes li { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; font-size: var(--conai-text-xs); overflow-wrap: anywhere }
+.changes li + li { border-top: 1px solid var(--conai-line) }
+.changes em { flex: none; max-width: 55%; color: var(--conai-muted-foreground); font-style: normal; text-align: right }
+.ref { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px 0 3px; border-radius: 11px; background: color-mix(in srgb, var(--conai-primary) 12%, transparent); color: var(--conai-primary-text); font-size: var(--conai-text-xs); font-weight: 600; vertical-align: middle; white-space: nowrap }
+.ref img { width: 16px; height: 16px; border-radius: 50%; object-fit: cover }
+.mention-cover { width: 36px; height: 24px; border-radius: 3px; object-fit: cover }
+.composer { display: grid; flex: none; grid-template: 'scope scope scope' auto 'text text text' auto 'at . send' auto / auto minmax(0, 1fr) auto; gap: 8px; padding: 10px 16px 14px; border-top: 1px solid var(--conai-line) }
+.scope { display: flex; grid-area: scope; align-items: center; gap: 8px; min-width: 0 }
+.scope > .conai-chips { flex: 1; flex-wrap: nowrap; min-width: 0; margin: -4px; padding: 4px; overflow: auto hidden; scrollbar-width: none }
+.scope .conai-chip { flex: none }
+.scope > .profile { flex: 0 1 auto; min-width: 0; max-width: 128px; field-sizing: content; min-height: 28px; padding: 0 26px 0 8px; background-color: transparent; background-position: right 6px center; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs) }
+#brief { grid-area: text; width: 100%; min-height: 60px; padding-block: calc((var(--conai-field-height) - 24px) / 2); line-height: 22px; max-height: 180px; field-sizing: content; resize: none }
+#mention { grid-area: at; margin-left: -6px; color: var(--conai-muted-foreground); font-size: calc(15px * var(--conai-text-scale)) }
+#ai, #ai-cancel { grid-area: send }
+
+/* Result: versions and marks over one line for the AI */
+.review { padding: 0 16px; overflow-y: auto }
+.review h2 { display: flex; align-items: center; gap: 6px; min-height: 44px }
+.version { position: relative; margin-inline: calc(-1 * var(--conai-text-inset)); padding: 8px var(--conai-text-inset); min-height: 56px }
+.version > .cover { width: 64px; height: 36px }
+.version.selected { background: color-mix(in srgb, var(--conai-primary) 8%, transparent) }
+.version:has(> .version-open):hover { background: var(--conai-fill) }
+.version.selected:hover { background: color-mix(in srgb, var(--conai-primary) 12%, transparent) }
+.version > .version-open { position: absolute; inset: 0; min-height: 0; padding: 0; background: none }
+.version > .version-open:focus-visible { outline-offset: -2px }
+.version progress { margin-top: 6px }
+.version.failed > .cover { color: var(--conai-destructive) }
+.version.failed .conai-row-meta { display: -webkit-box; color: var(--conai-destructive); white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 3 }
+.marker { gap: 0 }
+.marker-open { flex: 1; justify-content: flex-start; gap: 10px; min-width: 0; min-height: 40px; margin-left: calc(-1 * var(--conai-text-inset)); padding: 4px var(--conai-text-inset); background: transparent; font-weight: 400; text-align: left }
+.marker-open:hover:not(:disabled) { background: var(--conai-fill) }
+.marker-open:focus-visible { outline-offset: -2px }
+body[data-screen=result] #tab-ai { display: flex; flex: none }
+body[data-screen=result] #tab-ai > .chat { display: none }
+body[data-screen=result] .composer { grid-template: 'scope scope scope' auto 'at text send' auto / auto minmax(0, 1fr) auto; align-items: end; gap: 8px }
+body[data-screen=result] :is(#brief, #ai, #ai-cancel, #mention) { min-height: var(--conai-field-height) }
+/* The row of controls sits right under the picture, and the two stand in the middle of the column. */
+@media (min-width: 900px) {
+  body[data-screen=result] .center { justify-content: center }
+  body[data-screen=result] .stage { flex: 0 1 auto; aspect-ratio: var(--ar, 1.7778) }
+}
 
 /* Project drawer */
 .drawer-head { display: flex; align-items: center; gap: 4px }
 .drawer-head .conai-search { flex: 1 }
 .project-list { flex: 1; min-height: 0; overflow-y: auto }
-#legacy-list { flex: none; max-height: 30%; padding-top: 6px; border-top: 1px solid var(--conai-line) }
-.prow .cover { display: grid; flex: none; place-items: center; width: 56px; height: 34px; overflow: hidden; border-radius: 3px; background: var(--conai-field); color: var(--conai-muted-foreground) }
-.prow .cover img { width: 100%; height: 100%; object-fit: cover }
-.drawer-foot { display: flex; align-items: center; gap: 6px; font-size: 12px }
-.current { display: flex; flex: none; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--conai-line) }
+.legacy { flex: none; max-height: 30%; padding-top: 6px; overflow-y: auto; border-top: 1px solid var(--conai-line) }
+.prow .cover { width: 56px; height: 34px }
+.drawer-foot { display: flex; align-items: center; min-height: 32px; font-size: var(--conai-text-xs) }
+.drawer-foot > .ghost { margin-right: -8px; padding-inline: 8px; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs) }
+.current { display: flex; flex: none; flex-direction: column; gap: 4px; padding-top: 12px; border-top: 1px solid var(--conai-line) }
+.current .conai-field-row { --conai-label-width: 56px; min-height: 36px }
+.current .toolbar { margin: 6px 0 0 -12px }
 
-/* Renderer dialog */
-.checks { display: flex; flex-direction: column }
-.st { display: grid; flex: none; place-items: center; width: 18px; height: 18px; border: 1px solid var(--conai-line); border-radius: 50% }
+/* Dialogs */
+@media (min-width: 600px) { #rename-dialog { width: 360px } }
+#rename-name { width: 100% }
+.st { display: grid; flex: none; place-items: center; width: 18px; height: 18px; border-radius: 50% }
 .st svg { width: 12px; height: 12px; stroke-width: 2.6 }
-.st.ok { border: 0; background: color-mix(in srgb, var(--conai-success) 20%, transparent); color: var(--conai-success) }
-.st.no { border: 0; background: color-mix(in srgb, var(--conai-warning) 20%, transparent); color: var(--conai-warning) }
-.st.run { border: 2px solid var(--conai-line); border-top-color: var(--conai-primary) }
-@media (prefers-reduced-motion: no-preference) { .st.run { animation: spin 1s linear infinite } @keyframes spin { to { transform: rotate(360deg) } } }
-.log { max-height: 220px; margin-top: 10px; color: var(--conai-muted-foreground); font-size: 11.5px; line-height: 1.6 }
-#renderer-admin { margin: 10px 0 0 }
+.st.ok { background: color-mix(in srgb, var(--conai-success) 20%, transparent); color: var(--conai-success) }
+.st.no { background: color-mix(in srgb, var(--conai-warning) 20%, transparent); color: var(--conai-warning) }
+.st.run { border: 2px solid var(--conai-line); border-top-color: var(--conai-primary); animation: conai-spin 1s linear infinite }
+#renderer-dialog .conai-row-main { flex: none }
+.check-note { flex: 1; min-width: 0; overflow: hidden; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); text-align: right; text-overflow: ellipsis; white-space: nowrap }
+.renderer-hint { margin: 12px 0 0; color: var(--conai-warning); font-size: calc(13px * var(--conai-text-scale)); overflow-wrap: anywhere }
+.log { max-height: 220px; margin-top: 12px; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); line-height: 1.6 }
 
-#mobile-tabs { display: none }
-@supports not (container-type: size) { .viewer { width: 100%; max-height: 52vh } }
+/* A wide start row holds six projects, a narrower one five. */
+@media (max-width: 1129px) { .recent > :nth-child(n + 6) { display: none } }
 
-/* 900-1199px: the panel keeps its column, a little narrower, and the sources are its first tab (main.js place()); the
-   preview keeps the centre column's width instead of what a panel under the timeline would leave it. */
-@media (max-width: 1199px) {
-  .sources { --conai-sidebar-width: 270px }
-  .panel { --conai-sidebar-width: 340px }
-  .panel > .sources { flex: 1; width: auto; padding: 12px var(--conai-sidebar-pad-x) 8px; border: 0 }
+@media (max-width: 1199px) and (min-width: 900px) {
+  .workspace, body[data-assets=closed] .workspace, body[data-screen=result] .workspace { grid-template-columns: minmax(0, 1fr) 340px }
+  .center { grid-area: 1 / 1 }
+  .panel { grid-area: 1 / 2 }
+  .tab-sources { display: inline-flex }
+  /* The sources lie over the panel's body, under its tabs. */
+  .assets, body[data-assets=closed] .assets { display: none; grid-area: 1 / 2; z-index: 1; margin: 44px 0 0 1px; padding: 10px 16px 0; border: 0; background: var(--conai-background) }
+  body[data-screen=edit][data-panel=sources] .assets { display: flex }
+  body[data-assets=closed] .assets > :not(.assets-rail) { display: flex }
+  body[data-assets=closed] .assets > .tray { display: block }
+  body[data-assets=closed] .assets > [hidden], body[data-assets=closed] .assets > #source-strip { display: none }
+  body[data-assets=closed] .assets-rail, .assets > .assets-head, body[data-assets=closed] .assets > .assets-head { display: none }
+  #title { max-width: 220px }
 }
-@media (max-width: 1099px) { .top .label:not(.keep) { display: none } }
-body[data-view=result] #timeline-block { display: none }
 
-/* Below 900px: one column, the preview capped at 40% of the viewport; sources, timeline, AI, adjust and HTML are tabs. */
 @media (max-width: 899px) {
-  .workspace { flex-direction: column; overflow: hidden }
-  .workspace > .conai-pane { flex: 1; width: 100%; padding-inline: var(--conai-edge); overflow: hidden }
-  .workspace > .start { overflow-y: auto }
-  .top { gap: 2px 4px }
-  #title { flex: 1 1 0; min-width: 0; max-width: none; field-sizing: fixed }
-  .top > .conai-spacer { display: none }
-  .top .badge .t, .top .label:not(.keep) { display: none }
-  .job progress { width: 44px }
-  .stage { flex: none; width: 100%; max-height: 40vh; aspect-ratio: var(--ar, 1.7778); min-height: 0 }
-  #mobile-tabs { display: flex; flex: none; margin-top: 6px }
-  .panel-tabs { display: none }
-  #pane-sources, #timeline-block, #panel, #versions { display: none }
-  #pane-sources { flex: 1; width: auto; padding-inline: 0; border: 0 }
-  #panel { flex: 1; height: auto; margin: 0; border: 0 }
-  body[data-mtab=sources] #pane-sources { display: flex }
-  body[data-mtab=timeline] #timeline-block { display: block; flex: 1; overflow-y: auto }
-  body[data-mtab=ai] #panel, body[data-mtab=adjust] #panel, body[data-mtab=html] #panel { display: flex }
-  body[data-view=result][data-mtab=timeline] #versions:not(:empty) { display: flex }
-  body[data-view=result] #timeline-block { display: none }
-  body[data-start] #pane-center { display: flex; flex: none; height: 44vh; padding-top: 0 }
-  body[data-start] #pane-center > :not(#pane-sources) { display: none }
-  body[data-start] #pane-sources { display: flex; flex: 1 }
-  .ways { grid-template-columns: 1fr }
-  .field { grid-template-columns: 70px minmax(0, 1fr) }
+  .conai-appbar { grid-template-columns: minmax(0, 1fr) auto }
+  .conai-appbar-view, .conai-appbar-tools > :is(.job, .badge, #undo, #redo), #save-state { display: none }
+  .conai-appbar-tools { grid-column: 2 }
+  #title { flex: 1; max-width: none; field-sizing: fixed }
+  #export { width: var(--conai-control-height); padding: 0 }
+  #export svg { display: block }
+  #export span { display: none }
+
+  .workspace, body[data-assets=closed] .workspace, body[data-screen=result] .workspace { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr) }
+  .phone-tabs { display: flex; flex-wrap: nowrap; justify-content: space-between; padding: 0 var(--conai-edge) }
+  .phone-tabs > button { flex: 1; min-height: 44px }
+  :where(:lang(en)) .phone-tabs > button { flex-basis: auto }
+  .phone-tabs .ai-tab::before { right: calc(50% - 18px) }
+  :where(:lang(en)) #project-filter > .conai-chip { padding-inline: 8px }
+  .panel-head, .assets-head, .assets-rail, body[data-assets=closed] .assets-rail, .tray { display: none }
+  .center { grid-row: 2; padding: 12px var(--conai-edge) 0 }
+  .stage { flex: none; width: 100%; height: min(34vh, calc((100vw - 2 * var(--conai-edge)) / var(--ar, 1.7778))); min-height: 0 }
+  .transport { margin-top: 4px }
+  .transport.idle { display: none }
+  body[data-screen=result] .center { padding-bottom: 8px }
+  .board { margin-top: 4px; padding: 8px 0 12px; border-top: 0 }
+  .panel, .assets { grid-row: 3; grid-column: 1; border: 0 }
+  .panel { border-top: 1px solid var(--conai-line) }
+  .group, .adjust-note, .html, .review { padding-inline: var(--conai-edge) }
+  .chat, .composer { padding-inline: var(--conai-edge) }
+
+  /* Beside the sources, the AI and the html the player is one 56px row; its frame only changes size. */
+  body[data-screen=edit]:not([data-panel=adjust]) #expand { display: inline-flex }
+  body[data-screen=edit]:not([data-panel=adjust]) .board { display: none }
+  body[data-screen=edit]:not([data-panel=adjust]) .center { padding-bottom: 8px }
+  body.tall #expand svg { transform: rotate(180deg) }
+  body[data-screen=edit]:not([data-panel=adjust], .tall) .center { flex-direction: row; align-items: center; gap: 12px; height: 70px; padding-block: 7px }
+  body[data-screen=edit]:not([data-panel=adjust], .tall) .stage { width: 96px; height: 54px }
+  body[data-screen=edit]:not([data-panel=adjust], .tall) .transport { flex: 1; min-width: 0; margin: 0 }
+  body[data-screen=edit]:not([data-panel=adjust], .tall) .seek { visibility: hidden }
+  body[data-screen=edit]:not([data-panel=adjust], .tall) #mute { display: none }
+  body[data-screen=edit]:not([data-panel=adjust], .tall) .viewer-note :is(span:not(.conai-spinner), button) { display: none }
+
+  /* Sources: one scroll for the strip, the tools and the tiles. */
+  .assets, body[data-assets=closed] .assets { display: none; gap: 12px; padding: 12px var(--conai-edge); overflow-y: auto; border-top: 1px solid var(--conai-line) }
+  body[data-screen=edit][data-panel=sources] .assets { display: flex }
+  body[data-screen=edit][data-panel=sources] .panel { display: none }
+  body[data-assets=closed] .assets > .library { display: flex }
+  .assets > .picking:not([hidden]) { display: flex }
+  .assets > #source-strip:not(:empty) { display: flex; flex: none }
+  .assets .thumb { width: 84px; height: 56px }
+  .assets .library, .start-library > .library { flex: none }
+  .assets .lib-scroll, .start .lib-scroll { flex: none; margin-right: -4px; overflow: visible }
+
+  .composer { grid-template: 'scope scope scope' auto 'at text send' auto / auto minmax(0, 1fr) auto; align-items: end }
+  #brief, #ai, #ai-cancel, #mention { min-height: var(--conai-field-height) }
+  .scope > .profile { min-height: 36px }
+
+  /* Start: everything scrolls as one page over the bar. */
+  .start-scroll { gap: 20px; padding-top: 12px; overflow-y: auto }
+  .start-scroll > * { flex: none }
+  .recent { margin: -4px calc(-1 * var(--conai-edge)); padding: 4px var(--conai-edge); overflow: auto hidden; scrollbar-width: none }
+  .recent > .conai-media-card { flex: 0 0 120px }
+  :where(:lang(en)) .recent > .conai-media-card { flex-basis: 140px }
+  .recent > :nth-child(n) { display: flex }
+  .start-library { display: block }
+  .start-library > h2 { line-height: 28px }
+  .start-library > .library { grid-template: auto auto auto / minmax(0, 1fr) auto; gap: 10px 12px }
+  .start-library > .library > .conai-search:has(+ [hidden]) { grid-column: 1 / -1; width: 100% }
+  .start-library > .library > .conai-tabs { grid-column: 1 / -1; margin: 0; border-bottom: 1px solid var(--conai-line) }
 }
-@media (max-width: 479px) {
-  .export .label { display: none }
+
+/* 690px: the fields stand in two columns, so the short space under the timeline shows them all. */
+@media (min-width: 600px) and (max-width: 899px) {
+  .adjust .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; align-items: start }
+  .stage { height: min(31vh, calc((100vw - 2 * var(--conai-edge)) / var(--ar, 1.7778))) }
+  body[data-screen=edit]:not([data-panel=adjust], .tall) .seek { visibility: visible }
+  .recent > .conai-media-card { flex-basis: 140px }
+}
+@media (max-width: 599px) {
+  body[data-screen=result] .transport { flex-wrap: wrap }
+  .result-tools { flex: 1 0 100% }
+  .result-tools > #mark { margin-left: -8px }
+  .result-tools > #download { margin-left: auto }
+  .start-bar .strip, .start-bar .aspect { display: none }
+  .start-count { font-size: var(--conai-text-sm); font-weight: 600; color: var(--conai-foreground) }
+  .start-library > .library { grid-template-columns: minmax(0, 1fr) }
+  #recovery { flex-wrap: wrap }
+  #recovery-title { flex-basis: calc(100% - 40px) }
+  #discard-recovery { margin-left: auto }
+  .draft { position: fixed; inset: auto 0 0; width: 100%; padding: 14px 16px calc(16px + env(safe-area-inset-bottom)); border-top: 1px solid var(--conai-line); border-radius: var(--conai-sheet-radius) var(--conai-sheet-radius) 0 0; background: var(--conai-background) }
+  .draft > .aspect { display: flex }
+  .draft > .aspect > button { flex: 1 }
+  .draft-foot > .profile { max-width: none }
+}
+
+@media (hover: none) {
+  .tile > .open, .thumb > .overlay { display: none }
+  .track { scrollbar-width: none }
 }

@@ -113,6 +113,17 @@ export async function runPluginServerAction(value: unknown, context: Context, si
   const scope = scopeForPlugin(context.pluginPublicScope, args.pluginId)
   return runPluginAppTool(args.pluginId, { tool: action.tool, arguments: resolved, requestId: args.requestId }, { ...context, pluginPublicScope: scope && { ...scope, action: action.id } }, action.label, signal)
 }
+/** What a failed tool said, for the person at the page: its text without "Error: ", or the message inside a JSON body. */
+function toolFailure(content: unknown): string {
+  const text = (Array.isArray(content) ? content : []).flatMap(item => item?.type === 'text' && typeof item.text === 'string' ? [item.text] : []).join('\n').trim()
+  let message = text
+  try {
+    const body = JSON.parse(text) as { error?: unknown; message?: unknown } | null
+    const inner = body?.error ?? body?.message
+    message = typeof inner === 'string' ? inner : typeof (inner as { message?: unknown } | undefined)?.message === 'string' ? (inner as { message: string }).message : ''
+  } catch { /* plain text */ }
+  return message.replace(/^(?:Error:\s*)+/, '').slice(0, 1500) || '앱 작업에 실패했어.'
+}
 export async function runPluginAppTool(pluginId: string, value: unknown, context: Context, label?: string, signal?: AbortSignal) {
   signal?.throwIfAborted()
   const input = pluginAppCallSchema.parse(value)
@@ -120,7 +131,7 @@ export async function runPluginAppTool(pluginId: string, value: unknown, context
   const authorized = authorize(pluginId, input.tool, context, input.arguments)
   if (authorized.scope === 'read') {
     const result = await callPluginAppTool(authorized.context, input.tool, input.arguments, signal)
-    return { status: result.isError ? 'failed' : 'completed', result }
+    return result.isError ? { status: 'failed', error: toolFailure(result.content), result } : { status: 'completed', result }
   }
   if (!input.requestId) throw new PluginError('변경 요청에는 재시도용 requestId가 필요해.')
   const store = pluginDb(), ownerKey = owner(context)
@@ -191,7 +202,7 @@ function registerJob() {
       ctx.throwIfCancelled(); ctx.flush({ total: 1, currentLabel: request.label, phase: 'executing' })
       const args = request.tool === 'workspace_apply' && request.arguments.requestId === undefined ? { ...request.arguments, requestId: `plugin-app-${row.id}` } : request.arguments
       const result = await callPluginAppTool(execution, request.tool, args, ctx.signal)
-      if (result.isError) throw new PluginError(JSON.stringify(result.content).slice(0, 1500))
+      if (result.isError) throw new PluginError(toolFailure(result.content))
       if (ctx.isCancelRequested()) ctx.recordWarning('이미 전달된 앱 작업은 완료됐어. 생성된 개별 작업의 취소 기능을 사용해줘.')
       pluginDb().prepare("UPDATE plugin_app_requests SET status='completed' WHERE id=?").run(row.id)
       ctx.flush({ processed: 1, succeeded: 1 }); return result

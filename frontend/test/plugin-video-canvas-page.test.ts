@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import fs from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import vm from 'node:vm'
 import { randomUUID } from 'node:crypto'
-import { JSDOM } from 'jsdom'
 import * as domain from '../../plugins/video-canvas/domain.mjs'
 import * as timeline from '../../plugins/video-canvas/timeline.mjs'
 import * as publication from '../../plugins/video-canvas/assistant-state.mjs'
 import { copyChatPageData } from '../../shared/src/utils/chatPageAction'
+import { openPluginPage, type PageHandler } from './support/pluginPage'
 
-type PageHandler = (args: Record<string, unknown>, context: { signal: AbortSignal }) => unknown | Promise<unknown>
 type Snapshot = { data: Record<string, unknown> }
 type PageRequest =
   | { op: 'list_projects' }
@@ -31,47 +26,25 @@ type ServerBody = { op: string } & Record<string, any>
 /** excerpt's options as inferred from its JS default parameters; page requests are cast to it. */
 type Excerpt = Parameters<typeof publication.excerpt>[1]
 const section = <T>(data: Record<string, unknown>, name: string) => (data[name] as { data: T }).data
-const pluginRoot = fileURLToPath(new URL('../../plugins/video-canvas', import.meta.url))
-/** Runs the page in a JSDOM window with `api` as its SDK connection and resolves with the page actions it registered. */
-async function bootPage(dom: JSDOM, api: unknown) {
+/** Opens the page with `api` as its SDK connection and resolves with its window and the page actions it registered. */
+async function openPage(api: Record<string, unknown>) {
   const handlers: Record<string, PageHandler> = {}
-  class Observer { observe() {} unobserve() {} disconnect() {} }
-  const sandbox = vm.createContext({
-    ...domain, ...timeline, ...publication, document: dom.window.document, window: dom.window, Event: dom.window.Event,
-    CSS: { escape: (id: string) => id }, IntersectionObserver: Observer, ResizeObserver: Observer,
-    requestAnimationFrame: (fn: () => void) => { fn(); return 0 }, crypto: { randomUUID },
-    AbortController, structuredClone, console, setTimeout, clearTimeout, setInterval: dom.window.setInterval.bind(dom.window),
-    appUrl: (path: string) => path,
-    connectPlugin: async (actions: Record<string, PageHandler>) => { Object.assign(handlers, actions); return api },
+  const dom = await openPluginPage('video-canvas', actions => {
+    Object.assign(handlers, actions)
+    return { ui: { ready() {}, keepClear() {}, notify: (text: string) => { notices.push(text) }, confirm: async () => true }, navigation: { open: async () => {} }, ...api }
   })
-  // Package builds inject the SDK and the browser resolves the page's ES modules. Resolve both in memory: each
-  // module becomes a function scope returning its exports, and main.js runs last with the SDK and domain as globals.
-  const modules = ['util', 'state', 'ink', 'toast', 'menu', 'session', 'viewport', 'nodes', 'dialogs', 'workflow', 'settings', 'actions', 'inspector', 'sequence', 'home', 'links', 'canvas', 'dispatch', 'monitor', 'tracks', 'clip-panel', 'studio']
-  const link = (source: string) => source.split(/\r?\n/).flatMap(line => {
-    const imported = /^import \{(.+)\} from '\.\/([\w-]+)\.mjs'$/.exec(line)
-    if (!imported) return line.startsWith('import ') ? [] : [line]
-    return modules.includes(imported[2]) ? [`const {${imported[1]}} = __m["${imported[2]}"];`] : []
-  }).join('\n')
-  const bundle = modules.map(name => {
-    const source = fs.readFileSync(path.join(pluginRoot, `${name}.mjs`), 'utf8')
-    const exported = [...source.matchAll(/^export (?:async )?(?:function|const|let|class) (\w+|\$)/gm)].map(match => match[1])
-    return `__m["${name}"] = (() => {\n${link(source).replace(/^export /gm, '')}\nreturn { ${exported.join(', ')} }\n})()`
-  }).join('\n')
-  const source = link(fs.readFileSync(path.join(pluginRoot, 'main.js'), 'utf8'))
-  await vm.runInContext(`(async () => { const __m = {};\n${bundle}\n${source}\n })()`, sandbox)
-  return handlers
+  const notices: string[] = []
+  return { dom, handlers, notices }
 }
 
 test('video canvas publishes page-action outcomes when return values are discarded and locks double-click runs', { timeout: 15000 }, async t => {
-  const dom = new JSDOM(fs.readFileSync(path.join(pluginRoot, 'index.html'), 'utf8'), { url: 'http://localhost/' })
-  t.after(() => dom.window.close())
   let project = domain.applyOps(domain.newProject('project', '영상'), [{ op: 'add_node', kind: 'cut', seed: 42 }], 0, randomUUID).project
   project.profiles.push({ id: 'draft', label: '초안', workflowId: 12, directorFieldId: 'director', seedFieldId: 'seed', overrides: {} })
   project.nodes[0].data.profileId = 'draft'
   // The account's settings library rides on every project read.
   Object.assign(project, { settings: { cutProfileId: 'draft', upscaleProfileId: null } })
   const otherProject = domain.newProject('other-project', '다른 영상')
-  const cut = project.nodes[0], snapshots: Snapshot[] = [], handlers: Record<string, PageHandler> = {}, events = new Map<string, (event: unknown) => void>()
+  const cut = project.nodes[0], snapshots: Snapshot[] = [], events = new Map<string, (event: unknown) => void>()
   let calls = 0, release!: () => void, entered!: () => void, published!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   const started = new Promise<void>(resolve => { entered = resolve })
@@ -150,7 +123,8 @@ test('video canvas publishes page-action outcomes when return values are discard
       throw new Error(`Unexpected page request: ${JSON.stringify(body)}`)
     },
   }
-  Object.assign(handlers, await bootPage(dom, api))
+  const { dom, handlers } = await openPage(api)
+  t.after(() => dom.window.close())
   const act = async (id: string, args: Record<string, unknown> = {}) => { await handlers[`video-canvas.${id}`](args, { signal: new AbortController().signal }); return snapshots.at(-1)!.data }
   let data = await act('read', {})
   assert.equal(section<{ nodes: { id: string }[] }>(data, 'lastRead').nodes[0].id, cut.id)
@@ -188,7 +162,7 @@ test('video canvas publishes page-action outcomes when return values are discard
   const proposed = whenPublished(snapshot => (snapshot.data.lastRun as { summary?: { status?: string } } | undefined)?.summary?.status === 'proposed' || Boolean(snapshot.data.lastError))
   // 제안으로 올리기 sits in the detail head's menu.
   dom.window.document.querySelector<HTMLButtonElement>('#insp-top [data-imenu="node"]')!.click()
-  ;[...dom.window.document.querySelectorAll<HTMLButtonElement>('#menu [role=menuitem]')].find(item => item.textContent === '제안으로 올리기')!.click()
+  ;[...dom.window.document.querySelectorAll<HTMLButtonElement>('.conai-menu [role=menuitem]')].find(item => item.textContent === '제안으로 올리기')!.click()
   await proposed
   assert.equal(snapshots.at(-1)!.data.lastError, undefined, 'pending seed edits must settle before reading the proposal digest')
   assert.equal(section<{ seed: number }>(snapshots.at(-1)!.data, 'lastRun').seed, 43)
@@ -246,9 +220,7 @@ test('video canvas publishes page-action outcomes when return values are discard
 })
 
 test('video canvas detail panel groups inputs by slot, edits the prompt in its tabs and keeps its place across redraws', { timeout: 15000 }, async t => {
-  const dom = new JSDOM(fs.readFileSync(path.join(pluginRoot, 'index.html'), 'utf8'), { url: 'http://localhost/' })
-  t.after(() => dom.window.close())
-  const doc = dom.window.document, hash = (char: string) => char.repeat(32), library = (char: string) => ({ source: 'library', compositeHash: hash(char) })
+  const hash = (char: string) => char.repeat(32), library = (char: string) => ({ source: 'library', compositeHash: hash(char) })
   let project = domain.applyOps(domain.newProject('project', '영상'), [
     { op: 'add_node', kind: 'cut', name: '앞', tempId: 'a' },
     { op: 'add_node', kind: 'cut', name: '뒤', tempId: 'b', fields: { mode: 'REF2VA', prompt: 'A B' } },
@@ -288,7 +260,9 @@ test('video canvas detail panel groups inputs by slot, edits the prompt in its t
       throw new Error(`Unexpected page request: ${JSON.stringify(body)}`)
     },
   }
-  const handlers = await bootPage(dom, api)
+  const { dom, handlers } = await openPage(api)
+  t.after(() => dom.window.close())
+  const doc = dom.window.document
   const act = (id: string, args: Record<string, unknown> = {}) => handlers[`video-canvas.${id}`](args, { signal: new AbortController().signal })
   const until = async (check: () => boolean, what: string) => { for (let index = 0; index < 400 && !check(); index++) await new Promise(resolve => setTimeout(resolve, 5)); assert.ok(check(), what) }
   const key = (el: Element, name: string) => el.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }))
@@ -424,9 +398,8 @@ test('video canvas detail panel groups inputs by slot, edits the prompt in its t
 
   // A take's menu: arrow keys move, Escape closes it back to its button (and keeps the selection), an item still runs its action.
   const takeMenu = () => body().querySelector<HTMLButtonElement>('[data-imenu="take"][data-take="tb1"]')!
-  const menu = doc.getElementById('menu')!, items = () => [...menu.querySelectorAll<HTMLButtonElement>('[role=menuitem]')]
+  const items = () => [...doc.querySelectorAll<HTMLButtonElement>('.conai-menu [role=menuitem]')]
   takeMenu().focus(); takeMenu().click()
-  assert.equal(menu.hidden, false)
   assert.equal(takeMenu().getAttribute('aria-expanded'), 'true')
   assert.deepEqual(items().map(item => item.textContent), ['상태 갱신', '같은 시드·이 입력으로', '같은 시드·현재 입력으로', '새 시드·현재 입력으로'])
   assert.equal(doc.activeElement, items()[0])
@@ -434,11 +407,12 @@ test('video canvas detail panel groups inputs by slot, edits the prompt in its t
   assert.equal(doc.activeElement, items()[1])
   key(items()[1], 'End')
   assert.equal(doc.activeElement, items()[3])
-  key(items()[3], 'Escape')
-  assert.equal(menu.hidden, true)
-  assert.equal(doc.activeElement, takeMenu())
+  // Escape itself is the browser's (a popover), which JSDOM does not have.
+  key(items()[3], 'Tab')
+  assert.equal(items().length, 0)
   assert.equal(takeMenu().getAttribute('aria-expanded'), 'false')
-  assert.equal(top().querySelector('h2')!.textContent, '뒤', 'Escape in a menu does not clear the selection')
+  assert.equal(top().querySelector('h2')!.textContent, '뒤', 'closing a menu keeps the selection')
+  await new Promise(resolve => setTimeout(resolve, 310)) // the press that closed a menu does not open it again
   takeMenu().click()
   items()[0].click()
   await until(() => requests.includes('get_take'), '상태 갱신 reads the take')
@@ -458,9 +432,7 @@ test('video canvas detail panel groups inputs by slot, edits the prompt in its t
 })
 
 test('video canvas offers to continue a REF2VA cut whose continuation frame sits on the start slot it ignores, and never writes its prompt', { timeout: 15000 }, async t => {
-  const dom = new JSDOM(fs.readFileSync(path.join(pluginRoot, 'index.html'), 'utf8'), { url: 'http://localhost/' })
-  t.after(() => dom.window.close())
-  const doc = dom.window.document, hash = (char: string) => char.repeat(32)
+  const hash = (char: string) => char.repeat(32)
   const prompt = 'subject_definitions:\nA ghost.'
   let project = domain.applyOps(domain.newProject('project', '영상'), [
     { op: 'add_node', kind: 'cut', name: '앞', tempId: 'a' },
@@ -496,7 +468,9 @@ test('video canvas offers to continue a REF2VA cut whose continuation frame sits
       throw new Error('Unexpected page request: ' + JSON.stringify(body))
     },
   }
-  const handlers = await bootPage(dom, api)
+  const { dom, handlers, notices } = await openPage(api)
+  t.after(() => dom.window.close())
+  const doc = dom.window.document
   const act = (id: string, args: Record<string, unknown> = {}) => handlers['video-canvas.' + id](args, { signal: new AbortController().signal })
   const until = async (check: () => boolean, what: string) => { for (let index = 0; index < 400 && !check(); index++) await new Promise(resolve => setTimeout(resolve, 5)); assert.ok(check(), what) }
   const body = () => doc.getElementById('insp-body')!
@@ -504,7 +478,6 @@ test('video canvas offers to continue a REF2VA cut whose continuation frame sits
   const unused = () => body().querySelector<HTMLDetailsElement>('details.vc-unused')!
   const cutB = () => project.nodes.find((node: { id: string }) => node.id === b.id)
   const frameEdge = () => project.edges.find((edge: { from: string }) => edge.from === frame.id)
-  const toasts = () => doc.getElementById('toasts')!.textContent!
   await act('select', { project_id: project.id, id: b.id })
   doc.getElementById('toggle-inspector')!.click()
 
@@ -546,13 +519,11 @@ test('video canvas offers to continue a REF2VA cut whose continuation frame sits
   body().querySelector<HTMLButtonElement>('[data-action="disconnect"][data-edge="' + frameEdge().id + '"]')!.click()
   await until(() => !frameEdge(), 'the frame is disconnected')
   assert.equal(cutB().data.prompt, prompt)
-  assert.ok(!toasts().includes('프롬프트에'), toasts())
+  assert.ok(!notices.some(text => text.includes('프롬프트에')), notices.join())
 })
 
 test('video canvas marks each reference in the prompt by kind, as it is sent, in the field, the card and 전송', { timeout: 15000 }, async t => {
-  const dom = new JSDOM(fs.readFileSync(path.join(pluginRoot, 'index.html'), 'utf8'), { url: 'http://localhost/' })
-  t.after(() => dom.window.close())
-  const doc = dom.window.document, hash = (char: string) => char.repeat(32)
+  const hash = (char: string) => char.repeat(32)
   const prompt = 'subject_definitions:\n@크림 is the cake.\n<Picture 1> again, @춤 moves, @노래 plays, @유령 style, @없는 thing in [Shot 1].'
   let project = domain.applyOps(domain.newProject('project', '영상'), [
     { op: 'add_node', kind: 'cut', name: '앞', tempId: 'a' },
@@ -586,7 +557,9 @@ test('video canvas marks each reference in the prompt by kind, as it is sent, in
       throw new Error('Unexpected page request: ' + JSON.stringify(body))
     },
   }
-  const handlers = await bootPage(dom, api)
+  const { dom, handlers } = await openPage(api)
+  t.after(() => dom.window.close())
+  const doc = dom.window.document
   const act = (id: string, args: Record<string, unknown> = {}) => handlers['video-canvas.' + id](args, { signal: new AbortController().signal })
   const until = async (check: () => boolean, what: string) => { for (let index = 0; index < 400 && !check(); index++) await new Promise(resolve => setTimeout(resolve, 5)); assert.ok(check(), what) }
   const body = () => doc.getElementById('insp-body')!
@@ -606,7 +579,7 @@ test('video canvas marks each reference in the prompt by kind, as it is sent, in
     ['@크림', 'image', label('크림') + ' · 참조 이미지 1 · 크림'],
     ['<Picture 1>', 'image', '<Picture 1> · 참조 이미지 1 · @크림'],
     ['@춤', 'video', label('춤') + ' · 참조 영상 1 · 춤'],
-    ['@노래', 'audio', label('노래') + ' · 참조 오디오 1 · 노래'],
+    ['@노래', 'audio', label('노래') + ' · 참조 소리 1 · 노래'],
     ['@유령', 'bundle', label('유령') + ' · 번들 슬롯 1 · 유령'],
     ['@없는', 'error', '모르는 @이름이야: @없는'],
   ])

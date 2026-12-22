@@ -216,6 +216,11 @@ test('agent-pc routes and HTTP/WS display proxy enforce admin access, secret iso
     assert.equal('vncPassword' in created.body.data, false)
     assert.equal(created.body.data.displayPath, '/api/agent-pc/instances/pc1/display/')
 
+    // Adding another PC under a used ID must not replace the first one and its password.
+    const taken = await callJson('/api/agent-pc/instances', adminId, 'POST', { id: 'pc1', name: '다른 PC', mcpUrl: 'http://other:3000/mcp', displayUrl: 'http://other:3001' })
+    assert.equal(taken.status, 409)
+    assert.equal((await callJson('/api/agent-pc/instances', adminId)).body.data.find((pc: { id: string }) => pc.id === 'pc1').name, '테스트 PC')
+
     // Omitting vncPassword on PUT keeps the stored password intact.
     const updated = await callJson('/api/agent-pc/instances/pc1', adminId, 'PUT', {
       id: 'pc1',

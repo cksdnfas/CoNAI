@@ -1,216 +1,226 @@
-/* The host owns the page title and outer gutters. */
 body { word-break: keep-all; overflow-wrap: anywhere }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round }
-h1, h2, p { margin: 0 }
-h1 { font-size: 20px; letter-spacing: -.035em }
+h1, h2, h3, p { margin: 0 }
+h3 { font-size: calc(15px * var(--conai-text-scale)); font-weight: 700 }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
-a:focus-visible, summary:focus-visible { outline: 2px solid var(--conai-primary); outline-offset: 2px }
-#workspace, #view-display, #display-shell { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0 }
-#workspace > section { margin: 0 }
-#workspace > .conai-pane { padding-inline: var(--conai-edge) }
-#header { column-gap: clamp(12px, 2vw, 28px) }
-#tabs { border-bottom: 0; gap: 0 clamp(12px, 2vw, 24px) }
-#display-actions { margin-left: auto }
-#btn-open-tab { display: inline-flex; align-items: center; justify-content: center; border-radius: var(--conai-radius) }
-#btn-open-tab:hover { background: var(--conai-fill) }
-#btn-open-chat { margin-left: 6px }
-#btn-open-chat svg { display: none }
-#pc-picker { max-width: clamp(132px, 20vw, 240px); gap: 12px }
-#pc-picker::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); flex: none }
-#pc-name, #btn-profile { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
-#pc-menu {
-  inset: calc(var(--conai-toolbar-height) - 6px) auto auto var(--conai-edge);
-  width: min(332px, calc(100vw - 2 * var(--conai-edge)));
-  max-height: calc(100dvh - var(--conai-toolbar-height) - var(--conai-edge));
-  margin: 0; padding: 8px;
-  border: 1px solid var(--conai-line); border-radius: var(--conai-radius-md);
-  color: var(--conai-foreground); background: var(--conai-surface-high); box-shadow: var(--conai-float-shadow);
-}
-.menu-heading { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px 8px }
-#pc-list { max-height: 54vh; overflow-y: auto; padding-bottom: 6px; border-bottom: 1px solid var(--conai-line) }
-#pc-list > button { text-align: left; min-height: 52px }
-#btn-add-pc { margin-top: 6px; width: 100%; justify-content: flex-start }
-.status, .hint, .pane-foot { font-size: 13px; color: var(--conai-muted-foreground) }
-.status:not(:empty) { padding-block: 8px }
-.status.error, button[data-file=delete]:hover { color: var(--conai-destructive) }
-.status.ok { color: var(--conai-success) }
-.status.warn { color: var(--conai-warning) }
-.blank { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 180px; padding: 24px; text-align: center }
-#confirm-desc { margin-top: 12px; line-height: 1.7 }
+#workspace { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0 }
+#view-display, #view-files, #view-routines, #view-setup, #setup-form, #display-shell { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0 }
+
+/* Header: the PC in view is the title. */
+#header[inert] > :not(.conai-appbar-lead) { display: none }
+#pc-title { display: flex; min-width: 0; margin-left: -8px; font-size: var(--conai-text-base) }
+#pc-picker { min-width: 0; gap: 8px; padding: 0 8px; font-size: inherit; font-weight: 700; letter-spacing: -.01em }
+#pc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#pc-picker > svg { width: 16px; height: 16px; color: var(--conai-muted-foreground) }
+#pc-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: color-mix(in srgb, var(--conai-muted-foreground) 60%, transparent) }
+#pc-dot.ok { background: var(--conai-success) }
+#pc-dot.warn { background: var(--conai-warning) }
+#pc-dot.destructive { background: var(--conai-destructive) }
+#tabs { flex-wrap: nowrap; align-self: stretch; align-items: stretch; gap: 24px; border-bottom: 0 }
+#tabs[inert] { opacity: .5 }
+#btn-open-chat { margin-left: 4px }
+
+/* One centred block: waiting, a problem with its way out. */
+.blank { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: safe center; gap: 8px; min-height: 0; overflow-y: auto; padding: 24px var(--conai-edge); text-align: center }
+.blank > svg { flex: none; width: 32px; height: 32px; margin-bottom: 8px; color: var(--conai-muted-foreground); stroke-width: 1.5 }
+.blank > .conai-spinner { width: 20px; height: 20px; margin-bottom: 4px; color: var(--conai-muted-foreground) }
+.blank > h2 { font-size: calc(17px * var(--conai-text-scale)) }
+.blank > p { max-width: 46ch; line-height: 1.6 }
+.blank > .toolbar, .blank > button { justify-content: center; margin-top: 12px }
 
 /* First visit */
-#display-empty { display: flex; flex: 1; overflow: auto }
+#display-empty { display: flex; flex: 1; min-height: 0; overflow: auto }
 .welcome {
   display: grid; grid-template-columns: 1fr 1fr; align-items: center;
-  width: min(100%, 860px); gap: clamp(32px, 6vw, 88px); margin: auto;
-  padding: 32px var(--conai-edge) clamp(32px, 12vh, 112px);
+  width: min(100%, 908px); gap: clamp(32px, 6vw, 88px); margin: auto; padding: 32px var(--conai-edge) clamp(32px, 12vh, 112px);
 }
 .desktop-art { width: 96px; height: auto; color: var(--conai-muted-foreground); stroke-width: 2 }
-.welcome h1 { margin: 22px 0 10px; font-size: clamp(24px, 3vw, 32px); letter-spacing: -.05em }
+.welcome-intro > h2 { margin: 22px 0 10px; font-size: clamp(24px, 3vw, 32px); letter-spacing: -.05em }
 .welcome-intro p { line-height: 1.7 }
 .welcome-intro .toolbar { margin-top: 24px }
 .install-choices h2 { margin-bottom: 12px }
 #install-list { border-block: 1px solid var(--conai-line) }
 #install-list .conai-list-row { min-height: 76px }
-#install-list strong { font-size: 15px }
-#install-list .muted { font-size: 13px }
+#install-list strong { font-size: calc(15px * var(--conai-text-scale)) }
+#install-list .muted { font-size: calc(13px * var(--conai-text-scale)) }
 #install-list svg { color: var(--conai-muted-foreground) }
 
-/* Remote display */
+/* Remote screen */
 #display-frame-wrap { display: flex; flex: 1; min-height: 0; position: relative; background: var(--conai-background) }
 #display-frame { display: block; width: 100%; height: 100%; border: 0; background: var(--conai-field) }
-#screen-error { min-height: 0; overflow-y: auto; justify-content: safe center }
-#screen-error .toolbar { justify-content: center }
-.screen-foot { display: flex; align-items: center; gap: 6px; min-height: 44px; border-top: 1px solid var(--conai-line) }
-#btn-profile { display: block; max-width: min(32vw, 320px) }
-#status-display { max-height: 25vh; overflow-y: auto }
+#screen-cover { position: absolute; inset: 0; display: flex; background: var(--conai-background) }
+.screen-foot { display: flex; flex: none; align-items: center; gap: 6px; min-height: 44px; padding-inline: var(--conai-edge) calc(var(--conai-edge) - 12px); border-top: 1px solid var(--conai-line) }
+#btn-profile { min-width: 0; max-width: 320px }
+#btn-profile > svg { width: 16px; height: 16px; color: var(--conai-muted-foreground) }
+#profile-name { overflow: hidden; text-overflow: ellipsis }
 
-/* Files and routines */
-.pane-tools { margin-bottom: 16px }
-.routine-title { flex: 1; min-width: 0 }
-.routine-title h2 { overflow-wrap: anywhere }
-#view-files, #view-routines { display: flex; flex-direction: column; gap: 0 }
-#view-files .conai-search { width: clamp(200px, 28vw, 360px) }
-.file-location, .pane-foot {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 6px 12px; font-size: 12px; margin-bottom: 6px;
-}
-#file-path { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 32px; max-width: 100%; font-size: 13px; font-weight: 600 }
-#file-path > button { white-space: normal; color: var(--conai-muted-foreground) }
-#file-path > [aria-hidden] { color: var(--conai-muted-foreground) }
-#files-list, #routines-list { border-top: 1px solid var(--conai-line); margin-bottom: 16px }
-#files-list > li:not(:last-child) { border-bottom: 1px solid var(--conai-line) }
-.file-entry, .folder { min-height: 56px; padding-inline: var(--conai-text-inset) }
-.file-glyph { flex: none; color: var(--conai-muted-foreground) }
-.file-entry .conai-row-title, .folder .conai-row-title { white-space: normal; overflow-wrap: anywhere }
-.file-actions { gap: 2px }
-.pane-foot { margin-block: auto 0; padding-top: 10px; border-top: 1px solid var(--conai-line) }
-.routine-row { min-height: 76px; gap: var(--conai-gutter) }
-.routine-row strong { overflow-wrap: anywhere; max-width: 100%; font-weight: 600 }
-.routine-meta, .routine-times { font-size: 12px; color: var(--conai-muted-foreground); font-variant-numeric: tabular-nums }
-.routine-times { display: grid; gap: 4px; min-width: 168px }
+/* Files and routines: the head stays, the list scrolls. */
+.pane-head { display: flex; flex: none; align-items: center; gap: 8px; min-height: 60px; padding: 10px var(--conai-edge); border-bottom: 1px solid var(--conai-line) }
+.pane-title { display: flex; flex: 1; align-items: center; gap: 4px; min-width: 0 }
+.pane-title > h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pane-title > .muted { flex: none; margin-left: 6px; font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums; white-space: nowrap }
+.pane-head > .conai-search { width: clamp(180px, 24vw, 300px) }
+.pane-head > button > svg { width: 16px; height: 16px }
+.pane-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 calc(var(--conai-edge) - 8px) 16px }
+/* The bar keeps its room, so the columns stay under the header's buttons with and without it. */
+@media (pointer: fine) { .pane-scroll { padding-right: max(0px, calc(var(--conai-edge) - 16px)); scrollbar-gutter: stable } }
+#file-path { display: flex; align-items: center; min-width: 0; font-size: calc(15px * var(--conai-text-scale)); font-weight: 700 }
+#file-path > button { display: block; flex: 0 1 auto; min-width: 32px; margin-left: -8px; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; color: var(--conai-muted-foreground); font-size: inherit; font-weight: 500 }
+#file-path > button ~ button { margin-left: 0 }
+#file-path > [aria-hidden] { flex: none; color: var(--conai-muted-foreground); font-weight: 400 }
+#file-path > [aria-current] { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#file-path > [aria-hidden] + [aria-current] { margin-left: 8px }
+#files-offline { display: flex; position: absolute; inset: 0; padding-bottom: 44px; background: var(--conai-background) }
+#view-files { position: relative }
+#files-list > li { content-visibility: auto; contain-intrinsic-height: auto 49px }
+#files-list > li:not(:last-child, .conai-empty) { border-bottom: 1px solid var(--conai-line) }
+.file-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) 72px 104px calc(4 * var(--conai-control-height)); column-gap: 12px; min-height: 49px; padding: 0 8px }
+button.file-row { min-height: 48px; border-bottom: 0 }
+.file-row > svg { color: var(--conai-muted-foreground) }
+.file-row > svg:last-child { justify-self: end; width: 16px; height: 16px; margin-right: 8px }
+.file-name { display: flex; min-width: 0; font-weight: 500 }
+.file-name > span { white-space: pre }
+.file-name > :first-child { overflow: hidden; text-overflow: ellipsis }
+.file-meta { display: contents; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums }
+.file-meta > span { text-align: right; white-space: nowrap }
+.file-actions { display: flex; justify-content: flex-end }
+/* The heading of a file's menu is its name, in its own case. */
+.conai-menu > .conai-overline { letter-spacing: 0; overflow-wrap: anywhere; text-transform: none }
+.skeleton-row { padding-inline: 8px; min-height: 49px }
+.skeleton-row > span { width: 38%; height: 12px }
+.skeleton-row:nth-child(3n + 2) > span { width: 24% }
+.skeleton-row:nth-child(3n) > span { width: 46% }
+.pane-foot { display: flex; flex: none; align-items: center; gap: 10px; min-height: 44px; padding: 4px var(--conai-edge); border-top: 1px solid var(--conai-line); color: var(--conai-muted-foreground); font-size: var(--conai-text-xs) }
+.pane-foot > svg { flex: none }
+.pane-foot > progress { flex: 1; max-width: 320px }
+.upload-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums }
+.pane-foot.conai-alert { border-radius: 0; color: var(--conai-foreground); font-size: calc(13px * var(--conai-text-scale)) }
+.pane-foot.conai-alert > span { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#routine-notice { flex: none; margin: 12px var(--conai-edge) 4px }
+.routine-row { display: grid; grid-template-columns: minmax(0, 1fr) 176px calc(2 * var(--conai-control-height)); column-gap: 24px; min-height: 68px; padding: 10px 8px }
+.routine-name { display: flex; align-items: center; gap: 8px; min-width: 0 }
+.routine-name > strong { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap }
+.routine-meta, .routine-times { color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums }
+.routine-problem { margin-top: 4px; color: var(--conai-destructive); font-size: var(--conai-text-xs) }
+.routine-times { display: grid; gap: 2px }
 .routine-times b { margin-left: 8px; color: var(--conai-foreground); font-weight: 500 }
-.routine-row > .toolbar { min-width: 144px; justify-content: flex-end }
-#routine-pages { justify-content: center; margin-bottom: 16px; font-size: 12px }
-#routines-list[aria-busy=true]:empty::before { content: "루틴을 불러오는 중…"; display: block; padding: 20px 0; color: var(--conai-muted-foreground) }
+.routine-actions { display: flex; justify-content: flex-end }
+#routine-pages { justify-content: center; padding-block: 16px; font-size: var(--conai-text-xs) }
 
 /* Connection form */
-#view-setup { padding-bottom: 0 }
-#setup-form { max-width: 1080px; margin-inline: auto }
-.setup-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(36px, 6vw, 84px); margin-bottom: 14px }
+.setup-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 20px var(--conai-edge) 28px }
+.setup-grid, .setup-foot > * { max-width: 1080px; margin-inline: auto }
+.setup-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(36px, 6vw, 84px) }
+.setup-grid:disabled { opacity: .55 }
 .setup-col { min-width: 0 }
-.group:not([hidden]) + .group { margin-top: 18px }
+.group:not([hidden]) + .group { margin-top: 22px }
 .group .conai-group-head h2 { font-size: inherit }
 .group > .conai-group-head { margin-bottom: 10px }
 .field-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px }
-.field-row > label, .sub-fields > label:first-child { min-width: 0; margin: 0 }
-.field-row input, .field-row select { min-width: 0; max-width: 100% }
-.hint { font-size: 12px; margin-top: 6px }
-.check-row { display: flex; align-items: center; gap: 8px; min-height: 34px; cursor: pointer; font-size: 13px; color: var(--conai-foreground); font-weight: 600 }
+.field-row > label { min-width: 0; margin: 0 }
+.field-row input, .field-row select { min-width: 0; max-width: 100%; text-overflow: ellipsis }
+.hint { margin-top: 6px; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs) }
+label.check-row { display: flex; align-items: center; gap: 8px; min-height: 34px; cursor: pointer; color: var(--conai-foreground); font-size: calc(13px * var(--conai-text-scale)); font-weight: 600 }
 .check-row input { width: 16px; height: 16px; margin: 0 }
-.split-check { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--conai-line) }
+.split-check { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--conai-line) }
 .sub-fields { padding-left: 24px }
-.sub-fields .check-row { font-weight: 500 }
-#model-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; line-height: 1.6 }
-input[readonly] { color: var(--conai-muted-foreground) }
-#summary-kv dd { display: flex; gap: 6px; flex-wrap: wrap; align-items: center }
-.setup-actions {
-  position: sticky; bottom: 0; z-index: 1;
-  padding: 12px 0; border-top: 1px solid var(--conai-line);
-  background: var(--conai-background);
-}
-#status-setup:not(:empty) { padding-top: 0; max-height: 20vh; overflow-y: auto }
-#setup-form input, #setup-form select { scroll-margin-bottom: 110px }
+.sub-fields > .check-row { grid-column: 1 / -1; font-weight: 500 }
+#model-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px 24px; line-height: 1.6 }
+/* A value that cannot change is text, not a field. */
+#setup-form input[readonly] { padding-inline: 0; background: none; color: var(--conai-muted-foreground) }
+#summary-kv { min-height: 32px }
+#summary-kv dd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 24px }
+#summary-kv button { min-height: 24px; margin-block: -4px }
+#remove-pc { padding-top: 16px; border-top: 1px solid var(--conai-line) }
+.setup-foot { flex: none; padding: 12px var(--conai-edge); border-top: 1px solid var(--conai-line) }
+.setup-foot > .conai-alert { margin-bottom: 10px }
 
 /* Help */
+#view-guide > .conai-sidebar { --conai-sidebar-pad-x: 14px }
+#view-guide .conai-nav-item, #view-guide .conai-overline { padding-inline: 10px }
 .guide-picker { display: none }
-.guide-content { max-width: 800px; padding: 4px 0 20px; line-height: 1.65 }
-.guide-content > header { min-height: 36px; position: sticky; top: 0; z-index: 1; background: var(--conai-background) }
-.guide-steps { margin: 22px 0 0; padding: 0; list-style: none; counter-reset: step }
+.guide-content { max-width: 800px; line-height: 1.65 }
+.guide-content > header { position: sticky; top: -14px; z-index: 1; min-height: 60px; margin-top: -14px; background: var(--conai-background) }
+.guide-content > header > h2 { font-size: calc(20px * var(--conai-text-scale)); letter-spacing: -.03em }
+.guide-steps { margin: 0; padding: 0; list-style: none; counter-reset: step }
 .guide-steps li { position: relative; counter-increment: step; padding: 22px 0 22px 38px; border-top: 1px solid var(--conai-line) }
 .guide-steps li::before {
-  content: counter(step, decimal-leading-zero); position: absolute; top: 22px; left: 0;
-  font: 600 14px/1.4 var(--conai-font-mono); color: var(--conai-muted-foreground);
+  content: counter(step, decimal-leading-zero); position: absolute; top: 23px; left: 0;
+  font: 600 var(--conai-text-sm)/1.4 var(--conai-font-mono); color: var(--conai-muted-foreground);
 }
-.guide-steps li h2 { margin-bottom: 8px }
-.guide-content p { font-size: 14px; color: var(--conai-muted-foreground); max-width: 66ch }
-.guide-content dl { margin-top: 14px }
-.guide-content .conai-kv { grid-template-columns: fit-content(40%) minmax(0, 1fr) }
-.command { margin-top: 14px; background: var(--conai-field); border-radius: var(--conai-radius-md) }
-.command .toolbar { justify-content: space-between; padding: 4px 4px 4px 12px; color: var(--conai-muted-foreground); font-size: 12px; border-bottom: 1px solid var(--conai-line) }
-.command pre { background: transparent; line-height: 1.65; overflow-wrap: anywhere; word-break: normal; white-space: pre-wrap }
+.guide-steps h3 { margin-bottom: 8px }
+.guide-content p { max-width: 66ch; color: var(--conai-muted-foreground); font-size: var(--conai-text-sm) }
+.guide-content dl { grid-template-columns: fit-content(40%) minmax(0, 1fr); margin-top: 14px }
+.command { margin-top: 14px; border-radius: var(--conai-radius-md); background: var(--conai-field) }
+.command .toolbar { justify-content: space-between; padding: 4px 4px 4px 12px; border-bottom: 1px solid var(--conai-line); color: var(--conai-muted-foreground); font-size: var(--conai-text-xs) }
+.command pre { background: transparent; line-height: 1.65; overflow-wrap: anywhere; word-break: normal }
 .clipboard-fallback { position: fixed; top: 0; opacity: 0 }
 
-@media (min-width: 900px) {
-  #opt-profile-detail { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px }
-  #opt-profile-detail > label { margin-top: 0; min-width: 0 }
-  #opt-profile-detail .check-row { grid-column: 1 / -1 }
-}
-@media (min-width: 761px) and (max-height: 660px) {
-  .group:not([hidden]) + .group { margin-top: 12px }
-  .group > .conai-group-head { margin-bottom: 8px }
-  .group > label { margin-block: 8px }
-  .setup-actions { padding-block: 8px }
-}
 @media (max-width: 899px) {
+  .screen-tool, #btn-profile, #btn-check-header { display: none }
   #guide-nav { display: none }
   .guide-picker { display: block; margin: 0 }
-  #view-guide > aside { padding-block: 8px 0 }
-  .guide-content { padding-top: 0 }
+  #view-guide > .conai-sidebar { --conai-sidebar-pad-x: var(--conai-edge) }
+  .guide-content > header { top: 0; margin-top: 0 }
+  #view-guide > .conai-sidebar { padding-bottom: 0 }
+  #guide-body { padding-top: 6px }
   .setup-grid { gap: 28px }
-  .sub-fields { padding-left: 0 }
-  .routine-row { gap: 16px }
 }
 @media (max-width: 760px) {
-  #header { gap: 4px 10px }
-  #pc-picker { max-width: calc(100% - 240px) }
-  #tabs { order: 3; justify-content: space-between; flex: 1 0 100%; gap: 0 8px }
-  #header:has(#display-actions[hidden]) #pc-picker { max-width: 100% }
+  .pane-head { flex-wrap: wrap; row-gap: 4px; padding-block: 6px 10px }
+  #view-files .pane-title { flex-basis: 100% }
+  #view-files .pane-title > .muted { margin-left: auto }
+  .pane-head > .conai-search { flex: 1; width: auto }
+  #btn-files-pick-library { width: var(--conai-control-height); padding: 0 }
+  #btn-files-pick-library > span { display: none }
+  #btn-files-refresh { margin-right: -8px }
+  .pane-foot.conai-alert > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; white-space: normal }
+  #files-list > li { contain-intrinsic-height: auto 57px }
+  .file-row { grid-template: "glyph name actions" 20px "glyph meta actions" 18px / 18px minmax(0, 1fr) var(--conai-control-height); align-content: center; row-gap: 1px; min-height: 57px }
+  button.file-row { min-height: 56px }
+  .file-row > svg { grid-area: glyph; align-self: center }
+  .file-row > svg:last-child { grid-area: actions; justify-self: center; margin: 0 }
+  .file-name { grid-area: name }
+  .file-meta { display: flex; grid-area: meta }
+  .file-meta > span + span::before { content: "·"; margin-inline: 5px }
+  .file-actions { grid-area: actions; align-self: center }
+  .skeleton-row { min-height: 57px }
+  .routine-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; column-gap: 8px }
+  .routine-times { display: flex; grid-row: 2; gap: 4px 16px }
+  .routine-times b { margin-left: 4px }
+  .routine-actions { grid-row: 1 / span 2; grid-column: 2; align-self: center }
   .welcome { grid-template-columns: minmax(0, 1fr); gap: 36px; max-width: 440px; padding-block: 24px }
   .desktop-art { width: 72px }
-  .welcome h1 { margin-top: 12px }
+  .welcome-intro > h2 { margin-top: 12px }
   .welcome-intro .toolbar { margin-top: 14px }
   #install-list .conai-list-row { min-height: 64px }
-  .screen-foot { flex-wrap: wrap; padding-block: 4px; gap: 4px }
-  #btn-profile { order: 2; max-width: 100%; font-size: 12px }
-  .setup-grid { grid-template-columns: 1fr; gap: 16px }
-  .routine-title { flex-basis: 100%; margin-bottom: 6px }
-  #btn-routines-refresh { margin-right: auto }
-  .setup-actions .toolbar { justify-content: flex-end }
-  .setup-actions .conai-spacer { display: none }
-  .setup-actions .destructive, #btn-cancel-add { margin-right: auto }
-  .file-entry, .routine-row { flex-wrap: wrap; gap: 8px }
-  .file-actions { flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-end }
-  .routine-row { padding-block: 14px }
-  .routine-row > .conai-row-main { flex-basis: 100% }
-  .routine-row > .toolbar { margin-left: auto; min-width: 0 }
-  #view-files .conai-search { flex: 1; min-width: 160px }
-  .pane-tools .conai-spacer { display: none }
+  .setup-grid { grid-template-columns: minmax(0, 1fr); gap: 22px }
+  .sub-fields { padding-left: 0 }
+  #model-notice { margin-left: 0 }
   .guide-steps li { padding-left: 0 }
-  .guide-steps li h2 { padding-left: 32px }
+  .guide-steps h3 { padding-left: 32px }
+}
+@media (max-width: 699px) {
+  #tabs { justify-content: space-between; gap: 8px; margin-bottom: 0 }
+  #tabs > button { min-width: 40px }
 }
 @media (max-width: 480px) {
   .field-row { grid-template-columns: minmax(0, 1fr) }
-  .setup-actions { position: static }
-  #display-actions { gap: 0 }
-  #pc-picker { max-width: calc(100% - 222px) }
-  .file-actions > button:not(.conai-icon-button) { padding-inline: var(--conai-text-inset); font-size: 12px }
-  .guide-content h1 { font-size: 18px }
+  #view-routines .pane-title { flex-basis: 100%; min-height: var(--conai-control-height) }
+  #view-routines .pane-title > .muted { margin-left: auto }
+  #view-routines .pane-head > button { flex: 1 }
+  #btn-routines-refresh { margin-right: -8px }
+  .guide-content > header > h2 { font-size: calc(17px * var(--conai-text-scale)) }
+  .setup-foot .toolbar { flex-wrap: nowrap }
+  .setup-foot .toolbar > button { padding-inline: 7px }
 }
-@media (max-width: 330px) {
-  #btn-open-chat { padding-inline: 0; width: var(--conai-control-height); margin-left: 0 }
-  #btn-open-chat svg { display: block }
-  #btn-open-chat span { display: none }
-  #pc-picker { max-width: calc(100% - 186px) }
-  #tabs { gap: 0 6px }
+@media (pointer: coarse) {
+  #tabs > button { min-width: 40px }
+  .check-row { min-height: 44px }
+  #summary-kv button { min-height: 40px; margin-block: -8px }
 }
-@media (pointer: coarse), (max-width: 600px) {
-  :root { --conai-control-height: 44px; --conai-field-height: 44px }
-  #tabs button, .check-row { min-height: 44px }
-  #tabs button { min-width: 40px }
-}
+/* A phone on its side shows little more than half of the frame: the way out of a problem has to be in it. */
 @media (max-height: 440px) {
-  .setup-actions { position: static }
-  .screen-foot { min-height: 0; flex-wrap: nowrap }
-  #btn-profile { display: none }
+  .screen-foot, .blank > svg { display: none }
+  .blank { justify-content: flex-start; padding-block: 12px }
 }

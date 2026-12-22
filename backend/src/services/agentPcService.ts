@@ -280,20 +280,19 @@ export function saveAgentPcInstance(input: AgentPcInstanceInput, previousId?: st
     throw new AgentPcError('ID는 영문 소문자로 시작하는 소문자·숫자 16자 이내로 적어줘.');
   }
   const existingById = instances.find((item) => item.id === id);
-  const target = previous ?? existingById;
-  if (previous && existingById && existingById !== previous) {
+  if (existingById && existingById !== previous) {
     throw new AgentPcError('같은 ID의 에이전트 PC가 이미 있어.', 409);
   }
-  if (!target && instances.length >= MAX_INSTANCES) {
+  if (!previous && instances.length >= MAX_INSTANCES) {
     throw new AgentPcError(`에이전트 PC는 ${MAX_INSTANCES}대까지 등록할 수 있어.`);
   }
 
   const mcpUrl = normalizeHttpUrl(input.mcpUrl, 'MCP');
   const displayUrl = normalizeHttpUrl(input.displayUrl, '화면');
-  const vncUser = clip(input.vncUser, 64) || target?.vncUser || 'admin';
+  const vncUser = clip(input.vncUser, 64) || previous?.vncUser || 'admin';
   const vncPassword =
     input.vncPassword === undefined || input.vncPassword === null
-      ? (target?.vncPassword ?? '')
+      ? (previous?.vncPassword ?? '')
       : typeof input.vncPassword === 'string'
         ? input.vncPassword.slice(0, 500)
         : '';
@@ -304,18 +303,18 @@ export function saveAgentPcInstance(input: AgentPcInstanceInput, previousId?: st
       ? null
       : INSTANCE_ID_PATTERN.test(externalMcpIdRaw)
         ? externalMcpIdRaw
-        : (target?.externalMcpId ?? id);
+        : (previous?.externalMcpId ?? id);
 
   const profileId =
     input.profileId === null
       ? null
       : Number.isInteger(input.profileId) && Number(input.profileId) > 0
         ? Number(input.profileId)
-        : (target?.profileId ?? null);
+        : (previous?.profileId ?? null);
 
   const saved: AgentPcInstanceConfig = {
     id,
-    name: clip(input.name, 60) || target?.name || id,
+    name: clip(input.name, 60) || previous?.name || id,
     mcpUrl,
     displayUrl,
     vncUser,
@@ -324,8 +323,8 @@ export function saveAgentPcInstance(input: AgentPcInstanceInput, previousId?: st
     profileId,
   };
 
-  const next = target
-    ? instances.map((item) => (item === target ? saved : item))
+  const next = previous
+    ? instances.map((item) => (item === previous ? saved : item))
     : [...instances, saved];
   saveInstances(next);
   return toView(saved);
@@ -355,20 +354,35 @@ function mcpHealthUrlOf(mcpUrl: string): string {
   return url.toString();
 }
 
-function describeProbeError(error: unknown): string {
-  const err = error as { name?: string; message?: string; cause?: { code?: string; message?: string } } | null;
-  const code = err?.cause?.code ?? '';
+/** Why the Agent PC could not be reached, as one sentence with the next step. */
+export function describeAgentPcNetworkError(error: unknown): string {
+  const err = error as { name?: string; message?: string; code?: string; cause?: { code?: string; message?: string } } | null;
+  const code = err?.cause?.code ?? err?.code ?? '';
   const message = err?.message ?? String(error);
   if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
     return '주소를 찾지 못했어. CoNAI와 에이전트 PC가 같은 Docker 네트워크(별칭 agent-pc)에 있는지 확인해줘.';
   }
   if (err?.name === 'TimeoutError' || /timeout|timed out|aborted/i.test(message)) {
-    return '시간 초과 — CoNAI와 에이전트 PC가 같은 Docker 네트워크(별칭 agent-pc)에 있는지 확인해줘.';
+    return '응답이 없어. CoNAI와 에이전트 PC가 같은 Docker 네트워크(별칭 agent-pc)에 있는지 확인해줘.';
   }
   if (code === 'ECONNREFUSED') {
     return '연결이 거부됐어. 에이전트 PC 컨테이너가 실행 중인지와 포트를 확인해줘.';
   }
-  return message.slice(0, 200);
+  return '에이전트 PC에 연결하지 못했어. 컨테이너가 실행 중인지 확인해줘.';
+}
+
+/** Why the Agent PC refused a request (`detail`: its own message or body), as one sentence. */
+export function describeAgentPcRefusal(status: number, detail = ''): string {
+  if (status === 401) return 'MCP 토큰이 맞지 않아. 연결 설정에서 확인해줘.';
+  if (/EACCES|EPERM|permission denied/i.test(detail)) return '에이전트 PC에서 이 파일을 다룰 권한이 없어.';
+  if (/ENOSPC|no space/i.test(detail)) return '에이전트 PC의 저장 공간이 부족해.';
+  if (status === 413) return '파일이 너무 커서 옮길 수 없어.';
+  // A page instead of JSON: something else answers at this address.
+  if (/^\s*</.test(detail)) return '이 주소는 에이전트 PC가 아니야. 연결 설정의 MCP 주소를 확인해줘.';
+  // A missing file is named ("File not found: …"); this is a container without the file API.
+  if (status === 404 && detail.trim() === 'Not found') return '이 에이전트 PC 컨테이너는 이전 버전이라 파일을 다룰 수 없어. 컨테이너를 업데이트해줘.';
+  if (status === 404 || /ENOENT|no such file/i.test(detail)) return '그 파일이나 폴더가 없어. 이미 지워졌을 수 있어.';
+  return `에이전트 PC가 요청을 처리하지 못했어 (HTTP ${status}).`;
 }
 
 export async function probeAgentPcInstance(id: string): Promise<AgentPcProbeResult> {
@@ -385,13 +399,13 @@ export async function probeAgentPcInstance(id: string): Promise<AgentPcProbeResu
       return {
         ok: response.ok,
         status: response.status,
-        error: response.ok ? null : `HTTP ${response.status}`,
+        error: response.ok ? null : `이 주소는 에이전트 PC가 아니야 (HTTP ${response.status}). 연결 설정의 MCP 주소를 확인해줘.`,
       };
     } catch (error) {
       return {
         ok: false,
         status: null,
-        error: describeProbeError(error),
+        error: describeAgentPcNetworkError(error),
       };
     }
   };
@@ -415,20 +429,26 @@ export async function probeAgentPcInstance(id: string): Promise<AgentPcProbeResu
       return {
         ok: response.status >= 200 && response.status < 400,
         status: response.status,
-        error: response.status >= 200 && response.status < 400 ? null : `HTTP ${response.status}`,
+        error: response.status >= 200 && response.status < 400 ? null : `화면 주소가 응답하지 않아 (HTTP ${response.status}).`,
       };
     } catch (error) {
       return {
         ok: false,
         status: null,
-        error: describeProbeError(error),
+        error: describeAgentPcNetworkError(error),
       };
     }
   };
 
   const [mcpHealth, display] = await Promise.all([checkMcpHealth(), checkDisplay()]);
   const mcpId = instance.externalMcpId ?? instance.id;
-  const externalMcp = externalMcpServerViews().find((server) => server.id === mcpId)?.status ?? null;
+  const statusOf = () => externalMcpServerViews().find((server) => server.id === mcpId)?.status ?? null;
+  let externalMcp = statusOf();
+  // The PC answers again after it was down: read its tools now, since chats only reconnect a server whose list is known.
+  if (mcpHealth.ok && externalMcp?.state === 'error') {
+    await refreshExternalMcpServer(mcpId);
+    externalMcp = statusOf();
+  }
 
   return {
     id: instance.id,

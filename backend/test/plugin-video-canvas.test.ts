@@ -168,8 +168,8 @@ test('video canvas only exposes final actual-or-original hashes when postprocess
   assert.equal(resultHash({ postprocess_status: 'ready', composite_hash: null }), null)
 })
 
-function serviceFixture() {
-  const db = new Database(':memory:'), calls: any[] = [], registered: any[] = [], hooks = new Map<string, any>()
+function serviceFixture(db = new Database(':memory:')) {
+  const calls: any[] = [], registered: any[] = [], hooks = new Map<string, any>()
   const state: any = { ready: false, fingerprint: 'fingerprint', audioRevision: 'revision-one', members: [{ kind: 'image' }], frames: [], frameId: randomUUID(), job: 480, joinTool: true, joins: [], jobs: {}, admin: true, presets: {}, sections: {} }
   // The host shows generation presets to administrators only; skill sections are read for any account and throw once gone.
   const refused = () => Object.assign(new Error('관리자만 볼 수 있어.'), { status: 403 })
@@ -678,7 +678,7 @@ test('video canvas project list, rename, archive, duplicate and delete stay acco
     assert.equal(listed.nextOffset, null)
     const { updated, created, ...row } = listed.projects[0]
     assert.ok(updated && created)
-    assert.deepEqual(row, { id: project.id, name: '영화', revision: 1, nodeCount: 4, cutCount: 1, archived: false, cover: otherHash })
+    assert.deepEqual(row, { id: project.id, name: '영화', revision: 1, nodeCount: 4, cutCount: 1, clipCount: 1, archived: false, cover: otherHash })
     assert.deepEqual((await f.dispatch('list_projects', { limit: 1 })).nextOffset, 1)
 
     const renamed = await f.tool('manage_project', { project_id: project.id, action: 'rename', name: '  새 영화 ' })
@@ -797,6 +797,66 @@ test('video canvas sequence follows cut adds and removals, rejects non-cuts and 
     assert.deepEqual(f.service.store.get('account:1', project.id).sequence, [first, b, c])
     await f.dispatch('apply_ops', { project_id: project.id, expected_revision: undone.revision, ops: [{ op: 'remove', id: first }] }, 'human')
     assert.deepEqual(sequence(), [b, c])
+  } finally { f.db.close() }
+})
+test('video canvas removing a node takes its clips along in one undo step for a person and is refused for the assistant', async () => {
+  const f = serviceFixture()
+  try {
+    const project = await fixtureProject(f), first = project.nodes[0].id
+    const now = () => f.service.store.get('account:1', project.id)
+    const clips = () => now().timeline.clips.filter((clip: any) => clip.nodeId === first).length
+    const placed = await f.dispatch('edit_timeline', { project_id: project.id, expected_revision: 1, actions: [{ op: 'add', track: 'video', nodeId: first }] }, 'human'), used = clips()
+    assert.ok(used)
+    const refused = await f.dispatch('apply_ops', { project_id: project.id, expected_revision: placed.revision, ops: [{ op: 'remove', id: first }] })
+    assert.equal(refused.rejected.length, 1)
+    assert.equal(clips(), used)
+    const removed = await f.dispatch('apply_ops', { project_id: project.id, expected_revision: now().revision, ops: [{ op: 'remove', id: first }] }, 'human')
+    assert.deepEqual([clips(), now().nodes.some((node: any) => node.id === first)], [0, false])
+    await f.dispatch('edit_timeline', { project_id: project.id, expected_revision: removed.revision, actions: [{ op: 'undo' }] }, 'human')
+    assert.deepEqual([clips(), now().nodes.some((node: any) => node.id === first)], [used, true])
+  } finally { f.db.close() }
+})
+test('video canvas ends a take whose start a restart cut off, so its cut runs again and the project can be deleted', async () => {
+  const f = serviceFixture()
+  try {
+    const project = await fixtureProject(f), args = await runArgs(f, project)
+    f.conai.media.resolve = () => new Promise(() => {})
+    void f.dispatch('run_cut', args, 'human').catch(() => {})
+    await until(() => f.service.store.get('account:1', project.id).takes.length)
+    const restarted = serviceFixture(f.db), read = restarted.service.store.get('account:1', project.id)
+    assert.deepEqual([read.takes[0].status, /중단/.test(read.takes[0].error)], ['failed', true])
+    const again = await restarted.dispatch('run_cut', { ...args, requestId: randomUUID(), expected_revision: read.revision }, 'human')
+    assert.equal(again.jobId, 481)
+  } finally { f.db.close() }
+})
+test('video canvas timeline stays readable and editable when a node on it comes to make another kind', async () => {
+  const f = serviceFixture()
+  try {
+    const { id, revision } = await f.dispatch('create_project', { name: '타임라인' })
+    for (const [profileId, output] of [['img', 'image'], ['snd', 'audio']]) f.service.store.putProfile('account:1', { id: profileId, label: profileId, adapter: 'workflow', output, workflowId: 13, promptFieldId: 'prompt' })
+    const now = () => f.service.store.get('account:1', id).revision
+    const { tempIds: { g } } = await f.dispatch('apply_ops', { project_id: id, expected_revision: revision, ops: [{ op: 'add_node', kind: 'gen', tempId: 'g', fields: { profileId: 'img' } }] }, 'human')
+    await f.dispatch('edit_timeline', { project_id: id, expected_revision: now(), actions: [{ op: 'add', track: 'video', nodeId: g }] }, 'human')
+    await f.dispatch('apply_ops', { project_id: id, expected_revision: now(), ops: [{ op: 'set', id: g, fields: { profileId: 'snd', inputs: {}, size: null } }] }, 'human')
+    const [clip] = (await f.dispatch('read_timeline', { project_id: id })).clips
+    assert.equal(clip.unfit, true)
+    await assert.rejects(() => f.dispatch('edit_timeline', { project_id: id, expected_revision: now(), actions: [{ op: 'add', track: 'video', nodeId: g }] }, 'human'), /트랙/)
+    await f.dispatch('edit_timeline', { project_id: id, expected_revision: now(), actions: [{ op: 'remove', id: clip.id }] }, 'human')
+    assert.equal((await f.dispatch('read_timeline', { project_id: id })).clips.length, 0)
+  } finally { f.db.close() }
+})
+test('video canvas undo and redo stay the person\'s own while a chain links its frames', async () => {
+  const f = serviceFixture()
+  try {
+    f.state.historyPerJob = true
+    const project = await fixtureProject(f), now = () => f.service.store.get('account:1', project.id)
+    const { revision, tempIds: { b } } = await f.dispatch('apply_ops', { project_id: project.id, expected_revision: 1, ops: [{ op: 'add_node', kind: 'cut', name: '둘째', tempId: 'b' }] }, 'human')
+    const edited = await f.dispatch('apply_ops', { project_id: project.id, expected_revision: revision, ops: [{ op: 'set', id: b, fields: { prompt: '내 글' } }] }, 'human')
+    const chain = await f.dispatch('run_chain', { project_id: project.id, expected_revision: edited.revision, wait_seconds: 120 }, 'human')
+    assert.equal(chain.status, 'completed')
+    await f.dispatch('edit_timeline', { project_id: project.id, expected_revision: now().revision, actions: [{ op: 'undo' }] }, 'human')
+    assert.notEqual(now().nodes.find((node: any) => node.id === b).data.prompt, '내 글')
+    assert.ok(now().edges.some((edge: any) => edge.to === b && edge.port === 'start'), 'the frame the chain linked stays')
   } finally { f.db.close() }
 })
 test('video canvas workflow options detect Director/seed fields and a workflow-only profile saves and sends extra inputs', async () => {

@@ -1,22 +1,24 @@
-import { connectPlugin } from './conai-plugin.js'
-import { $, esc, names, ports, isTerminal, fillIcons, thumbUrl } from './util.mjs'
-import { s, ctx, cuts, assistant, finishing } from './state.mjs'
-import { notice, initToasts, dockToasts } from './toast.mjs'
-import { initMenu, showMenu } from './menu.mjs'
-import { request, accountRequest, recordEdits, queued, assistantTask, ui, edit, reload, publish, lockRunButtons, launchRun, doCheck, refreshQueued, loadView, saveView, openDetail, showInspector, forgetProject } from './session.mjs'
+import { connectPlugin, patch, openMenu } from './conai-plugin.js'
+import { $, esc, names, ports, icon, isTerminal, fillIcons, thumbUrl, pullToClose } from './util.mjs'
+import { s, ctx, cuts, assistant, finishing, activeChain } from './state.mjs'
+import { notice, tell, withBusy } from './toast.mjs'
+import { request, accountRequest, recordEdits, queued, assistantTask, ui, edit, reload, publish, lockRunButtons, launchRun, doCheck, refreshQueued, loadView, saveView, openDetail, showInspector, forgetProject, retrySave } from './session.mjs'
 import { reveal } from './viewport.mjs'
 import { renderNodes, bindNodes } from './nodes.mjs'
 import { libraryName, watchExtraction } from './dialogs.mjs'
 import { renderInspector } from './inspector.mjs'
-import { renderSequence, bindSequence, startSequencePlayback, playExport, watchExports, watchChains, markSeqSelection } from './sequence.mjs'
+import { renderSequence, bindSequence, startSequencePlayback, playExport, watchExports, watchChains, markSeqSelection, cancelChain, startExport } from './sequence.mjs'
 import { loadProjects, renderHome, chooseProject, createProject, newProjectDialog, bindHome, bindTitle, settled, hasChosen } from './home.mjs'
 import { drawEdges, renderTray, bindLinks } from './links.mjs'
-import { renderFloat, bindCanvas, sourceItems } from './canvas.mjs'
+import { renderFloat, bindCanvas, addItems, sourceItems } from './canvas.mjs'
 import { select, focusNode, focusFrame, addCut, genMenu, announceChanges } from './actions.mjs'
 import { openSettings, bindSettings } from './settings.mjs'
 import { bindDispatch } from './dispatch.mjs'
 import { bindInk } from './ink.mjs'
-import { bindStudio, renderStudio, selectEditor, editTimeline } from './studio.mjs'
+import { bindStudio, renderStudio, renderTimelineHeader, trackItems, canUndo, canRedo, step, selectEditor, editTimeline } from './studio.mjs'
+import { openFinished } from './export.mjs'
+import { review } from './check.mjs'
+import { t } from './lang.mjs'
 
 // Every `task` below belongs to a page action from the assistant (the person's own two launch-bar tasks use `queued`).
 const task = assistantTask
@@ -32,7 +34,7 @@ let launchName = null
 function renderLaunch() {
   $('launch').hidden = !s.launch
   if (!s.launch) return
-  $('launch').innerHTML = `<span class="conai-media launch-thumb"><img src="${thumbUrl(s.launch.compositeHash)}" alt=""></span><b>${esc(launchName ?? names.image)}</b><select id="launch-target" aria-label="이미지 가져올 곳"><option value="">새 이미지 노드</option>${cuts().flatMap(cut => ['start', 'end', 'ref_image'].map(port => `<option value="${esc(`${cut.id}|${port}`)}">${esc(cut.data.name)} · ${ports[port]}</option>`)).join('')}</select><button data-launch="import" class="primary" ${s.project ? '' : 'disabled'}>가져오기</button><button data-launch="dismiss" class="ghost">그만두기</button>${s.project ? '' : '<span class="muted">프로젝트를 먼저 골라줘.</span>'}`
+  patch($('launch'), `<span class="conai-media launch-thumb"><img src="${thumbUrl(s.launch.compositeHash)}" alt=""></span><b>${esc(launchName ?? names.image)}</b><select id="launch-target" aria-label="${t({ ko: '이미지 가져올 곳', en: 'Where to import the image' })}"><option value="">${t({ ko: '새 이미지 노드', en: 'New image node' })}</option>${cuts().flatMap(cut => ['start', 'end', 'ref_image'].map(port => `<option value="${esc(`${cut.id}|${port}`)}">${esc(cut.data.name)} · ${ports[port]}</option>`)).join('')}</select><button data-launch="import" class="primary" ${s.project ? '' : 'disabled'}>${t({ ko: '가져오기', en: 'Import' })}</button><button data-launch="dismiss" class="ghost">${t({ ko: '취소', en: 'Cancel' })}</button>${s.project ? '' : `<span class="muted">${t({ ko: '프로젝트를 먼저 골라줘.', en: 'Open a project first.' })}</span>`}`)
 }
 function render() {
   const open = Boolean(s.project)
@@ -40,11 +42,8 @@ function render() {
   $('workspace').hidden = !open || s.timelineView
   $('studio').hidden = !open || !s.timelineView
   document.body.classList.toggle('timeline-view', open && s.timelineView)
-  dockToasts()
   if (open) {
-    // The revision is only a tooltip now: the bar has no room for it.
-    if ($('project-title-input').hidden) { $('project-title').textContent = s.project.name; $('project-title').title = `눌러서 이름 바꾸기 · rev ${s.project.revision}` }
-    renderStudio()
+    renderStudio(); renderHeader()
     if (!s.timelineView) {
       renderNodes(); renderInspector(); renderSequence(); renderTray()
       requestAnimationFrame(() => { drawEdges(); renderFloat() })
@@ -53,8 +52,50 @@ function render() {
   } else renderHome()
   renderLaunch(); lockRunButtons(); publish()
 }
+/** The project's row: its name, one state badge (an unsaved edit before anything else) and the tools of both views. */
+function renderHeader() {
+  if (!s.project) return
+  $('project-title').textContent = s.project.name
+  $('project-title').title = s.project.name
+  const chain = s.timelineView && activeChain(), badge = $('project-state')
+  const [word, tone] = s.saveState === 'failed' ? [t({ ko: '저장 못 했어', en: 'Not saved' }), 'destructive'] : s.saveState === 'saving' ? [t({ ko: '저장 중', en: 'Saving' }), ''] : chain ? [`${t({ ko: '이어 생성', en: 'Chain' })} ${chain.steps.filter(step => ['completed', 'skipped'].includes(step.status)).length}/${chain.steps.length}`, 'warn'] : ['', '']
+  badge.hidden = !word
+  badge.className = `badge dot ${tone}`
+  badge.textContent = word; badge.title = word
+  $('studio-undo').disabled = !canUndo()
+  $('studio-redo').disabled = !canRedo()
+  const problems = review().problems.length, check = $('studio-check'), name = t({ ko: '체크', en: 'Check' })
+  check.lastElementChild.hidden = !problems
+  check.lastElementChild.textContent = problems > 99 ? '99+' : problems
+  check.title = problems ? t({ ko: `${name} · 고칠 것 ${problems}`, en: `${name} · ${problems} to fix` }) : name
+  check.setAttribute('aria-label', check.title)
+  renderTimelineHeader()
+}
+function stateMenu(event) {
+  if (s.saveState === 'failed') return openMenu(event.currentTarget, [{ label: t({ ko: '다시 저장', en: 'Save again' }), run: retrySave }])
+  const chain = activeChain()
+  if (chain) openMenu(event.currentTarget, [{ label: t({ ko: '이어 생성 취소', en: 'Cancel chain' }), run: () => cancelChain(chain.id) }])
+}
+/** ⋯ holds what the row has no room for at this width, and 다시 열기 last. */
+function projectMenu(event) {
+  const width = window.innerWidth, check = review().problems.length, nodes = !s.timelineView
+  const format = { label: t({ ko: '영상 설정', en: 'Video settings' }), icon: icon('maximize'), hint: $('studio-format').textContent, run: () => ctx.hooks.formatDialog() }
+  openMenu(event.currentTarget, [
+    ...(width >= 600 ? [] : [
+      format,
+      { label: t({ ko: '체크', en: 'Check' }), icon: icon('checks'), hint: check ? `${check}` : '', run: () => $('studio-check').click() },
+      !$('studio-finished').hidden && { label: t({ ko: '완성본', en: 'Finished video' }), icon: icon('film'), run: openFinished },
+      ...(nodes ? [{ label: t({ ko: '실행 취소', en: 'Undo' }), icon: icon('undo'), disabled: !canUndo(), run: () => step('undo') }, { label: t({ ko: '다시 실행', en: 'Redo' }), icon: icon('redo'), disabled: !canRedo(), run: () => step('redo') }] : trackItems()),
+    ]),
+    nodes && width < 900 && { label: t({ ko: '원본 합본', en: 'Join cuts' }), icon: icon('link'), disabled: $('seq-export-btn').disabled, run: startExport },
+    width >= 600 && width < 900 && format,
+    width < 900 && { label: t({ ko: '생성 설정', en: 'Generation settings' }), icon: icon('sliders'), run: () => openSettings() },
+    { label: t({ ko: '이름 바꾸기', en: 'Rename' }), icon: icon('pencil'), run: () => ctx.hooks.rename() },
+    '-', { label: t({ ko: '다시 열기', en: 'Reopen' }), icon: icon('refresh'), run: () => ctx.api.ui.reopen() },
+  ])
+}
 Object.assign(ctx.hooks, {
-  render, renderInspector, focusNode, focusFrame, select, openDetail, watchExports, watchChains, reveal, playSequence: () => s.timelineView ? ctx.hooks.playTimeline() : startSequencePlayback(), markSeqSelection,
+  render, header: renderHeader, openFinished, settings: () => openSettings(), renderInspector, focusNode, focusFrame, select, openDetail, watchExports, watchChains, reveal, playSequence: () => s.timelineView ? ctx.hooks.playTimeline() : startSequencePlayback(), markSeqSelection,
   layoutChanged() { if (!s.timelineView) drawEdges() },
   nodeRead() { if (s.project && !s.timelineView) { renderInspector(); renderNodes() } },
   showExport: playExport,
@@ -64,21 +105,31 @@ function bindHeader() {
   $('new-project').onclick = () => void newProjectDialog()
   $('back-home').onclick = () => void ui(() => chooseProject(null))
   $('add-cut').onclick = () => void addCut()
-  $('add-gen').onclick = event => { const rect = event.currentTarget.getBoundingClientRect(); genMenu(undefined, rect.left, rect.bottom + 4) }
+  $('add-gen').onclick = event => genMenu(event.currentTarget)
+  $('add-any').onclick = event => openMenu(event.currentTarget, addItems(event.currentTarget))
   $('empty-add').onclick = () => void addCut()
-  $('home-settings').onclick = $('project-settings').onclick = () => void openSettings()
-  $('add-source').onclick = event => { const rect = event.currentTarget.getBoundingClientRect(); showMenu(rect.left, rect.bottom + 4, sourceItems(undefined)) }
+  $('home-settings').onclick = $('project-settings').onclick = event => void withBusy(event.currentTarget, () => openSettings())
+  $('add-source').onclick = $('empty-source').onclick = event => openMenu(event.currentTarget, sourceItems(undefined))
+  // 소재 is a drawer beside the timeline; on the canvas it is where a source comes from.
+  $('studio-assets').onclick = event => s.timelineView ? ctx.hooks.toggleAssets() : openMenu(event.currentTarget, sourceItems(undefined))
+  $('studio-finished').onclick = openFinished
+  $('project-state').onclick = stateMenu
+  $('project-menu').onclick = projectMenu
   $('toggle-inspector').onclick = () => showInspector(!s.inspectorOpen)
   $('insp-close').onclick = () => showInspector(false)
+  pullToClose($('insp-close').parentElement, $('inspector'), () => showInspector(false))
   $('launch').onclick = event => {
-    const action = event.target.closest('[data-launch]')?.dataset.launch
-    if (action === 'dismiss') void queued(async () => { s.launch = null; render(); await ctx.api.navigation.open('/ext/video-canvas/canvas') })
-    if (action === 'import') void queued(async () => { const [cut, port] = $('launch-target').value.split('|'); announceChanges(await edit([{ op: 'import_launch', ...(cut ? { target: { cut, port } } : {}) }])) })
+    const button = event.target.closest('[data-launch]'), action = button?.dataset.launch
+    if (action === 'dismiss') void queued(async () => { s.launch = null; render() })
+    if (action === 'import') void ui(async () => { const [cut, port] = $('launch-target').value.split('|'); announceChanges(await edit([{ op: 'import_launch', ...(cut ? { target: { cut, port } } : {}) }])) }, button)
   }
   $('modal').onclick = event => { if (event.target.closest('[data-close]')) $('modal').close() }
   $('modal').addEventListener('close', () => {
     $('modal').querySelectorAll('video,audio').forEach(media => { media.pause(); media.removeAttribute('src'); media.load?.() })
   })
+  // On a phone the panels are sheets; the width can change while the page is open (a fold, a turn).
+  const narrow = matchMedia('(max-width: 599px)'), sheets = () => { for (const id of ['studio-bin', 'studio-props', 'inspector']) $(id).classList.toggle('conai-sheet', narrow.matches) }
+  narrow.addEventListener('change', sheets); sheets()
   window.addEventListener('pagehide', () => saveView(true))
 }
 const actions = {
@@ -89,11 +140,11 @@ const actions = {
   'video-canvas.read_node': args => request('read_node', { ...args, origin: 'assistant' }),
   'video-canvas.select': args => task(async () => {
     if (args.project_id) await chooseProject(args.project_id)
-    if (!s.project) throw new Error('먼저 프로젝트를 골라줘.')
-    if (args.id && args.clip_id) throw new Error('노드 또는 클립 중 하나를 골라줘.')
-    if (args.view === 'nodes' && (args.clip_id || args.time !== undefined)) throw new Error('클립이나 재생 위치는 타임라인 보기에서 선택해줘.')
+    if (!s.project) throw new Error(t({ ko: '먼저 프로젝트를 골라줘.', en: 'Open a project first.' }))
+    if (args.id && args.clip_id) throw new Error(t({ ko: '노드 또는 클립 중 하나를 골라줘.', en: 'Choose either a node or a clip.' }))
+    if (args.view === 'nodes' && (args.clip_id || args.time !== undefined)) throw new Error(t({ ko: '클립이나 재생 위치는 타임라인 보기에서 선택해줘.', en: 'Clips and playback positions are selected in the timeline view.' }))
     if (args.id) {
-      if (!s.project.nodes.some(n => n.id === args.id)) throw new Error('노드를 찾을 수 없어.')
+      if (!s.project.nodes.some(n => n.id === args.id)) throw new Error(t({ ko: '노드를 찾을 수 없어.', en: 'The node was not found.' }))
       if (args.view === 'nodes') selectEditor({ view:'nodes' })
       await select(args.id)
     }
@@ -222,7 +273,7 @@ const gated = Object.fromEntries(Object.entries(actions).map(([id, handler]) => 
 }]))
 ctx.api = await connectPlugin(gated)
 bindStudio()
-fillIcons(); initToasts(); initMenu(); bindHeader(); bindNodes(); bindCanvas(); bindLinks(); bindDispatch(); bindInk(); bindSettings(); bindHome(); bindTitle(); bindSequence()
+fillIcons(); bindHeader(); bindNodes(); bindCanvas(); bindLinks(); bindDispatch(); bindInk(); bindSettings(); bindHome(); bindTitle(); bindSequence()
 if (ctx.api.supports('launch.image') && ctx.api.launch?.image) {
   s.launch = { compositeHash: ctx.api.launch.image.compositeHash, kind: 'image' }
   libraryName(s.launch.compositeHash).then(name => { launchName = name; ctx.launchName = name; renderLaunch() }, error => notice(error.message, true))
@@ -232,21 +283,24 @@ if (ctx.api.supports('launch.image') && ctx.api.launch?.image) {
 booted = (async () => {
   try {
     await loadView()
-    void loadProjects().catch(error => notice(error.message, true))
+    void loadProjects().catch(() => {})
     const last = ctx.view.last
     if (!last) return render()
     await queued(async () => {
       if (hasChosen()) return
-      try { await chooseProject(last) } catch { s.project = null; render(); void forgetProject(last) }
+      // Only a project that is gone is forgotten; one that could not be read now is opened again next time.
+      try { await chooseProject(last) } catch (error) { if (error.status === 404) void forgetProject(last); else tell(error) }
     })
-  } catch (error) { notice(error.message, true); render() }
+  } catch (error) { tell(error); render() }
 })()
 await booted
+for (const bar of [$('studio-touch'), $('sequence')]) ctx.api.ui.keepClear(bar)
+ctx.api.ui.ready()
 const refresh = event => {
   if (!s.project) return
   const jobId = event?.payload?.job_id
   if (jobId != null && !s.project.takes.some(take => take.jobId === jobId)) return
-  void refreshQueued().catch(error => notice(error.message, true))
+  void refreshQueued().catch(tell)
 }
 ctx.api.events.on('queue.job.status', refresh)
 ctx.api.events.on('history.record.status', refresh)

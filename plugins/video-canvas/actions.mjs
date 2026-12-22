@@ -1,14 +1,15 @@
+import { openMenu } from './conai-plugin.js'
 import { PORTS, cutEdges, outputOf, continuationPort, continuationRoom } from './domain.mjs'
-import { esc, fileUrl, isTerminal, ports, outputNames } from './util.mjs'
+import { fileUrl, isTerminal, ports, outputNames } from './util.mjs'
 import { s, ctx, nodeById, cuts, profileOf, repTake, frameTake, shownTake, takesOf, cutOrder, prevCut, continues, frameRole, frameSource, frameLabel, settingsOf, genProfiles, defaultOf, cutDefault, upscaleSettingOf, promptChangeText, moveText } from './state.mjs'
 import { toast } from './toast.mjs'
-import { showMenu } from './menu.mjs'
-import { request, ui, edit, reload, launchRun, lockRunButtons, publish, saveView } from './session.mjs'
+import { request, ui, edit, saveField, reload, launchRun, lockRunButtons, publish, saveView } from './session.mjs'
 import { nodeSize, nodeBoxes, freeSpot, freeSpots, reveal } from './viewport.mjs'
 import { markSelection, nodeEl } from './nodes.mjs'
 import { confirmDialog, extractionDialog, extractionTarget, afterFrames, settleExtraction, watchExtraction, modal } from './dialogs.mjs'
 import { onProfileChange, factsLine, ensureOptions } from './workflow.mjs'
 import { openSettings } from './settings.mjs'
+import { t, count } from './lang.mjs'
 
 // ---- selection ----
 export function applySelection(ids) {
@@ -36,12 +37,13 @@ export function focusNode(id, takeId) {
 }
 // ---- creating and removing ----
 const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0] & 2147483647
-function nextCutName() {
-  const used = new Set(cuts().map(cut => cut.data.name))
-  let number = cuts().length + 1
-  while (used.has(`컷 ${number}`)) number++
-  return `컷 ${number}`
+/** "컷 3": the first number after `have` things that no name in use has. */
+function nextName(word, have, used) {
+  let number = have + 1
+  while (used.has(`${word} ${number}`)) number++
+  return `${word} ${number}`
 }
+const nextCutName = () => nextName(t({ ko: '컷', en: 'Cut' }), cuts().length, new Set(cuts().map(cut => cut.data.name)))
 /** A new cut lands right after the last cut of the sequence, so a canvas that was never arranged already reads in order. */
 function nextCutSpot() {
   const last = nodeById(cutOrder().at(-1))
@@ -55,45 +57,47 @@ export async function addCut(at) {
     const result = await edit([{ op: 'add_node', kind: 'cut', name: nextCutName(), at: at ?? nextCutSpot(), tempId: 'new-cut' }])
     const id = result.applied[0]?.id
     await select(id)
-    if (id && !profileOf(nodeById(id))) void openSettings('cut', { message: '새 컷에 줄 컷 설정이 없어서 설정 없이 만들었어. 컷 설정을 등록하고 대표로 정하거나, 컷에서 설정을 골라줘.' })
+    if (id && !profileOf(nodeById(id))) void openSettings('cut', { message: t({
+      ko: '새 컷에 줄 컷 설정이 없어서 설정 없이 만들었어. 컷 설정을 등록하고 대표로 정하거나, 컷에서 설정을 골라줘.',
+      en: 'The new cut has no settings because there is no default. Add cut settings and make them the default, or choose settings on the cut.',
+    }) })
   })
 }
 /** Adds a generation node with a registered generation setting. */
 export function addGen(at, profileId) {
   const used = new Set(s.project.nodes.filter(node => node.kind === 'gen').map(node => node.data.name))
-  let number = used.size + 1
-  while (used.has(`생성 ${number}`)) number++
   return ui(async () => {
-    const result = await edit([{ op: 'add_node', kind: 'gen', name: `생성 ${number}`, at: at ?? freeSpots(1, 'cut')[0], tempId: 'new-gen', profileId }])
+    const result = await edit([{ op: 'add_node', kind: 'gen', name: nextName(t({ ko: '생성', en: 'Generation' }), used.size, used), at: at ?? freeSpots(1, 'cut')[0], tempId: 'new-gen', profileId }])
     await select(result.applied[0]?.id)
   })
 }
-/** The choice of generation settings for a new generation node, as a menu at a point; with none registered the settings open on their tab. */
-export function genMenu(at, x, y) {
+/** The choice of generation settings for a new generation node, as a menu under a button or at a point; with none registered the settings open on their tab. */
+export function genMenu(anchor, at) {
   const list = genProfiles()
   if (!list.length) return void openSettings('gen')
-  showMenu(x, y, [...list.map(profile => settingItem(list, profile, `${profile.label} · ${outputNames[outputOf(profile)]}`, { run: () => addGen(at, profile.id) })), { sep: true }, { label: '생성 설정 관리…', run: () => openSettings('gen') }])
+  openMenu(anchor, [...list.map(profile => settingItem(list, profile, `${profile.label} · ${outputNames[outputOf(profile)]}`, { run: () => addGen(at, profile.id) })), '-', { label: t({ ko: '생성 설정 관리…', en: 'Manage generation settings…' }), run: () => openSettings('gen') }], { label: t({ ko: '생성 추가', en: 'Add generation' }) })
 }
 /** A menu entry of a setting. When another setting of the list has the same name, the entry also shows the facts the settings rows use to tell them apart.
  *  The facts name the workflow, so they wait for the workflow list (asked for here, shown from the next menu on). */
 function settingItem(list, profile, label, item) {
   const twin = list.some(other => other !== profile && other.label === profile.label)
   if (twin && !s.wf) ensureOptions().catch(() => {})
-  return { label, ...(twin && s.wf ? { meta: factsLine(profile) } : {}), ...item }
+  return { label, ...(twin && s.wf ? { hint: factsLine(profile) } : {}), ...item }
 }
-/** Puts a registered setting on a node (a generation setting of another kind of output has other fields, so the node's own values reset). */
-const useSetting = (node, id) => ui(() => edit([{ op: 'set', id: node.id, fields: node.kind === 'gen' ? { profileId: id, inputs: {}, size: null } : { profileId: id } }]))
+/** What putting a registered setting on a node writes (a generation setting of another kind of output has other fields, so the node's own values reset). */
+const settingFields = (node, id) => node.kind === 'gen' ? { profileId: id, inputs: {}, size: null } : { profileId: id }
+const useSetting = (node, id) => ui(() => edit([{ op: 'set', id: node.id, fields: settingFields(node, id) }]))
 /** The registered settings of a node's use with the current one marked, and the way to the settings. */
 function settingMenu(node) {
   const role = node.kind === 'gen' ? 'gen' : 'cut', current = profileOf(node)?.id, main = defaultOf('cut'), list = settingsOf(role)
-  return [...list.map(profile => settingItem(list, profile, role === 'gen' ? `${profile.label} · ${outputNames[outputOf(profile)]}` : profile.id === main?.id ? `${profile.label} · 대표` : profile.label, { checked: profile.id === current, run: () => profile.id !== current && useSetting(node, profile.id) })),
-    { sep: true }, { label: '설정 관리…', run: () => openSettings(role) }]
+  return [...list.map(profile => settingItem(list, profile, role === 'gen' ? `${profile.label} · ${outputNames[outputOf(profile)]}` : profile.id === main?.id ? `${profile.label} · ${t({ ko: '대표', en: 'Default' })}` : profile.label, { checked: profile.id === current, run: () => profile.id !== current && useSetting(node, profile.id) })),
+    '-', { label: t({ ko: '설정 관리…', en: 'Manage settings…' }), run: () => openSettings(role) }]
 }
 /** The setting menu under a card's setting button (with no setting registered for the node's use the settings open instead). */
 export function chooseSetting(nodeId, anchor = nodeEl(nodeId)?.querySelector('[data-action=pick-setting]')) {
-  const node = nodeById(nodeId), role = node.kind === 'gen' ? 'gen' : 'cut', rect = anchor.getBoundingClientRect()
+  const node = nodeById(nodeId), role = node.kind === 'gen' ? 'gen' : 'cut'
   if (!settingsOf(role).length) return void openSettings(role)
-  showMenu(rect.left, rect.bottom + 4, settingMenu(node))
+  openMenu(anchor, settingMenu(node), { label: t({ ko: '설정', en: 'Settings' }) })
 }
 /** The detail panel's generation setting menu: edit the node's setting, register a new one or import a preset (`action` `edit`, `new`, `import`),
  *  all through the settings dialog; a setting created or imported there is put on the node. */
@@ -103,18 +107,27 @@ export async function genSetting(nodeId, action) {
   const id = await openSettings('gen', { start: action, ...(action === 'edit' ? { id: profile.id } : {}) })
   if (id && id !== profile?.id) await useSetting(nodeById(nodeId), id)
 }
-const modeText = change => `모드는 ${change.from} → ${change.to}로 바뀌었어.`
+const modeText = change => t({ ko: `모드는 ${change.from} → ${change.to}로 바뀌었어.`, en: `The mode changed from ${change.from} to ${change.to}.` })
 /**
- * Says what an edit changed besides what was asked, as the server reports it on each operation: a connection to a start/end slot the
- * cut's mode ignored switched the mode (a `connect`, or a node added or imported with a `target`), a mode change carried the cut's
- * continuation frame to the slot that mode uses.
+ * What an edit changed besides what was asked, as the server reports it on each operation: a connection to a start/end slot the cut's
+ * mode ignored switched the mode (a `connect`, or a node added or imported with a `target`), one that left it switched it back, a mode
+ * change carried the cut's continuation frame to the slot that mode uses. A cut whose mode switched twice in one edit is told once.
  */
-export function announceChanges(result) {
+function changeTexts(result) {
+  const modes = new Map(), texts = []
   for (const { op, modeChange: change, continuationMove: move, promptChange } of result.applied) {
-    if (change) toast(`${nodeById(change.cutId)?.data.name ?? '컷'}의 ${ports[op.port ?? op.target?.port]} 슬롯에 연결했어. ${modeText(change)}`)
-    if (move) toast(moveText(move))
-    if (promptChange) toast(promptChangeText(promptChange))
+    if (change) modes.set(change.cutId, { from: modes.get(change.cutId)?.from ?? change.from, to: change.to, port: op.port ?? op.target?.port })
+    if (move) texts.push(moveText(move))
+    if (promptChange) texts.push(promptChangeText(promptChange))
   }
+  for (const [id, change] of modes) if (change.from !== change.to) {
+    const name = nodeById(id)?.data.name
+    texts.unshift(`${change.port ? t({ ko: `${name ?? '컷'}의 ${ports[change.port]} 슬롯에 연결했어. `, en: `Connected to the ${ports[change.port].toLowerCase()} slot of ${name ?? 'the cut'}. ` }) : ''}${modeText(change)}`)
+  }
+  return texts
+}
+export function announceChanges(result) {
+  for (const text of changeTexts(result)) toast(text)
   return result
 }
 const defined = fields => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined))
@@ -127,12 +140,12 @@ export function duplicateCuts(ids) {
     const fields = cut ? { prompt: data.prompt, raw: data.raw, duration: data.duration, seed: newSeed(), profileId: data.profileId, upscaleProfileId: data.upscaleProfileId }
       : { prompt: data.prompt, seed: data.seed, profileId: data.profileId, inputs: data.inputs, size: data.size }
     // The copy goes to the first free spot right of its source.
-    ops.push({ op: 'add_node', kind: node.kind, tempId: temp, name: `${data.name} 복사`, at: freeSpot(size, { x: node.x + size.w + 24, y: node.y }, taken), fields: defined(fields) })
+    ops.push({ op: 'add_node', kind: node.kind, tempId: temp, name: `${data.name} ${t({ ko: '복사', en: 'copy' })}`, at: freeSpot(size, { x: node.x + size.w + 24, y: node.y }, taken), fields: defined(fields) })
     for (const edge of s.project.edges.filter(edge => edge.to === node.id)) ops.push({ op: 'connect', from: edge.from, to: temp, port: edge.port, position: edge.position, props: edge.props })
     // The mode is set after the connections: a connection to a start/end slot the mode ignores would switch it, and the copy must keep the original's.
     if (cut) ops.push({ op: 'set', id: temp, fields: { mode: data.mode } })
   })
-  if (!ops.length) return toast('복제할 컷이나 생성 노드를 골라줘.', { error: true })
+  if (!ops.length) return toast(t({ ko: '복제할 컷이나 생성 노드를 골라줘.', en: 'Choose a cut or a generation node to duplicate.' }), { error: true })
   return ui(async () => {
     const result = await edit(ops)
     const added = result.applied.filter(item => item.tempId?.startsWith('copy-')).map(item => item.id)
@@ -142,9 +155,14 @@ export function duplicateCuts(ids) {
 export async function removeNodes(ids) {
   const nodes = ids.map(nodeById).filter(Boolean)
   if (!nodes.length) return
-  const ok = await confirmDialog(nodes.length === 1 ? '이 노드를 지울까?' : `노드 ${nodes.length}개를 지울까?`, `<p>${nodes.map(node => esc(node.data.name)).join(', ')}와 연결선을 지워. 생성 이력은 남아.</p>`, '지우기')
-  if (!ok) return
-  await ui(async () => { announceChanges(await edit(nodes.map(node => ({ op: 'remove', id: node.id })))); applySelection(s.sel.filter(id => nodeById(id))); ctx.hooks.render() })
+  const clips = s.project.timeline?.clips.filter(clip => ids.includes(clip.nodeId)).length
+  await ui(async () => {
+    const result = await edit(nodes.map(node => ({ op: 'remove', id: node.id })))
+    applySelection(s.sel.filter(id => nodeById(id))); ctx.hooks.render()
+    const word = s.timelineView ? t({ ko: '소재', en: 'asset' }) : t({ ko: '노드', en: 'node' })
+    ctx.hooks.offerUndo([nodes.length === 1 ? t({ ko: `${word}를 지웠어: ${nodes[0].data.name}.`, en: `Deleted ${nodes[0].data.name}.` }) : t({ ko: `${word} ${nodes.length}개를 지웠어.`, en: `Deleted ${count(nodes.length, word)}.` }),
+      ...(clips ? [t({ ko: `타임라인 클립 ${clips}개도 빠졌어.`, en: `${count(clips, 'clip')} removed from the timeline.` })] : []), ...changeTexts(result)].join(' '))
+  })
 }
 /** Ops that cut one connection; an extracted frame nothing else uses goes with its link, as the server's replace does it:
  *  only while its review is pending and the person has not pulled it out as a card. */
@@ -156,7 +174,7 @@ export function disconnectOps(edgeId) {
 /** Cuts a connection; a continuation frame's line in the cut's text goes with it (the server says so). */
 export function removeEdge(id) {
   s.edgeSel = null
-  return ui(async () => announceChanges(await edit(disconnectOps(id))))
+  return ui(async () => { const result = await edit(disconnectOps(id)); ctx.hooks.offerUndo([t({ ko: '연결을 끊었어.', en: 'Disconnected.' }), ...changeTexts(result)].join(' ')) })
 }
 // ---- takes ----
 export const pickTake = (cutId, takeId) => ui(() => edit([{ op: 'set', id: cutId, fields: { pickTakeId: takeId } }]))
@@ -172,6 +190,8 @@ export function takeAction(action, takeId) {
   if (action === 'upscale') return upscaleCut(take.cutId, take.id)
   // A failed upscale runs again as a new take on its source with the same setting, as long as that setting is still registered.
   if (action === 'upscale-again') return upscaleCut(take.cutId, take.upscaleOf, settingsOf('upscale').some(profile => profile.id === take.profile.id) ? take.profile.id : undefined)
+  // A take that ended while its inputs were prepared has no request to send again, so it runs as a new take.
+  if (action === 'retry' && !take.request) action = 'rerun-canvas'
   const args = action.startsWith('rerun-') ? { cut_id: take.cutId, take_id: takeId, profile_id: profileOf(nodeById(take.cutId))?.id ?? take.profile.id, inputs: action === 'rerun-take' ? 'take' : 'canvas', new_seed: action === 'rerun-new' }
     : { cut_id: take.cutId, action, take_id: takeId, input_digest: take.inputDigest }
   return launchRun(args)
@@ -179,14 +199,16 @@ export function takeAction(action, takeId) {
 /** Generate. A generation node with no setting asks for one; so does a cut with none (a proposal, or no default setting for the server to give it). */
 export function runFor(cutId, mode = 'now') {
   const node = nodeById(cutId)
-  if (!profileOf(node) && !(node.kind === 'cut' && mode === 'now' && cutDefault())) { toast(node.kind === 'gen' ? '생성 설정을 먼저 골라줘.' : '컷 설정을 먼저 골라줘.'); return chooseSetting(cutId) }
+  if (!profileOf(node) && !(node.kind === 'cut' && mode === 'now' && cutDefault())) { toast(node.kind === 'gen' ? t({ ko: '생성 설정을 먼저 골라줘.', en: 'Choose generation settings first.' }) : t({ ko: '컷 설정을 먼저 골라줘.', en: 'Choose cut settings first.' })); return chooseSetting(cutId) }
   return launchRun({ cut_id: cutId, mode })
 }
 /** Upscales the result a cut shows (an upscale stands for the take it came from). With no upscale setting to use, the settings open on their upscale tab. */
 export function upscaleCut(cutId, takeId, profileId) {
   const cut = nodeById(cutId)
   if (!profileId && !upscaleSettingOf(cut)) {
-    return void openSettings('upscale', { message: settingsOf('upscale').length ? '이 컷에 쓸 업스케일 설정이 없어. 업스케일 설정을 대표로 정하거나 컷의 상세에서 골라줘.' : '업스케일 설정이 없어. 영상을 불러오는 입력이 있는 워크플로로 등록해줘.' })
+    return void openSettings('upscale', { message: settingsOf('upscale').length
+      ? t({ ko: '이 컷에 쓸 업스케일 설정이 없어. 업스케일 설정을 대표로 정하거나 컷의 상세에서 골라줘.', en: 'This cut has no upscale settings. Make some the default, or choose them in the details of the cut.' })
+      : t({ ko: '업스케일 설정이 없어. 영상을 불러오는 입력이 있는 워크플로로 등록해줘.', en: 'There are no upscale settings yet. Add them from a workflow with an input that loads a video.' }) })
   }
   return launchRun({ cut_id: cutId, action: 'upscale', take_id: takeId ?? shownTake(cut).id, ...(profileId ? { profile_id: profileId } : {}) })
 }
@@ -197,10 +219,11 @@ export function extractFrom({ nodeId, takeId, target, after }) {
  *  Its earlier continuation link, wherever it is, is replaced (that is also how a frame left on the wrong slot is put right). */
 export async function continueFromPrevious(cutId) {
   const cut = nodeById(cutId), prev = prevCut(cut)
-  if (!prev) return toast('앞 컷이 없어. 시퀀스에서 앞에 컷이 있어야 해.', { error: true })
+  if (!prev) return toast(t({ ko: '앞 컷이 없어. 시퀀스에서 앞에 컷이 있어야 해.', en: 'There is no previous cut. This cut needs one before it in the sequence.' }), { error: true })
   return pullFrame(prev.id, cutId, continuationPort(cut.data.mode), 'last', true)
 }
-const FRAME_POSITIONS = { first: '첫 프레임', last: '마지막 프레임' }
+const FRAME_POSITIONS = { first: t({ ko: '첫 프레임', en: 'first frame' }), last: t({ ko: '마지막 프레임', en: 'last frame' }) }
+const noResult = node => toast(t({ ko: `${node.data.name}에 쓸 결과가 아직 없어. 먼저 생성해줘.`, en: `${node.data.name} has no result to use yet. Generate it first.` }), { error: true })
 /**
  * After a ref_image frame is taken again (or picked again): the old link, and its frame when nothing else uses it, goes only
  * once the new frame is connected to the same slot. A failed or cancelled extraction, or a rejected connection, leaves the old link.
@@ -218,12 +241,13 @@ function replaceLink(edgeId, cutId, port) {
  *  by the server; `replaces` (a ref_image link) is replaced here once the new frame is connected, in the old one's place. */
 async function pullFrame(fromId, cutId, port, position, confirm = false, replaces = null) {
   const from = nodeById(fromId), take = frameTake(from)
-  if (!take?.resultHash) return toast(`${from.data.name}에 쓸 결과가 아직 없어. 먼저 생성해줘.`, { error: true })
+  if (!take?.resultHash) return noResult(from)
   const cut = nodeById(cutId), single = ['start', 'end'].includes(port), existing = single ? cutEdges(s.project, cut, false).find(edge => edge.port === port) : null
   // A continuation (onto the start slot, or the last frame among the reference images) replaces the cut's earlier one without asking;
   // only another image on the start slot is worth a question.
   const continuing = prevCut(cut)?.id === fromId && (port === 'start' || (port === 'ref_image' && position === 'last'))
-  if (existing && confirm && !(continuing && continues(existing)) && !await confirmDialog(`${ports[port]}을 바꿀까?`, `<p>${esc(cut.data.name)}의 ${ports[port]} 연결을 ${esc(from.data.name)}의 ${FRAME_POSITIONS[position]}으로 바꿔.</p>`, '바꾸기', false)) return
+  if (existing && confirm && !(continuing && continues(existing)) && !await confirmDialog(t({ ko: `${ports[port]}을 바꿀까?`, en: `Replace the ${ports[port].toLowerCase()}?` }),
+    t({ ko: `${cut.data.name}의 ${ports[port]} 연결이 ${from.data.name}의 ${FRAME_POSITIONS[position]}으로 바뀌어.`, en: `${cut.data.name} will use the ${FRAME_POSITIONS[position]} of ${from.data.name} instead.` }), t({ ko: '바꾸기', en: 'Replace' }), false)) return
   await ui(async () => {
     // The server switches the cut's mode when its current mode ignores the slot.
     const old = !continuing && replaces && s.project.edges.find(edge => edge.id === replaces)
@@ -233,20 +257,20 @@ async function pullFrame(fromId, cutId, port, position, confirm = false, replace
     await reload()
     settleExtraction(result)
     if (!isTerminal(result.status)) watchExtraction(result.id)
-    toast(`${cut.data.name}의 ${ports[port]} 슬롯에 ${from.data.name}의 ${FRAME_POSITIONS[position]}을 가져오는 중이야.${result.modeChange ? ` ${modeText(result.modeChange)}` : ''}`)
+    toast([t({ ko: `${cut.data.name}의 ${ports[port]} 슬롯에 ${from.data.name}의 ${FRAME_POSITIONS[position]}을 가져오는 중이야.`, en: `Getting the ${FRAME_POSITIONS[position]} of ${from.data.name} as the ${ports[port].toLowerCase()} of ${cut.data.name}.` }), result.modeChange && modeText(result.modeChange)].filter(Boolean).join(' '))
   })
 }
 /** A cut's result dropped on a slot of another cut: a video reference imports the clip, an image slot takes a frame of it. */
 export async function connectCutResult(fromId, { cut: cutId, port }) {
   const from = nodeById(fromId), take = repTake(from)
-  if (!take?.resultHash) return toast(`${from.data.name}에 쓸 결과가 아직 없어. 먼저 생성해줘.`, { error: true })
+  if (!take?.resultHash) return noResult(from)
   if (port !== 'ref_video') return pullFrame(fromId, cutId, port, port === 'end' ? 'first' : 'last')
   const cut = nodeById(cutId)
   // The clip becomes a video node named after its cut, filed to the left of the cut that uses it.
   const at = freeSpot({ w: 200, h: 190 }, { x: cut.x - 248, y: cut.y }, nodeBoxes(), -1)
   await ui(async () => {
     await edit([{ op: 'import_video', ref: { source: 'library', compositeHash: take.resultHash }, name: from.data.name, at, tempId: 'result-clip' }, { op: 'connect', from: 'result-clip', to: cutId, port }])
-    toast(`${from.data.name}의 결과를 ${cut.data.name}의 ${ports[port]}에 연결했어.`)
+    toast(t({ ko: `${from.data.name}의 결과를 ${cut.data.name}의 ${ports[port]}에 연결했어.`, en: `Connected the result of ${from.data.name} to ${cut.data.name} as a ${ports[port].toLowerCase()}.` }))
   })
 }
 // ---- links: a frame of one cut's result between two cuts ----
@@ -272,26 +296,28 @@ export function moveLink(edgeId, port) {
   return ui(async () => {
     if (port === 'ref_image' && continues({ ...edge, port })) continuationRoom(s.project, cut, [edge.id])
     announceChanges(await edit([{ op: 'disconnect', id: edgeId }, { op: 'connect', from: edge.from, to: cut.id, port, props: edge.props }]))
-    toast(`${ports[port]} 슬롯으로 옮겼어: ${nodeById(edge.from)?.data.name ?? '소재'}`)
+    const name = nodeById(edge.from)?.data.name
+    toast(t({ ko: `${ports[port]} 슬롯으로 옮겼어: ${name ?? '소재'}`, en: `Moved ${name ?? 'the asset'} to the ${ports[port].toLowerCase()} slot.` }))
   })
 }
 function pickFrame(edgeId) {
   const edge = s.project.edges.find(item => item.id === edgeId), link = edge && sourceOf(edge), take = link && frameTake(link.cut)
-  if (!take) return toast('이 컷에 쓸 결과가 아직 없어. 먼저 생성해줘.', { error: true })
+  if (!link) return
+  if (!take) return noResult(link.cut)
   const listed = edge.port === 'ref_image'
   return extractFrom({ takeId: take.id, target: { cut: link.target.id, port: edge.port, ...(listed ? { position: edge.position } : {}) }, ...(listed ? { after: replaceLink(edgeId, link.target.id, edge.port) } : {}) })
 }
-const viewFrame = frame => modal(frameLabel(frame), `<img class="vc-big" src="${fileUrl(frame.data.ref.compositeHash)}" alt="">`, { close: '닫기' })
+const viewFrame = frame => modal(frameLabel(frame), `<img class="vc-big" src="${fileUrl(frame.data.ref.compositeHash)}" alt="">`, { close: t({ ko: '닫기', en: 'Close' }) })
 export function linkMenu(edgeId) {
   const edge = s.project.edges.find(item => item.id === edgeId), frame = edge && nodeById(edge.from)
   if (!frame) return []
   return [
-    { label: '크게 보기', run: () => viewFrame(frame) },
-    { label: '다시 뽑기', run: () => repull(edgeId) },
-    { label: '다른 프레임 고르기…', run: () => pickFrame(edgeId) },
-    { label: '노드로 꺼내기', run: () => openFrameCard(frame.id) },
-    { sep: true },
-    { label: '연결 끊기', danger: true, run: () => removeEdge(edgeId) },
+    { label: t({ ko: '크게 보기', en: 'View larger' }), run: () => viewFrame(frame) },
+    { label: t({ ko: '다시 뽑기', en: 'Update frame' }), run: () => repull(edgeId) },
+    { label: t({ ko: '다른 프레임 고르기…', en: 'Choose another frame…' }), run: () => pickFrame(edgeId) },
+    { label: t({ ko: '노드로 꺼내기', en: 'Turn into a node' }), run: () => openFrameCard(frame.id) },
+    '-',
+    { label: t({ ko: '연결 끊기', en: 'Disconnect' }), danger: true, run: () => removeEdge(edgeId) },
   ]
 }
 /** Puts a frame on the canvas as a card at a spot (the project's stored view remembers it as open). */
@@ -317,8 +343,7 @@ export function foldFrame(frameId) {
 }
 export async function eraseFrames(ids) {
   if (!ids.length) return
-  if (ids.length > 1 && !await confirmDialog(`남은 프레임 ${ids.length}개를 지울까?`, '<p>쓰지 않는 추출 프레임 노드가 지워져.</p>', '지우기')) return
-  await ui(() => edit(ids.map(id => ({ op: 'remove', id }))))
+  await ui(async () => { await edit(ids.map(id => ({ op: 'remove', id }))); ctx.hooks.offerUndo(t({ ko: `남은 프레임 ${ids.length}개를 지웠어.`, en: `Deleted ${count(ids.length, 'unused frame')}.` })) })
 }
 /** Shows a frame the server just made: its card, or the cut it feeds when it is folded into a link. */
 export function focusFrame(id) {
@@ -381,22 +406,30 @@ export function arrangeOps() {
   return ops
 }
 // ---- field edits (delegated change events) ----
-/** A rejected edit leaves the redraw skipped (the HTML did not change), so the control is put back to the server value by hand. */
+/** A rejected edit leaves the redraw skipped (the HTML did not change), so a choice or a number is put back to the server value by hand; text a person wrote stays. */
 function restoreControl(target) {
   if (target.tagName === 'SELECT') for (const option of target.options) option.selected = option.defaultSelected
-  else target.value = target.defaultValue
+  else if (target.type === 'number') target.value = target.defaultValue
 }
 export async function onFieldChange(target, id) {
   try { await applyFieldChange(target, id) } catch (error) { restoreControl(target); throw error }
 }
 async function applyFieldChange(target, id) {
+  if (target.dataset.prop) {
+    const { prop, edge } = target.dataset, value = ['description', 'media_mode'].includes(prop) ? target.value : Number(target.value)
+    return saveField(() => s.project.edges.find(item => item.id === edge)?.props[prop], () => edit([{ op: 'set', id: edge, fields: { props: { [prop]: value } } }]))
+  }
+  if (target.dataset.memo) {
+    const memo = target.value, id = target.dataset.memo, item = () => nodeById(id) ?? s.project.takes.find(take => take.id === id)
+    const write = async text => { await request('human_review', { expected_revision: s.project.revision, ops: [{ op: 'review', id, status: item()?.review, memo: text }] }); await reload() }
+    return saveField(() => item()?.memo, () => write(memo), write)
+  }
+  // The rest belongs to the node; a connection and a note carry their own ID and also show with nothing selected.
   if (!id) return
   if (target.dataset.pf) return onProfileChange(target)
-  if (target.dataset.field) return announceChanges(await edit([{ op: 'set', id, fields: { [target.dataset.field]: ['seed', 'duration'].includes(target.dataset.field) ? Number(target.value) : target.value } }]))
-  if (target.dataset.prop) return edit([{ op: 'set', id: target.dataset.edge, fields: { props: { [target.dataset.prop]: ['description', 'media_mode'].includes(target.dataset.prop) ? target.value : Number(target.value) } } }])
-  if (target.dataset.memo) {
-    const item = nodeById(target.dataset.memo) ?? s.project.takes.find(take => take.id === target.dataset.memo)
-    await request('human_review', { expected_revision: s.project.revision, ops: [{ op: 'review', id: item.id, status: item.review, memo: target.value }] })
-    await reload()
+  if (target.dataset.field) {
+    const field = target.dataset.field, value = ['seed', 'duration'].includes(field) ? Number(target.value) : target.value
+    const fields = field === 'profileId' ? settingFields(nodeById(id), value) : { [field]: value }
+    return announceChanges(await saveField(() => nodeById(id)?.data[field], () => edit([{ op: 'set', id, fields }])))
   }
 }

@@ -1,5 +1,7 @@
 import { roleOf } from './domain.mjs'
-import { $, esc, patch } from './util.mjs'
+import { patch } from './conai-plugin.js'
+import { t, count } from './lang.mjs'
+import { $, esc, icon, iconButton } from './util.mjs'
 import { s } from './state.mjs'
 import { toast } from './toast.mjs'
 import { accountRequest, reload, ui } from './session.mjs'
@@ -8,17 +10,28 @@ import { ensureOptions, profileFacts, factsLine, presetsAvailable, importPresetD
 
 // The settings library dialog: the account's cut, upscale and generation settings, registered once and picked wherever they are used.
 // One dialog element serves every view (the list, a setting's form, the delete question); `st` is what it shows while it is open.
-const ROLES = [['cut', '영상 컷'], ['upscale', '업스케일'], ['gen', '생성 노드']]
-const ROLE_NAMES = Object.fromEntries(ROLES)
+const ROLES = [['cut', t({ ko: '영상 컷', en: 'Cuts' })], ['upscale', t({ ko: '업스케일', en: 'Upscale' })], ['gen', t({ ko: '생성 노드', en: 'Generation nodes' })]]
 const DEFAULT_KEYS = { cut: 'cutProfileId', upscale: 'upscaleProfileId' }
-const EMPTY = { cut: '등록한 컷 설정이 없어.', upscale: '등록한 업스케일 설정이 없어.', gen: '등록한 생성 설정이 없어.' }
+const EMPTY = {
+  cut: t({ ko: '등록한 컷 설정이 없어.', en: 'No cut settings yet.' }), upscale: t({ ko: '등록한 업스케일 설정이 없어.', en: 'No upscale settings yet.' }),
+  gen: t({ ko: '등록한 생성 설정이 없어.', en: 'No generation settings yet.' }),
+}
+const NO_DEFAULT = {
+  cut: t({ ko: '대표 영상 컷 설정이 없어. 하나를 대표로 정해줘.', en: 'No default cut settings. Make one the default.' }),
+  upscale: t({ ko: '대표 업스케일 설정이 없어. 하나를 대표로 정해줘.', en: 'No default upscale settings. Make one the default.' }),
+}
+const FORM_TITLES = {
+  cut: [t({ ko: '영상 컷 설정 등록', en: 'Add cut settings' }), t({ ko: '영상 컷 설정 고치기', en: 'Edit cut settings' })],
+  upscale: [t({ ko: '업스케일 설정 등록', en: 'Add upscale settings' }), t({ ko: '업스케일 설정 고치기', en: 'Edit upscale settings' })],
+  gen: [t({ ko: '생성 노드 설정 등록', en: 'Add generation settings' }), t({ ko: '생성 노드 설정 고치기', en: 'Edit generation settings' })],
+}
 // What deleting a setting does to the nodes that use it, which differs by use (the nodes keep the ID, the server decides what a run or an upscale takes).
 const AFTER_DELETE = {
-  cut: count => `이 설정을 쓰는 컷 ${count}개는 "설정 고르기" 상태가 돼. 생성하면 대표 영상 설정을 받고, 대표가 없으면 직접 골라야 해.`,
-  upscale: count => `이 설정을 쓰는 컷 ${count}개는 대표 업스케일 설정을 따라가. 대표가 없으면 업스케일할 때 설정을 먼저 정해야 해.`,
-  gen: count => `이 설정을 쓰는 생성 노드 ${count}개는 "설정 고르기" 상태가 돼. 다른 설정을 골라야 생성할 수 있어.`,
+  cut: uses => t({ ko: `이 설정을 쓰는 컷 ${uses}개는 "설정 고르기" 상태가 돼. 생성하면 대표 컷 설정을 받고, 대표가 없으면 직접 골라야 해.`, en: `${count(uses, 'cut')} will have no settings and will generate with the default ones. Without a default, you have to choose settings.` }),
+  upscale: uses => t({ ko: `이 설정을 쓰는 컷 ${uses}개는 대표 업스케일 설정을 따라가. 대표가 없으면 업스케일할 때 설정을 먼저 정해야 해.`, en: `${count(uses, 'cut')} will use the default upscale settings. Without a default, you have to choose settings before upscaling.` }),
+  gen: uses => t({ ko: `이 설정을 쓰는 생성 노드 ${uses}개는 "설정 고르기" 상태가 돼. 다른 설정을 골라야 생성할 수 있어.`, en: `${count(uses, 'generation node')} will have no settings. Choose others before generating.` }),
 }
-const CHANGED ='이 설정이 다른 곳에서 바뀌었어. 목록을 다시 불러왔으니 바뀐 내용을 확인하고 다시 고쳐줘.'
+const CHANGED = t({ ko: '이 설정이 다른 곳에서 바뀌었어. 목록을 다시 불러왔으니 바뀐 내용을 확인하고 다시 고쳐줘.', en: 'These settings were changed somewhere else. The list now shows the new version. Check it, then edit again.' })
 let st = null, opening = false
 
 // A failed workflow list is toasted where it is read (ensureOptions); every other failure is told here, so each shows once.
@@ -35,30 +48,29 @@ function back() {
 }
 function rowHtml(profile) {
   const key = DEFAULT_KEYS[roleOf(profile)], isDefault = key && st.lib.settings[key] === profile.id, uses = st.lib.usage[profile.id] ?? 0
-  const plain = factsLine(profile)
-  return `<div class="conai-list-row vc-set-row" data-profile="${esc(profile.id)}"><div class="conai-row-main"><span class="conai-row-title">${esc(profile.label)}${isDefault ? ' <span class="badge ok">대표</span>' : ''}</span>
-    <span class="conai-row-meta" title="${esc(plain)}">${esc(plain)}</span>${profileFacts(profile).filter(fact => fact.warn).map(fact => `<span class="conai-row-meta warning">${esc(fact.text)}</span>`).join('')}
-    <span class="conai-row-meta">${uses}개 노드에서 사용</span>
-    <div class="toolbar"><button class="sm" data-do="edit" data-id="${esc(profile.id)}">고치기</button><button class="sm" data-do="copy" data-id="${esc(profile.id)}">복제</button><button class="sm" data-do="remove" data-id="${esc(profile.id)}">삭제</button>${key && !isDefault ? `<button class="sm" data-do="default" data-id="${esc(profile.id)}">대표로 정하기</button>` : ''}</div></div></div>`
+  const plain = factsLine(profile), action = (name, label, does) => iconButton(name, label, `data-do="${does}" data-id="${esc(profile.id)}"`)
+  return `<div class="conai-list-row vc-set-row" data-profile="${esc(profile.id)}"><div class="conai-row-main"><span class="conai-row-title">${esc(profile.label)}${isDefault ? ` <span class="badge ok">${t({ ko: '대표', en: 'Default' })}</span>` : ''}</span>
+    <span class="conai-row-meta vc-set-facts" title="${esc(plain)}">${esc(plain)}</span>${profileFacts(profile).filter(fact => fact.warn).map(fact => `<span class="conai-row-meta warning">${esc(fact.text)}</span>`).join('')}
+    <div class="vc-set-foot"><span class="conai-row-meta">${t({ ko: `${uses}개 노드에서 사용`, en: `Used by ${count(uses, 'node')}` })}</span>${action('pencil', t({ ko: '고치기', en: 'Edit' }), 'edit')}${action('copy', t({ ko: '복제', en: 'Duplicate' }), 'copy')}${action('trash', t({ ko: '삭제', en: 'Delete' }), 'remove')}${key && !isDefault ? action('star', t({ ko: '대표로 정하기', en: 'Make default' }), 'default') : ''}</div></div></div>`
 }
 function listHtml() {
   const rows = st.lib.profiles.filter(profile => roleOf(profile) === st.tab), key = DEFAULT_KEYS[st.tab]
   // Only a newly created first setting becomes the default by itself, so an account can have settings and none of them the default.
   const unset = key && rows.length && !rows.some(profile => profile.id === st.lib.settings[key])
-  return `${st.message ? `<p class="warning" role="status">${esc(st.message)}</p>` : ''}<div class="toolbar"><button data-do="new">＋ 등록</button>${st.tab === 'gen' && presetsAvailable() ? '<button data-do="import">프리셋에서 가져오기</button>' : ''}</div>
-    ${st.lib.duplicates > 0 ? `<div class="toolbar"><span class="muted">이름과 내용이 똑같은 설정이 ${st.lib.duplicates}개 겹쳐 있어.</span><button class="sm" data-do="merge">같은 설정 합치기</button></div>` : ''}
-    ${unset ? `<p class="warning">대표 ${ROLE_NAMES[st.tab]} 설정이 없어. 하나를 대표로 정해줘.</p>` : ''}
+  return `${st.message ? `<p class="warning" role="status">${esc(st.message)}</p>` : ''}<div class="toolbar"><button data-do="new">${icon('plus')}${t({ ko: '등록', en: 'Add' })}</button>${st.tab === 'gen' && presetsAvailable() ? `<button class="ghost" data-do="import">${t({ ko: '프리셋에서 가져오기', en: 'Import a preset' })}</button>` : ''}</div>
+    ${st.lib.duplicates > 0 ? `<div class="toolbar"><span class="muted">${t({ ko: `이름과 내용이 똑같은 설정이 ${st.lib.duplicates}개 겹쳐 있어.`, en: `${count(st.lib.duplicates, 'duplicate')} with the same name and values.` })}</span><button class="ghost" data-do="merge">${t({ ko: '같은 설정 합치기', en: 'Merge duplicates' })}</button></div>` : ''}
+    ${unset ? `<p class="warning">${NO_DEFAULT[st.tab]}</p>` : ''}
     ${rows.length ? `<div class="conai-list">${rows.map(rowHtml).join('')}</div>` : `<p class="conai-empty">${EMPTY[st.tab]}</p>`}`
 }
 function showList() {
-  modal('Video Canvas 설정', `<div class="conai-tabs" role="tablist" aria-label="설정 종류">${ROLES.map(([role, name]) => `<button role="tab" data-do="tab" data-role="${role}" aria-selected="${role === st.tab}">${name}</button>`).join('')}</div><div id="set-body" class="vc-set-body" role="tabpanel"></div>`, { close: '닫기' })
+  modal(t({ ko: '생성 설정', en: 'Generation settings' }), `<div class="conai-tabs" role="tablist" aria-label="${t({ ko: '설정 종류', en: 'Settings for' })}">${ROLES.map(([role, name]) => `<button role="tab" data-do="tab" data-role="${role}" aria-selected="${role === st.tab}">${name}</button>`).join('')}</div><div id="set-body" class="vc-set-body" role="tabpanel"></div>`, { close: t({ ko: '닫기', en: 'Close' }) })
   patch($('set-body'), listHtml())
   // The dialog opens with the first tab focused; the focus belongs on the tab that is showing (also after a tab switch, which draws the tabs again).
   $('modal').querySelector('[data-do=tab][aria-selected=true]').focus()
 }
 function showForm() {
   const draft = st.view.draft
-  modal(`${ROLE_NAMES[draft.role]} 설정 ${draft.original ? '고치기' : '등록'}`, '<div id="set-body" class="vc-set-body"></div>', { primary: '저장' })
+  modal(FORM_TITLES[draft.role][draft.original ? 1 : 0], '<div id="set-body" class="vc-set-body"></div>', { primary: t({ ko: '저장', en: 'Save' }) })
   back()
   patch($('set-body'), formHtml(draft))
   $('dialog-primary').disabled = !formReady(draft)
@@ -66,7 +78,8 @@ function showForm() {
 }
 function showRemove() {
   const profile = st.view.remove, current = st, uses = st.lib.usage[profile.id] ?? 0, isDefault = st.lib.settings[DEFAULT_KEYS[roleOf(profile)]] === profile.id
-  modal('설정을 지울까?', `<p><b>${esc(profile.label)}</b>을(를) 지워. ${uses ? AFTER_DELETE[roleOf(profile)](uses) : '이 설정을 쓰는 노드는 없어.'}${isDefault ? ' 대표 설정이라 지우면 대표가 없어져.' : ''}</p>`, { primary: '지우기', danger: true })
+  const name = `<b>${esc(profile.label)}</b>`
+  modal(t({ ko: '설정을 지울까?', en: 'Delete these settings?' }), `<p>${t({ ko: `${name}을(를) 지워.`, en: `${name} will be deleted.` })} ${uses ? AFTER_DELETE[roleOf(profile)](uses) : t({ ko: '이 설정을 쓰는 노드는 없어.', en: 'No node uses these settings.' })}${isDefault ? t({ ko: ' 대표 설정이라 지우면 대표가 없어져.', en: ' They are the default, so there will be none.' }) : ''}</p>`, { primary: t({ ko: '지우기', en: 'Delete' }), danger: true })
   back()
   $('dialog-primary').onclick = () => void ui(async () => {
     await accountRequest('delete_profile', { id: profile.id })
@@ -75,14 +88,14 @@ function showRemove() {
   }, $('dialog-primary'))
 }
 function showMerge() {
-  const current = st, count = st.lib.duplicates
-  modal('같은 설정을 합칠까?', `<p>이름과 내용이 똑같은 설정 ${count}개를 지워서 하나로 합쳐. 지워지는 설정을 쓰던 컷과 생성 노드는 남는 설정을 쓰게 돼.</p>
-    <p>고쳐지는 프로젝트는 버전이 올라가서, 승인 대기 중인 제안은 다시 제안해야 하고 어시스턴트의 마지막 배치 되돌리기는 지워져. 이미 만든 take는 그대로야.</p>`, { primary: '합치기' })
+  const current = st, extra = st.lib.duplicates
+  modal(t({ ko: '같은 설정을 합칠까?', en: 'Merge duplicates?' }), `<p>${t({ ko: `이름과 내용이 똑같은 설정 ${extra}개를 지워서 하나로 합쳐. 지워지는 설정을 쓰던 컷과 생성 노드는 남는 설정을 쓰게 돼.`, en: `${count(extra, 'duplicate')} with the same name and values will be deleted. Cuts and generation nodes that used them will use the one that stays.` })}</p>
+    <p>${t({ ko: '고쳐지는 프로젝트는 버전이 올라가서, 승인 대기 중인 제안은 다시 제안해야 하고 어시스턴트의 마지막 배치 되돌리기는 지워져. 이미 만든 테이크는 그대로야.', en: 'In the projects this changes, proposals waiting for approval have to be made again and the assistant’s last batch can no longer be undone. Existing takes stay as they are.' })}</p>`, { primary: t({ ko: '합치기', en: 'Merge' }) })
   back()
   $('dialog-primary').onclick = () => void ui(async () => {
     await accountRequest('merge_profiles')
     await refresh(current)
-    toast('같은 설정을 합쳤어.')
+    toast(t({ ko: '같은 설정을 합쳤어.', en: 'Duplicates merged.' }))
     if (st === current) { current.view = null; show() }
   }, $('dialog-primary'))
 }

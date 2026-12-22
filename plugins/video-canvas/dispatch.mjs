@@ -1,8 +1,8 @@
+import { openMenu } from './conai-plugin.js'
 import { cutEdges, sentField } from './domain.mjs'
 import { $ } from './util.mjs'
-import { s, nodeById, shownTake, activeChain, cutState, cutRunning, prevCut, upscaleRetry } from './state.mjs'
-import { toast } from './toast.mjs'
-import { showMenu, menuAt } from './menu.mjs'
+import { s, ctx, nodeById, shownTake, activeChain, cutState, cutRunning, prevCut, upscaleRetry } from './state.mjs'
+import { withBusy } from './toast.mjs'
 import { request, ui, edit, reload, doCheck, openDetail, showInspector, RUN_ACTIONS } from './session.mjs'
 import { cutActions } from './nodes.mjs'
 import { genSettingItems } from './workflow.mjs'
@@ -12,6 +12,8 @@ import { renderInspector, promptTabOf } from './inspector.mjs'
 import { inkField } from './ink.mjs'
 import { cancelExport, cancelChain, playExport } from './sequence.mjs'
 import { nodeMenu } from './canvas.mjs'
+import { repullAll } from './check.mjs'
+import { t } from './lang.mjs'
 
 const TAKE_ACTIONS = ['approve', 'discard', 'retry', 'cancel', 'rerun-take', 'rerun-canvas', 'rerun-new', 'upscale', 'upscale-again']
 async function reorderEdge(edgeId, direction) {
@@ -36,13 +38,14 @@ function perform(action, { id, takeId, item, edge, port, node, hash, role, revie
     const shown = nodeById(id)
     if (!shown) return
     if (!s.sel.includes(id)) { applySelection([id]); void ui(() => request('read_node', { id })) }
-    const rect = target.getBoundingClientRect()
-    return showMenu(rect.left, rect.bottom + 4, nodeMenu(shown), target)
+    return openMenu(target, nodeMenu(shown))
   }
   if (action === 'fold-frame') return foldFrame(id)
   if (action === 'chain-cancel') return void (activeChain() && cancelChain(activeChain().id))
   if (action === 'check-all') return void ui(() => doCheck(), target)
-  if (action === 'open-settings') { s.tab = 'detail'; if (id && s.selection !== id) applySelection([id]); return showInspector(true) }
+  if (action === 'repull-all') return void withBusy(target, repullAll)
+  // A check row's button opens the settings of its node where the person is: the clip's 생성 tab, or the panel of the canvas.
+  if (action === 'open-settings') return ctx.hooks.openNode(id)
   if (action === 'pick-setting') return chooseSetting(id, target)
   if (action === 'manage-settings') return void openSettings(role)
   if (action === 'continue-prev') return void continueFromPrevious(id)
@@ -63,7 +66,6 @@ function perform(action, { id, takeId, item, edge, port, node, hash, role, revie
   if (action === 'extract-take') return void extractFrom({ takeId })
   if (action === 'export-cancel') return void cancelExport(exportId)
   if (action === 'export-play') return playExport(exportId)
-  if (action === 'keep') return toast('가져온 지문은 그대로 둘게. 변경 경고는 남아.')
   void ui(async () => {
     if (action === 'up' || action === 'down') return reorderEdge(edge, action === 'up' ? -1 : 1)
     if (action === 'seed') return edit([{ op: 'set', id, fields: { seed: crypto.getRandomValues(new Uint32Array(1))[0] & 2147483647 } }])
@@ -81,7 +83,7 @@ const dispatch = target => perform(target.dataset.action, contextOf(target))
 
 // ---- the detail panel's menus: what does not fit its one main button and its icon rows ----
 /** A menu list without separators at its ends or next to each other. */
-const tidy = list => list.filter(Boolean).filter((item, index, all) => !item.sep || (index > 0 && index < all.length - 1 && !all[index + 1].sep))
+const tidy = list => list.filter(Boolean).filter((item, index, all) => item !== '-' || (index > 0 && index < all.length - 1 && all[index + 1] !== '-'))
 /** A run action offered in a menu is locked as its button would be (lockRunButtons). */
 const menuAction = (entry, context) => ({ label: entry.label, disabled: entry.disabled || (RUN_ACTIONS.includes(entry.action) && s.runBusy), run: () => perform(entry.action, context) })
 function nodeItems(node, trigger) {
@@ -90,28 +92,28 @@ function nodeItems(node, trigger) {
   const rest = run ? cutActions(node, cutState(node)).slice(1) : []
   return tidy([
     ...rest.map(entry => menuAction(entry, { id: node.id, takeId: entry.take, target: trigger })),
-    cut && menuAction({ action: 'propose', label: '제안으로 올리기' }, { id: node.id, target: trigger }),
-    cut && prevCut(node) && { label: '앞 컷에서 이어가기', run: () => continueFromPrevious(node.id) },
-    run && { label: '복제', run: () => duplicateCuts([node.id]) },
-    { sep: true },
-    { label: '노드 삭제', danger: true, run: () => removeNodes([node.id]) },
+    cut && menuAction({ action: 'propose', label: t({ ko: '제안으로 올리기', en: 'Propose for approval' }) }, { id: node.id, target: trigger }),
+    cut && prevCut(node) && { label: t({ ko: '앞 컷에서 이어가기', en: 'Continue from previous cut' }), run: () => continueFromPrevious(node.id) },
+    run && { label: t({ ko: '복제', en: 'Duplicate' }), run: () => duplicateCuts([node.id]) },
+    '-',
+    { label: t({ ko: '노드 삭제', en: 'Delete node' }), danger: true, run: () => removeNodes([node.id]) },
   ])
 }
 function takeItems(take, trigger) {
   const cut = nodeById(take.cutId), context = { id: take.cutId, takeId: take.id, target: trigger }
   // An upscale take runs again as an upscale (only once it ended with no result, and not while its cut runs); a generation take again with the seed and inputs chosen.
-  const again = take.upscaleOf ? [upscaleRetry(take) && { ...menuAction({ action: 'upscale-again', label: '다시 업스케일' }, context), ...(cut && cutRunning(cut) ? { disabled: true } : {}) }] : [
-    take.status !== 'discarded' && menuAction({ action: 'rerun-take', label: '같은 시드·이 입력으로' }, context),
-    menuAction({ action: 'rerun-canvas', label: '같은 시드·현재 입력으로' }, context),
-    menuAction({ action: 'rerun-new', label: '새 시드·현재 입력으로' }, context),
+  const again = take.upscaleOf ? [upscaleRetry(take) && { ...menuAction({ action: 'upscale-again', label: t({ ko: '다시 업스케일', en: 'Upscale again' }) }, context), ...(cut && cutRunning(cut) ? { disabled: true } : {}) }] : [
+    take.status !== 'discarded' && menuAction({ action: 'rerun-take', label: t({ ko: '같은 시드·이 입력으로', en: 'Same seed, these inputs' }) }, context),
+    menuAction({ action: 'rerun-canvas', label: t({ ko: '같은 시드·현재 입력으로', en: 'Same seed, current inputs' }) }, context),
+    menuAction({ action: 'rerun-new', label: t({ ko: '새 시드·현재 입력으로', en: 'New seed, current inputs' }) }, context),
   ]
-  return tidy([{ label: '상태 갱신', run: () => perform('refresh-take', context) }, { sep: true }, ...again])
+  return tidy([{ label: t({ ko: '상태 갱신', en: 'Refresh status' }), run: () => perform('refresh-take', context) }, '-', ...again])
 }
-function openMenu(button) {
+function panelMenu(button) {
   const node = nodeById($('insp-panel').dataset.id), take = s.project?.takes.find(item => item.id === button.dataset.take)
-  if (button.dataset.imenu === 'node' && node) return menuAt(button, nodeItems(node, button))
-  if (button.dataset.imenu === 'take' && take) return menuAt(button, takeItems(take, button))
-  if (button.dataset.imenu === 'gen-settings' && node) return menuAt(button, genSettingItems(node, action => genSetting(node.id, action)))
+  if (button.dataset.imenu === 'node' && node) return openMenu(button, nodeItems(node, button))
+  if (button.dataset.imenu === 'take' && take) return openMenu(button, takeItems(take, button))
+  if (button.dataset.imenu === 'gen-settings' && node) return openMenu(button, genSettingItems(node, action => genSetting(node.id, action)))
 }
 
 // ---- the prompt field: its tabs and the @name chips ----
@@ -146,9 +148,9 @@ function choosePromptTab(button) {
   renderInspector()
   $('insp-body').querySelector(`[data-ptab="${button.dataset.ptab}"]`)?.focus()
 }
-/** The detail panel's tab rows (its 선택/체크/어시스턴트 tabs and the prompt's tabs): ←/→ move and choose, Home/End go to the ends. */
+/** Tab rows (the detail panel's, the prompt's and the 생성 설정 dialog's): ←/→ move and choose, Home/End go to the ends. */
 function onTabKey(event) {
-  const tab = event.target.closest?.('#inspector [role=tab]'), tabs = tab ? [...tab.closest('[role=tablist]').querySelectorAll('[role=tab]')] : []
+  const tab = event.target.closest?.(':is(#inspector, #modal) [role=tab]'), tabs = tab ? [...tab.closest('[role=tablist]').querySelectorAll('[role=tab]')] : []
   if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
   event.preventDefault()
   const at = tabs.indexOf(tab), next = tabs[event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (at + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length]
@@ -165,15 +167,14 @@ export function bindDispatch() {
     const promptTab = event.target.closest('[data-ptab]')
     if (promptTab) return choosePromptTab(promptTab)
     const menu = event.target.closest('[data-imenu]')
-    if (menu) return openMenu(menu)
+    if (menu) return panelMenu(menu)
     // The 안 쓰는 연결 group stays as the person left it, per node (it opens by itself for a continuation frame there).
     const summary = event.target.closest('#insp-body details.vc-unused > summary')
     if (summary) { s.insp.unused[$('insp-panel').dataset.id] = !summary.parentElement.open; return }
     const target = event.target.closest('[data-action]')
     if (target) { if (!target.disabled) dispatch(target); return }
-    // A check row selects its node wherever it is clicked.
-    const row = event.target.closest('[data-select-node]')
-    if (row && !event.target.closest('input, select, textarea, a')) focusNode(row.dataset.selectNode)
+    const row = event.target.closest('[data-check-node]')
+    if (row) ctx.hooks.showProblem(row.dataset.checkNode)
   })
   document.addEventListener('keydown', onTabKey)
   document.addEventListener('change', event => {

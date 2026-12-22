@@ -1,23 +1,25 @@
 import { useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ExternalLink, FileText, GitBranch, Globe, Link2, PackageCheck, Puzzle, RefreshCw, ServerCog, TriangleAlert, Upload, Webhook, Wrench } from 'lucide-react'
+import { ChevronDown, GitBranch, Globe, Link2, PackageCheck, PackageSearch, Puzzle, RefreshCw, TriangleAlert, Upload, Webhook, Wrench } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { EmptyState } from '@/components/ui/empty-state'
-import type { InstalledPlugin, PluginInstallResult, PluginServerStatus, PluginSourceProvider } from '@conai/shared'
+import type { InstalledPlugin, PluginInstallResult, PluginPage, PluginServerStatus, PluginSourceProvider } from '@conai/shared'
 import { Button } from '@/components/ui/button'
 import { Chip } from '@/components/ui/chip'
+import { CollapsibleRow } from '@/components/ui/collapsible-row'
 import { useConfirm } from '@/components/ui/confirm-dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { ErrorState } from '@/components/ui/error-state'
 import { FieldInfo } from '@/components/ui/field'
 import { IconButton } from '@/components/ui/icon-button'
 import { ListRow } from '@/components/ui/list-row'
 import { Modal, ModalBody, ModalFooter } from '@/components/ui/modal'
-import { ResourceRow, ResourceRowStat, ResourceRowStatus } from '@/components/ui/resource-row'
+import { ResourceRow, ResourceRowStatus } from '@/components/ui/resource-row'
 import { RowGroup } from '@/components/ui/row-group'
 import { useSnackbar } from '@/components/ui/snackbar-context'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { SwitchLine } from '@/components/ui/switch-line'
 import { Text } from '@/components/ui/text'
 import { Tip } from '@/components/ui/tooltip'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -26,9 +28,11 @@ import { pageAction, pageChoice, pageFreeText, pageObject, pageText } from '@/fe
 import { resolveStreamFallbackInterval } from '@/features/runtime-events/runtime-event-fallback'
 import { useRuntimeEventStream } from '@/features/runtime-events/use-runtime-event-stream'
 import { useI18n } from '@/i18n'
-import { BUNDLED_PLUGINS_QUERY_KEY, checkPluginSources, getBundledPluginStatus, listPlugins, pluginRequest, PLUGINS_QUERY_KEY, PUBLIC_PLUGIN_PAGES_QUERY_KEY, setPluginPagePublic, syncBundledPlugins, unlinkPluginSource } from '@/lib/api-plugins'
+import { BUNDLED_PLUGINS_QUERY_KEY, checkPluginSources, getBundledPluginStatus, pluginRequest, PUBLIC_PLUGIN_PAGES_QUERY_KEY, setPluginPagePublic, syncBundledPlugins, unlinkPluginSource } from '@/lib/api-plugins'
+import { usePluginList } from './use-plugin-list'
 import { getErrorMessage } from '@/lib/error-message'
 import { PluginAuthoring, type PluginManagementPage } from './plugin-authoring'
+import { pluginIcon, pluginPageIcon } from './plugin-page-icon'
 import { PluginSourceInstall, usePluginSourceInstall } from './plugin-source-install'
 import { createPluginDraft, downloadPluginPackage, PLUGIN_DRAFTS_QUERY_KEY } from '@/lib/api-plugin-authoring'
 import { createRandomUuid } from '@/lib/random-uuid'
@@ -45,16 +49,23 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
   const { showSnackbar } = useSnackbar()
   // A server module comes up a moment after it is turned on: `plugin.server.changed` follows it; polling is the stream fallback.
   const { status: streamStatus } = useRuntimeEventStream()
-  const plugins = useQuery({ queryKey: PLUGINS_QUERY_KEY, queryFn: listPlugins, refetchInterval: (query) => resolveStreamFallbackInterval(streamStatus, query.state.data?.some((plugin) => plugin.server?.state === 'starting') ? 1000 : false) })
+  const plugins = usePluginList({ refetchInterval: (query) => resolveStreamFallbackInterval(streamStatus, query.state.data?.some((plugin) => plugin.server?.state === 'starting') ? 1000 : false) })
   const fileInput = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
+  /** Plugins being turned on or off and where their switch is going. */
+  const [switching, setSwitching] = useState<Record<string, boolean>>({})
   const [error, setError] = useState('')
   const [detail, setDetail] = useState<string | null>(null)
   const opened = plugins.data?.find((plugin) => plugin.manifest.id === detail) ?? null
+  // The snackbar is also seen from the details dialog and from the end of the list; the assistant reads `error`.
+  const fail = (reason: unknown, fallback = t({ ko: '플러그인 작업에 실패했어.', en: 'Plugin operation failed.' })) => {
+    const message = getErrorMessage(reason, fallback)
+    setError(message); showSnackbar({ tone: 'error', message })
+  }
   const run = async (operation: () => Promise<unknown>) => {
     setBusy(true); setError('')
     try { await operation(); await plugins.refetch() }
-    catch (reason) { setError(getErrorMessage(reason, t({ ko: '플러그인 작업에 실패했어.', en: 'Plugin operation failed.' }))) }
+    catch (reason) { fail(reason) }
     finally { setBusy(false); if (fileInput.current) fileInput.current.value = '' }
   }
   // Official packages follow the app build at startup; an admin can also apply them on demand, and one that could not be applied is listed here.
@@ -72,40 +83,46 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
           : t({ ko: '공식 플러그인이 이미 최신이야.', en: 'Official plugins are already up to date.' }),
     })
   })
-  const setEnabled = (plugin: InstalledPlugin, enabled: boolean) => run(async () => {
-    const { manifest } = plugin
-    await pluginRequest(`/${manifest.id}/enabled`, 'PUT', { enabled })
-  })
+  // The switch moves at once and only its own row waits for the server.
+  const setEnabled = async (plugin: InstalledPlugin, enabled: boolean) => {
+    const { id } = plugin.manifest
+    if (id in switching) return
+    setSwitching((current) => ({ ...current, [id]: enabled })); setError('')
+    try { await pluginRequest(`/${id}/enabled`, 'PUT', { enabled }) }
+    catch (reason) { fail(reason) }
+    await plugins.refetch()
+    setSwitching((current) => { const next = { ...current }; delete next[id]; return next })
+  }
   // A shared page opens at /public/ext/… for every signed-in account and lends what its package declares (appTools,
   // server actions, capabilities) to each viewer; everything else still runs with the viewer's own permissions.
   const lentFeatures = (plugin: InstalledPlugin) => [...(plugin.manifest.appTools ?? []), ...(plugin.manifest.appRoutes ?? []), ...(plugin.manifest.serverActions ?? []).map((action) => action.tool), ...plugin.manifest.capabilities.filter((capability) => capability !== 'server')]
     .filter((name, index, all) => all.indexOf(name) === index)
-  const shareTip = (plugin: InstalledPlugin) => {
-    const lent = lentFeatures(plugin)
-    return (
-      <>
-        <span className="block">{t({ ko: '공용 페이지: 로그인한 누구나 열 수 있어', en: 'Shared page: any signed-in account can open it' })}</span>
-        {lent.length ? <span className="block font-mono font-normal text-muted-foreground">{t({ ko: '권한 없이 쓰는 기능', en: 'Usable without own permission' })}: {lent.join(', ')}</span> : null}
-      </>
-    )
-  }
   const publicPageUrl = (pluginId: string, pageId: string) => `${window.location.origin}${window.location.pathname}#/public/ext/${pluginId}/${pageId}`
-  const setPagePublic = (plugin: InstalledPlugin, pageId: string, value: boolean) => run(async () => {
-    await setPluginPagePublic(plugin.manifest.id, pageId, value)
-    await cache.invalidateQueries({ queryKey: PUBLIC_PLUGIN_PAGES_QUERY_KEY })
-  })
-  // Pages whose share no longer lends (an update changed the declarations), shared again under the current list.
-  const reshareStale = (plugin: InstalledPlugin) => run(async () => {
-    for (const pageId of plugin.publicLendStale ?? []) await setPluginPagePublic(plugin.manifest.id, pageId, true)
-    await cache.invalidateQueries({ queryKey: PUBLIC_PLUGIN_PAGES_QUERY_KEY })
-  })
-  const pageTitles = (plugin: InstalledPlugin, pageIds: string[]) => pageIds.map((id) => plugin.manifest.pages.find((page) => page.id === id)?.title ?? id).join(', ')
+  const setPagePublic = async (plugin: InstalledPlugin, page: PluginPage, value: boolean) => {
+    const lent = lentFeatures(plugin)
+    if (value && !await confirm({
+      title: t({ ko: '{name} 공용으로 열기', en: 'Share {name}' }, { name: page.title }),
+      description: (
+        <>
+          <span className="block">{t({ ko: '로그인한 누구나 열 수 있어.', en: 'Any signed-in account can open it.' })}</span>
+          {lent.length ? <span className="mt-2 block">{t({ ko: '권한 없이 쓰는 기능', en: 'Usable without own permission' })}: <span className="font-mono text-xs break-words">{lent.join(', ')}</span></span> : null}
+        </>
+      ),
+      confirmLabel: t({ ko: '공용으로 열기', en: 'Share' }),
+    })) return
+    await run(async () => {
+      await setPluginPagePublic(plugin.manifest.id, page.id, value)
+      await cache.invalidateQueries({ queryKey: PUBLIC_PLUGIN_PAGES_QUERY_KEY })
+      if (value) showSnackbar({ message: t({ ko: '{name} 페이지를 공용으로 열었어.', en: 'Shared {name}.' }, { name: page.title }), action: { label: t({ ko: '주소 복사', en: 'Copy address' }), onClick: () => void copyPublicPageUrl(plugin.manifest.id, page.id) } })
+    })
+  }
   const copyPublicPageUrl = async (pluginId: string, pageId: string) => {
     try {
       await copyTextToClipboard(publicPageUrl(pluginId, pageId))
       showSnackbar({ tone: 'info', message: t({ ko: '공용 페이지 주소를 복사했어.', en: 'Copied the shared page address.' }) })
     } catch { showSnackbar({ tone: 'error', message: t({ ko: '주소를 복사하지 못했어.', en: 'Could not copy the address.' }) }) }
   }
+  const openPage = (pluginId: string, pageId: string) => { void navigate(`/ext/${pluginId}/${pageId}${pageContext?.search ? `?${pageContext.search}` : ''}`) }
   const showInstallResult = (result: PluginInstallResult) => {
     const { name, version } = result.plugin.manifest
     showSnackbar({
@@ -150,7 +167,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
           : t({ ko: '업데이트 {count}개를 찾았어.', en: 'Found {count} updates.' }, { count: updates }),
       })
     } catch (reason) {
-      setError(getErrorMessage(reason, t({ ko: '업데이트 확인에 실패했어.', en: 'Could not check for updates.' })))
+      fail(reason, t({ ko: '업데이트 확인에 실패했어.', en: 'Could not check for updates.' }))
       throw reason
     } finally { checking.current = false; setBusy(false) }
   }
@@ -169,7 +186,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
   })
   // Page data and arguments never carry URLs (shared page-data rule), so the repository travels as host/owner/repo.
   const sourcePage: PluginManagementPage = {
-    localRevision: JSON.stringify([busy, detail, sourceInstall.input, sourceInstall.review?.reviewId, sourceInstall.busy, bundledFailures.length, assistantPage?.localRevision]),
+    localRevision: JSON.stringify([busy, switching, detail, sourceInstall.input, sourceInstall.review?.reviewId, sourceInstall.busy, bundledFailures.length, assistantPage?.localRevision]),
     data: {
       ...assistantPage?.data,
       bundledFailures: bundledFailures.map(({ pluginId, error: reason }) => ({ pluginId, error: pageFreeText(reason) })),
@@ -201,7 +218,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
     ],
     applyAction: async (id, args) => {
       if (assistantPage?.actions.some((action) => action.id === id)) { await assistantPage.applyAction(id, args); return }
-      if (busy || sourceInstall.busy) throw new Error(t({ ko: '진행 중인 작업이 끝나면 다시 요청해줘.', en: 'Wait for the current operation to finish.' }))
+      if (busy || sourceInstall.busy || Object.keys(switching).length) throw new Error(t({ ko: '진행 중인 작업이 끝나면 다시 요청해줘.', en: 'Wait for the current operation to finish.' }))
       if (id === 'plugin_bundled.sync') await retryBundled()
       else if (id === 'plugin_source.check') await checkSources()
       else if (id === 'plugins.toggle' || id === 'plugins.remove') {
@@ -232,14 +249,24 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
     },
   }
 
+  // The label only gives the switch a finger-sized target.
+  const enableSwitch = (plugin: InstalledPlugin) => isAdmin ? (
+    <label className="flex h-8 items-center justify-center pointer-coarse:-my-1 pointer-coarse:size-10">
+      <Switch checked={switching[plugin.manifest.id] ?? plugin.enabled} disabled={busy} aria-busy={plugin.manifest.id in switching} aria-label={t({ ko: '{name} 켜기', en: 'Enable {name}' }, { name: plugin.manifest.name })} onCheckedChange={(value) => void setEnabled(plugin, value)} />
+    </label>
+  ) : null
+  const groups = [
+    { key: 'official', heading: t({ ko: '공식', en: 'Official' }), plugins: (plugins.data ?? []).filter((plugin) => plugin.bundled) },
+    { key: 'installed', heading: t({ ko: '내가 설치한 플러그인', en: 'Installed by me' }), plugins: removable },
+  ]
+  const staleShareTip = t({ ko: '업데이트로 기능 목록이 바뀌어서 공용 사용자에게 멈췄어. 다시 공용으로 열어줘', en: 'An update changed what the shared page uses, so it lends nothing. Share it again' })
   return (
-    <div className="space-y-4">
-      {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+    <div className="space-y-8">
       {bundledFailures.length ? (
         <Alert variant="warning">
           <TriangleAlert />
           <AlertDescription className="flex flex-wrap items-center gap-2">
-            <span className="min-w-0 flex-1">
+            <span className="min-w-0 flex-1 basis-48">
               {t({ ko: '공식 플러그인 적용 실패 (이전 버전 유지)', en: 'Official plugin update failed (previous version kept).' })}
               {bundledFailures.map((failure) => <span key={failure.file} className="block break-all font-mono text-xs">{failure.pluginId ?? failure.file}: {failure.error}</span>)}
             </span>
@@ -247,77 +274,107 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
           </AlertDescription>
         </Alert>
       ) : null}
-      <RowGroup
-        heading={t({ ko: '설치한 플러그인', en: 'Installed plugins' })}
-        count={plugins.data?.length}
-        actions={isAdmin ? (
-          <>
-            <input ref={fileInput} type="file" accept=".zip" className="hidden" aria-label={t({ ko: '플러그인 패키지', en: 'Plugin package' })} onChange={(event) => {
-              const file = event.target.files?.[0]
-              if (file) void install(file)
-            }} />
-            <IconButton size="icon-sm" variant="ghost" disabled={busy} label={t({ ko: '패키지 설치 (.zip)', en: 'Install package (.zip)' })} onClick={() => fileInput.current?.click()}><Upload /></IconButton>
-            <IconButton size="icon-sm" variant="ghost" disabled={busy || sourceInstall.busy} label={t({ ko: 'Git에서 설치', en: 'Install from Git' })} onClick={() => sourceInstall.open()}><GitBranch /></IconButton>
-            <IconButton size="icon-sm" variant="ghost" disabled={busy} label={t({ ko: '공식 플러그인 업데이트', en: 'Update official plugins' })} onClick={() => void retryBundled()}><PackageCheck /></IconButton>
-            {linked.length ? <IconButton size="icon-sm" variant="ghost" disabled={busy || sourceInstall.busy} label={t({ ko: '업데이트 확인', en: 'Check for updates' })} onClick={() => void checkSources().catch(() => undefined)}><RefreshCw /></IconButton> : null}
-          </>
-        ) : undefined}
-      >
-        {plugins.error ? <ErrorState error={plugins.error} onRetry={() => void plugins.refetch()} /> : null}
-        {plugins.data?.length === 0 ? <EmptyState size="compact" icon={Puzzle} title={t({ ko: '아직 설치한 플러그인이 없어', en: 'No plugins installed yet' })} /> : null}
-        {plugins.data?.map((plugin) => {
-          const { manifest, enabled } = plugin
-          return (
-            <ResourceRow
-              key={manifest.id}
-              leading={<Puzzle className={enabled ? undefined : 'opacity-50'} />}
-              name={manifest.name}
-              extra={(
-                <>
-                  <Chip size="sm" tone="muted" mono>{manifest.version}</Chip>
-                  {plugin.bundled ? <Chip size="sm">{t({ ko: '공식', en: 'Official' })}</Chip> : null}
-                  {plugin.bundledUpdated ? <Chip size="sm">{t({ ko: '업데이트됨', en: 'Updated' })}</Chip> : null}
-                  {bundledFailures.some((failure) => failure.pluginId === manifest.id) ? <ResourceRowStatus tone="destructive" tip={bundledFailures.find((failure) => failure.pluginId === manifest.id)?.error}>{t({ ko: '업데이트 실패', en: 'Update failed' })}</ResourceRowStatus> : null}
-                  {isAdmin && plugin.source?.updateAvailable ? <Chip size="sm">{t({ ko: '업데이트', en: 'Update' })}</Chip> : null}
-                  {plugin.server?.state === 'error' ? <ResourceRowStatus tone="destructive" tip={plugin.server.error}>{t({ ko: '서버 오류', en: 'Server error' })}</ResourceRowStatus> : null}
-                </>
-              )}
-              aside={(
-                <>
-                  <ResourceRowStat icon={FileText} tip={manifest.pages.map((page) => page.title).join(', ')}>{manifest.pages.length}</ResourceRowStat>
-                  {plugin.server ? <ResourceRowStat icon={ServerCog} tip={serverStateLabel(plugin.server, t)}>{plugin.server.tools.length}</ResourceRowStat> : null}
-                  {isAdmin && plugin.source ? <ResourceRowStat icon={GitBranch} tip={`${plugin.source.url}@${plugin.source.ref}`}>Git</ResourceRowStat> : null}
-                  {plugin.publicPages?.length ? <ResourceRowStat icon={Globe} tip={`${t({ ko: '공용 페이지', en: 'Shared pages' })}: ${pageTitles(plugin, plugin.publicPages)}`}>{plugin.publicPages.length}</ResourceRowStat> : null}
-                </>
-              )}
-              trailing={isAdmin ? (
-                <>
-                  {plugin.publicLendStale?.length ? <IconButton size="icon-sm" variant="destructive-ghost" disabled={busy} label={t({ ko: '업데이트로 기능 목록이 바뀌어서 공용 페이지({pages})가 멈췄어. 눌러서 다시 공개해', en: 'An update changed what {pages} uses, so sharing lends nothing. Click to share again' }, { pages: pageTitles(plugin, plugin.publicLendStale) })} onClick={() => void reshareStale(plugin)}><TriangleAlert /></IconButton> : null}
-                  <Switch checked={enabled} disabled={busy} aria-label={t({ ko: '{name} 켜기', en: 'Enable {name}' }, { name: manifest.name })} onCheckedChange={(value) => void setEnabled(plugin, value)} />
-                </>
-              ) : undefined}
-              onOpen={() => setDetail(manifest.id)}
-              openLabel={t({ ko: '자세히', en: 'Details' })}
-            />
-          )
-        })}
-      </RowGroup>
+      {plugins.isPending ? (
+        <RowGroup heading={t({ ko: '공식', en: 'Official' })} role="status" aria-label={t({ ko: '불러오는 중…', en: 'Loading…' })}>
+          {[0, 1, 2, 3].map((row) => (
+            <ListRow key={row} size="lg" leading={<Skeleton className="size-5" radius="sm" />}>
+              <span className="min-w-0 flex-1 space-y-2">
+                <Skeleton className="h-3 w-32" radius="sm" />
+                <Skeleton className="h-3 w-80 max-w-full" radius="sm" />
+              </span>
+            </ListRow>
+          ))}
+        </RowGroup>
+      ) : null}
+      {plugins.error ? <ErrorState size="compact" title={t({ ko: '플러그인 목록을 읽지 못했어', en: 'Could not load the plugin list' })} error={plugins.error} onRetry={() => void plugins.refetch()} /> : null}
+      {plugins.data?.length === 0 ? <EmptyState icon={Puzzle} title={t({ ko: '아직 설치한 플러그인이 없어', en: 'No plugins installed yet' })} /> : null}
+      {groups.map((group) => group.plugins.length ? (
+        <RowGroup key={group.key} heading={group.heading} count={group.plugins.length}>
+          {group.plugins.map((plugin) => {
+            const { manifest } = plugin
+            const Icon = pluginIcon(manifest)
+            const sharedPages = manifest.pages.filter((page) => plugin.publicPages?.includes(page.id) && !plugin.publicLendStale?.includes(page.id))
+            const failure = bundledFailures.find((item) => item.pluginId === manifest.id)
+            return (
+              <ResourceRow
+                key={manifest.id}
+                leading={<Icon className={plugin.enabled ? 'size-5' : 'size-5 opacity-50'} />}
+                name={manifest.name}
+                description={manifest.description || undefined}
+                extra={(
+                  <>
+                    {failure ? <ResourceRowStatus tone="destructive" tip={failure.error}>{t({ ko: '업데이트 실패', en: 'Update failed' })}</ResourceRowStatus> : null}
+                    {plugin.server?.state === 'error' ? <ResourceRowStatus tone="destructive" tip={plugin.server.error}>{t({ ko: '서버 오류', en: 'Server error' })}</ResourceRowStatus> : null}
+                    {isAdmin && plugin.publicLendStale?.length ? <ResourceRowStatus tip={staleShareTip}>{t({ ko: '공용 멈춤', en: 'Sharing stopped' })}</ResourceRowStatus> : null}
+                    {isAdmin && plugin.source?.updateAvailable ? <Chip size="sm">{t({ ko: '업데이트', en: 'Update' })}</Chip> : null}
+                    {sharedPages.length ? <Tip content={`${t({ ko: '공용 페이지', en: 'Shared pages' })}: ${sharedPages.map((page) => page.title).join(', ')}`}><Chip size="sm" tone="muted"><Globe />{t({ ko: '공용', en: 'Shared' })}</Chip></Tip> : null}
+                  </>
+                )}
+                trailing={(
+                  <span className="flex items-center gap-3 pointer-coarse:gap-1">
+                    {plugin.enabled && switching[manifest.id] !== false ? <OpenPluginButton pages={manifest.pages.filter((page) => page.menu !== false)} blocked={pageContext?.blocked} onOpen={(pageId) => openPage(manifest.id, pageId)} /> : null}
+                    {enableSwitch(plugin)}
+                  </span>
+                )}
+                onOpen={() => setDetail(manifest.id)}
+                openKind="detail"
+              />
+            )
+          })}
+        </RowGroup>
+      ) : null)}
 
-      {isAdmin ? <PluginAuthoring page={sourcePage} /> : null}
+      {isAdmin ? (
+        <PluginAuthoring
+          page={sourcePage}
+          actions={(
+            <>
+              <input ref={fileInput} type="file" accept=".zip" className="hidden" aria-label={t({ ko: '플러그인 패키지', en: 'Plugin package' })} onChange={(event) => {
+                const file = event.target.files?.[0]
+                if (file) void install(file)
+              }} />
+              <IconButton size="icon-sm" variant="ghost" disabled={busy} label={t({ ko: '패키지 설치 (.zip)', en: 'Install package (.zip)' })} onClick={() => fileInput.current?.click()}><Upload /></IconButton>
+              <IconButton size="icon-sm" variant="ghost" disabled={busy || sourceInstall.busy} label={t({ ko: 'Git에서 설치', en: 'Install from Git' })} onClick={() => sourceInstall.open()}><GitBranch /></IconButton>
+              {linked.length ? <IconButton size="icon-sm" variant="ghost" disabled={busy || sourceInstall.busy} label={t({ ko: 'Git 업데이트 확인', en: 'Check Git for updates' })} onClick={() => void checkSources().catch(() => undefined)}><PackageSearch /></IconButton> : null}
+              <IconButton size="icon-sm" variant="ghost" disabled={busy} label={t({ ko: '공식 플러그인 업데이트', en: 'Update official plugins' })} onClick={() => void retryBundled()}><PackageCheck /></IconButton>
+            </>
+          )}
+        />
+      ) : null}
       {isAdmin ? <PluginSourceInstall state={sourceInstall} /> : null}
 
-      <Modal open={opened !== null} onClose={() => setDetail(null)} title={opened ? <span className="flex items-center gap-2">{opened.manifest.name}<Chip size="sm" tone="muted" mono>{opened.manifest.version}</Chip>{opened.bundled ? <><Chip size="sm">{t({ ko: '공식', en: 'Official' })}</Chip><FieldInfo>{t({ ko: '앱 내장 공식 플러그인 · 앱 업데이트와 함께 갱신', en: 'Official bundled plugin · updates with the app' })}</FieldInfo></> : null}</span> : ''} size="md">
+      <Modal open={opened !== null} onClose={() => setDetail(null)} title={opened?.manifest.name ?? ''} status={opened ? <><Chip size="sm" tone="muted" mono>{opened.manifest.version}</Chip>{opened.bundled ? <><Chip size="sm">{t({ ko: '공식', en: 'Official' })}</Chip><FieldInfo>{t({ ko: '앱 내장 공식 플러그인 · 앱 업데이트와 함께 갱신', en: 'Official bundled plugin · updates with the app' })}</FieldInfo></> : null}</> : null} actions={opened ? enableSwitch(opened) : null} size="md">
         {opened ? (
           <>
             <ModalBody spacing="lg">
               {opened.manifest.description ? <p className="text-sm">{opened.manifest.description}</p> : null}
-              {opened.updatedAt ? (
-                <Text variant="caption">
-                  {opened.bundledUpdated ? t({ ko: '이번 앱 시작에서 업데이트됨', en: 'Updated at this app start' }) : t({ ko: '마지막 업데이트', en: 'Last update' })}
-                  {' · '}<time dateTime={opened.updatedAt}>{new Date(opened.updatedAt).toLocaleString()}</time>
-                  {opened.previousVersion && opened.previousVersion !== opened.manifest.version ? <span className="font-mono"> · {opened.previousVersion} → {opened.manifest.version}</span> : null}
-                </Text>
-              ) : null}
+              <RowGroup heading={t({ ko: '페이지', en: 'Pages' })}>
+                {opened.manifest.pages.map((page) => {
+                  const Icon = pluginPageIcon(page.icon)
+                  return (
+                    <ResourceRow
+                      key={page.id}
+                      leading={<Icon />}
+                      name={page.title}
+                      description={page.accepts.length ? page.accepts.join(' ') : undefined}
+                      extra={isAdmin && opened.publicLendStale?.includes(page.id) ? <ResourceRowStatus tip={staleShareTip}>{t({ ko: '공용 멈춤', en: 'Sharing stopped' })}</ResourceRowStatus> : null}
+                      trailing={(
+                        <>
+                          {isAdmin && opened.publicLendStale?.includes(page.id) ? <IconButton size="icon-sm" variant="ghost" disabled={busy} label={t({ ko: '다시 공용으로 열기', en: 'Share again' })} onClick={() => void setPagePublic(opened, page, true)}><RefreshCw /></IconButton> : null}
+                          {isAdmin && opened.publicPages?.includes(page.id) ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '공용 주소 복사', en: 'Copy shared address' })} onClick={() => void copyPublicPageUrl(opened.manifest.id, page.id)}><Link2 /></IconButton> : null}
+                          {isAdmin ? (
+                            <label className="mr-2 flex cursor-pointer items-center gap-2 text-xs text-muted-foreground pointer-coarse:min-h-10">
+                              {t({ ko: '공용', en: 'Shared' })}
+                              <Switch size="sm" checked={!!opened.publicPages?.includes(page.id)} disabled={busy} aria-label={t({ ko: '{name} 공용 페이지', en: 'Share {name}' }, { name: page.title })} onCheckedChange={(value) => void setPagePublic(opened, page, value)} />
+                            </label>
+                          ) : null}
+                          <OpenPluginButton pages={[page]} disabled={!opened.enabled} blocked={pageContext?.blocked} onOpen={(pageId) => openPage(opened.manifest.id, pageId)} />
+                        </>
+                      )}
+                    />
+                  )
+                })}
+              </RowGroup>
               {isAdmin && opened.source ? <RowGroup heading={t({ ko: 'Git 연결', en: 'Git source' })}>
                 <ListRow size="sm"><span className="shrink-0 text-xs text-muted-foreground">{t({ ko: '저장소 주소', en: 'Repository URL' })}</span><span className="min-w-0 break-all text-sm">{opened.source.url}</span></ListRow>
                 <ListRow size="sm"><span className="shrink-0 text-xs text-muted-foreground">{t({ ko: '브랜치·태그', en: 'Branch / tag' })}</span><span className="min-w-0 break-all font-mono text-xs">{opened.source.ref}</span></ListRow>
@@ -336,45 +393,43 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
                   <Button size="sm" variant="ghost" disabled={busy || sourceInstall.busy} onClick={() => void unlink(opened)}>{t({ ko: '연결 해제', en: 'Unlink' })}</Button>
                 </div>
               </RowGroup> : null}
-              {opened.server ? (
+              {opened.server && opened.server.state !== 'off' ? (
                 <RowGroup heading={t({ ko: '서버', en: 'Server' })} actions={<span className={opened.server.state === 'error' ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>{serverStateLabel(opened.server, t)}</span>}>
                   {opened.server.error ? <p className="py-1.5 font-mono text-xs break-all text-destructive">{opened.server.error}</p> : null}
-                  {opened.server.tools.map((tool) => (
-                    <ListRow key={tool.name} size="sm" leading={<Wrench className="size-4 text-muted-foreground" aria-hidden />}>
-                      <span className="truncate font-mono text-xs" title={tool.description}>{tool.name}</span>
-                    </ListRow>
-                  ))}
-                  {opened.server.hooks.map((hook) => (
-                    <ListRow key={hook} size="sm" leading={<Webhook className="size-4 text-muted-foreground" aria-hidden />}>
-                      <span className="truncate font-mono text-xs">{hook}</span>
-                    </ListRow>
-                  ))}
+                  {opened.server.tools.length || opened.server.hooks.length ? (
+                    <CollapsibleRow key={opened.manifest.id} title={[
+                      opened.server.tools.length ? t({ ko: '도구 {count}개', en: '{count} tools' }, { count: opened.server.tools.length }) : null,
+                      opened.server.hooks.length ? t({ ko: '훅 {count}개', en: '{count} hooks' }, { count: opened.server.hooks.length }) : null,
+                    ].filter(Boolean).join(' · ')}>
+                      <div>
+                        {opened.server.tools.map((tool) => (
+                          <ListRow key={tool.name} size="sm" leading={<Wrench className="size-4 text-muted-foreground" aria-hidden />}>
+                            <span className="truncate font-mono text-xs" title={tool.description}>{tool.name}</span>
+                          </ListRow>
+                        ))}
+                        {opened.server.hooks.map((hook) => (
+                          <ListRow key={hook} size="sm" leading={<Webhook className="size-4 text-muted-foreground" aria-hidden />}>
+                            <span className="truncate font-mono text-xs">{hook}</span>
+                          </ListRow>
+                        ))}
+                      </div>
+                    </CollapsibleRow>
+                  ) : null}
                 </RowGroup>
               ) : null}
-              <RowGroup heading={t({ ko: '페이지', en: 'Pages' })}>
-                {opened.manifest.pages.map((page) => (
-                  <ListRow
-                    key={page.id}
-                    size="sm"
-                    leading={<FileText className="size-4 text-muted-foreground" aria-hidden />}
-                    trailing={(
-                      <>
-                        {page.accepts.length ? <span className="text-xs">{page.accepts.join(' ')}</span> : null}
-                        {isAdmin && opened.publicPages?.includes(page.id) ? <IconButton size="icon-sm" variant="ghost" label={t({ ko: '공용 주소 복사', en: 'Copy shared address' })} onClick={() => void copyPublicPageUrl(opened.manifest.id, page.id)}><Link2 /></IconButton> : null}
-                        {isAdmin && opened.publicLendStale?.includes(page.id) ? <IconButton size="icon-sm" variant="destructive-ghost" disabled={busy} label={t({ ko: '업데이트로 기능 목록이 바뀌어서 공용 사용자에게 멈췄어. 눌러서 다시 공개해', en: 'An update changed what this page uses, so sharing it lends nothing. Click to share again' })} onClick={() => void setPagePublic(opened, page.id, true)}><TriangleAlert /></IconButton> : null}
-                        {isAdmin ? <Tip content={shareTip(opened)}><span className="inline-flex"><Switch size="sm" checked={!!opened.publicPages?.includes(page.id)} disabled={busy} aria-label={t({ ko: '{name} 공용 페이지', en: 'Share {name}' }, { name: page.title })} onCheckedChange={(value) => void setPagePublic(opened, page.id, value)} /></span></Tip> : null}
-                        <IconButton size="icon-sm" variant="ghost" disabled={!opened.enabled || !!pageContext?.blocked} label={pageContext?.blocked ?? t({ ko: '열기', en: 'Open' })} onClick={() => navigate(`/ext/${opened.manifest.id}/${page.id}${pageContext?.search ? `?${pageContext.search}` : ''}`)}><ExternalLink /></IconButton>
-                      </>
-                    )}
-                  >
-                    <span className="truncate font-semibold">{page.title}</span>
-                  </ListRow>
-                ))}
-              </RowGroup>
+              {opened.updatedAt ? (
+                <Text variant="caption">
+                  {opened.bundledUpdated ? t({ ko: '이번 앱 시작에서 업데이트됨', en: 'Updated at this app start' }) : t({ ko: '마지막 업데이트', en: 'Last update' })}
+                  {' · '}<time dateTime={opened.updatedAt}>{new Date(opened.updatedAt).toLocaleString()}</time>
+                  {opened.previousVersion && opened.previousVersion !== opened.manifest.version ? <> · <span className="font-mono">{opened.previousVersion} → {opened.manifest.version}</span></> : null}
+                </Text>
+              ) : null}
             </ModalBody>
             {isAdmin ? (
               <ModalFooter>
                 {opened.bundled ? null : <Button variant="destructive-ghost" size="sm" disabled={busy} onClick={() => void remove(opened)}>{t({ ko: '제거', en: 'Remove' })}</Button>}
+                <span className="flex-1" />
+                <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run(() => downloadPluginPackage(`${opened.manifest.id}-${opened.manifest.version}.zip`, { pluginId: opened.manifest.id }))}>{t({ ko: 'ZIP 내보내기', en: 'Export ZIP' })}</Button>
                 {opened.bundled ? null : <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run(async () => {
                   const draft = await createPluginDraft({ requestId: createRandomUuid(), pluginId: opened.manifest.id, fromInstalled: true })
                   await cache.invalidateQueries({ queryKey: PLUGIN_DRAFTS_QUERY_KEY })
@@ -382,16 +437,32 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
                   // The editor follows ?draft= on whichever page holds this list.
                   setParams((previous) => { const next = new URLSearchParams(previous); next.set('draft', draft.id); return next })
                 })}>{t({ ko: '소스 수정', en: 'Edit source' })}</Button>}
-                <Button variant="ghost" size="sm" disabled={busy} onClick={() => void run(() => downloadPluginPackage(`${opened.manifest.id}-${opened.manifest.version}.zip`, { pluginId: opened.manifest.id }))}>{t({ ko: 'ZIP 내보내기', en: 'Export ZIP' })}</Button>
-                <SwitchLine label={t({ ko: '켜짐', en: 'Enabled' })} checked={opened.enabled} disabled={busy} onCheckedChange={(value) => void setEnabled(opened, value)} />
-                <span className="flex-1" />
-                <Button variant="ghost" size="sm" onClick={() => setDetail(null)}>{t({ ko: '닫기', en: 'Close' })}</Button>
               </ModalFooter>
             ) : null}
           </>
         ) : null}
       </Modal>
     </div>
+  )
+}
+
+/** Opens the plugin's page; several pages open a small menu to pick from. */
+function OpenPluginButton({ pages, disabled = false, blocked, onOpen }: { pages: PluginPage[]; disabled?: boolean; blocked?: string | null; onOpen: (pageId: string) => void }) {
+  const { t } = useI18n()
+  const label = t({ ko: '열기', en: 'Open' })
+  if (!pages.length) return null
+  if (disabled || blocked) return <Tip content={blocked}><span className="inline-flex"><Button size="compact" variant="secondary" disabled>{label}</Button></span></Tip>
+  if (pages.length === 1) return <Button size="compact" variant="secondary" onClick={() => onOpen(pages[0].id)}>{label}</Button>
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild><Button size="compact" variant="secondary">{label}<ChevronDown /></Button></DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {pages.map((page) => {
+          const Icon = pluginPageIcon(page.icon)
+          return <DropdownMenuItem key={page.id} onSelect={() => onOpen(page.id)}><Icon />{page.title}</DropdownMenuItem>
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 

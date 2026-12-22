@@ -1,6 +1,7 @@
 import { readPrompt } from './domain.mjs'
 import { $, esc, ports } from './util.mjs'
 import { s, nodeById, continues, frameLabel } from './state.mjs'
+import { t } from './lang.mjs'
 
 // References in a cut's prompt, marked like a highlighter by kind. A mirror under the field draws the same text with <mark>s; the
 // textarea on top stays the real field (its value, caret and undo are never touched). Marks come from readPrompt, the reading
@@ -10,9 +11,9 @@ const sourceOf = row => { const node = nodeById(row.nodeId); return node?.kind =
 /** Where a reference goes in the request: its slot and place in it, a video's sound, the frame that continues the cut before. */
 function placeOf(row) {
   const edge = s.project?.edges.find(item => item.id === row.edgeId)
-  const place = row.port === 'refmod' ? `번들 슬롯 ${row.slot}` : ['start', 'end'].includes(row.port) ? ports[row.port]
-    : `${ports[row.port]} ${(edge?.position ?? 0) + 1}${row.type === 'audio' && row.port === 'ref_video' ? '의 소리' : ''}`
-  return edge && continues(edge) ? `${place} · 앞 컷에서 이어짐` : place
+  const place = row.port === 'refmod' ? t({ ko: `번들 슬롯 ${row.slot}`, en: `Bundle slot ${row.slot}` }) : ['start', 'end'].includes(row.port) ? ports[row.port]
+    : `${ports[row.port]} ${(edge?.position ?? 0) + 1}${row.type === 'audio' && row.port === 'ref_video' ? t({ ko: '의 소리', en: ' audio' }) : ''}`
+  return edge && continues(edge) ? `${place} · ${t({ ko: '앞 컷에서 이어짐', en: 'Continues the previous cut' })}` : place
 }
 /** A mark in words: in the text the labels it is sent as, in the sent text the @name it came from; a failing one its error. */
 export function tipOf(mark, sent = false) {

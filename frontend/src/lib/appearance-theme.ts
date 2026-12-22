@@ -266,14 +266,42 @@ function ensureUploadedFontFaceLoaded(alias: string, url: string | null | undefi
   }
 
   const nextFace = new FontFace(alias, `url("${url}")`)
+  activeUploadedFontFaces.set(alias, { url, face: nextFace })
   void nextFace.load()
     .then((loadedFace) => {
-      document.fonts.add(loadedFace)
-      activeUploadedFontFaces.set(alias, { url, face: loadedFace })
+      if (activeUploadedFontFaces.get(alias)?.face === loadedFace) document.fonts.add(loadedFace)
     })
     .catch(() => {
       // Ignore preview font load failures; the fallback stack still renders.
+      if (activeUploadedFontFaces.get(alias)?.face === nextFace) activeUploadedFontFaces.delete(alias)
     })
+}
+
+export type AppFontFace = { family: string; src: string; weight?: string; style?: string; unicodeRange?: string }
+
+/** The font files behind the families named in `stack` (bundled and uploaded), for a frame that has its own document. */
+export function listAppFontFaces(stack: string): AppFontFace[] {
+  const faces: AppFontFace[] = []
+  const absolute = (url: string, base: string | null) => `url("${new URL(url, base ?? document.baseURI).href}")`
+  for (const sheet of document.styleSheets) {
+    let rules: CSSRuleList
+    try { rules = sheet.cssRules } catch { continue } // a sheet of another origin
+    for (const rule of rules) {
+      if (!(rule instanceof CSSFontFaceRule)) continue
+      const read = (name: string) => rule.style.getPropertyValue(name).trim()
+      const family = read('font-family').replace(/["']/g, '')
+      if (!family || !stack.includes(family)) continue
+      faces.push({
+        family,
+        src: read('src').replace(/url\(\s*["']?([^"')]+)["']?\s*\)/g, (_match, url: string) => absolute(url, sheet.href)),
+        weight: read('font-weight') || undefined,
+        style: read('font-style') || undefined,
+        unicodeRange: read('unicode-range') || undefined,
+      })
+    }
+  }
+  for (const [family, { url }] of activeUploadedFontFaces) if (stack.includes(family)) faces.push({ family, src: absolute(url, null) })
+  return faces
 }
 
 export function applyAppearanceTheme(appearance: AppearanceThemeSettings) {

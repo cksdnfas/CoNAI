@@ -1,11 +1,22 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID, randomInt, createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { adapterOf, applyOps, assertAdapter, buildDirector, buildWorkflowInputs, canonical, checkCut, checkNode, completeProfile, continuationEdges, continuationPort, continuationRoom, cutEdges, cutOf, duplicateCanvas, expected, fail, freePosition, generationRequest, generatorOf, inputEdges, isContinuation, mergeProfile, moveContinuation, nodeOf, normalizeRef, outputOf, previousCut, profileOf, profilePublication, relabelProfile, renameContinuation, representativeTake, resolvePrompt, resultHash, roleOf, sequenceOf, slotMode, staleUpstream, unusedReference, validateGenInputs, validateProfile, withResults, workflowOption } from './domain.mjs'
+import { languageFrom, t } from './lang.mjs'
+import { adapterOf, applyOps, assertAdapter, buildDirector, buildWorkflowInputs, canonical, checkCut, checkNode, completeProfile, continuationEdges, continuationPort, continuationRoom, cutEdges, cutOf, duplicateCanvas, expected, fail, freePosition, generationRequest, generatorOf, inputEdges, isContinuation, mergeProfile, moveContinuation, nodeOf, normalizeRef, outputOf, previousCut, profileOf, profilePublication, relabelProfile, renameContinuation, representativeTake, resolvePrompt, resultHash, roleOf, sentField, sequenceOf, slotMode, staleUpstream, unusedReference, validateGenInputs, validateProfile, withResults, workflowOption } from './domain.mjs'
 import { excerpt, recordPage } from './assistant-state.mjs'
-import { PROFILE_CHANGED, createStore, workflowSourceKey } from './store.mjs'
+import { NO_PROFILE, createStore, profileChanged, workflowSourceKey } from './store.mjs'
 import { createEditor } from './studio-service.mjs'
+import { applyTimeline } from './timeline.mjs'
 import { probeDuration } from './render.mjs'
 export { createStore } from './store.mjs'
+
+// The language to answer in: the one a page request names, or the one kept with the job, take or chain of the person who started it.
+// The model's tool calls name none and are answered in Korean.
+const storage = new AsyncLocalStorage()
+languageFrom(() => storage.getStore())
+// What a background result of `item` is written in: its starter's language, whoever happens to read it first.
+const textFor = (item, text) => storage.run(item.language ?? storage.getStore(), () => t(text))
+const startedIn = () => storage.getStore() ? { language: storage.getStore() } : {}
 
 export function unwrap(result) {
   if (!result?.content) return result
@@ -15,23 +26,25 @@ export function unwrap(result) {
 }
 const digest = value => createHash('sha256').update(canonical(value)).digest('hex')
 const ownerOf = account => {
-  if (!account) fail('계정이 필요해.', 403)
+  if (!account) fail(t({ ko: '계정이 필요해.', en: 'Sign in first.' }), 403)
   return account.id === null ? 'bootstrap' : `account:${account.id}`
 }
-const enumArg = (value, choices, name) => { if (value !== undefined && !choices.includes(value)) fail(`${name}: ${choices.join(' / ')} 중에서 골라줘.`) }
-const booleanArg = (value, name) => { if (value !== undefined && typeof value !== 'boolean') fail(`${name}: 참/거짓 값이 필요해.`) }
-const requiredText = (value, name) => { if (typeof value !== 'string' || !value.trim()) fail(`${name}가 필요해.`) }
+const enumArg = (value, choices, name) => { if (value !== undefined && !choices.includes(value)) fail(t({ ko: `${name}: ${choices.join(' / ')} 중에서 골라줘.`, en: `${name} must be ${choices.join(', ')}.` })) }
+const booleanArg = (value, name) => { if (value !== undefined && typeof value !== 'boolean') fail(t({ ko: `${name}: 참/거짓 값이 필요해.`, en: `${name} must be true or false.` })) }
+const requiredText = (value, name) => { if (typeof value !== 'string' || !value.trim()) fail(t({ ko: `${name}가 필요해.`, en: `${name} is missing.` })) }
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status)
 const waitArg = value => {
   const seconds = value ?? 0
-  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 120) fail('wait_seconds는 호스트가 지원하는 0~120초로 써줘.')
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 120) fail(t({ ko: 'wait_seconds는 호스트가 지원하는 0~120초로 써줘.', en: 'wait_seconds must be between 0 and 120.' }))
   return seconds
 }
 const unfinished = take => take.jobId && !take.resultHash && !['failed', 'cancelled'].includes(take.status)
 // A take nothing more will happen to: a result, an end without one, or a proposal waiting for a person.
 const settled = take => Boolean(take.resultHash) || ['failed', 'cancelled', 'discarded', 'proposed'].includes(take.status) || take.status === 'completed' && Boolean(take.jobId) && (!take.historyId || take.postprocessFailed === true)
-const INTERRUPTED = '이어 생성 작업이 중단됐어. 다시 실행하면 결과가 있는 컷은 건너뛰어.'
-const POSTPROCESS_FAILED = '결과 후처리가 실패했어.'
+const INTERRUPTED = { ko: '이어 생성 작업이 중단됐어. 다시 실행하면 결과가 있는 컷은 건너뛰어.', en: 'The chain was interrupted. Start it again; cuts with a result are skipped.' }
+const START_INTERRUPTED = { ko: '시작하는 중에 중단됐어. 다시 해줘.', en: 'It was interrupted while starting. Try again.' }
+const POSTPROCESS_FAILED = { ko: '결과 후처리가 실패했어.', en: 'The result could not be processed.' }
+const GENERATION_FAILED = { ko: '생성 작업이 실패했어.', en: 'The generation failed.' }
 // Media-edit jobs fill only total/processed (and the label); the item counters stay 0 even after a job saved its results.
 function mediaProgress(job) {
   if (!job.progress || typeof job.progress !== 'object') return job.progress ?? null
@@ -39,8 +52,8 @@ function mediaProgress(job) {
   return filled
 }
 const FRAME_READY_MS = 5 * 60_000
-const FRAME_NOT_READY = '앞 컷의 마지막 프레임이 라이브러리 후처리를 끝내지 못했어. 프레임을 확인한 뒤 다시 실행해줘.'
-const CHAIN_INPUT_CHANGED ='이어 생성 준비 중에 컷이 바뀌어서 바뀐 입력으로 다시 생성했어.'
+const FRAME_NOT_READY = { ko: '앞 컷의 마지막 프레임이 라이브러리 후처리를 끝내지 못했어. 프레임을 확인한 뒤 다시 실행해줘.', en: 'The Library did not finish processing the last frame of the previous cut. Check the frame, then start again.' }
+const CHAIN_INPUT_CHANGED = { ko: '이어 생성 준비 중에 컷이 바뀌어서 바뀐 입력으로 다시 생성했어.', en: 'The cut changed while the chain was preparing it, so it was generated again with the new inputs.' }
 // The warning a cut's sent text gives for a frame it never names (a REF2VA reference image is bound only through its @name), else null.
 const unnamedFrame = (project, cut, name) => resolvePrompt(project, cut).warnings.find(warning => warning === unusedReference(name)) ?? null
 // Resolves after `ms`, or earlier when a listener in `wake` is called; rejects when the signal aborts.
@@ -59,17 +72,22 @@ const retryStale = async fn => {
     try { return await fn() } catch (error) { if (error.status !== 409) throw error }
   }
 }
-const POSITION_NAMES = { first: '첫 프레임', middle: '가운데 프레임', last: '마지막 프레임' }
-function frameName(extraction, item, index) {
+const POSITION_NAMES = { first: { ko: '첫 프레임', en: 'first frame' }, middle: { ko: '가운데 프레임', en: 'middle frame' }, last: { ko: '마지막 프레임', en: 'last frame' } }
+function frameNames({ sourceName, position, frame_index: number, at_seconds: times }, item, index) {
   // Extractions started before frames were named after their source keep the old label.
-  if (!extraction.sourceName) return `프레임 ${item.seconds ?? extraction.position ?? index}`
-  const where = POSITION_NAMES[extraction.position] ?? (extraction.frame_index !== undefined ? `${extraction.frame_index}번 프레임`
-    : `${Number(Number(item.seconds ?? extraction.at_seconds?.[index] ?? 0).toFixed(2))}초 프레임`)
-  return `${extraction.sourceName} ${where}`
+  if (!sourceName) return { ko: `프레임 ${item.seconds ?? position ?? index}`, en: `Frame ${item.seconds ?? position ?? index}` }
+  const seconds = Number(Number(item.seconds ?? times?.[index] ?? 0).toFixed(2))
+  const where = POSITION_NAMES[position] ?? (number !== undefined ? { ko: `${number}번 프레임`, en: `frame ${number}` } : { ko: `${seconds}초 프레임`, en: `frame at ${seconds}s` })
+  return { ko: `${sourceName} ${where.ko}`, en: `${sourceName} ${where.en}` }
+}
+// A new frame is named in the current language, or as the cut it goes to already writes it: a prompt may name a frame before it exists.
+function frameName(project, extraction, item, index) {
+  const names = frameNames(extraction, item, index), cut = project.nodes.find(node => node.id === extraction.target?.cut)
+  return Object.values(names).find(name => cut?.data[sentField(cut)]?.includes(`@${name}`)) ?? t(names)
 }
 const safeTake = take => {
   // Generation takes made before they stopped storing `baseInputs` still carry it (NovelAI blobs included).
-  const { request, baseDirector, baseInputs, snapshot, guard, ...safe } = take
+  const { request, baseDirector, baseInputs, snapshot, guard, language, ...safe } = take
   return { ...safe, profile: profilePublication(take.profile), takeId: take.id }
 }
 // What a project-level edit returns: identity and revision, never the library, stored settings blobs or takes.
@@ -91,7 +109,8 @@ function defaultCutId(project) {
   const cuts = project.profiles.filter(profile => roleOf(profile) === 'cut')
   return cuts.some(profile => profile.id === project.settings.cutProfileId) ? project.settings.cutProfileId : cuts.length === 1 ? cuts[0].id : undefined
 }
-const NO_DEFAULT_CUT = '기본 컷 생성 설정이 없어. 컷의 생성 설정을 고르거나 기본 컷 생성 설정을 정해줘.'
+const NO_DEFAULT_CUT = { ko: '기본 컷 생성 설정이 없어. 컷의 생성 설정을 고르거나 기본 컷 생성 설정을 정해줘.', en: 'There are no default cut settings. Choose settings on the cut, or make some the default.' }
+const NO_WORKFLOW_CHOSEN = { ko: '이름과 워크플로를 골라줘.', en: 'Enter a name and choose a workflow.' }
 // A take keeps its request (a same-key retry resends it); its NovelAI profile copy keeps counts and a digest of the vibe and reference blobs, not the blobs again.
 function takeProfile(profile) {
   if (adapterOf(profile) !== 'nai') return structuredClone(profile)
@@ -105,7 +124,7 @@ function takeProfile(profile) {
  */
 const upscaleTake = (cut, source, profile, id, seed) => ({ id, cutId: cut.id, upscaleOf: source.id, seed, profile: takeProfile(profile),
   snapshot: structuredClone(source.snapshot), resolved: structuredClone(source.resolved), status: 'preparing', jobId: null, historyId: null, resultHash: null,
-  review: 'pending', memo: '', label: profile.label })
+  review: 'pending', memo: '', label: profile.label, ...startedIn() })
 const checkSummary = check => ({ blocked: check.blocked, errors: check.errors, warnings: check.warnings })
 const reviewFields = (cut, profile, resolved) => ({
   cut_mode: cut.data.mode, duration: cut.data.duration, seed: cut.data.seed,
@@ -114,7 +133,14 @@ const reviewFields = (cut, profile, resolved) => ({
   slot_summary: JSON.stringify(resolved.table.map(({ port, slot, label, name, props }) => ({ port, slot, label, name, props }))),
 })
 export function createService(conai, store = createStore(conai.db)) {
-  const editor = createEditor(conai, store, ownerOf, pause)
+  // A background job runs apart from the request that started it, so its data carries the language.
+  const startJob = async (requestId, data) => {
+    try { return await conai.jobs.start({ requestId, data: { ...data, ...startedIn() } }) } catch (error) {
+      if (error.status !== 429) throw error
+      fail(t({ ko: `앱에서 다른 Video Canvas 작업이 실행 중이야. 끝나거나 취소된 뒤 다시 실행해줘. (${error.message})`, en: 'Another Video Canvas job is running in the app. Try again when it is done.' }), 429)
+    }
+  }
+  const editor = createEditor(conai, store, ownerOf, pause, { startJob, startedIn, textFor })
   const pageProject = project => ({ ...project, editor: store.editorState(project) })
   const preparing = new Map(), submitting = new Map(), uploads = new Map()
   const call = async (name, args) => unwrap(await conai.tools.call(name, args))
@@ -123,7 +149,14 @@ export function createService(conai, store = createStore(conai.db)) {
     if (!response.ok || body.success === false) fail(body.error ?? response.statusText, response.status)
     return body
   }
-  const save = (owner, before, next, log) => { next.revision = before.revision + 1; return store.save(owner, before, next, log) }
+  // The host words its refusals in Korean only; `name` is the asset they are about.
+  const resolveMedia = async (ref, name) => {
+    try { return await conai.media.resolve(ref) } catch (error) {
+      const text = t({ ko: error.message, en: error.status === 403 ? 'You have no access to this file.' : error.status === 404 ? 'The file is gone or still being processed.' : 'The file could not be opened.' })
+      fail(name ? `${name}: ${text}` : text, error.status)
+    }
+  }
+  const save = (owner, before, next, undoable = false) => { next.revision = before.revision + 1; return store.save(owner, before, next, null, undoable) }
   const cached = (cache, key, fn) => {
     if (!cache.has(key)) cache.set(key, Promise.resolve().then(fn))
     return cache.get(key)
@@ -132,7 +165,7 @@ export function createService(conai, store = createStore(conai.db)) {
     if (!node.data.ref.recordId) return null
     const records = await cached(cache, 'refmod-records', async () => (await json('/api/refmods')).data)
     const record = records.find(record => record.id === node.data.ref.recordId && record.name === node.data.ref.name)
-    if (!record) fail('번들 레코드가 삭제됐어.', 404)
+    if (!record) fail(t({ ko: '번들 레코드가 삭제됐어.', en: 'The bundle was deleted from the Library.' }), 404)
     return record
   }
   const bundleFingerprint = (node, record, entries = []) => digest(record
@@ -150,7 +183,7 @@ export function createService(conai, store = createStore(conai.db)) {
       const args = { ...(profile ? { workflow_id: profile.workflowId } : {}), ...(profile?.serverId ? { server_id: profile.serverId } : {}) }
       const library = await cached(cache, `refmods:${canonical(args)}`, () => call('list_comfy_refmods', args))
       const entry = library.entries.find(entry => (typeof entry === 'string' ? entry : entry.name) === node.data.ref.name)
-      if (!entry) fail('서버에 번들이 없어.', 404)
+      if (!entry) fail(t({ ko: '서버에 번들이 없어.', en: 'The server does not have this bundle.' }), 404)
       entries.push(entry)
     }
     const record = await bundleRecord(node, cache)
@@ -164,7 +197,7 @@ export function createService(conai, store = createStore(conai.db)) {
     for (const node of nodes) {
       try {
         const resolved = node.kind === 'bundle' ? await bundleState(node, project, cache)
-          : await cached(cache, `media:${canonical(node.data.ref)}`, () => conai.media.resolve(node.data.ref))
+          : await cached(cache, `media:${canonical(node.data.ref)}`, () => resolveMedia(node.data.ref))
         sources[node.id] = resolved
         assets[node.id] = { status: node.data.fingerprint && node.data.fingerprint !== resolved.fingerprint ? 'changed' : 'ready', fingerprint: resolved.fingerprint, ...(resolved.members ? { members: resolved.members } : {}) }
       } catch (error) {
@@ -174,7 +207,7 @@ export function createService(conai, store = createStore(conai.db)) {
     return { sources, assets, cuts: project.nodes.filter(node => (node.kind === 'cut' || node.kind === 'gen') && (!cutId || node.id === cutId)).map(cut => ({ id: cut.id, ...checkNode(project, cut, assets) })) }
   }
   async function upload(owner, node, resolved, takeId) {
-    resolved ??= await conai.media.resolve(node.data.ref)
+    resolved ??= await resolveMedia(node.data.ref, node.data.name)
     const key = workflowSourceKey(node.data.ref, resolved.fingerprint)
     const saved = store.upload(owner, key)
     if (saved) { store.linkUpload(owner, takeId, key); return saved }
@@ -187,7 +220,7 @@ export function createService(conai, store = createStore(conai.db)) {
     const pending = (async () => {
       let bytes
       try { bytes = await readFile(resolved.path) }
-      catch { fail(`소재 파일을 읽을 수 없어: ${node.data.name}. 소재를 다시 확인해줘.`) }
+      catch { fail(t({ ko: `소재 파일을 읽을 수 없어: ${node.data.name}. 소재를 다시 확인해줘.`, en: `The file of “${node.data.name}” could not be read. Check the asset.` })) }
       const boundary = `vc-${randomUUID()}`, fileName = resolved.name.replace(/["\r\n\\]/g, '_')
       const mimeType = resolved.mimeType.replace(/[\r\n]/g, '')
       const body = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${fileName}"\r\nContent-Type: ${mimeType}\r\n\r\n`), bytes, Buffer.from(`\r\n--${boundary}--\r\n`)])
@@ -204,19 +237,19 @@ export function createService(conai, store = createStore(conai.db)) {
     let source = withResults(project), cut = generatorOf(source, args.cut_id), previous
     if (args.take_id) {
       previous = project.takes.find(take => take.id === args.take_id && take.cutId === cut.id)
-      if (!previous) fail('다시 돌릴 take가 없어.')
+      if (!previous) fail(t({ ko: '다시 돌릴 테이크가 없어.', en: 'This take is gone, so it cannot be generated again.' }))
       // An upscale take reruns as the generated take it upscaled: its own request holds no Director input.
       if (previous.upscaleOf) previous = project.takes.find(take => take.id === previous.upscaleOf)
-      if (!previous) fail('업스케일한 원본 take가 없어. 현재 입력으로 다시 생성해줘.')
+      if (!previous) fail(t({ ko: '업스케일한 원본 테이크가 없어. 현재 입력으로 다시 생성해줘.', en: 'The take this one was upscaled from is gone. Generate again with the current inputs.' }))
       if (args.inputs === 'take') {
-        if (previous.status === 'discarded') fail('폐기한 제안의 입력은 다시 쓸 수 없어. 현재 입력으로 새로 생성해줘.')
+        if (previous.status === 'discarded') fail(t({ ko: '폐기한 제안의 입력은 다시 쓸 수 없어. 현재 입력으로 새로 생성해줘.', en: 'The inputs of a discarded proposal cannot be used again. Generate with the current inputs.' }))
         source.nodes = structuredClone(previous.snapshot.nodes); source.edges = structuredClone(previous.snapshot.edges)
         cut = generatorOf(source, cut.id)
       }
     }
     const seed = chosenSeed ?? previous?.seed ?? cut.data.seed
     const profile = project.profiles.find(profile => profile.id === (args.profile_id ?? cut.data.profileId))
-    if (!profile) fail(`${cut.kind === 'cut' ? '컷' : '생성 노드'}의 생성 설정을 먼저 골라줘.`)
+    if (!profile) fail(t({ ko: `생성 설정을 먼저 골라줘: ${cut.data.name}`, en: `Choose generation settings for “${cut.data.name}” first.` }))
     assertAdapter(cut.kind, profile)
     cut.data.seed = seed; cut.data.profileId = profile.id; source.profiles = [profile]
     const identities = {}
@@ -232,10 +265,11 @@ export function createService(conai, store = createStore(conai.db)) {
   function currentDigest(owner, projectId, take) {
     return inputFor(store.get(owner, projectId), take.guard, take.seed).inputDigest
   }
+  const inputsChanged = name => fail(t({ ko: `409: 입력이 그 사이에 바뀌었어: ${name}. 다시 읽고 시도해줘.`, en: `The inputs of “${name}” changed in the meantime. Check them and try again.` }), 409)
   function assertDigest(owner, projectId, take, supplied) {
     let current
-    try { current = currentDigest(owner, projectId, take) } catch { fail('409: 컷 입력이 바뀌었어. read_node로 다시 읽고 제안해줘.', 409) }
-    if (supplied !== take.inputDigest || current !== take.inputDigest) fail('409: 컷 입력이 바뀌었어. read_node로 다시 읽고 제안해줘.', 409)
+    try { current = currentDigest(owner, projectId, take) } catch { /* The cut or an input is gone: its inputs changed too. */ }
+    if (supplied !== take.inputDigest || current !== take.inputDigest) inputsChanged(nodeOf(take.snapshot, take.cutId).data.name)
   }
   // `moves` collects the [from, to] revisions of pick moves this refresh makes itself (adoptUpscale), for ownRevision.
   async function refreshTake(owner, projectId, takeId, moves = null) {
@@ -253,7 +287,7 @@ export function createService(conai, store = createStore(conai.db)) {
     }
     // Every output failed postprocessing: no result hash will come, so waits and chains stop on it.
     const postprocessFailed = job.status === 'completed' && rows > 0 && failedRows === rows
-    const marker = postprocessFailed ? { postprocessFailed, error: POSTPROCESS_FAILED } : take.postprocessFailed ? { postprocessFailed, error: null } : {}
+    const marker = postprocessFailed ? { postprocessFailed, error: textFor(take, POSTPROCESS_FAILED) } : take.postprocessFailed ? { postprocessFailed, error: null } : {}
     const duration = hash ? await resultDuration(take, hash) : undefined
     const updated = store.setTake(owner, projectId, takeId, { status: job.status, historyId: historyId ?? null, resultHash: hash, ...(duration ? { resultDuration: duration } : {}), ...marker, ...failure(job, take) })
     const moved = updated.upscaleOf && hash ? adoptUpscale(owner, projectId, updated) : null
@@ -282,7 +316,7 @@ export function createService(conai, store = createStore(conai.db)) {
   }
   // The generation job's own failure text; a failed take always carries one, so refresh stops asking.
   function failure(job, take) {
-    if (job.status === 'failed') return { error: job.failure_message || job.failure_code || take.error || '생성 작업이 실패했어.' }
+    if (job.status === 'failed') return { error: job.failure_message || job.failure_code || take.error || textFor(take, GENERATION_FAILED) }
     if (job.status === 'cancelled') return { error: job.failure_message || take.error || null }
     return {}
   }
@@ -303,7 +337,7 @@ export function createService(conai, store = createStore(conai.db)) {
   async function submit(owner, projectId, takeId) {
     const take = store.take(owner, projectId, takeId)
     if (take.jobId) return take
-    if (!take.request) fail('입력 준비가 끝나지 않았어. 상태를 읽어줘.')
+    if (!take.request) fail(t({ ko: '입력 준비가 끝나지 않았어. 잠시 뒤 다시 해줘.', en: 'The inputs are still being prepared. Try again in a moment.' }))
     if (submitting.has(take.id)) return submitting.get(take.id)
     const promise = (async () => {
       try {
@@ -330,41 +364,41 @@ export function createService(conai, store = createStore(conai.db)) {
     enumArg(args.inputs, ['take', 'canvas'], 'inputs')
     enumArg(args.action, ['approve', 'discard', 'retry', 'cancel'], 'action')
     booleanArg(args.new_seed, 'new_seed')
-    if (['approve', 'discard'].includes(args.action) && actor !== 'human') fail('제안 승인·폐기는 사람이 캔버스에서 직접 해줘.', 403)
+    if (['approve', 'discard'].includes(args.action) && actor !== 'human') fail(t({ ko: '제안 승인·폐기는 사람이 캔버스에서 직접 해줘.', en: 'Only a person can approve or discard a proposal, on the canvas.' }), 403)
     const project = store.get(owner, args.project_id)
-    if (args.mode === 'propose' && !args.action && generatorOf(project, args.cut_id).kind !== 'cut') fail('생성 제안은 영상 컷에서만 올릴 수 있어. 생성 노드는 바로 생성해줘.')
+    if (args.mode === 'propose' && !args.action && generatorOf(project, args.cut_id).kind !== 'cut') fail(t({ ko: '생성 제안은 영상 컷에서만 올릴 수 있어. 생성 노드는 바로 생성해줘.', en: 'Only a cut can be proposed. Generate a generation node directly.' }))
     let reviewedFields
     if (reviewed) {
       const cut = cutOf(project, args.cut_id), profile = project.profiles.find(profile => profile.id === cut.data.profileId), check = checkCut(project, cut)
-      if (!profile || check.blocked || args.action !== undefined || args.take_id !== undefined || args.new_seed !== undefined) fail('409: 검토할 컷 입력을 다시 읽어줘.', 409)
+      if (!profile || check.blocked || args.action !== undefined || args.take_id !== undefined || args.new_seed !== undefined) inputsChanged(cut.data.name)
       const current = reviewFields(cut, profile, check.resolved)
       reviewedFields = Object.fromEntries(Object.keys(current).map(key => [key, args[key]]))
       let matches = false
       try { matches = canonical({ ...current, slot_summary: JSON.parse(current.slot_summary) }) === canonical({ ...reviewedFields, slot_summary: JSON.parse(reviewedFields.slot_summary) }) } catch { /* A malformed summary cannot approve a different input. */ }
-      if (!matches || args.input_digest !== inputFor(project, { cut_id: cut.id }).inputDigest) fail('409: 검토 카드 내용이 현재 컷과 달라. read_node로 다시 읽고 제안해줘.', 409)
+      if (!matches || args.input_digest !== inputFor(project, { cut_id: cut.id }).inputDigest) inputsChanged(cut.data.name)
     }
     const view = take => ({ ...safeTake(take), revision: store.get(owner, project.id).revision })
     if (args.action) {
       requiredText(args.take_id, 'take_id')
       const take = store.take(owner, project.id, args.take_id)
       if (args.action === 'discard') {
-        if (take.status !== 'proposed' || args.input_digest !== take.inputDigest) fail('제안과 입력 digest를 다시 확인해줘.', 409)
+        if (take.status !== 'proposed' || args.input_digest !== take.inputDigest) fail(t({ ko: '제안이 그 사이에 바뀌었어. 다시 읽고 시도해줘.', en: 'The proposal changed in the meantime. Check it and try again.' }), 409)
         store.setTake(owner, project.id, take.id, { status: 'discarded' })
         return view(await releaseDiscarded(owner, project.id, take.id))
       }
       if (args.action === 'cancel') {
-        if (!take.jobId) fail('취소할 작업이 없어.')
+        if (!take.jobId) fail(t({ ko: '취소할 작업이 없어.', en: 'There is no job to cancel.' }))
         const result = await call('cancel_generation_job', { job_id: take.jobId })
         return view(store.setTake(owner, project.id, take.id, { status: result.status ?? 'cancelled' }))
       }
       if (args.action === 'approve') {
-        if (take.status !== 'proposed') fail('제안된 take를 골라줘.')
+        if (take.status !== 'proposed') fail(t({ ko: '이 테이크는 승인을 기다리는 제안이 아니야.', en: 'This take is not waiting for approval.' }))
         assertDigest(owner, project.id, take, args.input_digest)
-      } else if (take.status === 'proposed' || take.status === 'discarded') fail('제안은 사람이 승인해야 해.', 403)
+      } else if (take.status === 'proposed' || take.status === 'discarded') fail(t({ ko: '제안은 사람이 승인해야 해.', en: 'A person has to approve a proposal first.' }), 403)
       if (take.jobId) return view(take)
       // An upscale take's input is its source video, not the cut's slots: it resends its request as it is.
       if (take.upscaleOf) {
-        if (!take.request) fail('업스케일 준비 중에 실패한 take야. 새로 업스케일해줘.')
+        if (!take.request) fail(t({ ko: '업스케일 준비 중에 실패한 테이크야. 새로 업스케일해줘.', en: 'This take failed before it was sent. Upscale again.' }))
         return view(await submit(owner, project.id, take.id))
       }
       const checked = await inspect({ ...project, ...take.snapshot, profiles: [take.profile] }, take.cutId)
@@ -378,9 +412,9 @@ export function createService(conai, store = createStore(conai.db)) {
     const existing = store.request(owner, project.id, args.requestId, fingerprint)
     if (existing) return view(existing)
     if (args.mode !== 'propose' && args.input_digest === undefined) expected(project, args.expected_revision)
-    if (args.mode === 'propose' && args.new_seed) fail('새 시드는 먼저 컷에서 골라줘.')
+    if (args.mode === 'propose' && args.new_seed) fail(t({ ko: '새 시드는 먼저 컷에서 골라줘.', en: 'Set the new seed on the cut first.' }))
     let prepared = inputFor(project, args, args.new_seed ? randomInt(0, 2147483648) : undefined)
-    if (args.mode === 'propose' && args.input_digest !== prepared.inputDigest || args.input_digest !== undefined && args.input_digest !== prepared.inputDigest) fail('409: 컷 입력 digest를 read_node로 다시 읽어줘.', 409)
+    if (args.mode === 'propose' && args.input_digest !== prepared.inputDigest || args.input_digest !== undefined && args.input_digest !== prepared.inputDigest) inputsChanged(prepared.cut.data.name)
     // NovelAI replaces seed 0 with a random seed it does not report back, so a 0 seed gets a real one as new_seed does: kept on the node, recorded on the take.
     const pickedSeed = adapterOf(prepared.profile) === 'nai' && prepared.seed === 0
     if (pickedSeed) prepared = inputFor(project, args, randomInt(1, 2147483648))
@@ -396,7 +430,7 @@ export function createService(conai, store = createStore(conai.db)) {
     // Generation node takes record their output kind; a take without one is a cut's video.
     const take = { id, cutId: cut.id, seed, profile: takeProfile(profile), snapshot, inputDigest: prepared.inputDigest, ...(cut.kind === 'gen' ? { output: outputOf(profile) } : {}),
       guard: { cut_id: cut.id, profile_id: profile.id, take_id: args.take_id, inputs: args.inputs ?? 'canvas' },
-      resolved: checkNode(source, cut).resolved, status: 'preparing', jobId: null, historyId: null, resultHash: null, review: 'pending', memo: '', label: profile.label }
+      resolved: checkNode(source, cut).resolved, status: 'preparing', jobId: null, historyId: null, resultHash: null, review: 'pending', memo: '', label: profile.label, ...startedIn() }
     store.addTake(owner, project.id, take)
     store.linkRequest(owner, project.id, args.requestId, fingerprint, id)
     if (args.new_seed || pickedSeed) {
@@ -448,9 +482,9 @@ export function createService(conai, store = createStore(conai.db)) {
    */
   async function upscale(owner, args, signal) {
     enumArg(args.mode, ['now', 'propose'], 'mode')
-    if (args.mode === 'propose') fail('업스케일은 제안으로 올릴 수 없어. 바로 실행해줘.')
+    if (args.mode === 'propose') fail(t({ ko: '업스케일은 제안으로 올릴 수 없어. 바로 실행해줘.', en: 'An upscale cannot be proposed. Run it directly.' }))
     const unused = ['inputs', 'new_seed', 'input_digest'].filter(key => args[key] !== undefined)
-    if (unused.length) fail(`업스케일에는 ${unused.join(', ')}를 쓸 수 없어. requestId, expected_revision과 take_id, profile_id만 줘.`)
+    if (unused.length) fail(t({ ko: `업스케일에는 ${unused.join(', ')}를 쓸 수 없어. requestId, expected_revision과 take_id, profile_id만 줘.`, en: `An upscale does not take ${unused.join(', ')}. It takes requestId, expected_revision, take_id and profile_id.` }))
     requiredText(args.requestId, 'requestId')
     let project = store.get(owner, args.project_id)
     const cutId = cutOf(project, args.cut_id).id, view = take => ({ ...safeTake(take), revision: store.get(owner, project.id).revision })
@@ -464,15 +498,15 @@ export function createService(conai, store = createStore(conai.db)) {
     project = store.get(owner, project.id)
     const cut = cutOf(project, cutId)
     let source = args.take_id ? project.takes.find(take => take.id === args.take_id && take.cutId === cutId) : representativeTake(project, cut)
-    if (args.take_id && !source) fail('업스케일할 take가 없어.')
+    if (args.take_id && !source) fail(t({ ko: '업스케일할 테이크가 없어.', en: 'The take to upscale is gone.' }))
     if (source?.upscaleOf) source = project.takes.find(take => take.id === source.upscaleOf)
-    if (!source?.resultHash) fail('업스케일할 결과 영상이 없어. 컷을 먼저 생성하거나 결과가 있는 take를 골라줘.')
+    if (!source?.resultHash) fail(t({ ko: `업스케일할 결과 영상이 없어: ${cut.data.name}. 컷을 먼저 생성하거나 결과가 있는 테이크를 골라줘.`, en: `“${cut.data.name}” has no result to upscale. Generate it first, or choose a take with a result.` }))
     // A cut's own upscale setting that left the library (deleted) follows the default, as a cut without a valid cut setting does.
     const own = project.profiles.find(item => item.id === cut.data.upscaleProfileId && roleOf(item) === 'upscale')
     const profileId = args.profile_id ?? own?.id ?? project.settings.upscaleProfileId
-    if (!profileId) fail('업스케일 설정이 없어. 업스케일 설정을 등록하고 기본 업스케일 설정이나 이 컷의 업스케일 설정으로 골라줘.')
+    if (!profileId) fail(t({ ko: `업스케일 설정이 없어: ${cut.data.name}. 업스케일 설정을 등록하고 기본 업스케일 설정이나 이 컷의 업스케일 설정으로 골라줘.`, en: `“${cut.data.name}” has no upscale settings. Add some, then make them the default or choose them on the cut.` }))
     const profile = project.profiles.find(item => item.id === profileId)
-    if (!profile) fail('업스케일 설정이 목록에 없어(지워졌을 수 있어). 업스케일 설정을 다시 골라줘.')
+    if (!profile) fail(t({ ko: `업스케일 설정이 목록에 없어(지워졌을 수 있어): ${cut.data.name}. 업스케일 설정을 다시 골라줘.`, en: `The upscale settings of “${cut.data.name}” are no longer in the list. Choose others.` }))
     assertAdapter('upscale', profile)
     const flight = `${owner}:${project.id}:${cutId}:upscale:${source.id}:${profile.id}`
     if (preparing.has(flight)) {
@@ -516,7 +550,7 @@ export function createService(conai, store = createStore(conai.db)) {
         if (savedKeys.includes(key)) continue
         if (cancelled) { savedKeys.push(key); hashes.push(item.composite_hash); continue }
         const target = extraction.target, at = freePosition(next, 'frame', target && next.nodes.some(node => node.id === target.cut) ? target.cut : null)
-        const result = applyOps(next, [{ op: 'add_node', kind: 'frame', ref: { source: 'library', compositeHash: item.composite_hash }, name: frameName(extraction, item, index), at }], next.revision, randomUUID)
+        const result = applyOps(next, [{ op: 'add_node', kind: 'frame', ref: { source: 'library', compositeHash: item.composite_hash }, name: frameName(next, extraction, item, index), at }], next.revision, randomUUID)
         if (result.rejected.length) { rejected.push(...result.rejected); continue }
         next.nodes = result.project.nodes
         const node = nodeOf(next, result.applied[0].id)
@@ -542,6 +576,7 @@ export function createService(conai, store = createStore(conai.db)) {
           const connected = connect.applied.find(item => item.op.op === 'connect')
           rejected.push(...connect.rejected)
           if (connected) {
+            const held = cutOf(next, target.cut).data.mode
             next.nodes = connect.project.nodes; next.edges = connect.project.edges
             // The replaced frame goes with its link when it was extracted, is used nowhere else and the person has not reviewed it.
             const stale = new Set(leaving.map(edge => nodeOf(next, edge.from)).filter(old => old.kind === 'frame' && old.data.origin && (old.review ?? 'pending') === 'pending'
@@ -549,7 +584,7 @@ export function createService(conai, store = createStore(conai.db)) {
               && !next.edges.some(edge => edge.from === old.id || edge.to === old.id)).map(old => old.id))
             if (stale.size) next.nodes = next.nodes.filter(old => !stale.has(old.id))
             // A start/end image the cut's mode ignores switched the mode to one that uses it, in the same edit.
-            if (connected.modeChange) modeChange = connected.modeChange
+            if (connected.modeChange && connected.modeChange.to !== held) modeChange = { ...connected.modeChange, from: held }
             promptChange = renamed ?? promptChange
             // Whether the cut's sent text names the frame (a REF2VA reference image is bound only through its @name): said only when it does not.
             connectedName = node.data.name
@@ -557,7 +592,8 @@ export function createService(conai, store = createStore(conai.db)) {
           }
         }
       }
-      if (changed) save(owner, before, next)
+      // A frame the chain links is a step of its run, not an edit of the person, so it leaves their undo history alone.
+      if (changed) save(owner, before, next, !extraction.chainId)
       return { ...store.setExtraction(owner, projectId, id, { jobId: job.job_id ?? extraction.jobId, status: job.status, progress: mediaProgress(job),
         error: job.error ?? (job.failed?.length ? JSON.stringify(job.failed) : null), nodeIds, savedKeys, rejected, resultHashes: hashes, modeChange, promptChange, ...(connectedName ? { frameName: connectedName } : {}), ...(unnamed ? { unnamed } : {}) }), revision: store.get(owner, projectId).revision }
     })()
@@ -587,15 +623,15 @@ export function createService(conai, store = createStore(conai.db)) {
   async function joinVideos(hashes) {
     try { return await call('join_videos', { composite_hashes: hashes, wait_seconds: 0 }) }
     catch (error) {
-      if (!(await conai.tools.list()).some(tool => tool.name === 'join_videos')) fail('이 앱 버전에는 영상 이어붙이기(join_videos)가 없어. 앱을 업데이트한 뒤 다시 내보내줘.', 501)
+      if (!(await conai.tools.list()).some(tool => tool.name === 'join_videos')) fail(t({ ko: '이 앱 버전에는 영상 이어붙이기(join_videos)가 없어. 앱을 업데이트한 뒤 다시 내보내줘.', en: 'This version of the app cannot join videos. Update the app, then try again.' }), 501)
       throw error
     }
   }
   // The given cut IDs, or the whole sequence, in order.
   function cutList(project, ids, empty) {
-    if (ids !== undefined && (!Array.isArray(ids) || new Set(ids).size !== ids.length)) fail('cut_ids는 겹치지 않는 컷 ID 배열로 줘.')
+    if (ids !== undefined && (!Array.isArray(ids) || new Set(ids).size !== ids.length)) fail(t({ ko: 'cut_ids는 겹치지 않는 컷 ID 배열로 줘.', en: 'cut_ids must list each cut once.' }))
     const cutIds = ids ?? sequenceOf(project)
-    if (!cutIds.length) fail(empty)
+    if (!cutIds.length) fail(t(empty))
     for (const id of cutIds) cutOf(project, id)
     return cutIds
   }
@@ -626,7 +662,7 @@ export function createService(conai, store = createStore(conai.db)) {
     let job
     try { job = await conai.jobs.get(chain.jobId) } catch (error) { job = { status: 'failed', error: error.message } }
     if (!terminal(job.status)) return chain
-    return finishChain(owner, projectId, id, job.status === 'cancelled' ? 'cancelled' : 'failed', job.error ?? INTERRUPTED)
+    return finishChain(owner, projectId, id, job.status === 'cancelled' ? 'cancelled' : 'failed', job.error ?? textFor(chain, INTERRUPTED))
   }
   async function waitChain(owner, projectId, id, seconds, signal) {
     const deadline = Date.now() + seconds * 1000
@@ -643,7 +679,7 @@ export function createService(conai, store = createStore(conai.db)) {
     const seconds = waitArg(args.wait_seconds)
     let project = store.get(owner, args.project_id), revision = args.expected_revision
     expected(project, revision)
-    const cutIds = cutList(project, args.cut_ids, '생성할 컷이 없어.')
+    const cutIds = cutList(project, args.cut_ids, { ko: '생성할 컷이 없어.', en: 'There are no cuts to generate.' })
     let runs = cutIds.map(id => cutOf(project, id)).filter(cut => args.regenerate || !representativeTake(project, cut)?.resultHash)
     const auto = await ensureProfile(owner, project.id, runs.map(cut => cut.id), revision)
     if (auto) {
@@ -651,19 +687,18 @@ export function createService(conai, store = createStore(conai.db)) {
       runs = runs.map(cut => cutOf(project, cut.id))
     }
     const unprofiled = runs.filter(cut => !hasCutProfile(project, cut)).map(cut => cut.data.name)
-    if (unprofiled.length) fail(`생성 프로필이 없는 컷이 있어: ${unprofiled.join(', ')}. 프로필을 고른 뒤 다시 실행해줘.`)
+    if (unprofiled.length) fail(t({ ko: `생성 설정이 없는 컷이 있어: ${unprofiled.join(', ')}. 설정을 고른 뒤 다시 실행해줘.`, en: `These cuts have no settings: ${unprofiled.join(', ')}. Choose settings, then start again.` }))
     for (const chain of project.chains.filter(chain => !terminal(chain.status))) await settleChain(owner, project.id, chain.id)
     project = store.get(owner, project.id)
     expected(project, revision)
     const active = project.chains.find(chain => !terminal(chain.status))
-    if (active) fail(`409: 이 프로젝트의 이어 생성이 이미 진행 중이야. chain_id ${active.id}로 기다리거나 취소해줘.`, 409)
+    if (active) fail(t({ ko: `409: 이 프로젝트의 이어 생성이 이미 진행 중이야. 끝나기를 기다리거나 취소해줘. (chain_id ${active.id})`, en: 'A chain is already running in this project. Wait for it to finish or cancel it.' }), 409)
     const id = randomUUID()
-    store.addChain(owner, project.id, { id, status: 'queued', jobId: null, cutIds, current: null, regenerate: args.regenerate === true, keepStart: args.keep_start === true, error: null,
+    store.addChain(owner, project.id, { id, status: 'queued', jobId: null, cutIds, current: null, regenerate: args.regenerate === true, keepStart: args.keep_start === true, error: null, ...startedIn(),
       steps: cutIds.map(cutId => ({ cutId, status: 'pending', takeId: null, extractionId: null, error: null })) })
     let job
-    try { job = await conai.jobs.start({ requestId: `video-canvas-chain:${id}`, data: { project_id: project.id, chain_id: id } }) } catch (error) {
+    try { job = await startJob(`video-canvas-chain:${id}`, { project_id: project.id, chain_id: id }) } catch (error) {
       store.removeChain(owner, project.id, id)
-      if (error.status === 429) fail(`앱에서 다른 Video Canvas 이어 생성이 실행 중이야. 끝나거나 취소된 뒤 다시 실행해줘. (${error.message})`, 429)
       throw error
     }
     updateChain(owner, project.id, id, { jobId: job.jobId })
@@ -698,9 +733,9 @@ export function createService(conai, store = createStore(conai.db)) {
     for (const nodeId of nodeIds) {
       const ref = store.get(owner, projectId).nodes.find(node => node.id === nodeId)?.data.ref
       while (ref) {
-        try { await conai.media.resolve(ref); break } catch (error) {
+        try { await resolveMedia(ref); break } catch (error) {
           if (error.status !== 404) throw error
-          if (Date.now() >= deadline) fail(FRAME_NOT_READY)
+          if (Date.now() >= deadline) fail(t(FRAME_NOT_READY))
           await pause(1000, signal)
         }
       }
@@ -741,7 +776,7 @@ export function createService(conai, store = createStore(conai.db)) {
         let extraction = await retryStale(() => extract(owner, { project_id: projectId, expected_revision: store.get(owner, projectId).revision, take_id: previous, position: 'last', target: { cut: cutId, port }, wait_seconds: 120 }, signal, { replace: port === 'start', chainId: id, continues: true }))
         setStep(owner, projectId, id, index, { extractionId: extraction.id })
         while (!terminal(extraction.status)) extraction = await waitExtraction(owner, projectId, extraction.id, 120, signal)
-        if (extraction.status !== 'completed' || !extraction.nodeIds.length) fail(extraction.error ?? '앞 컷의 마지막 프레임을 뽑지 못했어.')
+        if (extraction.status !== 'completed' || !extraction.nodeIds.length) fail(extraction.error ?? t({ ko: '앞 컷의 마지막 프레임을 뽑지 못했어.', en: 'The last frame of the previous cut could not be extracted.' }))
         if (extraction.rejected.length) fail(extraction.rejected.map(item => item.reason).join(' / '))
         if (extraction.unnamed) setStep(owner, projectId, id, index, { unnamed: extraction.unnamed })
         await frameReady(owner, projectId, extraction.nodeIds, signal)
@@ -755,7 +790,7 @@ export function createService(conai, store = createStore(conai.db)) {
       try { take = await run(owner, { project_id: projectId, cut_id: cutId, requestId, expected_revision: store.get(owner, projectId).revision }, 'assistant', signal) } catch (error) {
         if (error.status !== 409) throw error
         const stale = store.requestTake(owner, projectId, requestId)
-        if (stale?.status === 'failed') store.setTake(owner, projectId, stale.id, { error: CHAIN_INPUT_CHANGED })
+        if (stale?.status === 'failed') store.setTake(owner, projectId, stale.id, { error: t(CHAIN_INPUT_CHANGED) })
       }
     }
     setStep(owner, projectId, id, index, { takeId: take.id })
@@ -763,7 +798,7 @@ export function createService(conai, store = createStore(conai.db)) {
   }
   async function finishStep(owner, projectId, id, index, take, signal) {
     while (!settled(take)) take = await waitTake(owner, projectId, take.id, 120, signal)
-    if (!take.resultHash) fail(take.error ?? (take.status === 'completed' ? '생성은 끝났지만 결과 영상이 없어.' : `생성이 ${take.status} 상태로 끝났어.`))
+    if (!take.resultHash) fail(take.error ?? t(take.status === 'cancelled' ? { ko: '생성이 취소됐어.', en: 'The generation was cancelled.' } : { ko: '생성은 끝났지만 결과 영상이 없어.', en: 'The generation ended without a video.' }))
     // Export follows the cut's pick; it must name the take the next cut continues from.
     await retryStale(() => {
       const before = store.get(owner, projectId), pick = cutOf(before, take.cutId).data.pickTakeId
@@ -789,8 +824,8 @@ export function createService(conai, store = createStore(conai.db)) {
     } catch (error) {
       const chain = store.chain(owner, projectId, id)
       if (chain.cancelRequested) return { id, status: finishChain(owner, projectId, id, 'cancelled').status }
-      if (signal.aborted) return { id, status: finishChain(owner, projectId, id, 'failed', INTERRUPTED).status }
-      const name = store.get(owner, projectId).nodes.find(node => node.id === chain.current)?.data.name ?? '이어 생성'
+      if (signal.aborted) return { id, status: finishChain(owner, projectId, id, 'failed', t(INTERRUPTED)).status }
+      const name = store.get(owner, projectId).nodes.find(node => node.id === chain.current)?.data.name ?? t({ ko: '이어 생성', en: 'Chain' })
       return { id, status: finishChain(owner, projectId, id, 'failed', `${name}: ${error.message}`, error.message).status }
     } finally { chainsHere.delete(id) }
   }
@@ -809,31 +844,31 @@ export function createService(conai, store = createStore(conai.db)) {
       const item = store.exportJob(owner, args.project_id, args.export_id)
       if (terminal(item.status)) return item
       if (item.timeline) return editor.wait(owner, args.project_id, item.id, seconds, signal, args.cancel)
-      if (!item.jobId) fail('조회할 내보내기 작업이 없어.')
+      if (!item.jobId) fail(t({ ko: '조회할 내보내기 작업이 없어.', en: 'This export has no job to follow.' }))
       return waitExport(owner, args.project_id, item.id, seconds, signal, args.cancel === true)
     }
-    if (args.cancel) fail('내보내기를 취소하려면 export_id가 필요해.')
+    if (args.cancel) fail(t({ ko: '내보내기를 취소하려면 export_id가 필요해.', en: 'Cancelling an export takes its export_id.' }))
     let project = store.get(owner, args.project_id)
     expected(project, args.expected_revision)
     if (args.timeline ?? (!!project.timeline && !args.cut_ids)) {
       const item = await editor.start(owner, project, args, signal)
       return seconds && !terminal(item.status) ? editor.wait(owner, project.id, item.id, seconds, signal) : item
     }
-    const cutIds = cutList(project, args.cut_ids, '내보낼 컷이 없어.'), moves = []
+    const cutIds = cutList(project, args.cut_ids, { ko: '내보낼 컷이 없어.', en: 'There are no cuts to export.' }), moves = []
     for (const take of project.takes.filter(take => cutIds.includes(take.cutId) && unfinished(take))) await refreshTake(owner, project.id, take.id, moves)
     project = store.get(owner, project.id)
     const takes = cutIds.map(id => representativeTake(project, cutOf(project, id)))
     const missing = cutIds.filter((id, index) => !takes[index]?.resultHash).map(id => cutOf(project, id).data.name)
-    if (missing.length) fail(`결과 영상이 준비되지 않은 컷이 있어: ${missing.join(', ')}. 생성이 끝나거나 대표 take를 고른 뒤 다시 내보내줘.`)
+    if (missing.length) fail(t({ ko: `결과 영상이 준비되지 않은 컷이 있어: ${missing.join(', ')}. 생성이 끝나거나 대표 테이크를 고른 뒤 다시 내보내줘.`, en: `These cuts have no result yet: ${missing.join(', ')}. Generate them or choose their main take, then export again.` }))
     // join_videos itself takes two or more videos; one cut's take is already its video.
-    if (cutIds.length < 2) fail('이어 붙이려면 컷이 둘 이상 필요해. 한 컷은 대표 take 결과를 그대로 쓰면 돼.')
+    if (cutIds.length < 2) fail(t({ ko: '이어 붙이려면 컷이 둘 이상 필요해. 한 컷은 대표 테이크 결과를 그대로 쓰면 돼.', en: 'Joining needs at least two cuts. For one cut, use the result of its main take.' }))
     expected(project, ownRevision(args.expected_revision, moves))
     signal?.throwIfAborted()
     const sourceHashes = takes.map(take => take.resultHash), id = randomUUID()
     // Upscaled and generated videos differ in size; the join still runs, warning about the cuts left as generated.
     const plain = cutIds.filter((cutId, index) => !takes[index].upscaleOf)
-    const warnings = plain.length && plain.length < cutIds.length ? [`업스케일한 컷과 안 한 컷이 섞여 있어(업스케일 안 함: ${plain.map(cutId => cutOf(project, cutId).data.name).join(', ')}). 해상도가 달라 합본 화질이 고르지 않을 수 있어.`] : []
-    store.addExport(owner, project.id, { id, status: 'starting', jobId: null, progress: null, resultHash: null, error: null, cutIds, takeIds: takes.map(take => take.id), sourceHashes, ...(warnings.length ? { warnings } : {}) })
+    const mixed = plain.length < cutIds.length ? plain.map(cutId => cutOf(project, cutId).data.name).join(', ') : ''
+    store.addExport(owner, project.id, { id, status: 'starting', jobId: null, progress: null, resultHash: null, error: null, cutIds, takeIds: takes.map(take => take.id), sourceHashes, ...(mixed ? { warnings: [t({ ko: `업스케일한 컷과 안 한 컷이 섞여 있어(업스케일 안 함: ${mixed}). 해상도가 달라 합본 화질이 고르지 않을 수 있어.`, en: `Some cuts are upscaled and some are not (not upscaled: ${mixed}). Their resolutions differ, so the quality can vary.` })] } : {}) })
     try {
       const item = finishExport(owner, project.id, id, await joinVideos(sourceHashes))
       return seconds && !terminal(item.status) ? waitExport(owner, project.id, id, seconds, signal) : item
@@ -845,13 +880,13 @@ export function createService(conai, store = createStore(conai.db)) {
   async function extract(owner, args, signal, { replace = false, chainId = null, continues = false } = {}) {
     enumArg(args.position, ['first', 'middle', 'last'], 'position'); enumArg(args.format, ['png', 'webp'], 'format'); booleanArg(args.cancel, 'cancel')
     const seconds = waitArg(args.wait_seconds)
-    if (args.frame_index !== undefined && (!Number.isInteger(args.frame_index) || args.frame_index < 0)) fail('frame_index는 0 이상 정수로 써줘.')
-    if (args.at_seconds !== undefined && (!Array.isArray(args.at_seconds) || !args.at_seconds.length || args.at_seconds.length > 16 || args.at_seconds.some(value => !Number.isFinite(value) || value < 0))) fail('at_seconds는 호스트가 지원하는 0 이상 시간 1~16개로 써줘.')
+    if (args.frame_index !== undefined && (!Number.isInteger(args.frame_index) || args.frame_index < 0)) fail(t({ ko: 'frame_index는 0 이상 정수로 써줘.', en: 'The frame number must be a whole number of 0 or more.' }))
+    if (args.at_seconds !== undefined && (!Array.isArray(args.at_seconds) || !args.at_seconds.length || args.at_seconds.length > 16 || args.at_seconds.some(value => !Number.isFinite(value) || value < 0))) fail(t({ ko: 'at_seconds는 호스트가 지원하는 0 이상 시간 1~16개로 써줘.', en: 'at_seconds takes 1 to 16 times of 0 or more.' }))
     const before = store.get(owner, args.project_id)
     if (args.extraction_id) {
       const item = store.extraction(owner, before.id, args.extraction_id)
       if (terminal(item.status)) return item
-      if (!item.jobId) fail('조회할 추출 작업이 없어.')
+      if (!item.jobId) fail(t({ ko: '조회할 추출 작업이 없어.', en: 'This extraction has no job to follow.' }))
       return waitExtraction(owner, before.id, item.id, seconds, signal, args.cancel === true)
     }
     expected(before, args.expected_revision)
@@ -859,20 +894,20 @@ export function createService(conai, store = createStore(conai.db)) {
     const moves = []
     if (args.take_id) {
       const take = await refreshTake(owner, before.id, args.take_id, moves)
+      sourceName = before.nodes.find(node => node.id === take.cutId)?.data.name ?? nodeOf(take.snapshot, take.cutId).data.name
       // Generation node takes record their output kind; they stay out even after their node is deleted.
-      if (take.output) fail('프레임 추출은 영상 컷의 take에서만 돼. 생성 노드 결과는 컷 슬롯에 바로 이어줘.')
+      if (take.output) fail(t({ ko: `프레임은 영상 컷의 테이크에서만 뽑을 수 있어. ${sourceName}의 결과는 컷 슬롯에 바로 이어줘.`, en: `Frames can only be extracted from the take of a cut. Connect the result of “${sourceName}” to a slot instead.` }))
       hash = take.resultHash
-      if (!hash) fail('결과 후처리가 끝나고 해시가 준비되면 프레임을 뽑을 수 있어.')
-      sourceName = before.nodes.find(node => node.id === take.cutId)?.data.name ?? '컷'
+      if (!hash) fail(t({ ko: `결과가 아직 준비되지 않았어: ${sourceName}. 후처리까지 끝나면 프레임을 뽑을 수 있어.`, en: `The result of “${sourceName}” is not ready yet. Try again when it is finished.` }))
     } else {
       const node = nodeOf(before, args.node_id)
-      if (node.kind !== 'video' || node.data.ref.source !== 'library') fail('라이브러리 영상만 프레임을 뽑을 수 있어.')
-      await conai.media.resolve(node.data.ref); hash = node.data.ref.compositeHash
+      if (node.kind !== 'video' || node.data.ref.source !== 'library') fail(t({ ko: `라이브러리 영상만 프레임을 뽑을 수 있어: ${node.data.name}`, en: `Frames can only be extracted from videos in the Library: ${node.data.name}` }))
+      await resolveMedia(node.data.ref, node.data.name); hash = node.data.ref.compositeHash
       sourceName = node.data.name
     }
     if (args.target) {
       requiredText(args.target.port, 'target.port'); enumArg(args.target.port, ['start', 'end', 'ref_image'], 'target.port'); cutOf(before, args.target.cut)
-      if (args.target.position !== undefined && (!Number.isInteger(args.target.position) || args.target.position < 0)) fail('target.position은 0 이상 정수로 써줘.')
+      if (args.target.position !== undefined && (!Number.isInteger(args.target.position) || args.target.position < 0)) fail(t({ ko: 'target.position은 0 이상 정수로 써줘.', en: 'target.position must be a whole number of 0 or more.' }))
       booleanArg(args.target.replace, 'target.replace')
       // A continuation among a REF2VA cut's reference images (the last frame of the cut before, or a chain's) needs a free place (the earlier
       // continuation's counts as one): refused before any frame is made.
@@ -900,12 +935,12 @@ export function createService(conai, store = createStore(conai.db)) {
     if (!profile?.guide && !profile?.guideSkill) return null
     const guide = { text: profile.guide ?? '', skill: null }
     if (!profile.guideSkill) return guide
-    if (!conai.skills?.section) return { ...guide, guideWarning: '이 앱 버전에는 스킬 섹션 읽기가 없어서 연결한 가이드 스킬을 읽지 못했어. 앱을 업데이트해줘.' }
+    if (!conai.skills?.section) return { ...guide, guideWarning: t({ ko: '이 앱 버전에는 스킬 섹션 읽기가 없어서 연결한 가이드 스킬을 읽지 못했어. 앱을 업데이트해줘.', en: 'This version of the app cannot read the linked guide skill. Update the app.' }) }
     try {
       const { skillId, path, skillName, title, updatedDate, text } = await conai.skills.section(profile.guideSkill)
       return { ...guide, skill: { skillId, path, skillName, title, updatedDate, text } }
     } catch (error) {
-      return { ...guide, skill: { ...profile.guideSkill }, guideWarning: `연결한 가이드 스킬 섹션을 읽을 수 없어(지워졌거나 꺼졌을 수 있어). 가이드 글만 따르고, 관리자에게 가이드 스킬을 다시 연결해 달라고 해줘. (${error.message})` }
+      return { ...guide, skill: { ...profile.guideSkill }, guideWarning: t({ ko: `연결한 가이드 스킬 섹션을 읽을 수 없어(지워졌거나 꺼졌을 수 있어). 가이드 글만 따르고, 관리자에게 가이드 스킬을 다시 연결해 달라고 해줘. (${error.message})`, en: 'The linked guide skill cannot be read; it may have been deleted or turned off. Ask an administrator to link it again.' }) }
     }
   }
   async function readNode(project, body) {
@@ -929,12 +964,12 @@ export function createService(conai, store = createStore(conai.db)) {
     }
     return { revision: project.revision, node, preview, edges: edges.items, takes: takes.items, nextEdgeCursor: edges.nextCursor, nextTakeCursor: takes.nextCursor, totalEdges: edges.total, totalTakes: takes.total }
   }
-  const PRESET_EMPTY = '이 생성 프리셋에는 ComfyUI·NovelAI 설정이 없어. 앱에서 프리셋을 확인해줘.'
-  const PRESET_UNSUPPORTED = 'Codex 생성 프리셋은 영상 캔버스에서 아직 못 써. ComfyUI나 NovelAI 프리셋을 골라줘.'
+  const PRESET_EMPTY = { ko: '이 생성 프리셋에는 ComfyUI·NovelAI 설정이 없어. 앱에서 프리셋을 확인해줘.', en: 'This preset has no ComfyUI or NovelAI settings. Check it in the app.' }
+  const PRESET_UNSUPPORTED = { ko: 'Codex 생성 프리셋은 영상 캔버스에서 아직 못 써. ComfyUI나 NovelAI 프리셋을 골라줘.', en: 'Video Canvas cannot use Codex presets. Choose a ComfyUI or NovelAI preset.' }
   // Codex presets have no generation profile shape here: listed, but not importable.
-  const presetProblemOf = preset => preset.kind === 'codex' ? PRESET_UNSUPPORTED : (preset.kind === 'nai' ? preset.nai : preset.comfyui) ? null : PRESET_EMPTY
+  const presetProblemOf = preset => preset.kind === 'codex' ? t(PRESET_UNSUPPORTED) : (preset.kind === 'nai' ? preset.nai : preset.comfyui) ? null : t(PRESET_EMPTY)
   const presetsApi = () => {
-    if (!conai.generationPresets?.get) fail('이 앱 버전에는 생성 프리셋 가져오기가 없어. 앱을 업데이트한 뒤 다시 해줘.', 501)
+    if (!conai.generationPresets?.get) fail(t({ ko: '이 앱 버전에는 생성 프리셋 가져오기가 없어. 앱을 업데이트한 뒤 다시 해줘.', en: 'This version of the app cannot import presets. Update the app, then try again.' }), 501)
     return conai.generationPresets
   }
   // Presets are listed for administrators only (the host refuses others).
@@ -951,13 +986,13 @@ export function createService(conai, store = createStore(conai.db)) {
    * field, the chat profile's character reference mode) are not copied.
    */
   async function presetProfile(input) {
-    if (!input || typeof input !== 'object' || !Number.isInteger(input.id) || input.id < 1) fail('가져올 생성 프리셋 ID(preset.id)를 골라줘.')
+    if (!input || typeof input !== 'object' || !Number.isInteger(input.id) || input.id < 1) fail(t({ ko: '가져올 생성 프리셋 ID(preset.id)를 골라줘.', en: 'Choose a preset to import (preset.id).' }))
     const allowed = ['id', 'label', 'output', 'promptFieldId', 'seedFieldId', 'imageFieldIds'], unknown = Object.keys(input).filter(key => !allowed.includes(key))
-    if (unknown.length) fail(`preset에 쓸 수 없는 키야: ${unknown.join(', ')}. 쓸 수 있는 키는 ${allowed.join(', ')}야. 가이드 스킬은 가져온 뒤 생성 설정을 guideSkill로 저장해서 이어줘(관리자만).`)
+    if (unknown.length) fail(t({ ko: `preset에 쓸 수 없는 키야: ${unknown.join(', ')}. 쓸 수 있는 키는 ${allowed.join(', ')}야. 가이드 스킬은 가져온 뒤 생성 설정을 guideSkill로 저장해서 이어줘(관리자만).`, en: `preset does not take ${unknown.join(', ')}. It takes ${allowed.join(', ')}.` }))
     const preset = await presetsApi().get(input.id)
     const { comfyui, nai, prompting } = preset
     const problem = presetProblemOf(preset)
-    if (problem) fail(problem)
+    if (problem) fail(`${preset.name}: ${problem}`)
     const guide = { instruction: preset.instruction ?? '', guide: prompting?.guide ?? '', guideSkill: prompting?.guideSkill ? { skillId: prompting.guideSkill.skillId, path: prompting.guideSkill.path } : null }
     if (preset.kind === 'nai') {
       const { characterReference, ...settings } = nai
@@ -973,7 +1008,7 @@ export function createService(conai, store = createStore(conai.db)) {
   async function requireAdmin() {
     try { await presetsApi().list() } catch (error) {
       if (error.status === 501) throw error
-      fail(`가이드 스킬 연결은 관리자만 정하거나 바꿀 수 있어. 가이드 스킬은 그대로 두고 저장하거나 관리자에게 부탁해줘. (${error.message})`, 403)
+      fail(t({ ko: `가이드 스킬 연결은 관리자만 정하거나 바꿀 수 있어. 가이드 스킬은 그대로 두고 저장하거나 관리자에게 부탁해줘. (${error.message})`, en: 'Only an administrator can link a guide skill. Leave the link as it is and save, or ask an administrator.' }), 403)
     }
   }
   async function directorWorkflows() {
@@ -1006,21 +1041,21 @@ export function createService(conai, store = createStore(conai.db)) {
    * A new profile without an ID gets one when it is stored (keepProfile).
    */
   async function checkedProfile(input, existing, imported = false, known = []) {
-    if (!input || typeof input !== 'object' || Array.isArray(input)) fail('프로필 이름과 워크플로를 골라줘.')
+    if (!input || typeof input !== 'object' || Array.isArray(input)) fail(t(NO_WORKFLOW_CHOSEN))
     // A save of only the name and guide texts skips the workflow check, so a profile whose workflow became unusable stays editable.
     let profile = existing ? relabelProfile(input, existing) : null
     if (profile) { /* name and guide only */ } else if (existing ? adapterOf(existing) === 'nai' : adapterOf(input) === 'nai') {
       const given = mergeProfile(input, existing)
-      if (!imported && canonical(given.nai) !== canonical(existing?.nai)) fail('NovelAI 설정(nai)은 관리자가 생성 프리셋에서 가져와서만 만들 수 있어. 저장할 땐 nai를 빼고 이름·안내·가이드만 바꿔줘.')
+      if (!imported && canonical(given.nai) !== canonical(existing?.nai)) fail(t({ ko: 'NovelAI 설정(nai)은 관리자가 생성 프리셋에서 가져와서만 만들 수 있어. 저장할 땐 nai를 빼고 이름·안내·가이드만 바꿔줘.', en: 'NovelAI settings only come from a preset an administrator imports. Change just the name, the note and the guide.' }))
       profile = validateProfile({ ...given, label: String(given.label ?? '').trim() ? given.label : existing?.label }, {})
     } else {
       const workflowId = input.workflowId ?? existing?.workflowId
-      if (!Number.isInteger(workflowId) || workflowId < 1) fail('프로필 이름과 워크플로를 골라줘.')
+      if (!Number.isInteger(workflowId) || workflowId < 1) fail(t(NO_WORKFLOW_CHOSEN))
       const details = await call('get_workflow_details', { workflow_id: workflowId })
       profile = validateProfile(completeProfile(mergeProfile(input, existing, details.input_schema), details), details)
     }
     // Nodes and defaults that name the profile rely on its role.
-    if (existing && roleOf(existing) !== roleOf(profile)) fail('같은 생성 설정 ID로 용도(컷·생성 노드·업스케일)를 바꿀 수 없어. 새 생성 설정으로 저장해줘.')
+    if (existing && roleOf(existing) !== roleOf(profile)) fail(t({ ko: `용도(컷·생성 노드·업스케일)는 바꿀 수 없어: ${existing.label}. 새 생성 설정으로 저장해줘.`, en: `“${existing.label}” cannot switch between cuts, generation nodes and upscaling. Save new settings instead.` }))
     // A new profile copying a link already in the library (a fork of a shared profile) points at no new skill.
     const carried = !existing && profile.guideSkill && known.some(item => canonical(item.guideSkill ?? null) === canonical(profile.guideSkill))
     if (!imported && !carried && canonical(profile.guideSkill ?? null) !== canonical(existing?.guideSkill ?? null)) await requireAdmin()
@@ -1051,8 +1086,8 @@ export function createService(conai, store = createStore(conai.db)) {
   async function checkedSave(owner, input, expectedRevision) {
     const row = typeof input?.id === 'string' ? store.profileRow(owner, input.id) : null
     if (expectedRevision !== undefined) {
-      if (!Number.isInteger(expectedRevision)) fail('expected_profile_revision은 정수로 써줘.')
-      if (row?.revision !== expectedRevision) fail(PROFILE_CHANGED, 409)
+      if (!Number.isInteger(expectedRevision)) fail(t({ ko: 'expected_profile_revision은 정수로 써줘.', en: 'expected_profile_revision must be a whole number.' }))
+      if (row?.revision !== expectedRevision) profileChanged(row?.profile.label ?? input?.label ?? input?.id)
     }
     return { row, profile: await checkedProfile(input, row?.profile, false, store.profiles(owner)) }
   }
@@ -1065,8 +1100,8 @@ export function createService(conai, store = createStore(conai.db)) {
     requiredText(id, 'id')
     if (label !== undefined) requiredText(label, 'label')
     const row = store.profileRow(owner, id)
-    if (!row) fail('생성 설정이 없거나 접근할 수 없어.', 404)
-    return keepProfile(owner, { ...row.profile, id: randomUUID(), label: label?.trim() ?? `${row.profile.label} 사본` })
+    if (!row) fail(t(NO_PROFILE), 404)
+    return keepProfile(owner, { ...row.profile, id: randomUUID(), label: label?.trim() ?? t({ ko: `${row.profile.label} 사본`, en: `${row.profile.label} copy` }) })
   }
   // The default profile of the only usable Director workflow; with none or several, the usable ones for the refusal.
   async function soleProfile() {
@@ -1087,11 +1122,11 @@ export function createService(conai, store = createStore(conai.db)) {
     expected(before, revision)
     let made = null
     if (!defaultCutId(before)) {
-      if (before.profiles.some(profile => roleOf(profile) === 'cut')) fail(NO_DEFAULT_CUT)
+      if (before.profiles.some(profile => roleOf(profile) === 'cut')) fail(t(NO_DEFAULT_CUT))
       const { profile, usable } = await soleProfile()
       if (!profile) {
-        if (!usable.length) fail('생성 프로필이 없고 쓸 수 있는 Director 워크플로도 없어. workflow_options에서 이유를 확인해줘.')
-        fail(`생성 프로필이 없어. 쓸 수 있는 워크플로가 여럿이라 고를 수 없어: ${usable.map(item => `${item.name}(workflowId ${item.workflowId})`).join(', ')}. 이 중 하나로 프로필을 저장해줘(profile {"workflowId": ID}).`)
+        if (!usable.length) fail(t({ ko: '컷 생성 설정이 없고 쓸 수 있는 Director 워크플로도 없어. 생성 설정(workflow_options)에서 이유를 확인해줘.', en: 'There are no cut settings and no Director workflow to use. Open the generation settings to see why.' }))
+        fail(t({ ko: `컷 생성 설정이 없어. 쓸 수 있는 워크플로가 여럿이라 고를 수 없어: ${usable.map(item => `${item.name}(workflowId ${item.workflowId})`).join(', ')}. 이 중 하나로 컷 설정을 등록해줘. (프로필을 저장하는 방법: profile {"workflowId": ID})`, en: `There are no cut settings yet. Add some with one of these workflows: ${usable.map(item => item.name).join(', ')}.` }))
       }
       made = profile
     }
@@ -1100,7 +1135,7 @@ export function createService(conai, store = createStore(conai.db)) {
       expected(current, revision)
       let profileId = defaultCutId(current), created = null
       if (!profileId) {
-        if (!made) fail(NO_DEFAULT_CUT)
+        if (!made) fail(t(NO_DEFAULT_CUT))
         store.putProfile(owner, made)
         store.setSettings(owner, { ...current.settings, cutProfileId: made.id })
         profileId = made.id; created = made
@@ -1111,12 +1146,12 @@ export function createService(conai, store = createStore(conai.db)) {
     })()
   }
   async function dispatch(body, account, actor = 'assistant', { signal, page = false } = {}) {
-    if (!body || typeof body !== 'object' || Array.isArray(body)) fail('요청 객체가 필요해.')
+    if (!body || typeof body !== 'object' || Array.isArray(body)) fail(t({ ko: '요청 객체가 필요해.', en: 'The request must be an object.' }))
     actor = actor === 'human' && body.origin !== 'assistant' ? 'human' : 'assistant'
     const owner = ownerOf(account), action = body.op
     if (action === 'list_projects') {
       const offset = body.offset ?? 0
-      if (body.query !== undefined && typeof body.query !== 'string') fail('query는 텍스트로 써줘.')
+      if (body.query !== undefined && typeof body.query !== 'string') fail(t({ ko: 'query는 텍스트로 써줘.', en: 'query must be text.' }))
       booleanArg(body.archived, 'archived')
       const projects = store.list(owner, { offset, limit: body.limit, query: body.query?.trim() || undefined, sort: body.sort, archived: body.archived })
       const total = store.count(owner, { query: body.query?.trim() || undefined, archived: body.archived })
@@ -1156,14 +1191,14 @@ export function createService(conai, store = createStore(conai.db)) {
     }
     if (action === 'save_settings') {
       const input = body.settings
-      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !Object.hasOwn(DEFAULTS, key))) fail('settings는 {cutProfileId, upscaleProfileId}로 써줘. null은 그 기본값을 지워.')
+      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !Object.hasOwn(DEFAULTS, key))) fail(t({ ko: 'settings는 {cutProfileId, upscaleProfileId}로 써줘. null은 그 기본값을 지워.', en: 'settings takes cutProfileId and upscaleProfileId. null clears a default.' }))
       return { settings: conai.db.transaction(() => {
         const library = store.profiles(owner), next = store.settings(owner)
         for (const [key, value] of Object.entries(input)) {
           if (value !== null) {
-            if (typeof value !== 'string') fail(`${key}: 생성 설정 ID나 null을 줘.`)
+            if (typeof value !== 'string') fail(t({ ko: `${key}: 생성 설정 ID나 null을 줘.`, en: `${key} must be the ID of saved settings or null.` }))
             const profile = library.find(item => item.id === value)
-            if (!profile) fail(`생성 설정 목록에 없는 설정이야: ${value}`, 404)
+            if (!profile) fail(t({ ko: `생성 설정 목록에 없는 설정이야: ${value}`, en: `These settings are not in the list: ${value}` }), 404)
             assertAdapter(DEFAULTS[key], profile)
           }
           next[key] = value
@@ -1174,26 +1209,27 @@ export function createService(conai, store = createStore(conai.db)) {
     requiredText(body.project_id, 'project_id')
     if (action === 'rename_project') return store.rename(owner, body.project_id, body.name)
     if (action === 'archive_project') {
-      if (typeof body.archived !== 'boolean') fail('archived: 참/거짓 값이 필요해.')
+      if (typeof body.archived !== 'boolean') fail(t({ ko: 'archived: 참/거짓 값이 필요해.', en: 'archived must be true or false.' }))
       return store.archive(owner, body.project_id, body.archived)
     }
     if (action === 'duplicate_project') {
       const source = store.get(owner, body.project_id)
-      const { profiles, ...copy } = store.create(owner, body.name ?? `${source.name} 사본`, duplicateCanvas(source, randomUUID))
+      const { profiles, ...copy } = store.create(owner, body.name ?? t({ ko: `${source.name} 사본`, en: `${source.name} copy` }), duplicateCanvas(source, randomUUID))
       return copy
     }
     if (action === 'delete_project') {
       // The page runs this for a person or after its commit card; headless tools cannot reach it.
       if (!page) fail('프로젝트 삭제는 캔버스 화면에서 사람이 하거나 승인 카드로 제안해줘.', 403)
       const project = store.get(owner, body.project_id)
-      if (body.name !== undefined && body.name !== project.name) fail('409: 프로젝트 이름이 달라. 목록을 다시 읽고 제안해줘.', 409)
+      if (body.name !== undefined && body.name !== project.name) fail(t({ ko: `409: 프로젝트 이름이 바뀌었어: ${project.name}. 목록을 다시 읽고 제안해줘.`, en: `The project is now named “${project.name}”. Check the list and try again.` }), 409)
       // An upload still in flight would be linked to a take that no longer exists and never be released.
-      if (project.takes.some(take => ['preparing', 'submitting'].includes(take.status))) fail('생성 준비 중인 take가 있어. 끝난 뒤 지워줘.', 409)
+      const starting = project.takes.find(take => ['preparing', 'submitting'].includes(take.status)), startingCut = starting && nodeOf(starting.snapshot, starting.cutId).data.name
+      if (starting) fail(t({ ko: `생성을 준비하는 중이야: ${project.name}의 ${startingCut}. 끝난 뒤 지워줘.`, en: `“${startingCut}” in “${project.name}” is still being prepared. Delete the project when it is done.` }), 409)
       for (const item of project.exports.filter(item => item.timeline && !terminal(item.status))) {
-        if (!terminal((await editor.wait(owner, project.id, item.id, 0, signal)).status)) fail('내보내기가 진행 중이야. 완료하거나 취소한 뒤 지워줘.', 409)
+        if (!terminal((await editor.wait(owner, project.id, item.id, 0, signal)).status)) fail(t({ ko: `내보내기가 진행 중이야: ${project.name}. 완료하거나 취소한 뒤 지워줘.`, en: `“${project.name}” is being exported. Wait for it to finish or cancel it, then delete the project.` }), 409)
       }
       for (const chain of project.chains.filter(chain => !terminal(chain.status))) {
-        if (!terminal((await settleChain(owner, project.id, chain.id)).status)) fail('이어 생성이 진행 중이야. 취소한 뒤 지워줘.', 409)
+        if (!terminal((await settleChain(owner, project.id, chain.id)).status)) fail(t({ ko: `이어 생성이 진행 중이야: ${project.name}. 취소한 뒤 지워줘.`, en: `A chain is running in “${project.name}”. Cancel it, then delete the project.` }), 409)
       }
       store.remove(owner, project.id)
       return { id: project.id, deleted: true, cleanupErrors: await releaseUploads(owner) }
@@ -1226,10 +1262,10 @@ export function createService(conai, store = createStore(conai.db)) {
       const seconds = waitArg(body.wait_seconds)
       let takeId = body.take_id
       if (!takeId) {
-        requiredText(body.cut_id, 'take_id 또는 cut_id')
+        requiredText(body.cut_id, t({ ko: 'take_id 또는 cut_id', en: 'take_id or cut_id' }))
         const node = generatorOf(project, body.cut_id)
         takeId = project.takes.filter(take => take.cutId === body.cut_id).at(-1)?.id
-        if (!takeId) fail(node.kind === 'gen' ? '이 생성 노드에는 아직 take가 없어. run_cut으로 먼저 생성해줘.' : '이 컷에는 아직 take가 없어. run_cut이나 run_chain으로 먼저 생성해줘.')
+        if (!takeId) fail(t({ ko: `아직 take가 없어: ${node.data.name}. ${node.kind === 'gen' ? 'run_cut으로' : 'run_cut이나 run_chain으로'} 먼저 생성해줘.`, en: `“${node.data.name}” has no take yet. Generate it first.` }))
       }
       const take = await waitTake(owner, project.id, takeId, seconds, signal)
       return { ...safeTake(take), revision: store.get(owner, project.id).revision }
@@ -1249,7 +1285,7 @@ export function createService(conai, store = createStore(conai.db)) {
     expected(project, body.expected_revision)
     if (action === 'accept_fingerprint') {
       const node = nodeOf(project, body.id), next = structuredClone(project)
-      const resolved = node.kind === 'bundle' ? await bundleState(node, project, new Map()) : await conai.media.resolve(node.data.ref)
+      const resolved = node.kind === 'bundle' ? await bundleState(node, project, new Map()) : await resolveMedia(node.data.ref, node.data.name)
       nodeOf(next, node.id).data.fingerprint = resolved.fingerprint
       if (resolved.members) nodeOf(next, node.id).data.members = resolved.members
       save(owner, project, next); store.setChecks(owner, project.id, { [node.id]: { status: 'ready', fingerprint: resolved.fingerprint, ...(resolved.members ? { members: resolved.members } : {}) } })
@@ -1257,13 +1293,13 @@ export function createService(conai, store = createStore(conai.db)) {
     }
     if (action === 'undo') {
       const log = store.lastLog(project.id)
-      if (!log) fail('되돌릴 어시스턴트 배치가 없어.')
+      if (!log) fail(t({ ko: '되돌릴 어시스턴트 배치가 없어.', en: 'There are no changes of the assistant to undo.' }))
       return editResult(store.undo(owner, project, log))
     }
     if (action === 'apply_ops' || action === 'human_review') {
-      if (action === 'human_review' && actor !== 'human') fail('검수는 사람이 직접 해줘.', 403)
+      if (action === 'human_review' && actor !== 'human') fail(t({ ko: '검수는 사람이 직접 해줘.', en: 'Only a person can review a take.' }), 403)
       const ops = structuredClone(typeof body.ops === 'string' ? JSON.parse(body.ops) : body.ops)
-      if (!Array.isArray(ops)) fail('ops 배열이 필요해.')
+      if (!Array.isArray(ops)) fail(t({ ko: 'ops 배열이 필요해.', en: 'ops must be a list.' }))
       const metadata = new Map(), cache = new Map()
       // A new cut gets the default cut profile, a new generation node the library's only generation profile; nothing else is guessed.
       const gens = project.profiles.filter(profile => roleOf(profile) === 'gen')
@@ -1288,8 +1324,8 @@ export function createService(conai, store = createStore(conai.db)) {
               if (record) metadata.set(op, { fingerprint: bundleFingerprint(node, record), members: record.members.map(member => ({ kind: member.kind })) })
               continue
             }
-            const resolved = await cached(cache, `media:${canonical(ref)}`, () => conai.media.resolve(ref))
-            if (!resolved.mimeType.startsWith(`${kind === 'frame' ? 'image' : kind}/`)) fail('가져올 소재 종류와 파일 형식이 달라.')
+            const resolved = await cached(cache, `media:${canonical(ref)}`, () => resolveMedia(ref, op.name))
+            if (!resolved.mimeType.startsWith(`${kind === 'frame' ? 'image' : kind}/`)) fail(t({ ko: `가져올 소재 종류와 파일 형식이 달라: ${op.name ?? resolved.name}`, en: `The file is not of this kind: ${op.name ?? resolved.name}` }))
             const info = ref.source === 'library' ? await cached(cache, `info:${canonical(ref)}`, () => call('get_image_metadata', { composite_hash: ref.compositeHash })) : ref.source === 'audio' ? await cached(cache, `info:${canonical(ref)}`, () => call('get_audio_candidate', { candidate_id: ref.candidateId })) : {}
             let duration = info.duration_seconds ?? info.duration
             if ((kind === 'audio' || kind === 'video') && resolved.path && !duration) duration = await probeDuration(resolved.path, signal)
@@ -1298,6 +1334,12 @@ export function createService(conai, store = createStore(conai.db)) {
         }
       }
       const allowed = ops.filter(op => !metadata.get(op)?.error)
+      // What the person deletes leaves the timeline in the same step of the history. The assistant takes the clips off first (applyOps refuses otherwise).
+      if (actor === 'human') {
+        const leaving = new Set(allowed.filter(op => (op?.op ?? op?.type) === 'remove').map(op => op.id))
+        const clips = base.timeline?.clips.filter(clip => leaving.has(clip.nodeId)) ?? []
+        if (clips.length) base = { ...base, timeline: applyTimeline(base, clips.map(clip => ({ op: 'remove', id: clip.id })), randomUUID).timeline }
+      }
       const result = applyOps(base, allowed, body.expected_revision, randomUUID, action === 'human_review' ? 'human' : 'assistant')
       for (const applied of result.applied) {
         const original = allowed.find(op => canonical(op) === canonical(applied.op)), resolved = metadata.get(original)
@@ -1320,11 +1362,11 @@ export function createService(conai, store = createStore(conai.db)) {
           const settings = store.settings(owner)
           if (!settings.cutProfileId) store.setSettings(owner, { ...settings, cutProfileId: autoProfile.id })
         }
-        store.save(owner, project, result.project, actor === 'assistant' ? { ops: result.applied.map(item => ({ op: item.op.op ?? item.op.type, id: item.id })), actor } : null)
+        store.save(owner, project, result.project, actor === 'assistant' ? { ops: result.applied.map(item => ({ op: item.op.op ?? item.op.type, id: item.id })), actor } : null, true)
       })()
       return { revision: result.revision, applied: result.applied, rejected: result.rejected, tempIds: result.tempIds, ...(autoUsed ? { autoProfile: profileSummary(autoProfile) } : {}) }
     }
-    fail(`모르는 요청이야: ${action}`)
+    fail(t({ ko: `모르는 요청이야: ${action}`, en: `Unknown request: ${action}` }))
   }
   return { dispatch, store, runChain, render: editor.run, async finished({ jobId, status, history }) {
     const rows = store.byJob(jobId)
@@ -1341,11 +1383,13 @@ export function createService(conai, store = createStore(conai.db)) {
   } }
 }
 export function activate(conai) {
-  const service = createService(conai)
+  const store = createStore(conai.db)
+  store.closeInterrupted(item => textFor(item, START_INTERRUPTED))
+  const service = createService(conai, store)
   const common = { project_id: { type: 'string' }, expected_revision: { type: 'integer', minimum: 0 } }
   // A null cursor is the same as an omitted one (the first page).
   const cursor = { type: ['string', 'null'] }, wait = { type: 'number', minimum: 0, maximum: 120 }
-  conai.onJob((data, context) => data.export_id ? service.render(data, context) : service.runChain(data, context))
+  conai.onJob((data, context) => storage.run(data.language, () => data.export_id ? service.render(data, context) : service.runChain(data, context)))
   const definitions = [
     ['list_projects', 'read', { offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1 }, query: { type: 'string' }, sort: { type: 'string', enum: ['updated', 'name', 'created'] }, archived: { type: 'boolean' } }, []],
     ['manage_project', 'organize', { project_id: common.project_id, action: { type: 'string', enum: ['rename', 'archive', 'duplicate'] }, name: { type: 'string' }, archived: { type: 'boolean' } }, ['project_id', 'action']],
@@ -1366,7 +1410,7 @@ export function activate(conai) {
     description: {
       read_timeline: 'Read the editable timeline: output format, duration in seconds, history and page of clips. Use clip id (not nodeId) to edit. at and end are absolute timeline seconds. in and out refer to the original media. Non-null nextCursor continues the list.',
       edit_timeline: 'Atomic timeline actions with expected_revision from read_timeline. Seconds, absolute playhead. add {track:video|overlay|audio,nodeId,takeId?,at?,in?,out?}. Add captions and style in one action, e.g. {"op":"add","track":"text","at":0.25,"end":1.75,"text":"Hello","color":"#ffffff"}. Set caption times with at and end (absolute seconds), never out. Layers can use end or out, never both. set {id,fields} edits the specified clip. Verify each clip at/end after edits. split {id,time}; cut {id,from,to} closes the gap; duplicate/remove {id}; move {id,index} (video, 0-based) or {id,at}; format {aspect:16:9|9:16|1:1,resolution:720|1080,fps:24|30|60}; undo/redo alone. Each object has op. Fields speed,volume,fadeIn,fadeOut,transition (incoming dissolve), fit (contain or cover on main video), x,y,scale,opacity (0..1), size,color (#RRGGBB),stroke,align. Changing takeId replaces only that clip. export_sequence timeline:true renders MP4.',
-      list_projects: 'List account-owned video canvas projects (40 per page by default) with total and nextOffset. query searches names; sort updated|name|created; archived:true lists only archived projects. Rows carry cutCount and a cover composite hash.',
+      list_projects: 'List account-owned video canvas projects (40 per page by default) with total and nextOffset. query searches names; sort updated|name|created; archived:true lists only archived projects. Rows carry nodeCount, cutCount, clipCount and a cover composite hash.',
       manage_project: 'Rename (name), archive/unarchive (archived, default true) or duplicate (optional name) a project. Duplicates copy nodes, edges and sequence with fresh IDs (nodes keep their settings from the account library), not takes/extractions/exports. Deletion is only offered on the canvas page.',
       workflow_options: 'List image and sound workflows: usable/reason and the detected Director/seed fields, adjustable Director defaults (override keys) and other simple marked fields (extraFields) for cuts; `generator` {usable, reason, output (a guess: say video for a video workflow), promptFieldId, seedFieldId, imageFieldIds, imageFields} for generation nodes; plus active ComfyUI servers and routing tags. presets:true (administrators) adds the app generation presets {id, name, instruction, kind comfyui|nai, usable, workflowId, hasGuide, guideSkill}; skills:true (administrators) adds the skill sections a profile guide can link {skillId, name, enabled, sections [{path, title}], groups [{path, title, count}]}. Both are left out for other accounts. `upscale` {usable, reason, videoFields [{id, label}], seedFieldId} is the workflow as an upscale setting. Also returns the account\'s settings library shared by all its projects, `profiles` (each with role cut|gen|upscale and revision, the expected_profile_revision of a save of that entry), and `settings` {cutProfileId, upscaleProfileId}: the defaults new cuts and upscales use. Cut profile: apply_ops profile {workflowId, label?, serverId|serverTag?, overrides?, inputs?}. Generation profile: apply_ops profile {workflowId, output: video|image|audio, label?, promptFieldId?, seedFieldId?, imageFieldIds?, exposedFieldIds?, fixedInputs?, instruction?, guide?, serverId|serverTag?} or apply_ops preset {id, output?, label?, promptFieldId?, seedFieldId?, imageFieldIds?} to copy a preset (NovelAI presets only this way). Upscale profile: apply_ops profile {workflowId, videoFieldId (one of upscale.videoFields), fixedInputs?, seedFieldId?, label?, serverId|serverTag?}; its result is a video.',
       export_sequence: 'Render one MP4 into the library. For the complete edited timeline including overlays, text, audio and dissolves use timeline:true and expected_revision from read_timeline. request_id deduplicates retries. Without timeline or cut_ids an edited timeline is rendered, otherwise original representative takes are joined (at least two). timeline:false or explicit cut_ids always joins the originals. Missing media blocks export. Read id/status/jobId/progress/resultHash/warnings with export_id, wait_seconds (0..120), cancel:true to stop.',
@@ -1392,7 +1436,8 @@ export function activate(conai) {
     },
   })
   conai.onRequest(async ({ body, account }, context = {}) => {
-    try { return await service.dispatch(body, account, 'human', { signal: context.signal, page: true }) }
+    const { language, ...request } = body ?? {}
+    try { return await storage.run(typeof language === 'string' ? language : undefined, () => service.dispatch(request, account, 'human', { signal: context.signal, page: true })) }
     catch (error) { return { ok: false, status: error.status ?? 400, error: error.message, ...(error.outcome ? { outcome: error.outcome } : {}) } }
   })
   conai.hooks.on('generation.finished', event => service.finished(event))

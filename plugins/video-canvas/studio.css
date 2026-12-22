@@ -1,207 +1,170 @@
-/* The timeline and node graph share the project header and the same selection. */
-body.conai-app { min-height:0 }
-.conai-app > .conai-header { min-height:48px; padding-block:7px }
-#project-bar { flex-wrap:nowrap }
-#project-bar .conai-title, #project-title-input { max-width:min(26vw,30ch); min-width:0 }
-#project-bar .conai-segmented { flex-wrap:nowrap }
-#project-bar .conai-segmented button { font-size:13px; padding-inline:16px }
-#studio-assets, #studio-properties, body:not(.timeline-view) :is(#studio-format,#studio-check,#studio-export),
-.timeline-view #project-bar :is(.node-tool,#toggle-inspector) { display:none }
-#studio-format { color:var(--conai-muted-foreground); font-size:12px; font-weight:500 }
-#studio-format:hover { color:var(--conai-foreground) }
-#studio { --pad:clamp(12px,1.1vw,18px); --stack:12px; --toolbar:46px; --rail:clamp(244px,20vw,324px); --properties:clamp(290px,22vw,374px); display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; font-size:13px }
-.studio-row,.studio-setting { display:flex; align-items:center; gap:var(--conai-text-inset); min-width:0 }
-.studio-end { justify-content:flex-end }
-.studio-top { position:relative; display:grid; grid-template-columns:var(--rail) minmax(0,1fr) var(--properties); flex:1; min-height:0 }
-.studio-bin, #studio-props { display:flex; flex-direction:column; min-width:0; min-height:0; gap:var(--stack); padding-inline:var(--pad); background:var(--conai-background) }
-.studio-bin { border-right:1px solid var(--conai-line) }
-#studio-props { border-left:1px solid var(--conai-line) }
-#studio .conai-tabs { flex:none; flex-wrap:nowrap; gap:clamp(12px,1.2vw,22px); overflow:auto; scrollbar-width:none }
-#studio .conai-tabs button { min-height:40px }
-#studio .conai-tabs button::after { bottom:0 }
-#bin-tools .conai-search { min-width:0; flex:1; margin:0 }
-#bin-status { font-size:12px }
-#bin-tools,#bin-status { flex-shrink:0 }
-#bin-items { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-content:start; grid-auto-rows:max-content; gap:11px 10px; overflow:auto; padding:2px 2px 12px; margin-inline:-2px; scrollbar-width:thin }
-#bin-items.studio-list { grid-template-columns:1fr; gap:0 }
-#bin-items .conai-empty, #bin-items [data-studio=bin-more] { grid-column:1/-1 }
-.studio-source .conai-media { flex:none; display:grid; place-items:center; width:100%; aspect-ratio:16/9; color:var(--conai-muted-foreground) }
-.studio-source[draggable] { cursor:grab }
-.studio-source:hover .conai-media { outline:1px solid var(--conai-muted-foreground) }
-.studio-source .conai-media-body { padding-top:5px; width:100% }
-.studio-source .studio-add { background:transparent; border:1px dashed var(--conai-line) }
-.studio-source img { position:absolute; inset:0; -webkit-user-drag:none }
-.studio-list .studio-source { display:flex; flex-direction:row; align-items:center; gap:10px; padding:8px; border-bottom:1px solid var(--conai-line) }
-.studio-list .studio-source .conai-media { flex:none; width:40px; aspect-ratio:1 }
-.studio-list .studio-source .conai-media-body { min-width:0; padding:0 }
+/* The timeline editor: 소재 | preview | 속성 over the tracks. The preview takes what the fixed height of the tracks leaves. */
+#studio { --transport: 40px; --tools: 40px; --dock: calc(var(--tools) + 238px); --conai-label-width: 56px; display: grid; flex: 1; grid-template: minmax(0, 1fr) auto / 274px minmax(0, 1fr) 303px; min-width: 0; min-height: 0 }
+.studio-row { display: flex; align-items: center; gap: 6px; min-width: 0 }
+.studio-panel { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--conai-background) }
+#studio-bin { grid-area: 1 / 1; border-right: 1px solid var(--conai-line) }
+#studio-props { grid-area: 1 / 3; border-left: 1px solid var(--conai-line) }
+:is(.studio-panel, .inspector) .conai-sheet-head { min-height: 44px }
+:is(.studio-panel, .inspector) .conai-tabs { gap: 0 16px }
+.studio-panel:lang(en) .conai-tabs { gap: 0 12px }
+@media (pointer: fine) { .studio-panel .conai-tabs > button { min-width: 24px } }
+[data-panel-close] { display: none }
+.studio-find { flex: none; padding: 12px 16px 8px }
+.studio-find > .conai-search { flex: 1 }
+#bin-items { display: grid; flex: 1; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: max-content; align-content: start; gap: 12px 8px; min-height: 0; padding: 4px 16px 16px; overflow-y: auto; overscroll-behavior: contain }
+#bin-items.studio-list { display: block; padding-inline: 8px }
+#bin-items > :is(.conai-empty, [data-studio]) { grid-column: 1 / -1 }
+.studio-source .conai-media { display: grid; flex: none; place-items: center; width: 100%; aspect-ratio: 16 / 9; color: var(--conai-muted-foreground) }
+.studio-source[draggable] { cursor: grab }
+.studio-source .conai-media-body { padding-top: 6px }
+.studio-source img { position: absolute; inset: 0; -webkit-user-drag: none }
+.studio-list .studio-source { flex-direction: row; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 0 8px }
+.studio-list .studio-source .conai-media { width: 32px; aspect-ratio: 1 }
+.studio-list .studio-source .conai-media-body { padding: 0 }
 
-/* Monitor coordinates use the exact letterboxed rectangle shared by the canvas and its handles. */
-.studio-monitor { display:grid; grid-template-rows:minmax(0,1fr) var(--toolbar); padding:var(--stack) var(--pad) 0; min-height:0; min-width:0 }
-#studio-screen { position:relative; container-type:size; background:#080808; display:grid; place-items:center; border-radius:var(--conai-radius); overflow:hidden }
-#studio-frame { position:relative; width:min(100cqw,calc(100cqh * var(--ratio))); height:min(100cqh,calc(100cqw / var(--ratio))) }
-#studio-player { width:100%; height:100%; display:block; cursor:pointer }
-#studio-empty { position:absolute; inset:0; display:flex; flex-wrap:wrap; align-items:center; justify-content:center; align-content:center; gap:8px }
-#studio-box { position:absolute; touch-action:none; cursor:move; user-select:none; outline:1px solid white; box-shadow:0 0 4px #0007; min-width:8px; min-height:8px }
-#studio-box::before, #studio-box::after, #studio-box button { content:""; position:absolute; width:8px; height:8px; min-height:0; padding:0; border-radius:2px; background:#fff; box-shadow:0 1px 4px #0007 }
-#studio-box::before { top:-4px; left:-4px }
-#studio-box::after { top:-4px; right:-4px }
-#studio-box button { bottom:-5px; right:-5px; cursor:nwse-resize; width:11px; height:11px }
-#studio-box button::after { position:absolute; inset:-7px; content:"" }
-#studio-previewing { position:absolute; top:8px; left:8px; max-width:96%; white-space:normal }
-#studio-notices { position:absolute; bottom:8px; left:8px; right:8px; pointer-events:none; max-height:95%; overflow:auto }
-#studio.cinema .studio-monitor { position:fixed; z-index:12; inset:0; background:var(--conai-background) }
-.studio-transport { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; min-width:0 }
-.studio-transport .studio-row { gap:4px }
-#studio-play svg { width:20px; height:20px }
-.studio-clock, .studio-fig, #studio-time, #studio input[type=number] { font:12px var(--conai-font-mono); font-variant-numeric:tabular-nums }
-#studio-time { padding:3px 0; width:9ch; min-height:26px; background:transparent }
-#studio-total { white-space:nowrap }
-#studio-aspect { padding-inline:6px }
+/* The canvas and its handles share the exact letterboxed rectangle. */
+.studio-monitor { display: grid; grid-area: 1 / 2; grid-template-rows: minmax(0, 1fr) var(--transport); min-width: 0; min-height: 0; background: var(--conai-background) }
+#studio-screen { position: relative; display: grid; place-items: center; overflow: hidden; container-type: size }
+#studio.cinema #studio-screen { background: #000 }
+/* a frame that is not there yet; one that comes at once shows no spinner */
+#studio-loading { position: absolute; inset: 0; width: 24px; height: 24px; margin: auto; color: #fff; animation: conai-spin .8s linear infinite, studio-late 0s .4s both }
+@keyframes studio-late { from { opacity: 0 } }
+#studio-frame { position: relative; width: min(100cqw, calc(100cqh * var(--ratio))); height: min(100cqh, calc(100cqw / var(--ratio))); background: #000 }
+#studio-player { display: block; width: 100%; height: 100%; cursor: pointer }
+#studio-empty { position: absolute; inset: 0; display: flex; flex-wrap: wrap; align-content: center; align-items: center; justify-content: center; gap: 8px; background: color-mix(in srgb, var(--conai-background) 92%, #000) }
+#studio-box { position: absolute; min-width: 8px; min-height: 8px; outline: 1px solid #fff; box-shadow: 0 0 4px #0007; cursor: move; touch-action: none; user-select: none }
+#studio-box > button { position: absolute; right: -6px; bottom: -6px; width: 12px; height: 12px; min-height: 0; padding: 0; border-radius: 2px; background: #fff; box-shadow: 0 1px 4px #0007; cursor: nwse-resize }
+#studio-box > button::after { content: ""; position: absolute; inset: -12px }
+#studio-previewing { position: absolute; top: 8px; left: 50%; max-width: calc(100% - 16px); translate: -50% 0; background: var(--conai-scrim); color: #fff }
+#studio.cinema .studio-monitor { position: fixed; z-index: 12; inset: 0 }
+.studio-transport { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; min-width: 0; padding: 0 8px 0 16px }
+.studio-transport > .studio-row { gap: 4px }
+.studio-end { justify-content: flex-end }
+#studio-play svg { width: 20px; height: 20px }
+.studio-clock { display: flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap }
+.studio-clock, .studio-fig, #studio-time, #studio input[type=number] { font-family: var(--conai-font-mono); font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums }
+#studio-total::before { content: '/ ' }
+#studio-time { width: 9ch; min-height: 26px; padding: 0; background: transparent }
 
-/* Clip properties */
-#prop-body { display:flex; flex:1; flex-direction:column; gap:var(--stack); min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; padding:2px var(--conai-edge) var(--pad); margin:0 calc(-1 * var(--conai-edge)) }
-#prop-body > * { flex-shrink:0 }
-#prop-body :is(select,input,textarea,label) { min-width:0 }
-#prop-body input[type=number] { appearance:textfield; width:100%; padding-inline:8px }
-#prop-body input[type=number]::-webkit-inner-spin-button { appearance:none }
-#prop-body .studio-setting input[type=color] { padding:1px; width:42px; flex:none }
-#prop-body label { margin:0 }
-#prop-body .studio-row > select { flex:1 }
-#prop-body .studio-row > select[data-field=mode] { flex:0 0 82px }
-#prop-body .studio-row .studio-pct { width:64px }
-#prop-body .studio-gen { flex:1 0 96px; resize:vertical; width:100% }
-#prop-body .studio-caption { min-height:60px; resize:vertical; font-size:14px }
-#prop-body .vc-review input { flex-basis:100% }
-#prop-body .studio-rule { border-top:1px solid var(--conai-line); margin-block:2px }
-.studio-setting { gap:10px; font-size:12px }
-.studio-setting > span:first-child { flex:0 0 54px; color:var(--conai-muted-foreground) }
-.studio-setting > :is(input,label,.studio-range,.conai-segmented) { flex:1 }
-.studio-range { display:grid; flex:1; grid-template-columns:minmax(0,1fr) 10px minmax(0,1fr); align-items:center; gap:4px }
-.studio-pct { position:relative; display:flex; align-items:center; min-width:0 }
-#prop-body .studio-pct input[type=number] { margin-top:0; padding-right:22px }
-.studio-pct span { position:absolute; right:7px; font-size:12px; color:var(--conai-muted-foreground); pointer-events:none }
-.studio-takes { display:flex; gap:9px; overflow:auto; padding:3px; margin:-3px; scrollbar-width:thin }
-.studio-takes > button { flex:0 0 calc(50% - 4.5px) }
-.studio-takes .conai-media { aspect-ratio:16/9; width:100%; display:grid; place-items:center }
-.studio-takes img { position:absolute; inset:0 }
-#studio .studio-bin .conai-media-body { padding-top:3px }
-.studio-run { margin-top:auto; position:sticky; bottom:calc(-1 * var(--pad)); padding:6px 0; background:var(--conai-background) }
-.studio-run button { flex:1 }
-.studio-compare { display:flex; gap:12px; flex-wrap:wrap; width:min(850px,80vw) }
-.studio-compare > div { display:grid; gap:8px; flex:1 1 240px; min-width:0 }
-.studio-compare video { width:100%; max-height:56vh; background:#000 }
-#modal:has(.studio-compare) { max-width:95vw; width:max-content }
+/* Properties: rows in groups with a hairline between them */
+#prop-body { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 8px 16px; overflow-y: auto; overscroll-behavior: contain }
+#prop-body > * { flex-shrink: 0 }
+#prop-body :is(label, .conai-kv) { margin: 0 }
+#prop-body > :is(.studio-row, .conai-alert, .studio-takes, textarea, .vc-review, button) { margin-bottom: 10px }
+#prop-body > .studio-row > :is(input, select) { flex: 1; min-width: 0 }
+#prop-body > .studio-row > select[data-field=mode] { flex: 0 0 88px }
+#prop-body > .conai-kv + button { margin-top: 16px }
+.studio-group { padding: 6px 0 }
+.studio-group:not(:last-child) { border-bottom: 1px solid var(--conai-line) }
+.studio-group .conai-field-row { min-height: max(38px, calc(var(--conai-field-height) + 4px)) }
+.studio-fields { display: flex; align-items: center; gap: 6px; min-width: 0 }
+.studio-fields > :is(.studio-num, .conai-segmented) { flex: 1; min-width: 0 }
+.studio-fields > .conai-segmented > button { padding: 0 4px }
+.studio-fields > .studio-fig { flex: 1; text-align: right }
+.studio-num { position: relative; display: block; min-width: 0 }
+#prop-body .studio-num > input { display: block; appearance: textfield; width: 100%; min-width: 0; margin: 0; padding: 0 26px 0 8px; line-height: 1 }
+.studio-num > input[aria-invalid=true] { border-color: var(--conai-destructive) }
+.studio-num > span { position: absolute; top: 50%; right: 8px; translate: 0 -50%; color: var(--conai-muted-foreground); font-size: var(--conai-text-2xs); pointer-events: none }
+#prop-body > .studio-row > .studio-num { flex: 0 0 64px }
+.studio-fields > input[type=color] { flex: none; width: 42px; padding: 2px }
+.studio-caption { display: block; width: 100%; min-height: 60px; margin-bottom: 6px }
+.studio-detach { width: 100%; margin-top: var(--conai-text-inset) }
+.studio-gen { width: 100%; min-height: 96px }
+.studio-takes { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0 6px }
+.studio-takes > button { flex: 0 0 calc(50% - 4px) }
+.studio-takes .conai-media { display: grid; place-items: center; width: 100%; aspect-ratio: 16 / 9 }
+.studio-takes img { position: absolute; inset: 0 }
+.studio-run { position: sticky; bottom: -8px; margin: auto 0 -8px !important; padding: 10px 0 12px; background: var(--conai-background) }
+.studio-run > button { flex: 1 }
+.studio-compare { display: flex; flex-wrap: wrap; gap: 12px }
+.studio-compare > div { display: grid; flex: 1 1 240px; gap: 8px; min-width: 0 }
+.studio-compare video { width: 100%; max-height: 56vh; background: #000 }
+@media (min-width: 600px) { #modal:has(.studio-compare) { width: min(900px, calc(100vw - 32px)); max-width: none } }
 
-.studio-dock[style*="height"] { max-height:max(132px,calc(100% - 190px)) }
-.studio-dock .vc-seq-resize { touch-action:none }
-.studio-dock #studio-tracks { flex:auto }
-.studio-dock { position:relative; border-top:1px solid var(--conai-line); display:flex; flex-direction:column; flex:0 1 auto; min-height:0; max-height:48% }
-.studio-bar { height:var(--toolbar); padding-inline:10px; gap:4px; flex:none; overflow-x:auto; scrollbar-width:thin }
-.studio-bar :is(button.ghost,button.sm) { padding-inline:9px; font-size:12px }
-.studio-divider { height:17px; border-left:1px solid var(--conai-line); margin:0 6px }
-#studio-jobs { flex:none; white-space:nowrap; font-size:12px }
-#studio-zoom { min-width:48px; width:clamp(60px,7vw,110px); height:3px; padding:0; accent-color:var(--conai-foreground) }
-.workspace { min-height:0 }
-.workspace .vc-seq-export { width:min(calc(var(--vc-th) * 16 / 9),32cqw) }
-.workspace .vc-seq-list { padding-bottom:var(--conai-edge) }
-.workspace .vc-seq-player { max-width:min(95%,calc((100vh - 294px) * 16 / 9)) }
-.workspace .vc-controls { bottom:var(--conai-text-inset) }
-.workspace .vc-dock:has(.vc-seq-player:not([hidden])) { z-index:8 }
-@media(max-width:1199px) {
-  #studio { --rail:230px; --properties:286px; --stack:10px }
-  #studio-format { display:none }
-  #project-bar { gap:4px }
-  #project-bar .conai-title { max-width:21vw }
-  #project-bar .conai-segmented button { padding-inline:11px; font-size:12px }
-  .studio-bar { padding-inline:6px; gap:2px }
-  .studio-divider { margin-inline:3px }
+/* The tracks: their height is the same however many there are, so the preview never moves. */
+.studio-dock { position: relative; display: flex; grid-area: 2 / 1 / auto / -1; flex-direction: column; height: min(var(--dock), 48vh); min-height: 132px; border-top: 1px solid var(--conai-line) }
+.studio-dock[style*=height] { max-height: max(132px, calc(100vh - var(--conai-toolbar-height) - 200px)) }
+.studio-bar { flex: none; gap: 2px; height: var(--tools); padding: 0 8px; border-bottom: 1px solid var(--conai-line) }
+.studio-bar > .ghost { padding: 0 10px; font-size: var(--conai-text-xs) }
+/* the English track names beside a finger-sized lock; phones show the icons only */
+@container (min-width: 600px) { .vc-track-space:lang(en) { --aside: 130px } }
+/* fingers: the area to press is wider than the button; tracks.mjs says how much room the clips and the handles leave it */
+@media (pointer: coarse) {
+  .vc-track-bed button.vc-track-dissolve { overflow: visible }
+  .vc-track-bed button.vc-track-dissolve::before { content: ""; position: absolute; inset-block: -15px -9px; left: 50%; width: clamp(100%, calc(var(--short) * var(--px) / 2), 40px); translate: -50% 0 }
+  .vc-track-bed button.vc-track-dissolve[data-between]::before { width: clamp(0px, calc(var(--duration) * var(--px) - 48px), 40px) }
 }
-@media(max-width:1035px) {
-  #studio { --properties:clamp(265px,32vw,320px); --rail:0px; --pad:12px }
-  .studio-bin { display:none }
-  #studio.bin-open .studio-bin { display:flex; position:absolute; z-index:10; inset:0 auto 0 0; width:min(310px,96%); box-shadow:var(--conai-float-shadow) }
-  .timeline-view #studio-assets { display:flex }
-  .studio-monitor { grid-column:2 }
-  .studio-setting > span:first-child { flex-basis:50px }
-  .studio-setting { gap:6px }
-  #prop-body .studio-row > select[data-field=mode] { flex-basis:72px }
-  #prop-body .studio-row .studio-pct { width:50px }
-  #prop-body .studio-row > select { padding-inline:4px }
-  .studio-clock,#studio-time,#studio-total { font-size:11px }
-  #studio .conai-tabs { gap:14px }
+.studio-divider { height: 16px; margin: 0 8px; border-left: 1px solid var(--conai-line) }
+#studio-zoom { width: 96px; margin: 0 4px }
+#studio-touch, #studio-properties { display: none }
+
+@media (max-width: 1199px) { #studio { grid-template-columns: 230px minmax(0, 1fr) 286px } }
+@media (min-width: 1100px) { #studio-assets { display: none } }
+@media (min-width: 1100px) and (max-width: 1199px) { #studio:lang(en) { grid-template-columns: 240px minmax(0, 1fr) 286px } }
+/* 소재 becomes a drawer over the preview */
+@media (max-width: 1099px) {
+  #studio { grid-template-columns: minmax(0, 1fr) 286px }
+  .studio-monitor { grid-area: 1 / 1 }
+  #studio-props { grid-area: 1 / 2 }
+  #studio:not(.bin-open) > #studio-bin { display: none }
+  #studio-bin { z-index: 10; grid-area: 1 / 1; width: 300px; max-width: 100%; box-shadow: var(--conai-float-shadow) }
+  #studio-bin [data-panel-close] { display: flex }
 }
-@media(max-height:750px) {
-  #studio { --stack:8px; --toolbar:39px }
-  #studio .conai-tabs button { min-height:34px }
-  #studio .studio-takes .conai-media { height:60px; aspect-ratio:auto }
-  #prop-body .studio-gen { flex:1 0 72px }
-  #prop-body .studio-run { padding-block:0 }
-  #prop-body .studio-setting input, #prop-body .studio-row select, #prop-body .studio-row input { min-height:30px }
-  .conai-app > .conai-header { padding-block:5px; min-height:45px }
-  .studio-dock { max-height:48% }
-  #studio-tracks .vc-track-space { --ruler:29px; --video:59px; --sound:42px; --caption:32px; --name:18px }
-  #studio-tracks:has([data-lane=overlay], [data-lane=audio] + [data-lane=audio]) .vc-track-space { --video:51px; --sound:35px; --caption:29px; --name:16px; --ruler:26px }
-  .studio-bin .conai-media-body { padding-top:3px }
-  #bin-items { gap:10px 8px }
+/* one column at a time beside the preview */
+@media (max-width: 899px) {
+  #studio, #studio:is(.bin-open, .props-open) { grid-template-columns: minmax(0, 1fr) }
+  #studio.bin-open { grid-template-columns: 260px minmax(0, 1fr) }
+  #studio.props-open { grid-template-columns: minmax(0, 1fr) 260px }
+  #studio.bin-open .studio-monitor { grid-area: 1 / 2 }
+  #studio-bin { width: auto; box-shadow: none }
+  #studio:not(.props-open) > #studio-props { display: none }
+  #studio-props { --conai-label-width: 48px }
+  [data-panel-close], #studio-properties { display: flex }
+  .studio-find, #bin-items, #prop-body { padding-inline: 12px }
+  .studio-bar .vc-word { display: none }
+  .studio-bar > .ghost { width: var(--conai-control-height); padding: 0 }
 }
-@media(max-width:899px) {
-  #project-bar .conai-title { max-width:18vw }
-  #project-bar .ghost, #project-bar .node-tool { padding-inline:7px; font-size:12px }
-  .studio-bar { gap:0 }
-  .studio-bar button.ghost { padding-inline:7px }
-  .workspace.conai-split { flex-direction:row; position:relative; overflow:hidden }
-  .workspace .vc-main { flex:1 }
-  .workspace .canvas { min-height:0; flex:1 }
-  .workspace.conai-split > .inspector { position:absolute; z-index:10; width:min(345px,94%); inset:0 0 0 auto; padding:0 12px 12px; overflow:auto; background:var(--conai-background); box-shadow:var(--conai-float-shadow); border-left:1px solid var(--conai-line) }
-  .workspace .vc-insp-head { margin-top:0; top:0 }
-  .workspace .vc-seq-player.big { max-width:100% }
-  .workspace .vc-dock { max-height:calc(100% - 16px) }
-  .workspace .vc-seq-player { max-height:calc(100vh - 340px) }
-  .workspace .vc-seq-screen { max-height:inherit }
+@media (min-width: 600px) and (max-width: 899px) {
+  #studio { --dock: calc(var(--tools) + 202px) }
+  #studio.bin-open:lang(en) { grid-template-columns: 282px minmax(0, 1fr) }
+  #bin-tabs { gap: 0 8px }
 }
-@media(max-width:745px) {
-  #studio { --properties:0px }
-  .timeline-view #studio-properties { display:flex }
-  #studio-props { display:none }
-  #studio.props-open #studio-props { display:flex; position:absolute; inset:0 0 0 auto; width:min(315px,95%); z-index:10; box-shadow:var(--conai-float-shadow) }
-  #project-bar .conai-title, #studio-check { display:none }
-  #project-bar { gap:2px }
-  #project-bar .conai-segmented button { padding-inline:7px }
-  #studio .studio-monitor { padding-inline:var(--conai-text-inset) }
-  .studio-bar { padding-inline:3px; scrollbar-width:thin }
-  .studio-bar button.conai-icon-button { width:28px; padding-inline:0 }
-  .studio-bar button.ghost { padding-inline:5px }
-  .studio-bar .studio-divider { margin-inline:2px }
-  #studio-zoom { width:50px }
-  #studio .studio-transport { grid-template-columns:1fr auto 1fr }
+@media (pointer: coarse) {
+  #studio { --transport: 44px; --tools: 44px }
+  #studio-time { min-height: 40px }
 }
-@media(min-width:560px) and (max-width:745px) {
-  #project-bar .conai-title { display:block; max-width:20vw; font-size:13px }
-  #studio.props-open { --properties:260px }
-  #studio.props-open #studio-props { grid-column:3; position:static; width:auto; box-shadow:none }
-  #studio.props-open .studio-transport { grid-template-columns:1fr auto auto }
-  #studio.props-open .studio-transport .studio-row { gap:0 }
-  #studio.props-open .studio-transport .conai-icon-button { width:26px; padding-inline:0 }
-  #studio.props-open #studio-aspect { padding-inline:4px }
-  #studio.props-open #studio-time,#studio.props-open #studio-total { font-size:10px }
+/* phones: preview, transport, tracks and one bar for the thumb; the panels rise as sheets to just below the transport */
+@media (max-width: 599px) {
+  #studio, #studio:is(.bin-open, .props-open) { --screen: min(300px, 100vw / var(--ratio)); grid-template: calc(var(--screen) + var(--transport)) minmax(0, 1fr) / minmax(0, 1fr) }
+  .studio-monitor, #studio.bin-open .studio-monitor { grid-area: 1 / 1 }
+  .studio-panel.conai-sheet { position: fixed; top: calc(52px + var(--screen) + var(--transport)); width: auto; border: 0; border-top: 1px solid var(--conai-line); box-shadow: var(--conai-float-shadow) }
+  :is(#studio-bin, #studio-props).conai-sheet { border-inline: 0 }
+  #studio-props { --conai-label-width: 56px }
+  #prop-tabs:lang(en) { gap: 0 8px }
+  .studio-transport { padding: 0 4px 0 12px }
+  .studio-clock { flex-direction: column; align-items: flex-start; gap: 0; line-height: 16px }
+  #studio-time { min-height: 18px }
+  #studio-total { font-size: var(--conai-text-2xs) }
+  #studio-total::before { content: none }
+  .studio-dock, .studio-dock[style*=height] { grid-area: 2 / 1; height: auto !important; max-height: none; min-height: 0 }
+  .studio-bar, #studio-resize { display: none }
+  #studio-tracks { flex: 1 }
+  #studio-touch { display: grid; flex: none; grid-template-columns: repeat(6, 1fr); height: calc(52px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--conai-line) }
+  #studio-touch > button { flex-direction: column; gap: 2px; height: 100%; padding: 0; border-radius: 0; font-size: calc(11px * var(--conai-text-scale)); font-weight: 500 }
 }
-@media(min-width:630px) and (max-width:745px) {
-  #studio-check { display:flex }
-}
-@media(max-width:590px) {
-  #studio-zoom { display:none }
-}
-@media(max-width:520px) {
-  #project-bar { flex-wrap:wrap }
-  #project-bar .conai-icon-button { width:27px }
-  #project-bar .conai-segmented button { font-size:11px; padding-inline:6px }
-  #studio .studio-transport { grid-template-columns:1fr auto auto }
-  #studio-time,.studio-clock,#studio-total { font-size:10px }
-  .studio-transport .studio-row { gap:0 }
-  .studio-transport .conai-icon-button { width:27px; padding-inline:0 }
-  #studio-aspect { padding-inline:3px; font-size:11px }
-  #studio-export { font-size:12px; padding-inline:7px }
-  .studio-dock { max-height:42% }
-  #studio-empty { padding:8px }
-  .studio-bin,#studio-props { min-height:0 }
-}
+
+#modal .conai-kv + .conai-field-row { margin-top: 8px }
+
+/* the joined video's card: its text leaves room for the button at the top and the badges at the bottom */
+.vc-seq-export .vc-export-text { inset: 0 36px 0 0; place-items: center start; padding: 4px 6px; line-height: 1.3; text-align: left; word-break: keep-all }
+.vc-seq-export[data-stale]:has(.error) { opacity: 1 }
+.vc-seq-export .vc-export-text.error { display: -webkit-box; inset: 0 0 auto; padding-bottom: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+
+/* the settings dialog: a setting is its name, its facts (two lines at most) and a line with its use and its actions */
+.vc-set-body > .toolbar { margin-bottom: 4px }
+.vc-set-row .vc-set-facts { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; word-break: keep-all }
+.vc-set-foot { display: flex; align-items: center; gap: 2px; margin-right: -8px }
+/* the default setting has no star button: its place stays, so the actions of all rows line up */
+.vc-set-row:has(.badge) .vc-set-foot { padding-right: calc(var(--conai-control-height) + 2px) }
+.vc-set-foot > .conai-row-meta { flex: 1 }
+@media (pointer: coarse) { .vc-set-body .vc-unused > summary { min-height: 40px } }

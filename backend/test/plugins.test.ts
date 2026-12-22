@@ -217,6 +217,23 @@ test('trusted extensions preserve package, caller, explicit approval and externa
     assert.throws(() => shared.normalizeChatPageSnapshot({ ...page, fields: [{ id: 'text', label: 'Text', type: 'text', value: 'x' }] }))
     assert.throws(() => shared.normalizeChatPageSnapshot({ ...page, data: { api_key: 'secret' } }))
   })
+  await t.test('a screen may name its actions in English, and nothing else may differ from the installed manifest', async () => {
+    const manifest = { apiVersion: 1, id: 'en-probe', name: '시험', version: '1.0.0', description: '', en: { name: 'Probe', pages: { main: 'Main' }, actions: { 'en-probe.run': { label: 'Run' } } },
+      pages: [{ id: 'main', title: '본문', entry: 'index.html', accepts: [], actions: [{ id: 'en-probe.run', label: '실행', description: 'x', effect: 'save', tier: 'commit', schema: { type: 'object', properties: {} } }] }] }
+    assert.throws(() => registry.parsePluginManifest({ ...manifest, en: { actions: { 'en-probe.walk': { label: 'Walk' } } } }), /en-probe\.walk/)
+    const zip = new AdmZip()
+    zip.addFile('plugin.json', Buffer.from(JSON.stringify(manifest))); zip.addFile('index.html', Buffer.from('<p>x</p>'))
+    const installed = (await registry.installPlugin(zip.toBuffer())).plugin.manifest
+    await registry.setPluginEnabled('en-probe', true)
+    const english = shared.pluginInLanguage(installed, 'en')
+    assert.deepEqual([english.name, english.pages[0].title, english.pages[0].actions[0].label], ['Probe', 'Main', 'Run'])
+    const page = (actions: typeof english.pages[0]['actions']) => shared.normalizeChatPageSnapshot({ instanceId: randomUUID(), connectionId: randomUUID(), path: '/ext/en-probe/main', title: 'Main', kind: 'extension', resourceId: '1.0.0', fields: [], actions, revision: randomUUID(), data: {} })
+    registry.validatePluginPageSnapshot(page(installed.pages[0].actions))
+    registry.validatePluginPageSnapshot(page(english.pages[0].actions))
+    assert.throws(() => registry.validatePluginPageSnapshot(page([{ ...english.pages[0].actions[0], label: 'Harmless' }])))
+    assert.throws(() => registry.validatePluginPageSnapshot(page([{ ...english.pages[0].actions[0], effect: 'draft', tier: 'view' }])))
+    await registry.removePlugin('en-probe')
+  })
   await t.test('MCP dispatch keeps registered extension tiers and blocks leaving a dirty editor', async () => {
     const { McpServer } = await import('@modelcontextprotocol/server')
     const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client')

@@ -1,12 +1,13 @@
-import { $, esc, clamp, statusNames, isTerminal, fileUrl, thumbUrl, progressText, fraction, patch, icon } from './util.mjs'
+import { patch, openMenu } from './conai-plugin.js'
+import { t, count } from './lang.mjs'
+import { $, esc, clamp, statusNames, isTerminal, fileUrl, thumbUrl, progressText, fraction, icon, iconButton } from './util.mjs'
 import { s, ctx, nodeById, repTake, cutOrder, profileOf, cutDefault, activeChain, stepOf, cutState, runningWord, allLinks, activeContinuation, DOCK_H } from './state.mjs'
 import { toast } from './toast.mjs'
-import { showMenu } from './menu.mjs'
-import { request, ui, edit, reload, reloadQueued, saveView } from './session.mjs'
+import { announceChain, request, ui, edit, reload, reloadQueued, saveView } from './session.mjs'
 import { confirmDialog } from './dialogs.mjs'
 import { continueFromPrevious, repull, removeEdge } from './actions.mjs'
 
-const secs = value => `${Number(Number(value).toFixed(2))}초`
+const secs = value => `${Number(Number(value).toFixed(2))}${t({ ko: '초', en: 's' })}`
 // ---- lengths: real clip lengths come from the loaded video metadata; the cut's nominal duration only stands in until a result is known ----
 const durations = new Map(), probing = new Set()
 function probe(hash) {
@@ -43,45 +44,53 @@ export function setDockHeight(height, persist = true) {
 // ---- the one state vocabulary on a card (the canvas card says the same words) ----
 function cardState(cut) {
   const state = cutState(cut), percent = state.ratio === null ? '' : ` ${Math.round(state.ratio * 100)}%`
-  if (state.step?.status === 'skipped') return ['건너뜀', '']
-  if (state.key === 'waiting' || state.key === 'queued') return ['대기', '']
-  const working = state.take ? `${runningWord(state.take)}${percent}` : `생성 중${percent}`
-  if (state.key === 'current') return state.step.status === 'extracting' ? ['프레임 뽑는 중', ''] : [working, 'warn']
+  if (state.step?.status === 'skipped') return [stepNames.skipped, '']
+  if (state.key === 'waiting' || state.key === 'queued') return [stepNames.pending, '']
+  const working = `${state.take ? runningWord(state.take) : stepNames.generating}${percent}`
+  if (state.key === 'current') return state.step.status === 'extracting' ? [stepNames.extracting, ''] : [working, 'warn']
   if (state.key === 'generating') return [working, 'warn']
-  if (state.key === 'proposed') return ['승인 대기', 'warn']
+  if (state.key === 'proposed') return [t({ ko: '승인 대기', en: 'Needs approval' }), 'warn']
   if (state.key === 'failed') return [state.word, 'destructive']
   return null
 }
-const stepNames = { pending: '대기', skipped: '건너뜀', extracting: '프레임 뽑는 중', generating: '생성 중', completed: '완료', failed: '실패', cancelled: '취소됨' }
+const stepNames = {
+  pending: t({ ko: '대기', en: 'Waiting' }), skipped: t({ ko: '건너뜀', en: 'Skipped' }), extracting: t({ ko: '프레임 뽑는 중', en: 'Extracting frame' }),
+  generating: t({ ko: '생성 중', en: 'Generating' }), completed: t({ ko: '완료', en: 'Done' }), failed: t({ ko: '실패', en: 'Failed' }), cancelled: t({ ko: '취소됨', en: 'Cancelled' }),
+}
 // ---- strip: one row of cards, a joint between neighbours, the last export in its own column at the right ----
 const sameList = (a, b) => a.length === b.length && a.every((id, index) => id === b[index])
 function jointHtml(cut, link) {
+  const linked = t({ ko: '앞 컷에서 이어진 프레임', en: 'Continues from the previous cut' }), offer = t({ ko: '앞 컷에서 잇기', en: 'Continue from the previous cut' })
   return link
-    ? `<button class="vc-seq-join chained${link.stale ? ' stale' : ''}" data-join="${esc(cut.id)}" data-edge="${esc(link.edge.id)}" title="${link.stale ? '앞 컷에서 이어진 프레임 · 앞 컷이 다시 만들어졌어' : '앞 컷에서 이어진 프레임'}" aria-label="${link.stale ? '앞 컷에서 이어진 프레임, 이전 결과' : '앞 컷에서 이어진 프레임'}" aria-haspopup="menu">${icon('link', 12)}</button>`
-    : `<button class="vc-seq-join" data-join="${esc(cut.id)}" title="앞 컷에서 잇기" aria-label="앞 컷에서 잇기">${icon('plus', 12)}</button>`
+    ? `<button class="vc-seq-join chained${link.stale ? ' stale' : ''}" data-join="${esc(cut.id)}" data-edge="${esc(link.edge.id)}" title="${link.stale ? `${linked} · ${t({ ko: '앞 컷이 다시 만들어졌어', en: 'That cut was generated again' })}` : linked}" aria-label="${link.stale ? `${linked}, ${t({ ko: '이전 결과', en: 'outdated' })}` : linked}" aria-haspopup="menu">${icon('link', 12)}</button>`
+    : `<button class="vc-seq-join" data-join="${esc(cut.id)}" title="${offer}" aria-label="${offer}">${icon('plus', 12)}</button>`
 }
 function itemHtml(cut, index, order, links, length) {
   const take = repTake(cut), badge = cardState(cut), step = stepOf(cut), chain = activeChain()
   const before = order[index - 1]?.id, back = links.find(link => link.target.id === cut.id && link.edge.port === 'start' && link.source.id !== before)
-  const lengthTitle = step?.error ?? (length.real ? '실제 길이' : '예상 길이(결과가 아직 없어)')
-  return `<button class="conai-media-card vc-seq-item" draggable="true" data-seq="${esc(cut.id)}" ${chain?.current === cut.id ? 'data-current' : ''} title="${esc(`${cut.data.name}${step?.error ? ` · ${step.error}` : ''}`)}" aria-label="${esc(cut.data.name)}"><span class="conai-media">${take ? `<img src="${thumbUrl(take.resultHash)}" alt="" loading="lazy">` : '<span class="vc-seq-none">생성 전</span>'}<span class="conai-overlay-badge tl">${index + 1}</span><span class="conai-overlay-badge xs tr" title="${esc(lengthTitle)}">${length.real ? '' : '~'}${secs(length.value)}</span>${badge ? `<span class="conai-overlay-badge br ${badge[1]}">${esc(badge[0])}</span>` : ''}${back ? `<span class="conai-overlay-badge xs bl" title="시작 프레임: ${esc(back.source.data.name)}">↩ ${order.findIndex(item => item.id === back.source.id) + 1}</span>` : ''}<i class="vc-seq-progress"></i></span></button>`
+  const lengthTitle = step?.error ?? (length.real ? t({ ko: '실제 길이', en: 'Actual length' }) : t({ ko: '예상 길이(결과가 아직 없어)', en: 'Expected length (no result yet)' }))
+  return `<button class="conai-media-card vc-seq-item" draggable="true" data-seq="${esc(cut.id)}" ${chain?.current === cut.id ? 'data-current' : ''} title="${esc(`${cut.data.name}${step?.error ? ` · ${step.error}` : ''}`)}" aria-label="${esc(cut.data.name)}"><span class="conai-media">${take ? `<img src="${thumbUrl(take.resultHash)}" alt="" loading="lazy">` : `<span class="vc-seq-none">${t({ ko: '생성 전', en: 'Not generated' })}</span>`}<span class="conai-overlay-badge tl">${index + 1}</span><span class="conai-overlay-badge xs tr" title="${esc(lengthTitle)}">${length.real ? '' : '~'}${secs(length.value)}</span>${badge ? `<span class="conai-overlay-badge br ${badge[1]}">${esc(badge[0])}</span>` : ''}${back ? `<span class="conai-overlay-badge xs bl" title="${t({ ko: '시작 프레임', en: 'Start frame' })}: ${esc(back.source.data.name)}">↩ ${order.findIndex(item => item.id === back.source.id) + 1}</span>` : ''}<i class="vc-seq-progress"></i></span></button>`
 }
+const warned = t({ ko: '경고', en: 'Warning' })
 // Warnings the server gave the export (upscaled and not upscaled cuts mixed): a mark on the card, the text as its tooltip.
-const warnHtml = item => item.warnings?.length ? `<span class="conai-overlay-badge xs bl warn" role="img" title="${esc(item.warnings.join('\n'))}" aria-label="${esc(item.warnings.join(' '))}">경고</span>` : ''
+const warnHtml = item => item.warnings?.length ? `<span class="conai-overlay-badge xs br warn" role="img" title="${esc(item.warnings.join('\n'))}" aria-label="${esc(item.warnings.join(' '))}">${icon('alert', 12)}</span>` : ''
+const joined = t({ ko: '합본', en: 'Joined' })
 function exportHtml(order, chain) {
   const item = s.project?.exports?.findLast(item => !item.timeline)
   if (!item) return ''
   const ready = order.map(repTake).filter(Boolean).map(take => take.id), stale = Boolean(chain) || !sameList(item.takeIds ?? [], ready)
+  const name = stale ? t({ ko: '이전 합본', en: 'Outdated' }) : joined
   if (item.resultHash) probe(item.resultHash)
   const length = durations.get(item.resultHash) ?? (Number(item.duration) || 0)
   if (!isTerminal(item.status)) {
-    const value = fraction(item.progress), text = `합본 만드는 중${value === null ? '' : ` ${Math.round(value * 100)}%`}`
-    return `<div class="vc-seq-export" data-export-card><span class="conai-media vc-export-media"><span class="vc-export-text" title="${esc(statusNames[item.status] ?? item.status)} ${esc(progressText(item.progress))}">${esc(text)}</span><button class="sm vc-export-cancel" data-action="export-cancel" data-export="${esc(item.id)}">취소</button>${warnHtml(item)}<i class="vc-seq-progress" style="width:${Math.round((value ?? 0) * 100)}%"></i></span></div>`
+    const value = fraction(item.progress), text = `${t({ ko: '합본 만드는 중', en: 'Joining' })}${value === null ? '' : ` ${Math.round(value * 100)}%`}`
+    return `<div class="vc-seq-export" data-export-card><span class="conai-media vc-export-media"><span class="vc-export-text" title="${esc(statusNames[item.status] ?? item.status)} ${esc(progressText(item.progress))}">${esc(text)}</span>${warnHtml(item)}<i class="vc-seq-progress" style="width:${Math.round((value ?? 0) * 100)}%"></i></span>${iconButton('x', t({ ko: '취소', en: 'Cancel' }), `data-action="export-cancel" data-export="${esc(item.id)}"`, 'sm overlay vc-export-open')}</div>`
   }
   if (item.status === 'completed' && item.resultHash) {
-    return `<div class="vc-seq-export" data-export-card ${stale ? 'data-stale' : ''}><button class="conai-media-card" data-action="export-play" data-export="${esc(item.id)}" title="여기서 재생" aria-label="${esc(`합본 재생${item.warnings?.length ? ` · 경고: ${item.warnings.join(' ')}` : ''}`)}"><span class="conai-media vc-export-media"><img src="${thumbUrl(item.resultHash)}" alt="" loading="lazy"><span class="conai-overlay-badge xs tl">${stale ? '이전 합본' : '합본'}${length ? ` · ${secs(length)}` : ''}</span>${warnHtml(item)}</span></button><button class="conai-icon-button sm overlay vc-export-open" data-action="open-detail" data-hash="${esc(item.resultHash)}" aria-label="상세에서 열기" title="상세에서 열기">${icon('maximize', 14)}</button></div>`
+    const play = t({ ko: '합본 재생', en: 'Play the joined video' }), detail = t({ ko: '상세에서 열기', en: 'Open details' })
+    return `<div class="vc-seq-export" data-export-card ${stale ? 'data-stale' : ''}><button class="conai-media-card" data-action="export-play" data-export="${esc(item.id)}" title="${play}" aria-label="${esc(`${play}${item.warnings?.length ? ` · ${warned}: ${item.warnings.join(' ')}` : ''}`)}"><span class="conai-media vc-export-media"><img src="${thumbUrl(item.resultHash)}" alt="" loading="lazy"><span class="conai-overlay-badge xs bl">${name}${length && !item.warnings?.length ? ` · ${secs(length)}` : ''}</span>${warnHtml(item)}</span></button><button class="conai-icon-button sm overlay vc-export-open" data-action="open-detail" data-hash="${esc(item.resultHash)}" aria-label="${detail}" title="${detail}">${icon('maximize', 14)}</button></div>`
   }
-  return `<div class="vc-seq-export" data-export-card ${stale ? 'data-stale' : ''}><span class="conai-media vc-export-media"><span class="vc-export-text error" title="${esc(item.error ?? '')}">${esc(statusNames[item.status] ?? item.status)}${item.error ? ` · ${esc(item.error)}` : ''}</span><span class="conai-overlay-badge xs tl">${stale ? '이전 합본' : '합본'}</span>${warnHtml(item)}</span></div>`
+  return `<div class="vc-seq-export" data-export-card ${stale ? 'data-stale' : ''}><span class="conai-media vc-export-media"><span class="vc-export-text error" title="${esc(item.error ?? '')}">${esc(statusNames[item.status] ?? item.status)}${item.error ? ` · ${esc(item.error)}` : ''}</span><span class="conai-overlay-badge xs bl">${name}</span>${warnHtml(item)}</span></div>`
 }
 const scrubHtml = (order, lengths) => order.map((cut, index) => `<button class="vc-scrub-seg" data-scrub="${esc(cut.id)}" style="flex-grow:${lengths[index].value || 1}" title="${esc(cut.data.name)}" ${repTake(cut) ? '' : 'disabled'}><i></i></button>`).join('')
 // The running chain takes the place of the 이어 생성 button: finished steps out of all, the cut being worked on and its step, cancel.
@@ -89,8 +98,8 @@ function chainHtml(chain) {
   if (!chain) return ''
   const done = chain.steps.filter(step => ['completed', 'skipped'].includes(step.status)).length, cut = nodeById(chain.current)?.data.name
   const step = chain.steps.find(item => item.cutId === chain.current), where = cut ? ` · ${cut}${step ? ` ${stepNames[step.status] ?? step.status}` : ''}` : ''
-  const label = `이어 생성 ${done}/${chain.steps.length}${chain.cancelRequested ? ' · 취소 중' : ''}${where}`
-  return `<span class="vc-chain-label" title="${esc(label)}">${esc(label)}</span><button class="sm" data-chain-cancel="${esc(chain.id)}" ${chain.cancelRequested ? 'disabled' : ''}>취소</button>`
+  const label = `${t({ ko: '이어 생성', en: 'Chain' })} ${done}/${chain.steps.length}${chain.cancelRequested ? ` · ${t({ ko: '취소 중', en: 'Cancelling' })}` : ''}${where}`
+  return `<span class="vc-chain-label" title="${esc(label)}">${esc(label)}</span><button class="sm" data-chain-cancel="${esc(chain.id)}" ${chain.cancelRequested ? 'disabled' : ''}>${t({ ko: '취소', en: 'Cancel' })}</button>`
 }
 let followedGen = null
 export function renderSequence() {
@@ -100,16 +109,17 @@ export function renderSequence() {
   dock.style.setProperty('--vc-dock-h', `${dockHeight(s.seqH)}px`)
   patch($('seq-collapse'), icon(collapsed ? 'up' : 'down'))
   $('seq-collapse').setAttribute('aria-expanded', String(!collapsed))
+  $('seq-collapse').title = collapsed ? t({ ko: '생성 순서 펼치기', en: 'Show the cut order' }) : t({ ko: '생성 순서 접기', en: 'Hide the cut order' })
+  $('seq-collapse').setAttribute('aria-label', $('seq-collapse').title)
   for (const cut of order) { const take = repTake(cut); if (take) probe(take.resultHash) }
   const lengths = order.map(lengthOf), links = allLinks(true)
-  $('seq-total').textContent = order.length ? `${order.length}컷 · ${lengths.every(length => length.real) ? '' : '~'}${secs(lengths.reduce((sum, length) => sum + length.value, 0))}` : ''
+  $('seq-total').textContent = order.length ? `${t({ ko: `${order.length}컷`, en: count(order.length, 'cut') })} · ${lengths.every(length => length.real) ? '' : '~'}${secs(lengths.reduce((sum, length) => sum + length.value, 0))}` : ''
   patch($('seq-scrub'), scrubHtml(order, lengths))
   patch($('seq-list'), order.map((cut, index) => (index ? jointHtml(cut, links.find(link => link.target.id === cut.id && (link.edge.port === 'end' || activeContinuation(link.edge)) && link.source.id === order[index - 1].id)) : '') + itemHtml(cut, index, order, links, lengths[index])).join(''))
   patch($('seq-export'), exportHtml(order, chain))
   patch($('seq-chain-state'), chainHtml(chain))
   $('seq-chain-state').hidden = !chain
   $('seq-chain').hidden = Boolean(chain)
-  patch($('seq-chain'), `이어 생성${order.some(repTake) ? icon('down', 14) : ''}`)
   lockExport(); lockChain()
   markPlayhead(); markSeqSelection()
   // The card being generated scrolls into view once, so a long strip shows what is happening.
@@ -121,13 +131,14 @@ export function renderSequence() {
 export function markSeqSelection() {
   for (const item of $('seq-list').querySelectorAll('[data-seq]')) item.setAttribute('aria-selected', String(s.sel.includes(item.dataset.seq)))
 }
+const needTwo = t({ ko: '합본은 컷이 2개 이상 있어야 만들 수 있어.', en: 'Joining needs at least two cuts.' })
 let exportStarting = false
 const exportRunning = () => (s.project?.exports ?? []).some(item => !isTerminal(item.status))
 /** The export control stays locked while a start request, a running export or a running chain exists; a join needs at least two cuts. */
 function lockExport() {
   const button = $('seq-export-btn'), order = cutOrder(), chain = activeChain()
   button.disabled = exportStarting || exportRunning() || Boolean(chain) || order.length < 2
-  button.title = order.length < 2 ? '합본은 컷이 2개 이상 있어야 만들 수 있어.' : chain ? '이어 생성이 끝나면 만들 수 있어.' : exportRunning() ? '내보내기가 진행 중이야.' : '편집 전 대표 테이크를 순서대로 붙이기'
+  button.title = order.length < 2 ? needTwo : chain ? t({ ko: '이어 생성이 끝나면 만들 수 있어.', en: 'You can join them when the chain is done.' }) : exportRunning() ? t({ ko: '내보내기가 진행 중이야.', en: 'An export is running.' }) : t({ ko: '편집 전 대표 테이크를 순서대로 붙이기', en: 'Join the main takes in order, without the timeline edits' })
 }
 // ---- reorder (drag in the strip) ----
 let dragged = null
@@ -162,8 +173,7 @@ function bindStrip() {
 function joint(button) {
   const edge = button.dataset.edge
   if (!edge) return void continueFromPrevious(button.dataset.join)
-  const rect = button.getBoundingClientRect()
-  showMenu(rect.left, rect.bottom + 4, [{ label: '다시 뽑기', run: () => repull(edge) }, { label: '연결 끊기', danger: true, run: () => removeEdge(edge) }])
+  openMenu(button, [{ label: t({ ko: '다시 뽑기', en: 'Update frame' }), run: () => repull(edge) }, { label: t({ ko: '연결 끊기', en: 'Disconnect' }), danger: true, run: () => removeEdge(edge) }])
 }
 const isAfter = (event, item) => { const rect = item.getBoundingClientRect(); return event.clientX > rect.x + rect.width / 2 }
 function markDrop(event) {
@@ -191,7 +201,9 @@ export function markPlayhead() {
   const list = $('seq-list'), segments = [...$('seq-scrub').querySelectorAll('[data-scrub]')]
   list.querySelectorAll('[data-playing]').forEach(item => { item.removeAttribute('data-playing'); item.querySelector('.vc-seq-progress').style.width = '0' })
   const video = player && front(), playing = Boolean(player) && !video.paused
-  patch($('seq-play'), `${icon(playing ? 'pause' : 'play', 14)}<span>${playing ? '일시정지' : '전체 재생'}</span>`)
+  patch($('seq-play'), icon(playing ? 'pause' : 'play'))
+  $('seq-play').title = playing ? t({ ko: '일시정지', en: 'Pause' }) : t({ ko: '전체 재생', en: 'Play all' })
+  $('seq-play').setAttribute('aria-label', $('seq-play').title)
   $('seq-play').disabled = !cutOrder().map(nodeById).some(repTake) && !player
   $('seq-halt').disabled = !player
   const total = player ? player.total : cutOrder().map(nodeById).reduce((sum, cut) => sum + lengthOf(cut).value, 0)
@@ -238,10 +250,10 @@ function advance() {
 /** Plays the cuts that have a result, from the start or (given a cut) from that cut on. */
 export function startSequencePlayback(fromCutId) {
   const order = cutOrder().map(nodeById), ready = order.filter(repTake), from = typeof fromCutId === 'string' ? order.findIndex(cut => cut.id === fromCutId) : 0
-  if (!ready.length) return toast('재생할 결과가 아직 없어. 먼저 생성해줘.', { error: true })
-  if (!from && ready.length < order.length) toast(`결과가 없는 컷 ${order.length - ready.length}개는 건너뛰고 재생해.`)
+  if (!ready.length) return toast(t({ ko: '재생할 결과가 아직 없어. 먼저 생성해줘.', en: 'Nothing to play yet. Generate a cut first.' }), { error: true })
+  if (!from && ready.length < order.length) toast(t({ ko: `결과가 없는 컷 ${order.length - ready.length}개는 건너뛰고 재생해.`, en: `Skipping ${count(order.length - ready.length, 'cut')} with no result.` }))
   const clips = ready.filter(cut => order.indexOf(cut) >= from)
-  if (!clips.length) return toast('이 컷부터는 재생할 결과가 없어.', { error: true })
+  if (!clips.length) return toast(t({ ko: '이 컷부터는 재생할 결과가 없어.', en: 'Nothing to play from this cut on.' }), { error: true })
   s.seqOpen = true; renderSequence()
   playClips(clips.map(cut => ({ cutId: cut.id, name: cut.data.name, hash: repTake(cut).resultHash, duration: lengthOf(cut).value || 1 })))
 }
@@ -277,16 +289,17 @@ export function watchExports() {
 export async function startExport() {
   const order = cutOrder().map(nodeById), ready = order.filter(repTake), missing = order.filter(cut => !repTake(cut))
   if (exportStarting || exportRunning() || activeChain()) return
-  if (order.length < 2) return toast('합본은 컷이 2개 이상 있어야 만들 수 있어.', { error: true })
-  if (ready.length < 2) return toast('결과가 있는 컷이 2개 이상 있어야 합본을 만들 수 있어. 먼저 생성해줘.', { error: true })
-  if (missing.length && !await confirmDialog('결과가 없는 컷이 있어', `<p>${missing.map(cut => esc(cut.data.name)).join(', ')}에는 쓸 수 있는 결과가 없어.</p><p>이 컷들을 빼고 나머지 ${ready.length}개로 합본을 만들까?</p>`, '빼고 내보내기', false)) return
+  if (order.length < 2) return toast(needTwo, { error: true })
+  if (ready.length < 2) return toast(t({ ko: '결과가 있는 컷이 2개 이상 있어야 합본을 만들 수 있어. 먼저 생성해줘.', en: 'Joining needs at least two cuts with a result. Generate them first.' }), { error: true })
+  const left = missing.map(cut => cut.data.name).join(', ')
+  if (missing.length && !await confirmDialog(t({ ko: `결과가 있는 컷 ${ready.length}개로 합본을 만들까?`, en: `Join the ${ready.length} cuts that have a result?` }), t({ ko: `결과가 없어서 빠지는 컷: ${left}`, en: `Left out, no result yet: ${left}` }), t({ ko: '만들기', en: 'Join' }), false)) return
   exportStarting = true; lockExport()
   try {
     await ui(async () => {
       const result = await request('export_sequence', { expected_revision: s.project.revision, timeline: false, ...(missing.length ? { cut_ids: ready.map(cut => cut.id) } : {}) })
       await reload()
       watchExport(result.id)
-      toast('합본 내보내기를 시작했어.')
+      toast(t({ ko: '합본을 만들고 있어.', en: 'Joining the cuts.' }))
       for (const warning of result.warnings ?? []) toast(warning, { error: true })
     }, $('seq-export-btn'))
   } finally { exportStarting = false; lockExport() }
@@ -304,7 +317,8 @@ function lockChain() {
   // A cut with no setting gets the default one when the chain runs; without a default each of them needs its own.
   const button = $('seq-chain'), order = cutOrder().map(nodeById), unprofiled = cutDefault() ? [] : order.filter(cut => !profileOf(cut))
   button.disabled = chainStarting || !order.length || unprofiled.length > 0
-  button.title = unprofiled.length ? `${unprofiled.map(cut => cut.data.name).join(', ')}에 컷 설정이 없어. 먼저 골라줘.` : '앞 컷의 마지막 프레임으로 이어서 차례로 생성'
+  const bare = unprofiled.map(cut => cut.data.name).join(', ')
+  button.title = bare ? t({ ko: `${bare}에 컷 설정이 없어. 먼저 골라줘.`, en: `Choose cut settings first: ${bare}` }) : t({ ko: '앞 컷의 마지막 프레임으로 이어서 차례로 생성', en: 'Generate the cuts one by one, each from the last frame of the one before' })
 }
 function watchChain(id) {
   if (chainWatches.has(id)) return
@@ -338,18 +352,24 @@ async function startChain(regenerate) {
     await ui(async () => {
       const chain = await request('run_chain', { expected_revision: s.project.revision, regenerate })
       await reload()
+      // Refused at its first cut, a chain has ended before this read.
+      const now = s.project?.chains?.find(item => item.id === chain.id)
+      if (now && isTerminal(now.status)) return announceChain(now)
       watchChain(chain.id)
-      toast('이어 생성을 시작했어.')
+      toast(t({ ko: '이어 생성을 시작했어.', en: 'The chain has started.' }))
     }, $('seq-chain'))
   } finally { chainStarting = false; lockChain() }
 }
+/** Asks what to generate when some cuts already have a result; making those again is confirmed, because it runs every cut. */
 export function chooseChain(event) {
-  const order = cutOrder().map(nodeById), rect = event.currentTarget.getBoundingClientRect()
-  if (!order.some(repTake)) return void startChain(false)
-  showMenu(rect.left, rect.top > 100 ? rect.top - 84 : rect.bottom + 4, [
-    { label: '결과 없는 컷만 이어 생성', run: () => startChain(false) },
-    { label: '전부 다시 생성', run: () => startChain(true) },
-  ])
+  const order = cutOrder().map(nodeById), empty = order.filter(cut => !repTake(cut)).length
+  if (empty === order.length) return void startChain(false)
+  openMenu(event.currentTarget, [
+    { label: t({ ko: '결과 없는 컷만', en: 'Only cuts with no result' }), hint: t({ ko: `${empty}개`, en: `${empty}` }), disabled: !empty, run: () => startChain(false) },
+    { label: t({ ko: '전부 다시 생성', en: 'Generate all again' }), hint: t({ ko: `${order.length}개`, en: `${order.length}` }), run: async () => {
+      if (await confirmDialog(t({ ko: `컷 ${order.length}개를 전부 다시 생성할까?`, en: `Generate all ${order.length} cuts again?` }), t({ ko: '지금 결과는 이력에 남아.', en: 'The current results stay in the history.' }), t({ ko: '다시 생성', en: 'Generate again' }), false)) void startChain(true)
+    } },
+  ], { label: t({ ko: '이어 생성', en: 'Generate chain' }) })
 }
 export function cancelChain(id) {
   return ui(async () => {
@@ -362,7 +382,7 @@ export function playExport(id) {
   const item = s.project.exports?.find(item => item.id === id)
   if (!item?.resultHash) return
   s.seqOpen = true; renderSequence()
-  playClips([{ cutId: null, name: '합본', hash: item.resultHash, duration: durations.get(item.resultHash) ?? (Number(item.duration) || 1) }])
+  playClips([{ cutId: null, name: joined, hash: item.resultHash, duration: durations.get(item.resultHash) ?? (Number(item.duration) || 1) }])
 }
 export function bindSequence() {
   bindStrip()
@@ -407,6 +427,7 @@ export function bindDockResize(handle, height, update) {
   handle.onpointermove = event => { if (drag) update(drag.height + drag.y - event.clientY, false) }
   handle.onlostpointercapture = () => { if (drag) { drag = null; update(height()) } }
   handle.ondblclick = () => update(null)
+  handle.title = t({ ko: '끌어서 높이 조절 · 더블클릭으로 되돌리기', en: 'Drag to resize · Double-click to reset' })
   handle.onkeydown = event => {
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
     event.preventDefault()

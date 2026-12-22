@@ -9,115 +9,117 @@
   <link rel="stylesheet" href="tracks.css">
 </head>
 <body class="conai-app">
-  <header class="conai-header">
-    <div id="home-bar" class="vc-bar">
-      <span class="conai-spacer"></span>
-      <button id="home-settings" class="conai-icon-button" data-icon="settings" aria-label="Video Canvas 설정" title="Video Canvas 설정"></button>
-      <button id="new-project" class="primary">＋ 새 프로젝트</button>
+  <header id="home-bar" class="conai-appbar" hidden>
+    <div class="conai-appbar-lead"><h1 class="conai-title">Video Canvas</h1><span id="home-count" class="conai-appbar-meta"></span></div>
+    <label class="conai-appbar-view conai-search"><input id="home-query" type="search" placeholder="프로젝트 검색" aria-label="프로젝트 검색" data-en-placeholder="Search projects" data-en-aria-label="Search projects"></label>
+    <div class="conai-appbar-tools">
+      <select id="home-sort" class="vc-wide" aria-label="정렬" data-en-aria-label="Sort"><option value="updated" data-en="Last edited">최근 수정순</option><option value="created" data-en="Created">만든 순</option><option value="name" data-en="Name">이름순</option></select>
+      <button id="home-archived" class="conai-icon-button vc-wide" data-icon="archive" aria-label="보관함" title="보관함" data-en-title="Archive" aria-pressed="false"></button>
+      <button id="home-settings" class="conai-icon-button vc-wide" data-icon="sliders" aria-label="생성 설정" title="생성 설정" data-en-title="Generation settings"></button>
+      <button id="home-menu" class="conai-icon-button" data-icon="more" aria-label="더 보기" title="더 보기" data-en-title="More" aria-haspopup="menu"></button>
+      <button id="new-project" class="primary" data-en="New project"><span data-icon="plus"></span>새 프로젝트</button>
     </div>
-    <div id="project-bar" class="vc-bar" hidden>
-      <button id="back-home" class="conai-icon-button" data-icon="left" aria-label="프로젝트 목록으로" title="프로젝트 목록으로"></button>
-      <h1 id="project-title" class="conai-title vc-project-title" role="button" tabindex="0" title="눌러서 이름 바꾸기"></h1>
-      <input id="project-title-input" class="vc-title-input" aria-label="프로젝트 이름" hidden>
-      <button id="studio-format" class="ghost" aria-label="화면 비율과 해상도"></button>
-      <span class="conai-spacer"></span>
-      <div class="conai-segmented" id="studio-mode" aria-label="작업 화면" role="group">
-        <button id="mode-timeline" aria-pressed="true">타임라인</button><button id="mode-nodes" aria-pressed="false">생성 노드</button>
-      </div>
-      <span class="conai-spacer"></span>
-      <button id="add-cut" class="node-tool">컷 추가</button>
-      <button id="add-gen" class="node-tool" title="이미지·영상·오디오를 만드는 생성 노드" aria-haspopup="menu">생성 추가</button>
-      <button id="add-source" class="ghost node-tool" aria-haspopup="menu">소재</button>
-      <button id="studio-assets" class="ghost" aria-expanded="false">소재</button>
-      <button id="studio-check" class="ghost">체크</button>
-      <button id="project-settings" class="conai-icon-button" data-icon="settings" aria-label="Video Canvas 설정" title="Video Canvas 설정"></button>
-      <button id="toggle-inspector" class="conai-icon-button" data-icon="panel" aria-pressed="true" aria-label="상세" title="상세"></button>
-      <button id="studio-properties" class="conai-icon-button" data-icon="panel" aria-expanded="false" aria-label="클립 속성" title="클립 속성"></button>
-      <button id="studio-export" class="primary">내보내기</button>
+  </header>
+  <header id="project-bar" class="conai-appbar" hidden>
+    <div class="conai-appbar-lead">
+      <button id="back-home" class="conai-icon-button" data-icon="left" aria-label="프로젝트 목록" title="프로젝트 목록" data-en-title="All projects"></button>
+      <h1 class="conai-title"><button id="project-title" class="ghost"></button><input id="project-title-input" aria-label="프로젝트 이름" data-en-aria-label="Project name" hidden></h1>
+      <button id="studio-format" class="ghost conai-appbar-meta" title="영상 설정" data-en-title="Video settings"></button>
+      <button id="project-state" class="badge dot" hidden></button>
+    </div>
+    <div id="studio-mode" class="conai-appbar-view conai-segmented" role="group" aria-label="작업 화면" data-en-aria-label="View">
+      <button id="mode-timeline" aria-pressed="true" aria-label="타임라인" data-en-aria-label="Timeline"><span data-icon="tracks"></span><span class="vc-word" data-en="Timeline">타임라인</span></button>
+      <button id="mode-nodes" aria-pressed="false" aria-label="생성 노드" data-en-aria-label="Nodes"><span data-icon="edges"></span><span class="vc-word" data-en="Nodes">생성 노드</span></button>
+    </div>
+    <div class="conai-appbar-tools">
+      <button id="studio-undo" class="conai-icon-button vc-tablet" data-icon="undo" aria-label="실행 취소" title="실행 취소 (Ctrl+Z)" data-en-aria-label="Undo" data-en-title="Undo (Ctrl+Z)"></button>
+      <button id="studio-redo" class="conai-icon-button vc-tablet" data-icon="redo" aria-label="다시 실행" title="다시 실행 (Ctrl+Shift+Z)" data-en-aria-label="Redo" data-en-title="Redo (Ctrl+Shift+Z)"></button>
+      <button id="studio-assets" class="conai-icon-button vc-tablet" data-icon="frame" aria-label="소재" title="소재" data-en-title="Assets" aria-expanded="false"></button>
+      <button id="studio-check" class="conai-icon-button vc-tablet" aria-label="체크" title="체크" data-en-title="Check"><span data-icon="checks"></span><b hidden></b></button>
+      <button id="project-settings" class="conai-icon-button vc-wide" data-icon="sliders" aria-label="생성 설정" title="생성 설정" data-en-title="Generation settings"></button>
+      <button id="studio-finished" class="conai-icon-button vc-tablet" aria-label="완성본" title="완성본" data-en-title="Finished video" hidden><span data-icon="film"></span></button>
+      <button id="project-menu" class="conai-icon-button" data-icon="more" aria-label="더 보기" title="더 보기" data-en-title="More" aria-haspopup="menu"></button>
+      <button id="studio-export" class="primary"></button>
     </div>
   </header>
   <div id="launch" class="toolbar launch-panel" hidden></div>
-  <main id="home" class="conai-pane vc-home" hidden>
-    <div class="toolbar vc-home-tools">
-      <label class="conai-search"><input id="home-query" type="search" placeholder="프로젝트 이름 검색" aria-label="프로젝트 검색"></label>
-      <select id="home-sort" aria-label="정렬"><option value="updated">최근 수정순</option><option value="created">만든 순</option><option value="name">이름순</option></select>
-      <button id="home-archived" class="conai-chip" aria-pressed="false">보관함 보기</button>
-      <span id="home-count" class="muted"></span>
-    </div>
+  <main id="home" class="vc-home" hidden>
+    <div id="home-error" class="conai-alert destructive" role="alert" hidden><span data-icon="alert"></span><span></span><button id="home-retry" class="sm" data-en="Try again">다시 시도</button></div>
     <div id="home-grid" class="vc-cards"></div>
-    <div class="toolbar vc-more"><button id="home-more" hidden>더 보기</button></div>
+    <div class="vc-more"><button id="home-more" class="ghost" hidden data-en="Show more">더 보기</button></div>
   </main>
-  <main id="studio" hidden aria-label="타임라인 편집기">
-    <div class="studio-top">
-      <aside class="studio-bin" aria-label="프로젝트 소재">
-        <div class="conai-tabs" id="bin-tabs">
-          <button data-bin="media">소재</button><button data-bin="cut">생성</button><button data-bin="audio">오디오</button><button data-bin="text">자막</button>
+  <main id="studio" hidden aria-label="타임라인 편집기" data-en-aria-label="Timeline editor">
+    <aside id="studio-bin" class="studio-panel" aria-label="소재" data-en-aria-label="Assets">
+      <div class="conai-sheet-head">
+        <div class="conai-tabs line" id="bin-tabs"><button data-bin="media" data-en="Assets">소재</button><button data-bin="cut" data-en="Generated">생성</button><button data-bin="audio" data-en="Audio">소리</button><button data-bin="text" data-en="Captions">자막</button></div>
+        <button class="conai-icon-button" data-panel-close data-icon="x" aria-label="닫기" title="닫기" data-en-title="Close"></button>
+      </div>
+      <div class="studio-row studio-find">
+        <label class="conai-search"><input type="search" id="bin-query" aria-label="소재 검색" placeholder="검색" data-en-aria-label="Search assets" data-en-placeholder="Search"></label>
+        <button id="bin-add" aria-haspopup="menu"></button>
+      </div>
+      <div id="bin-items"></div>
+    </aside>
+    <div class="studio-monitor">
+      <div id="studio-screen">
+        <div id="studio-frame">
+          <canvas id="studio-player" aria-label="타임라인 영상 미리보기" data-en-aria-label="Timeline preview"></canvas>
+          <span id="studio-loading" class="conai-spinner" hidden></span>
+          <div id="studio-box" hidden><button aria-label="크기 조절" title="끌어서 크기 조절" data-en-aria-label="Resize" data-en-title="Drag to resize"></button></div>
         </div>
-        <div id="bin-tools" class="studio-row">
-          <label class="conai-search"><input type="search" id="bin-query" aria-label="프로젝트 소재 검색" placeholder="소재 검색"></label>
-          <button id="bin-add" aria-haspopup="menu">가져오기</button>
+        <div id="studio-empty" hidden>
+          <button id="empty-video" class="primary" data-en="Import video">영상 가져오기</button>
+          <button id="empty-cut" data-en="Add cut">컷 추가</button>
         </div>
-        <div class="studio-row" id="bin-status"></div>
-        <div id="bin-items"></div>
-      </aside>
-      <div class="studio-monitor">
-        <div id="studio-screen">
-          <div id="studio-frame">
-            <canvas id="studio-player" aria-label="타임라인 영상 미리보기"></canvas>
-            <div id="studio-box" hidden><button aria-label="크기 조절" title="끌어서 크기 조절"></button></div>
-          </div>
-          <div id="studio-empty" hidden>
-            <button id="empty-video" class="primary">영상 가져오기</button>
-            <button id="empty-cut">새 컷 만들기</button>
-          </div>
-          <button id="studio-previewing" data-studio="revert-take" class="sm overlay" hidden>테이크 미리보기 · 편집본으로 돌아가기</button>
-          <div id="studio-notices"></div>
+        <button id="studio-previewing" data-studio="revert-take" class="sm overlay" hidden data-en="Previewing a take · Back to the edit">테이크 미리보기 · 편집본으로 돌아가기</button>
+      </div>
+      <div class="studio-transport">
+        <div class="studio-clock"><input id="studio-time" aria-label="재생 위치(분:초)" data-en-aria-label="Playback position (min:sec)" value="00:00.00"><span class="muted" id="studio-total"></span></div>
+        <div class="studio-row">
+          <button id="studio-prev" class="conai-icon-button" data-icon="prev" aria-label="이전 프레임" title="이전 프레임 (←)" data-en-aria-label="Previous frame" data-en-title="Previous frame (←)"></button>
+          <button id="studio-play" class="conai-icon-button" data-icon="play" aria-label="재생" title="재생 (Space)" data-en-aria-label="Play" data-en-title="Play (Space)"></button>
+          <button id="studio-next" class="conai-icon-button" data-icon="next" aria-label="다음 프레임" title="다음 프레임 (→)" data-en-aria-label="Next frame" data-en-title="Next frame (→)"></button>
         </div>
-        <div class="studio-transport">
-          <div class="studio-row studio-clock"><input id="studio-time" aria-label="재생 위치(분:초)" value="00:00.00"><span class="muted" id="studio-total"></span></div>
-          <div class="studio-row">
-            <button class="conai-icon-button" id="studio-prev" data-icon="prev" aria-label="이전 프레임" title="이전 프레임 (←)"></button>
-            <button class="conai-icon-button" id="studio-play" data-icon="play" aria-label="재생" title="재생 (Space)"></button>
-            <button class="conai-icon-button" id="studio-next" data-icon="next" aria-label="다음 프레임" title="다음 프레임 (→)"></button>
-          </div>
-          <div class="studio-row studio-end">
-            <button id="studio-aspect" class="ghost sm" aria-label="화면 비율"></button>
-            <button class="conai-icon-button" id="studio-volume" data-icon="volume" aria-label="미리보기 음소거" title="미리보기 음소거" aria-pressed="false"></button>
-            <button class="conai-icon-button" id="studio-big" data-icon="maximize" aria-label="크게 보기" title="크게 보기" aria-pressed="false"></button>
-          </div>
+        <div class="studio-row studio-end">
+          <button id="studio-volume" class="conai-icon-button" data-icon="volume" aria-label="미리보기 음소거" title="미리보기 음소거" data-en-title="Mute preview" aria-pressed="false"></button>
+          <button id="studio-big" class="conai-icon-button" data-icon="maximize" aria-label="크게 보기" title="크게 보기" data-en-title="Enlarge" aria-pressed="false"></button>
         </div>
       </div>
-      <aside id="studio-props" aria-label="클립 편집"><div class="conai-tabs" id="prop-tabs"></div><div id="prop-body"></div></aside>
     </div>
-    <section class="studio-dock" aria-label="타임라인">
-      <div id="studio-resize" class="vc-seq-resize" role="separator" aria-orientation="horizontal" aria-label="타임라인 높이 조절" title="끌어서 높이 조절 · 더블클릭으로 되돌리기" tabindex="0"></div>
+    <aside id="studio-props" class="studio-panel" aria-label="속성" data-en-aria-label="Properties">
+      <div class="conai-sheet-head">
+        <div class="conai-tabs line" id="prop-tabs"></div>
+        <button class="conai-icon-button" data-panel-close data-icon="x" aria-label="닫기" title="닫기" data-en-title="Close"></button>
+      </div>
+      <div id="prop-body"></div>
+    </aside>
+    <section class="studio-dock" aria-label="타임라인" data-en-aria-label="Timeline">
+      <div id="studio-resize" class="vc-seq-resize" role="separator" aria-orientation="horizontal" aria-label="타임라인 높이 조절" data-en-aria-label="Resize timeline" tabindex="0"></div>
       <div class="studio-row studio-bar">
-        <button id="studio-undo" class="conai-icon-button" data-icon="undo" aria-label="실행 취소" title="실행 취소 (Ctrl+Z)"></button>
-        <button id="studio-redo" class="conai-icon-button" data-icon="redo" aria-label="다시 실행" title="다시 실행 (Ctrl+Shift+Z)"></button>
+        <button id="studio-split" class="conai-icon-button" data-icon="split" aria-label="분할" title="분할 (S)" data-en-aria-label="Split" data-en-title="Split (S)"></button>
+        <button id="studio-excise" class="conai-icon-button" data-icon="trim" aria-label="구간 삭제" title="구간 삭제" data-en-title="Delete range"></button>
+        <button id="studio-copy" class="conai-icon-button" data-icon="copy" aria-label="복제" title="복제 (Ctrl+D)" data-en-aria-label="Duplicate" data-en-title="Duplicate (Ctrl+D)"></button>
+        <button id="studio-delete" class="conai-icon-button" data-icon="trash" aria-label="삭제" title="삭제 (Delete)" data-en-aria-label="Delete" data-en-title="Delete (Delete)"></button>
         <span class="studio-divider"></span>
-        <button id="studio-split" class="conai-icon-button" data-icon="split" aria-label="분할" title="재생 위치에서 분할 (S · Ctrl+B)"></button>
-        <button id="studio-excise" class="conai-icon-button" data-icon="trim" aria-label="구간 삭제" title="구간 삭제 후 빈틈 닫기"></button>
-        <button id="studio-copy" class="conai-icon-button" data-icon="copy" aria-label="클립 복제" title="클립 복제 (Ctrl+D)"></button>
-        <button id="studio-delete" class="conai-icon-button" data-icon="trash" aria-label="클립 삭제" title="클립만 삭제 (Delete)"></button>
-        <span class="studio-divider"></span>
-        <button id="studio-caption" class="ghost">자막 추가</button>
-        <button id="studio-audio" class="ghost">오디오 추가</button>
-        <button id="studio-overlay" class="ghost">겹치기</button>
+        <button id="studio-caption" class="ghost" aria-label="자막 추가" title="자막 추가" data-en-title="Add caption"><span data-icon="type"></span><span class="vc-word" data-en="Add caption">자막 추가</span></button>
+        <button id="studio-audio" class="ghost" aria-label="소리 추가" title="소리 추가" data-en-title="Add audio" aria-haspopup="menu"><span data-icon="music"></span><span class="vc-word" data-en="Add audio">소리 추가</span></button>
+        <button id="studio-overlay" class="ghost" aria-label="겹치기 추가" title="겹치기 추가" data-en-title="Add overlay" aria-haspopup="menu"><span data-icon="layers"></span><span class="vc-word" data-en="Add overlay">겹치기 추가</span></button>
         <span class="conai-spacer"></span>
-        <div id="studio-jobs" class="studio-row"></div>
-        <button id="studio-snap" class="conai-icon-button" data-icon="snap" aria-label="자석 맞춤" title="자석 맞춤" aria-pressed="true"></button>
+        <button id="studio-snap" class="conai-icon-button" data-icon="snap" aria-label="자석 맞춤" title="자석 맞춤" data-en-title="Snap" aria-pressed="true"></button>
         <span class="studio-divider"></span>
-        <button id="studio-out" class="conai-icon-button" data-icon="minus" aria-label="타임라인 축소" title="타임라인 축소"></button>
-        <input type="range" min="0" max="6" step="0.1" value="0" id="studio-zoom" aria-label="타임라인 배율">
-        <button id="studio-in" class="conai-icon-button" data-icon="plus" aria-label="타임라인 확대" title="타임라인 확대"></button>
-        <button id="studio-fit" class="conai-icon-button" data-icon="fit" aria-label="전체 구간 맞춤" title="전체 구간 맞춤"></button>
+        <button id="studio-out" class="conai-icon-button" data-icon="minus" aria-label="축소" title="축소" data-en-title="Zoom out"></button>
+        <input type="range" min="0" max="6" step="0.1" value="0" id="studio-zoom" aria-label="타임라인 배율" data-en-aria-label="Timeline zoom">
+        <button id="studio-in" class="conai-icon-button" data-icon="plus" aria-label="확대" title="확대" data-en-title="Zoom in"></button>
+        <button id="studio-fit" class="conai-icon-button" data-icon="fit" aria-label="전체 맞춤" title="전체 맞춤" data-en-title="Fit all"></button>
+        <button id="studio-properties" class="conai-icon-button" data-icon="panel" aria-label="속성" title="속성" data-en-title="Properties" aria-expanded="false"></button>
       </div>
       <div id="studio-tracks"></div>
+      <div id="studio-touch" role="toolbar" aria-label="편집" data-en-aria-label="Edit"></div>
     </section>
   </main>
-  <div id="workspace" class="conai-split workspace" hidden>
+  <div id="workspace" class="workspace" hidden>
     <div class="vc-main">
-      <div id="canvas" class="canvas" tabindex="0" aria-label="노드 캔버스">
+      <div id="canvas" class="canvas" tabindex="0" aria-label="노드 캔버스" data-en-aria-label="Node canvas">
         <div id="stage"><svg id="edges" aria-hidden="true">
           <defs>
             <marker id="vc-arr-video" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1L9 5L1 9z" fill="var(--vc-video)"/></marker>
@@ -126,43 +128,43 @@
           </defs>
           <g id="edge-layer"></g><path id="link-line" style="display:none"/></svg><div id="nodes"></div></div>
         <div id="float" class="vc-float toolbar" hidden></div>
-        <div class="vc-empty-canvas conai-empty"><button id="empty-add" class="primary">＋ 첫 컷 만들기</button><p class="muted">이미지·영상은 위의 소재에서 가져와.</p></div>
+        <div class="vc-add">
+          <button id="add-cut" data-en="Add cut"><span data-icon="plus"></span>컷 추가</button>
+          <button id="add-gen" aria-haspopup="menu" data-en="Add generation">생성 추가</button>
+          <button id="add-source" aria-haspopup="menu" data-en="Assets">소재</button>
+          <button id="add-any" class="conai-icon-button" data-icon="plus" aria-label="추가" title="추가" data-en-title="Add" aria-haspopup="menu"></button>
+        </div>
+        <button id="toggle-inspector" class="conai-icon-button" data-icon="panel" aria-label="상세" title="상세" data-en-title="Details" aria-pressed="true"></button>
+        <div class="vc-empty-canvas"><button id="empty-add" class="primary" data-en="Add cut">컷 추가</button><button id="empty-source" aria-haspopup="menu" data-en="Import asset">소재 가져오기</button></div>
         <div class="vc-dock">
-          <div id="toasts" class="vc-toasts" aria-live="polite"></div>
           <div id="seq-player" class="vc-seq-player" hidden>
             <div class="vc-seq-screen"><video id="seq-a" playsinline></video><video id="seq-b" playsinline></video></div>
-            <div class="vc-seq-tools"><button id="seq-big" class="conai-icon-button sm overlay" data-icon="maximize" aria-pressed="false" aria-label="크게 보기" title="크게 보기"></button><button id="seq-stop" class="conai-icon-button sm overlay" data-icon="x" aria-label="멈추고 닫기" title="멈추고 닫기"></button></div>
+            <div class="vc-seq-tools"><button id="seq-big" class="conai-icon-button sm overlay" data-icon="maximize" aria-label="크게 보기" title="크게 보기" data-en-title="Enlarge" aria-pressed="false"></button><button id="seq-stop" class="conai-icon-button sm overlay" data-icon="x" aria-label="멈추고 닫기" title="멈추고 닫기" data-en-title="Stop and close"></button></div>
           </div>
           <div id="tray" class="vc-tray-wrap" hidden><div id="tray-pop" class="vc-tray" hidden></div><button id="tray-chip" class="conai-chip" aria-pressed="false" aria-haspopup="true"></button></div>
         </div>
         <div class="vc-controls">
-          <button id="zoom-out" class="conai-icon-button sm" data-icon="minus" aria-label="축소" title="축소"></button>
-          <button id="zoom" class="ghost sm" title="100%로 되돌리기">100%</button>
-          <button id="zoom-in" class="conai-icon-button sm" data-icon="plus" aria-label="확대" title="확대"></button>
+          <button id="zoom-out" class="conai-icon-button sm" data-icon="minus" aria-label="축소" title="축소" data-en-title="Zoom out"></button>
+          <button id="zoom" class="ghost sm" title="100%로 되돌리기" data-en-title="Reset to 100%">100%</button>
+          <button id="zoom-in" class="conai-icon-button sm" data-icon="plus" aria-label="확대" title="확대" data-en-title="Zoom in"></button>
           <span class="vc-controls-sep"></span>
-          <button id="fit" class="ghost sm">맞춤</button><button id="arrange" class="ghost sm" title="컷은 한 줄로, 생성 노드와 소재는 그 아래로 정리해">정렬</button>
-          <span class="vc-controls-sep"></span>
-          <button id="edges-toggle" class="conai-icon-button sm" data-icon="edges" aria-pressed="true" aria-label="소재 선" title="소재 선: 켜면 모든 소재 연결을, 끄면 고른 노드의 연결만 보여줘"></button>
+          <button id="fit" class="conai-icon-button sm" data-icon="fit" aria-label="전체 맞춤" title="전체 맞춤" data-en-title="Fit all"></button>
+          <button id="arrange" class="conai-icon-button sm" data-icon="arrange" aria-label="정렬" title="정렬" data-en-title="Arrange"></button>
+          <button id="edges-toggle" class="conai-icon-button sm" data-icon="edges" aria-label="소재 선" title="소재 선" data-en-title="Asset lines" aria-pressed="true"></button>
         </div>
       </div>
-      <section id="sequence" class="vc-sequence" aria-label="시퀀스">
-        <div id="seq-resize" class="vc-seq-resize" role="separator" aria-orientation="horizontal" aria-label="시퀀스 높이 조절" title="끌어서 높이 조절 · 더블클릭으로 되돌리기" tabindex="0"></div>
+      <section id="sequence" class="vc-sequence" aria-label="생성 순서" data-en-aria-label="Cut order">
+        <div id="seq-resize" class="vc-seq-resize" role="separator" aria-orientation="horizontal" aria-label="생성 순서 높이 조절" data-en-aria-label="Resize the cut order" tabindex="0"></div>
         <div class="vc-seq-head">
-          <div class="vc-seq-group">
-            <button id="seq-collapse" class="conai-icon-button sm" aria-label="시퀀스 접기/펼치기" aria-expanded="true"></button>
-            <b>생성 순서</b><span id="seq-total" class="muted"></span>
-          </div>
-          <div class="vc-seq-group vc-transport">
-            <button id="seq-play"></button>
-            <button id="seq-halt" class="conai-icon-button sm" data-icon="stop" aria-label="멈추기" title="멈추기" disabled></button>
-            <div id="seq-scrub" class="vc-scrub"></div>
-            <span id="seq-time" class="muted"></span>
-          </div>
-          <div class="vc-seq-group vc-production">
-            <span id="seq-chain-state" hidden></span>
-            <button id="seq-chain" class="primary" aria-label="이어 생성">이어 생성</button>
-            <button id="seq-export-btn" aria-label="생성 원본 합본" title="편집 전 대표 테이크를 순서대로 붙이기"><span class="vc-long">원본 합본</span><span class="vc-short">원본 합본</span></button>
-          </div>
+          <button id="seq-collapse" class="conai-icon-button" data-icon="down" aria-label="생성 순서 접기" title="생성 순서 접기" data-en-title="Hide the cut order" aria-expanded="true"></button>
+          <b class="vc-wide" data-en="Cut order">생성 순서</b><span id="seq-total" class="muted vc-wide"></span>
+          <button id="seq-play" class="conai-icon-button" data-icon="play" aria-label="전체 재생" title="전체 재생" data-en-title="Play all"></button>
+          <button id="seq-halt" class="conai-icon-button vc-wide" data-icon="stop" aria-label="멈추기" title="멈추기" data-en-title="Stop" disabled></button>
+          <div id="seq-scrub" class="vc-scrub"></div>
+          <span id="seq-time" class="muted"></span>
+          <span id="seq-chain-state" hidden></span>
+          <button id="seq-chain" data-en="Generate chain">이어 생성</button>
+          <button id="seq-export-btn" class="ghost vc-wide" data-en="Join cuts">원본 합본</button>
         </div>
         <div class="vc-seq-row">
           <div id="seq-list" class="vc-seq-list"></div>
@@ -170,11 +172,10 @@
         </div>
       </section>
     </div>
-    <aside id="inspector" class="conai-sidebar end inspector" aria-label="선택 상세">
-      <div class="toolbar vc-insp-head">
-        <div id="insp-tabs" class="conai-segmented" role="tablist" aria-label="상세 보기"><button type="button" role="tab" id="insp-tab-detail" data-tab="detail" aria-controls="insp-panel" aria-selected="true" tabindex="0">선택</button><button type="button" role="tab" id="insp-tab-checks" data-tab="checks" aria-controls="insp-panel" aria-selected="false" tabindex="-1">체크</button><button type="button" role="tab" id="insp-tab-assistant" data-tab="assistant" aria-controls="insp-panel" aria-selected="false" tabindex="-1">어시스턴트</button></div>
-        <span class="conai-spacer"></span>
-        <button id="insp-close" class="conai-icon-button" data-icon="right" aria-label="상세 접기" title="상세 접기"></button>
+    <aside id="inspector" class="inspector" aria-label="상세" data-en-aria-label="Details">
+      <div class="conai-sheet-head vc-insp-head">
+        <div id="insp-tabs" class="conai-tabs line" role="tablist" aria-label="상세 보기" data-en-aria-label="Details view"><button type="button" role="tab" id="insp-tab-detail" data-tab="detail" aria-controls="insp-panel" aria-selected="true" tabindex="0" data-en="Selection">선택</button><button type="button" role="tab" id="insp-tab-checks" data-tab="checks" aria-controls="insp-panel" aria-selected="false" tabindex="-1" data-en="Check">체크</button><button type="button" role="tab" id="insp-tab-assistant" data-tab="assistant" aria-controls="insp-panel" aria-selected="false" tabindex="-1" data-en="AI">AI 변경</button></div>
+        <button id="insp-close" class="conai-icon-button" data-icon="x" aria-label="닫기" title="닫기" data-en-title="Close"></button>
       </div>
       <div id="insp-panel" role="tabpanel" aria-labelledby="insp-tab-detail">
         <div id="insp-top" class="vc-insp-top" hidden></div>
@@ -183,9 +184,9 @@
       <div class="vc-sr" role="status" aria-live="polite"><span id="insp-live"></span></div>
     </aside>
   </div>
-  <div id="menu" class="vc-menu" role="menu" hidden></div>
   <div id="vc-tip" class="vc-tip" aria-hidden="true" hidden></div>
-  <dialog id="modal"></dialog>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
+  <dialog id="viewer" aria-labelledby="viewer-title"></dialog>
   <script type="module" src="main.js"></script>
 </body>
 </html>

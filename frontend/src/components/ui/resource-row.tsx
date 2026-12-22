@@ -1,5 +1,5 @@
 import type { ComponentProps, ComponentType, MouseEvent, ReactNode } from 'react'
-import { Pencil } from 'lucide-react'
+import { Info, Pencil } from 'lucide-react'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { ActionContextMenu, ActionMenuButton, type ActionMenuEntry } from './action-menu'
@@ -10,6 +10,8 @@ interface ResourceRowProps extends Omit<ComponentProps<'div'>, 'title'> {
   /** Icon, avatar, drag handle… (does not shrink). Icons take `size-4`; give a kind its colour with `text-resource-*` on the icon. */
   leading?: ReactNode
   name: ReactNode
+  /** One muted line under the name (a plugin's summary, an id): cut with an ellipsis; on phones it takes the whole row width. */
+  description?: ReactNode
   /** Small pieces beside the name: kind chip, mono key, and a `ResourceRowStatus` for a state that needs attention. */
   extra?: ReactNode
   /** Small muted facts at the row end, before the controls: `ResourceRowStat` counts or a short date. Detail goes in their tooltip. */
@@ -20,6 +22,8 @@ interface ResourceRowProps extends Omit<ComponentProps<'div'>, 'title'> {
   menu?: ActionMenuEntry[]
   /** Opens the editor: the whole row is clickable and ends in a pencil. */
   onOpen?: () => void
+  /** `detail`: `onOpen` shows details instead of an editor. An info key replaces the pencil; on phones the row itself is the key. */
+  openKind?: 'edit' | 'detail'
   openLabel?: string
   /** Hidden / inactive thing, or the row being dragged: the whole row dims. */
   dimmed?: boolean
@@ -29,10 +33,10 @@ interface ResourceRowProps extends Omit<ComponentProps<'div'>, 'title'> {
 
 /**
  * One named thing in a list (preset, profile, lorebook…) on one line: leading icon, name + chips, muted stats,
- * controls, edit. Hairline between rows at content width, hover wash a little wider. Stack rows directly (no
+ * controls, edit. On phones the chips and stats drop under the name before the name gets cut. Hairline between rows at content width, hover wash a little wider. Stack rows directly (no
  * `space-y-*`) in a `RowGroup`.
  */
-function ResourceRow({ leading, name, extra, aside, trailing, menu, onOpen, openLabel, dimmed = false, dropTarget = false, className, children, onClick, ...props }: ResourceRowProps) {
+function ResourceRow({ leading, name, description, extra, aside, trailing, menu, onOpen, openKind = 'edit', openLabel, dimmed = false, dropTarget = false, className, children, onClick, ...props }: ResourceRowProps) {
   const { t } = useI18n()
   const stop = (event: MouseEvent) => event.stopPropagation()
 
@@ -40,7 +44,8 @@ function ResourceRow({ leading, name, extra, aside, trailing, menu, onOpen, open
     <div
       data-slot="resource-row"
       className={cn(
-        'group/resource-row relative -mx-2 flex min-h-11 items-center gap-3 rounded-sm px-2 py-1.5 transition-colors',
+        'group/resource-row relative -mx-2 flex items-center gap-3 rounded-sm px-2 transition-colors',
+        description ? 'min-h-14 py-2' : 'min-h-11 py-1.5',
         'before:pointer-events-none before:absolute before:inset-x-2 before:top-0 before:border-t before:border-line first:before:hidden',
         onOpen && 'cursor-pointer hover:bg-fill',
         dimmed && 'opacity-55',
@@ -58,44 +63,53 @@ function ResourceRow({ leading, name, extra, aside, trailing, menu, onOpen, open
           {leading}
         </span>
       ) : null}
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="truncate text-sm font-medium text-foreground">{name}</span>
-        {extra}
-      </div>
-      {children}
-      {aside ? (
-        <span data-slot="resource-row-aside" className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground tabular-nums">
-          {aside}
-        </span>
-      ) : null}
-      {trailing || menu?.length ? (
-        <span data-slot="resource-row-trailing" className="flex shrink-0 items-center gap-1" onClick={stop}>
-          {trailing}
-          {menu?.length ? (
-            <ActionMenuButton
-              entries={menu}
-              size="icon-sm"
-              variant="ghost"
-              label={t({ ko: '작업', en: 'Actions' })}
-              className="opacity-0 transition-opacity motion-reduce:transition-none group-hover/resource-row:opacity-100 group-focus-within/resource-row:opacity-100 pointer-coarse:opacity-100 data-[state=open]:opacity-100"
-            />
+      <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center">
+        <div className="flex min-w-0 items-center gap-x-3 gap-y-1 max-sm:flex-wrap">
+          <div className="flex min-w-0 flex-1 items-center gap-x-2 gap-y-1 max-sm:basis-auto max-sm:flex-wrap">
+            <span className="truncate text-sm font-medium text-foreground" title={typeof name === 'string' ? name : undefined}>{name}</span>
+            {extra}
+          </div>
+          {children}
+          {aside ? (
+            <span data-slot="resource-row-aside" className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground tabular-nums">
+              {aside}
+            </span>
           ) : null}
-        </span>
-      ) : null}
-      {onOpen ? (
-        <IconButton
-          size="icon-sm"
-          variant="ghost"
-          className="shrink-0"
-          onClick={(event) => {
-            event.stopPropagation()
-            onOpen()
-          }}
-          label={openLabel ?? t({ ko: '편집', en: 'Edit' })}
-        >
-          <Pencil />
-        </IconButton>
-      ) : null}
+        </div>
+        {trailing || menu?.length || onOpen ? (
+          <div className={cn('ml-3 flex items-center gap-3', description && 'sm:row-span-2')}>
+            {trailing || menu?.length ? (
+              <span data-slot="resource-row-trailing" className="flex shrink-0 items-center gap-1" onClick={stop}>
+                {trailing}
+                {menu?.length ? (
+                  <ActionMenuButton
+                    entries={menu}
+                    size="icon-sm"
+                    variant="ghost"
+                    label={t({ ko: '작업', en: 'Actions' })}
+                    className="opacity-0 transition-opacity motion-reduce:transition-none group-hover/resource-row:opacity-100 group-focus-within/resource-row:opacity-100 pointer-coarse:opacity-100 data-[state=open]:opacity-100"
+                  />
+                ) : null}
+              </span>
+            ) : null}
+            {onOpen ? (
+              <IconButton
+                size="icon-sm"
+                variant="ghost"
+                className={openKind === 'detail' ? 'max-sm:not-focus-visible:sr-only' : undefined}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onOpen()
+                }}
+                label={openLabel ?? (openKind === 'detail' ? t({ ko: '자세히', en: 'Details' }) : t({ ko: '편집', en: 'Edit' }))}
+              >
+                {openKind === 'detail' ? <Info /> : <Pencil />}
+              </IconButton>
+            ) : null}
+          </div>
+        ) : null}
+        {description ? <span data-slot="resource-row-description" className="mt-0.5 truncate text-xs text-muted-foreground max-sm:col-span-2 max-sm:mt-1 sm:max-w-3xl">{description}</span> : null}
+      </div>
     </div>
   )
   return menu?.length ? <ActionContextMenu entries={menu}>{row}</ActionContextMenu> : row

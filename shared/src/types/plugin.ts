@@ -28,6 +28,11 @@ export type PluginPage = {
   icon?: PluginPageIcon
   /** true: a menu entry; a matching positive-prompt regex promotes it to a visible button. Handoff: `api.launch.image`. */
   opensImages?: boolean | { prompt: string }
+  /**
+   * 'app': the page draws its own title row (`.conai-appbar`); the host leaves its title row out and gives the frame the
+   * whole area under the app header, edge to edge. Absent: the host's title row over a frame inside the page gutter.
+   */
+  layout?: 'app'
 }
 export type PluginMediaPickOptions = { kind?: 'image' | 'video' | 'all'; max?: number; title?: string }
 export type PluginMediaPickItem = {
@@ -49,8 +54,15 @@ export type PluginServerAction = {
   /** JSON constants or { "$input": "field.nested" }; absent: forward validated input. */
   arguments?: Record<string, ChatPageData>
 }
+/** What a package shows in an English app; anything left out keeps the package's own text. `pages` are titles by page id, `actions` by action id. */
+export type PluginEnglish = {
+  name?: string; description?: string
+  pages?: Record<string, string>
+  actions?: Record<string, { label: string; description?: string }>
+}
 export type PluginManifest = {
   apiVersion: 1; id: string; name: string; version: string; description: string
+  en?: PluginEnglish
   capabilities: PluginCapability[]; pages: PluginPage[]
   appTools?: string[]; serverActions?: PluginServerAction[]
   /** Native REST route ids from the host's table (backend pluginAppRoutes) the package calls; lent on a shared page. */
@@ -108,7 +120,7 @@ export type InstalledPlugin = {
   publicLendStale?: string[]
 }
 /** A shared plugin page, as the access page lists it. */
-export type PublicPluginPage = { pluginId: string; pageId: string; title: string; pluginName: string; icon?: PluginPageIcon }
+export type PublicPluginPage = { pluginId: string; pageId: string; title: string; pluginName: string; icon?: PluginPageIcon; en?: { title: string; pluginName: string } }
 /** An official package the startup sync could not install or update; `pluginId` is null when its manifest did not read. */
 export type BundledPluginFailure = { file: string; pluginId: string | null; error: string }
 /** `updated`: the ids a sync on demand installed or replaced. */

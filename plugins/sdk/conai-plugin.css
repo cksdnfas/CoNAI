@@ -30,8 +30,17 @@
   --conai-warning: #f5c26b;
   --conai-font-sans: "Manrope", "Pretendard", "Noto Sans KR", system-ui, sans-serif;
   --conai-font-mono: ui-monospace, Consolas, monospace;
-  --conai-radius: 4px;
-  --conai-radius-md: 6px;
+  /* The app's corner and text size settings: use the values below them, not a fixed px size. */
+  --conai-app-radius: 8px;
+  --conai-radius: max(0px, calc(var(--conai-app-radius) - 4px));
+  --conai-radius-md: max(0px, calc(var(--conai-app-radius) - 2px));
+  --conai-ui-scale: 1;
+  --conai-text-scale: 1;                                              /* already includes the UI scale */
+  --conai-text-2xs: max(10px, calc(11px * var(--conai-text-scale)));  /* badges, overlines */
+  --conai-text-xs: calc(12px * var(--conai-text-scale));              /* meta lines, field labels, segments, chips */
+  --conai-text-sm: calc(14px * var(--conai-text-scale));              /* body, buttons, fields, rows */
+  --conai-text-base: calc(16px * var(--conai-text-scale));            /* page and dialog titles */
+  --conai-text-lg: calc(18px * var(--conai-text-scale));
   /* Not sent by the host: image scrims stay dark in both themes, shadows follow data-theme below. */
   --conai-scrim: rgba(0, 0, 0, .62);
   --conai-key-shadow: 0 1px 0 rgba(255, 255, 255, .04), 0 2px 8px rgba(0, 0, 0, .35);
@@ -39,44 +48,66 @@
   /* Spacing and sizes. */
   --conai-edge: 4px;              /* room for focus rings at the frame edge; not a gutter */
   --conai-gutter: 32px;           /* content pane <-> column hairline (PageWithSidebar); 24px below 1200px */
-  --conai-sidebar-width: 232px;   /* PageWithSidebar column */
+  --conai-sidebar-width: calc(232px * var(--conai-ui-scale)); /* PageWithSidebar column */
   --conai-sidebar-pad-x: 10px;
   --conai-sidebar-pad-top: 14px;
-  --conai-toolbar-height: 56px;   /* PageToolbar row */
-  --conai-control-height: 32px;   /* buttons */
-  --conai-field-height: 34px;     /* inputs, selects */
-  --conai-row-height: 44px;       /* list rows */
+  --conai-toolbar-height: calc(56px * var(--conai-ui-scale)); /* PageToolbar row */
+  --conai-control-height: calc(32px * var(--conai-ui-scale)); /* buttons */
+  --conai-field-height: calc(34px * var(--conai-ui-scale));   /* inputs, selects */
+  --conai-row-height: calc(44px * var(--conai-ui-scale));     /* list rows */
   --conai-text-inset: 8px;        /* least text padding inside anything that can show a background */
+  --conai-tap: 24px;              /* least size of anything pressable; 40px on touch screens */
+  --conai-sheet-radius: 12px;     /* top corners of a bottom sheet */
+  --conai-primary-text: var(--conai-primary); /* orange as text; the app sends a darker one in the light theme */
+  --conai-ring: color-mix(in srgb, var(--conai-primary) 55%, transparent);
   color-scheme: dark;
   background: var(--conai-background);
   color: var(--conai-foreground);
-  font: 14px/1.55 var(--conai-font-sans);
-  scrollbar-color: color-mix(in srgb, var(--conai-foreground) 18%, transparent) transparent;
-  scrollbar-width: thin;
+  font: var(--conai-text-sm)/1.55 var(--conai-font-sans);
 }
 :root[data-theme=light] {
   --conai-key-shadow: 0 1px 2px rgba(107, 81, 70, .16), 0 2px 6px rgba(107, 81, 70, .1);
   --conai-float-shadow: 0 16px 40px rgba(107, 81, 70, .2);
 }
 @media (max-width: 1199px) { :root { --conai-gutter: 24px } }
+/* A page whose manifest says "layout": "app" gets the whole area below the app's header, edge to edge and without the
+   app's title row. It draws one .conai-appbar and --conai-edge becomes the app's own side gutter. */
+:root[data-layout=app] { --conai-edge: 24px }
+@media (max-width: 899px) { :root[data-layout=app] { --conai-edge: 16px } }
+@media (max-width: 599px) { :root[data-layout=app] { --conai-edge: 12px } }
+/* Fingers: every control grows to 40px; layouts that read these tokens follow. */
+@media (pointer: coarse) {
+  :root { --conai-control-height: calc(40px * var(--conai-ui-scale)); --conai-field-height: calc(40px * var(--conai-ui-scale)); --conai-row-height: calc(52px * var(--conai-ui-scale)); --conai-tap: 40px }
+}
+/* The page stays blank until the app's theme arrives, so a light app never flashes the dark defaults. */
+:root:not([data-theme]) body { visibility: hidden; animation: conai-reveal 0s 1.5s forwards }
+@keyframes conai-reveal { to { visibility: visible } }
 *, *::before, *::after { box-sizing: border-box }
+/* Thin scrollbars without arrow buttons in every panel; touch screens keep their own overlay bars. */
+@media (pointer: fine) {
+  ::-webkit-scrollbar { width: 8px; height: 8px }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent }
+  ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 4px; background: color-mix(in srgb, var(--conai-foreground) 24%, transparent) padding-box }
+  ::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--conai-foreground) 42%, transparent) }
+}
+@supports not selector(::-webkit-scrollbar) { * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--conai-foreground) 24%, transparent) transparent } }
 body { margin: 0; background: var(--conai-background); color: var(--conai-foreground) }
 [hidden] { display: none !important }
 
 h1, h2, h3 { margin: 0 0 .5em; line-height: 1.3; color: var(--conai-foreground) }
-h1 { font-size: 18px; font-weight: 700; letter-spacing: -.01em }
-h2 { font-size: 15px; font-weight: 700 }
-h3 { font-size: 13px; font-weight: 600 }
+h1 { font-size: var(--conai-text-lg); font-weight: 700; letter-spacing: -.01em }
+h2 { font-size: var(--conai-text-base); font-weight: 700 }
+h3 { font-size: var(--conai-text-sm); font-weight: 600 }
 p { margin: 0 0 .6em }
 a { color: var(--conai-foreground); text-underline-offset: 2px }
 hr { border: 0; border-top: 1px solid var(--conai-line); margin: 16px 0 }
 .muted { color: var(--conai-muted-foreground) }
 
 /* Field label above a control; the control sits inside the label. */
-label { display: block; margin: 10px 0; font-size: 12px; font-weight: 500; color: color-mix(in srgb, var(--conai-foreground) 80%, transparent) }
+label { display: block; margin: 10px 0; font-size: var(--conai-text-xs); font-weight: 500; color: color-mix(in srgb, var(--conai-foreground) 80%, transparent) }
 label > input:not([type=checkbox]):not([type=radio]):not([type=range]), label > select, label > textarea { display: block; width: 100%; margin-top: 5px; color: var(--conai-foreground) }
 
-input, select, textarea, button { font: inherit; font-size: 13px; color: inherit; border-radius: var(--conai-radius) }
+input, select, textarea, button { font: inherit; font-size: var(--conai-text-sm); color: inherit; border-radius: var(--conai-radius) }
 input, select, textarea { font-weight: 400 }
 input:not([type=checkbox]):not([type=radio]):not([type=range]), select, textarea {
   background: var(--conai-field); border: 1px solid transparent; padding: 7px 10px; min-height: var(--conai-field-height); outline: none;
@@ -89,23 +120,61 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 }
 input[type=checkbox], input[type=radio], input[type=range] { accent-color: var(--conai-primary) }
 select option { background: var(--conai-surface-high); color: var(--conai-foreground) }
+select:not([multiple], [size]) {
+  appearance: none; padding-right: 30px; text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23998d87' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 9px center; background-size: 14px;
+}
+input[type=number]::-webkit-inner-spin-button { appearance: none }
+/* Range: a 4px line, filled up to a 14px thumb, the same in both themes (the native track turns black in light). */
+input[type=range] { appearance: none; min-width: 0; height: var(--conai-tap); margin: 0; padding: 0; overflow: hidden; background: none; cursor: pointer }
+input[type=range]::-webkit-slider-thumb {
+  appearance: none; width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 7px var(--conai-primary);
+  border-image: linear-gradient(90deg, var(--conai-primary) 50%, color-mix(in srgb, var(--conai-foreground) 18%, var(--conai-background)) 0) 1/0 100vw/0 calc(100vw + 3px);
+  clip-path: polygon(0 calc(50% + 2px), -100vw calc(50% + 2px), -100vw calc(50% - 2px), 0 calc(50% - 2px), 0 0, 100% 0, 100% calc(50% - 2px), 100vw calc(50% - 2px), 100vw calc(50% + 2px), 100% calc(50% + 2px), 100% 100%, 0 100%);
+}
+input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--conai-primary) }
+input[type=range]::-moz-range-track { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--conai-foreground) 18%, transparent) }
+input[type=range]::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--conai-primary) }
+input[type=range]:disabled { opacity: .45; cursor: default }
+input[type=range]:focus-visible { outline: 2px solid var(--conai-ring); outline-offset: 1px; border-radius: var(--conai-radius) }
+/* An on/off setting that applies at once; a plain checkbox is for picking items. */
+input[type=checkbox].conai-switch {
+  position: relative; flex: none; appearance: none; width: 34px; height: 20px; margin: 0; border-radius: 10px; cursor: pointer;
+  background: color-mix(in srgb, var(--conai-foreground) 22%, transparent); transition: background-color .15s;
+}
+input[type=checkbox].conai-switch::before { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--conai-background); transition: transform .15s }
+input[type=checkbox].conai-switch:checked { background: var(--conai-primary) }
+input[type=checkbox].conai-switch:checked::before { transform: translateX(14px) }
+input[type=checkbox].conai-switch:disabled { opacity: .45; cursor: default }
+input[type=checkbox].conai-switch:focus-visible { outline: 2px solid var(--conai-ring); outline-offset: 2px }
 
 /* Buttons: neutral by default, .primary for the one main action, .ghost for inline/icon actions.
    A toggle button shows its state with aria-pressed="true" (primary tint). There is no generic button.active look:
    the current-row look belongs to .conai-nav-item, and tabs, segments, chips and cards style their own state. */
 button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: var(--conai-control-height); padding: 0 12px;
-  background: var(--conai-surface-high); border: 0; font-weight: 600; cursor: pointer; white-space: nowrap;
+  background: var(--conai-surface-high); border: 0; font-weight: 500; cursor: pointer; white-space: nowrap;
 }
 button:hover:not(:disabled) { background: color-mix(in srgb, var(--conai-surface-high) 80%, var(--conai-foreground) 20%) }
 button.primary { background: var(--conai-primary); color: var(--conai-primary-foreground) }
 button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--conai-primary) 88%, #fff 12%) }
 button.ghost { background: transparent }
 button.ghost:hover:not(:disabled) { background: var(--conai-fill) }
-button.destructive { background: color-mix(in srgb, var(--conai-destructive) 16%, transparent); color: var(--conai-destructive) }
-button:is(.ghost, .conai-icon-button)[aria-pressed=true], button:is(.ghost, .conai-icon-button)[aria-pressed=true]:hover:not(:disabled) { background: color-mix(in srgb, var(--conai-primary) 12%, transparent); color: var(--conai-primary) }
+button.destructive { background: color-mix(in srgb, var(--conai-destructive) 16%, transparent); color: color-mix(in srgb, var(--conai-destructive) 75%, var(--conai-foreground)) }
+button:is(.ghost, .conai-icon-button)[aria-pressed=true], button:is(.ghost, .conai-icon-button)[aria-pressed=true]:hover:not(:disabled) { background: color-mix(in srgb, var(--conai-primary) 12%, transparent); color: var(--conai-primary-text) }
 button:disabled { opacity: .45; cursor: default }
-button:focus-visible { outline: 2px solid color-mix(in srgb, var(--conai-primary) 55%, transparent); outline-offset: 2px }
+/* A main action that cannot run yet is neutral, not a muddy orange. */
+button.primary:disabled { opacity: 1; background: var(--conai-fill); color: color-mix(in srgb, var(--conai-muted-foreground) 80%, transparent) }
+button:focus-visible, a:focus-visible, summary:focus-visible, [role=button]:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--conai-ring); outline-offset: 2px; border-radius: var(--conai-radius) }
+button svg { flex: none; stroke-width: 2; pointer-events: none }
+/* aria-busy="true" while the pressed action runs: the label keeps its width under a spinner and a second press does nothing. */
+button[aria-busy=true] { position: relative; color: transparent; pointer-events: none }
+button[aria-busy=true]::after {
+  content: ""; position: absolute; inset: 0; width: 14px; height: 14px; margin: auto; border: 2px solid color-mix(in srgb, var(--conai-foreground) 28%, transparent);
+  border-top-color: var(--conai-foreground); border-radius: 50%; animation: conai-spin .8s linear infinite;
+}
+button.primary[aria-busy=true]::after { border-color: color-mix(in srgb, var(--conai-primary-foreground) 28%, transparent); border-top-color: var(--conai-primary-foreground) }
+@keyframes conai-spin { to { transform: rotate(1turn) } }
 
 /* Layout helpers. */
 .toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
@@ -117,25 +186,25 @@ button:focus-visible { outline: 2px solid color-mix(in srgb, var(--conai-primary
 section + section { margin-top: 24px }
 
 /* Status chips. .dot adds a status dot; a clickable badge is a button.badge. */
-.badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 3px; font-size: 11px; font-weight: 600; white-space: nowrap; background: var(--conai-fill); color: var(--conai-muted-foreground) }
+.badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 3px; font-size: var(--conai-text-2xs); font-weight: 600; white-space: nowrap; background: var(--conai-fill); color: var(--conai-muted-foreground) }
 .badge.dot::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
 button.badge { min-height: 24px; height: 24px; padding: 0 8px }
 /* A clickable status badge keeps its tint on hover. */
 .badge.ok, button.badge.ok:hover:not(:disabled) { background: color-mix(in srgb, var(--conai-success) 16%, transparent); color: var(--conai-success) }
-.badge.warn, button.badge.warn:hover:not(:disabled) { background: color-mix(in srgb, var(--conai-warning) 16%, transparent); color: var(--conai-warning) }
-.badge.destructive, button.badge.destructive:hover:not(:disabled) { background: color-mix(in srgb, var(--conai-destructive) 16%, transparent); color: var(--conai-destructive) }
+.badge.warn, button.badge.warn:hover:not(:disabled) { background: color-mix(in srgb, var(--conai-warning) 16%, transparent); color: color-mix(in srgb, var(--conai-warning) 75%, var(--conai-foreground)) }
+.badge.destructive, button.badge.destructive:hover:not(:disabled) { background: color-mix(in srgb, var(--conai-destructive) 16%, transparent); color: color-mix(in srgb, var(--conai-destructive) 75%, var(--conai-foreground)) }
 
 /* Tables: overline header, hairline rows. */
 table { border-collapse: collapse; width: 100% }
-th { text-align: left; font-size: 11px; font-weight: 600; color: var(--conai-muted-foreground); padding: 6px 8px; border-bottom: 1px solid var(--conai-line) }
+th { text-align: left; font-size: var(--conai-text-2xs); font-weight: 600; color: var(--conai-muted-foreground); padding: 6px 8px; border-bottom: 1px solid var(--conai-line) }
 td { padding: 8px; border-bottom: 1px solid var(--conai-line) }
 tr:last-child td { border-bottom: 0 }
 
-code, pre, kbd { font-family: var(--conai-font-mono); font-size: 12px }
+code, pre, kbd { font-family: var(--conai-font-mono); font-size: var(--conai-text-xs) }
 pre { margin: 0; padding: 10px 12px; background: var(--conai-field); border-radius: var(--conai-radius); white-space: pre-wrap; overflow: auto }
 
 details { border-top: 1px solid var(--conai-line); padding: 10px 0 }
-summary { cursor: pointer; font-weight: 600; font-size: 13px }
+summary { cursor: pointer; font-weight: 600; font-size: var(--conai-text-sm) }
 details[open] > summary { margin-bottom: 8px }
 
 video, audio { max-width: 100%; border-radius: var(--conai-radius) }
@@ -152,6 +221,26 @@ dialog::backdrop { background: var(--conai-scrim, rgba(0, 0, 0, .62)) }
 /* Last row of a dialog: Cancel and the one primary action at the right; .start keeps an item (Delete) at the left. */
 .conai-dialog-foot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 16px }
 .conai-dialog-foot > .start { margin-right: auto }
+/* A dialog longer than the screen: <dialog><form class="conai-dialog"> with .conai-dialog-head (title, ✕),
+   .conai-dialog-body (the only part that scrolls) and .conai-dialog-foot, so the buttons never leave the screen. */
+.conai-dialog-head { display: flex; flex: none; align-items: center; gap: 8px; margin-bottom: 12px }
+.conai-dialog-head > :is(h1, h2, h3, .conai-title) { flex: 1; min-width: 0; margin: 0; font-size: var(--conai-text-base); font-weight: 700 }
+.conai-dialog-head > .conai-icon-button:last-child { margin: -4px -8px -4px 0 }
+dialog:has(> .conai-dialog) { width: min(480px, calc(100vw - 32px)); padding: 0; overflow: hidden }
+.conai-dialog { display: flex; flex-direction: column; max-height: calc(100vh - 34px) }
+.conai-dialog > .conai-dialog-head { margin: 0; padding: 16px 22px 12px }
+.conai-dialog > .conai-dialog-body { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 22px 16px }
+.conai-dialog > .conai-dialog-foot { flex: none; margin: 0; padding: 12px 22px 16px; border-top: 1px solid var(--conai-line) }
+/* Phones: a dialog rises from the bottom like the app's own. */
+@media (max-width: 599px) {
+  dialog, dialog:has(> .conai-dialog) { width: 100%; max-width: none }
+  dialog { max-height: calc(100dvh - 24px); margin: auto 0 0; padding: 18px 16px calc(16px + env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: var(--conai-sheet-radius) var(--conai-sheet-radius) 0 0 }
+  .conai-dialog { max-height: calc(100dvh - 25px) }
+  .conai-dialog > .conai-dialog-head { padding: 14px 16px 10px }
+  .conai-dialog > .conai-dialog-body { padding: 2px 16px 14px }
+  .conai-dialog > .conai-dialog-foot { padding: 12px 16px calc(14px + env(safe-area-inset-bottom)) }
+  .conai-dialog-foot > .primary, .conai-dialog-foot > .destructive:not(.start) { flex: 1 }
+}
 
 /* ---------- Page layout ---------- */
 
@@ -167,7 +256,25 @@ dialog::backdrop { background: var(--conai-scrim, rgba(0, 0, 0, .62)) }
    Inside .conai-app it draws the hairline above the columns. */
 .conai-header { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: var(--conai-toolbar-height); padding: 8px var(--conai-edge) }
 .conai-app > .conai-header { border-bottom: 1px solid var(--conai-line) }
-.conai-title { min-width: 0; margin: 0; overflow: hidden; font-size: 16px; font-weight: 700; letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap }
+/* The one title row of an "app" page: .conai-appbar-lead (back or list, title, state), .conai-appbar-view (the view
+   switch, always in the middle so it never moves) and .conai-appbar-tools (icon buttons, ⋯, then the one primary
+   button). Below 700px the view switch takes a second full-width row. */
+.conai-appbar { display: grid; flex: none; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; column-gap: 12px; min-height: var(--conai-toolbar-height); padding: 0 var(--conai-edge); border-bottom: 1px solid var(--conai-line) }
+.conai-appbar-lead { display: flex; align-items: center; gap: 8px; min-width: 0 }
+.conai-appbar-lead > .conai-icon-button:first-child { margin-left: -8px }
+.conai-appbar-meta { flex: none; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums; white-space: nowrap }
+.conai-appbar-view { grid-column: 2; min-width: 0 }
+.conai-appbar-tools { display: flex; grid-column: 3; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0 }
+.conai-appbar-tools > .primary { margin-left: 4px }
+@media (max-width: 899px) { .conai-appbar-meta { display: none } }
+@media (max-width: 699px) {
+  .conai-appbar { grid-template-rows: 52px; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; min-height: 52px }
+  .conai-appbar-tools { grid-row: 1; grid-column: 2; gap: 0 }
+  .conai-appbar-view { grid-row: 2; grid-column: 1 / -1; justify-self: stretch; margin-bottom: 8px }
+  .conai-appbar-view.conai-segmented > * { flex: 1 }
+  .conai-appbar-lead > .badge.dot { gap: 0; padding: 0; background: none; font-size: 0 } /* the state shrinks to its dot; the title needs the room */
+}
+.conai-title { min-width: 0; margin: 0; overflow: hidden; font-size: var(--conai-text-base); font-weight: 600; letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap }
 .conai-spacer { flex: 1 }
 
 /* PageWithSidebar: .conai-sidebar column (232px, own scroll, hairline) | .conai-pane content. A pane gets the gutter
@@ -190,13 +297,13 @@ dialog::backdrop { background: var(--conai-scrim, rgba(0, 0, 0, .62)) }
 /* ---------- Labels ---------- */
 
 /* Overline label: a muted kicker for data (sidebar group caption, table header). */
-.conai-overline { font-size: 11px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: var(--conai-muted-foreground) }
+.conai-overline { font-size: var(--conai-text-2xs); font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: var(--conai-muted-foreground) }
 .conai-overline:lang(ko) { letter-spacing: .02em }
 /* .conai-group-head is the RowGroup heading: bold body-size text over a rule, never lighter than the rows under it,
    with room for small actions at the end. */
 .conai-group-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; margin: 0 0 4px;
-  font-size: 14px; font-weight: 700; color: var(--conai-foreground);
+  font-size: var(--conai-text-sm); font-weight: 700; color: var(--conai-foreground);
   border-bottom: 1px solid color-mix(in srgb, var(--conai-foreground) 15%, transparent);
 }
 
@@ -212,38 +319,44 @@ dialog::backdrop { background: var(--conai-scrim, rgba(0, 0, 0, .62)) }
 }
 .conai-nav-item:hover:not(:disabled) { background: var(--conai-fill); color: var(--conai-foreground) }
 .conai-nav-item:is(.active, [aria-current]:not([aria-current=false])) { background: var(--conai-fill); color: var(--conai-foreground); font-weight: 500; box-shadow: inset 2px 0 0 var(--conai-primary) }
-.conai-nav-count { margin-left: auto; font-size: 12px; color: var(--conai-muted-foreground); font-variant-numeric: tabular-nums }
+.conai-nav-count { margin-left: auto; font-size: var(--conai-text-xs); color: var(--conai-muted-foreground); font-variant-numeric: tabular-nums }
 
 /* TextTabs: underlined text tabs on one hairline; the current tab is .active or aria-selected="true". Tabs never
    show a background, so they need no inline padding. */
 .conai-tabs { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 20px; min-width: 0; border-bottom: 1px solid var(--conai-line) }
-.conai-tabs > button { position: relative; min-height: 36px; padding: 0; border-radius: 0; background: transparent; color: var(--conai-muted-foreground) }
+.conai-tabs > button { position: relative; min-width: 24px; min-height: 36px; padding: 0; border-radius: 0; background: transparent; color: var(--conai-muted-foreground); font-weight: 600 }
 .conai-tabs > button:hover:not(:disabled) { background: transparent; color: var(--conai-foreground) }
 .conai-tabs > button::after { content: ""; position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--conai-primary); opacity: 0 }
 .conai-tabs > button:is(.active, [aria-selected=true]) { color: var(--conai-foreground) }
 .conai-tabs > button:is(.active, [aria-selected=true])::after { opacity: 1 }
+.conai-tabs > button:focus-visible { outline-offset: -2px }
+/* .line keeps the tabs on one line and scrolls sideways instead of wrapping. */
+.conai-tabs.line { flex-wrap: nowrap; overflow: auto hidden; scrollbar-width: none }
+.conai-tabs.line > button { flex: none }
+.conai-tabs.line > button::after { bottom: 0 }
+.conai-tabs-count { color: var(--conai-muted-foreground); font-weight: 500; font-variant-numeric: tabular-nums }
 
 /* SegmentedControl: fill tray; the selected segment (.active, aria-pressed or aria-selected) is a raised key.
    .full stretches the tray and its segments. */
 .conai-segmented { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: var(--conai-radius-md); background: var(--conai-fill) }
 .conai-segmented.full { display: flex }
 .conai-segmented.full > * { flex: 1 }
-.conai-segmented > button { min-height: 28px; padding: 0 12px; background: transparent; color: var(--conai-muted-foreground); font-size: 12px }
+.conai-segmented > button { min-height: 28px; padding: 0 12px; background: transparent; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs) }
 .conai-segmented > button:not(.active, [aria-pressed=true], [aria-selected=true]):hover:not(:disabled) { background: var(--conai-fill); color: var(--conai-foreground) }
 .conai-segmented > button:is(.active, [aria-pressed=true], [aria-selected=true]) { background: var(--conai-background); color: var(--conai-foreground); box-shadow: var(--conai-key-shadow) }
 
 /* ToggleChip filters in a .conai-chips row: muted wash; pressed (.active or aria-pressed) = primary tint. */
 .conai-chips { display: flex; flex-wrap: wrap; gap: 6px }
-.conai-chip { min-height: 26px; padding: 0 10px; background: color-mix(in srgb, var(--conai-foreground) 5%, transparent); color: var(--conai-muted-foreground); font-size: 12px; font-weight: 500 }
+.conai-chip { min-height: 26px; padding: 0 10px; background: color-mix(in srgb, var(--conai-foreground) 5%, transparent); color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-weight: 500 }
 .conai-chip:not(.active, [aria-pressed=true]):hover:not(:disabled) { background: color-mix(in srgb, var(--conai-foreground) 10%, transparent); color: var(--conai-foreground) }
-button.conai-chip:is(.active, [aria-pressed=true]) { background: color-mix(in srgb, var(--conai-primary) 12%, transparent); color: var(--conai-primary) }
+button.conai-chip:is(.active, [aria-pressed=true]) { background: color-mix(in srgb, var(--conai-primary) 12%, transparent); color: var(--conai-primary-text) }
 
 /* ---------- Controls ---------- */
 
 /* SearchField: one filled field with a leading search icon drawn here. <label class="conai-search"><input type="search"></label> */
 .conai-search {
   display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding-left: 10px; border: 1px solid transparent;
-  border-radius: var(--conai-radius); background: var(--conai-field); color: var(--conai-muted-foreground); font-size: 13px; font-weight: 400;
+  border-radius: var(--conai-radius); background: var(--conai-field); color: var(--conai-muted-foreground); font-size: var(--conai-text-sm); font-weight: 400;
 }
 .conai-search::before {
   content: ""; flex: none; width: 16px; height: 16px; background: currentColor;
@@ -263,28 +376,30 @@ button.conai-chip:is(.active, [aria-pressed=true]) { background: color-mix(in sr
 .conai-icon-button > svg { flex: none; width: 16px; height: 16px }
 .conai-icon-button.overlay { width: 26px; min-height: 26px; background: var(--conai-scrim); color: #fff; backdrop-filter: blur(6px) }
 .conai-icon-button.overlay:hover:not(:disabled) { background: rgba(0, 0, 0, .8) }
+button.conai-icon-button.overlay[aria-pressed=true], button.conai-icon-button.overlay[aria-pressed=true]:hover:not(:disabled) { background: var(--conai-scrim); color: var(--conai-primary) }
 
 /* ---------- Media ---------- */
 
 /* Badge overlay: counts and kind tags on a photo. Corner it with .tl .tr .bl .br inside a .conai-media. .xs = 18px. */
 .conai-overlay-badge {
   display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: var(--conai-radius);
-  background: var(--conai-scrim); color: #fff; font-size: 11px; font-weight: 500; line-height: 1; white-space: nowrap; backdrop-filter: blur(4px);
+  background: var(--conai-scrim); color: #fff; font-size: var(--conai-text-2xs); font-weight: 500; line-height: 1; white-space: nowrap; backdrop-filter: blur(4px);
 }
-.conai-overlay-badge.xs { height: 18px; padding: 0 5px; font-size: 10px }
+.conai-overlay-badge.xs { height: 18px; padding: 0 5px; font-size: calc(10px * var(--conai-text-scale)) }
 .conai-overlay-badge > svg { width: 12px; height: 12px }
 .conai-overlay-badge:is(.tl, .tr, .bl, .br) { position: absolute; z-index: 1 }
 .conai-overlay-badge.tl { top: 6px; left: 6px }
 .conai-overlay-badge.tr { top: 6px; right: 6px }
 .conai-overlay-badge.bl { bottom: 6px; left: 6px }
 .conai-overlay-badge.br { right: 6px; bottom: 6px }
-.conai-overlay-badge.ok { color: var(--conai-success) }
-.conai-overlay-badge.warn { color: var(--conai-warning) }
-.conai-overlay-badge.destructive { color: var(--conai-destructive) }
+/* The scrim is dark in both themes, so the tones on it stay the light ones. */
+.conai-overlay-badge.ok { color: #8fd6a4 }
+.conai-overlay-badge.warn { color: #f5c26b }
+.conai-overlay-badge.destructive { color: #ffb4ab }
 /* A name over the bottom of a photo, on a scrim gradient. */
 .conai-overlay-caption {
   position: absolute; right: 0; bottom: 0; left: 0; z-index: 1; padding: 20px 8px 6px; overflow: hidden;
-  background: linear-gradient(transparent, var(--conai-scrim)); color: #fff; font-size: 11px; font-weight: 500; text-align: left; text-overflow: ellipsis; white-space: nowrap;
+  background: linear-gradient(transparent, var(--conai-scrim)); color: #fff; font-size: var(--conai-text-2xs); font-weight: 500; text-align: left; text-overflow: ellipsis; white-space: nowrap;
 }
 
 /* Media card: .conai-media (photo box: img/video fills it, overlays corner on it) over an optional .conai-media-body
@@ -302,8 +417,8 @@ button.conai-chip:is(.active, [aria-pressed=true]) { background: color-mix(in sr
 .conai-media-card:not(.boxed):hover:not(:disabled) > .conai-media::after { background: rgba(0, 0, 0, .14) }
 .conai-media-card:not(.boxed):is(.active, .selected, [aria-pressed=true], [aria-selected=true], [aria-current]:not([aria-current=false])) > .conai-media::after { box-shadow: inset 0 0 0 2px var(--conai-primary) }
 .conai-media-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-top: 8px }
-.conai-media-title { overflow: hidden; color: var(--conai-foreground); font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap }
-.conai-media-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; color: var(--conai-muted-foreground); font-size: 11px; font-variant-numeric: tabular-nums }
+.conai-media-title { overflow: hidden; color: var(--conai-foreground); font-size: var(--conai-text-xs); font-weight: 500; text-overflow: ellipsis; white-space: nowrap }
+.conai-media-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; color: var(--conai-muted-foreground); font-size: var(--conai-text-2xs); font-variant-numeric: tabular-nums }
 .conai-media-card.boxed { overflow: hidden; border-radius: var(--conai-radius-md); background: var(--conai-field) }
 .conai-media-card.boxed:hover:not(:disabled) { background: color-mix(in srgb, var(--conai-foreground) 9%, transparent) }
 .conai-media-card.boxed > .conai-media { border-radius: 0 }
@@ -327,16 +442,53 @@ button.conai-chip:is(.active, [aria-pressed=true]) { background: color-mix(in sr
 .conai-list-row:is(button, a, .interactive):is(.selected, [aria-selected=true]) { background: color-mix(in srgb, var(--conai-primary) 8%, transparent) }
 .conai-list-row:is(button, a, .interactive):is(.selected, [aria-selected=true]):hover:not(:disabled) { background: color-mix(in srgb, var(--conai-primary) 12%, transparent) }
 .conai-row-main { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0 }
-.conai-row-title { overflow: hidden; font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap }
-.conai-row-meta { overflow: hidden; color: var(--conai-muted-foreground); font-size: 12px; text-overflow: ellipsis; white-space: nowrap }
+.conai-row-title { overflow: hidden; font-size: var(--conai-text-sm); font-weight: 500; text-overflow: ellipsis; white-space: nowrap }
+.conai-row-meta { overflow: hidden; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); text-overflow: ellipsis; white-space: nowrap }
 
 /* Key-value list: <dl class="conai-kv"><dt>…</dt><dd>…</dd></dl>. */
-.conai-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px 16px; margin: 0; font-size: 13px }
+.conai-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px 16px; margin: 0; font-size: var(--conai-text-sm) }
 .conai-kv dt { color: var(--conai-muted-foreground) }
 .conai-kv dd { min-width: 0; margin: 0; overflow-wrap: anywhere }
 
-/* EmptyState: one quiet line where a list or grid has nothing to show; no box. */
-.conai-empty { grid-column: 1 / -1; padding: 24px 8px; color: var(--conai-muted-foreground); font-size: 13px; text-align: center }
+/* EmptyState: one quiet line where a list or grid has nothing to show; no box. With an icon and one button it is a
+   centred block. A list that failed to load is not empty: use .conai-alert.destructive with a retry button. */
+.conai-empty { grid-column: 1 / -1; padding: 24px 8px; color: var(--conai-muted-foreground); font-size: var(--conai-text-sm); text-align: center }
+.conai-empty:has(> :is(svg, button, .toolbar, .conai-spinner)) { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px 16px }
+.conai-empty > svg { width: 20px; height: 20px }
+
+/* Form row: label left, control right; one .conai-field-note under the control for what is wrong with it. */
+.conai-field-row { display: grid; grid-template-columns: var(--conai-label-width, 84px) minmax(0, 1fr); align-items: center; gap: 2px 12px; min-height: 40px; margin: 0; font-size: var(--conai-text-sm) }
+.conai-field-row > :first-child { color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-weight: 500 }
+.conai-field-row > :is(input:not([type=checkbox]):not([type=radio]):not([type=range]), select, textarea) { width: 100%; margin: 0 } /* as specific as "label > input", for a row that is a label */
+.conai-field-row > input[type=range] { width: 100% }
+.conai-field-note { grid-column: 2; padding-bottom: 6px; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs) }
+.conai-field-note.warn { color: var(--conai-warning) }
+.conai-field-note.destructive { color: var(--conai-destructive) }
+
+/* ---------- Feedback ---------- */
+
+/* Alert: a problem that stays until it is solved: icon, one sentence, one small action. Short news is api.ui.notify. */
+.conai-alert { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 12px; border-radius: var(--conai-radius); background: var(--conai-fill); font-size: var(--conai-text-sm); line-height: 1.45 }
+.conai-alert > :not(button, svg, .conai-spinner) { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.conai-alert > svg { width: 16px; height: 16px }
+.conai-alert > button { margin-block: -2px }
+.conai-alert.warn { background: color-mix(in srgb, var(--conai-warning) 12%, transparent) }
+.conai-alert.warn > svg { color: var(--conai-warning) }
+.conai-alert.destructive { background: color-mix(in srgb, var(--conai-destructive) 12%, transparent) }
+.conai-alert.destructive > svg { color: var(--conai-destructive) }
+
+/* <progress max="100" value="42">; without a value the work has no known length. */
+progress { appearance: none; display: block; width: 100%; height: 4px; overflow: hidden; border: 0; border-radius: 2px; background: color-mix(in srgb, var(--conai-foreground) 14%, transparent); color: var(--conai-primary) }
+progress::-webkit-progress-bar { background: transparent }
+progress::-webkit-progress-value { border-radius: 2px; background: var(--conai-primary); transition: width .3s }
+progress::-moz-progress-bar { border-radius: 2px; background: var(--conai-primary) }
+progress:not([value]) { background: linear-gradient(90deg, transparent, var(--conai-primary), transparent) 0 0 / 40% 100% no-repeat color-mix(in srgb, var(--conai-foreground) 14%, transparent); animation: conai-sweep 1.2s linear infinite }
+progress:not([value])::-moz-progress-bar { background: transparent }
+@keyframes conai-sweep { from { background-position: -70% 0 } to { background-position: 170% 0 } }
+.conai-spinner { display: inline-block; flex: none; width: 16px; height: 16px; border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-radius: 50%; animation: conai-spin .8s linear infinite }
+/* Placeholder in the size and place of what is loading; never a second layout. */
+.conai-skeleton { border-radius: var(--conai-radius); background: var(--conai-fill); animation: conai-pulse 1.6s ease-in-out infinite }
+@keyframes conai-pulse { 50% { opacity: .45 } }
 
 /* ---------- Floating ---------- */
 
@@ -347,3 +499,57 @@ button.conai-chip:is(.active, [aria-pressed=true]) { background: color-mix(in sr
   padding: 14px 12px; background: var(--conai-surface-high); border-right: 1px solid var(--conai-line); box-shadow: var(--conai-float-shadow);
 }
 .conai-drawer.end { right: 0; left: auto; border-right: 0; border-left: 1px solid var(--conai-line) }
+
+/* Bottom sheet for phones: a panel over the lower part of the page while the upper part (a preview, a canvas) stays
+   visible and usable. Set its top or height from your layout; .conai-sheet-head holds the title or tabs and ✕. */
+.conai-sheet { position: fixed; right: 0; bottom: 0; left: 0; z-index: 21; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--conai-line); border-radius: var(--conai-sheet-radius) var(--conai-sheet-radius) 0 0; background: var(--conai-background); box-shadow: var(--conai-float-shadow) }
+.conai-sheet-head { display: flex; flex: none; align-items: center; gap: 8px; min-height: 48px; padding: 0 4px 0 16px; border-bottom: 1px solid var(--conai-line) }
+.conai-sheet-head > :first-child { flex: 1; min-width: 0; margin: 0 }
+.conai-sheet-head > .conai-tabs { align-self: flex-end; border-bottom: 0 }
+.conai-sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px calc(16px + env(safe-area-inset-bottom)) }
+
+/* openMenu() draws these: a menu under its button, a bottom sheet on phones. */
+.conai-menu { position: fixed; inset: auto; min-width: 176px; max-width: min(320px, calc(100vw - 16px)); max-height: min(420px, calc(100vh - 16px)); margin: 0; padding: 4px; overflow: hidden auto; border: 0; border-radius: var(--conai-radius-md); background: var(--conai-surface-high); color: var(--conai-foreground); box-shadow: var(--conai-float-shadow) }
+.conai-menu > button { justify-content: flex-start; gap: 8px; width: 100%; min-height: 32px; padding: 5px 8px; background: transparent; font-weight: 400; text-align: left; white-space: normal }
+.conai-menu > button > svg { width: 16px; height: 16px; color: var(--conai-muted-foreground) }
+.conai-menu > button:is(:hover, :focus-visible):not(:disabled) { background: color-mix(in srgb, var(--conai-foreground) 9%, transparent); outline: 0 }
+.conai-menu > button.destructive, .conai-menu > button.destructive > svg { color: var(--conai-destructive) }
+.conai-menu > button.destructive:is(:hover, :focus-visible):not(:disabled) { background: color-mix(in srgb, var(--conai-destructive) 14%, transparent) }
+.conai-menu > hr { margin: 4px -4px }
+.conai-menu > .conai-overline { padding: 6px 8px 4px }
+.conai-menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.conai-menu-hint { flex: none; margin-left: auto; padding-left: 12px; color: var(--conai-muted-foreground); font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums; white-space: nowrap }
+.conai-menu-hint.ok { color: var(--conai-success) }
+.conai-menu-hint.warn { color: var(--conai-warning) }
+.conai-menu-hint.destructive { color: var(--conai-destructive) }
+.conai-menu.sheet { inset: auto 0 0; width: 100%; max-width: none; max-height: 70vh; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); border-radius: var(--conai-sheet-radius) var(--conai-sheet-radius) 0 0 }
+.conai-menu.sheet > button { min-height: 48px; padding-inline: 12px; font-size: var(--conai-text-sm) }
+.conai-menu.sheet::backdrop { background: var(--conai-scrim, rgba(0, 0, 0, .62)) }
+
+/* Tooltip of an icon button (its title), drawn by conai-plugin.js. */
+.conai-tip { position: fixed; inset: auto; max-width: 260px; margin: 0; padding: 4px 8px; overflow: visible; border: 0; border-radius: var(--conai-radius); background: color-mix(in srgb, var(--conai-surface-high) 80%, var(--conai-foreground) 20%); color: var(--conai-foreground); font-size: var(--conai-text-xs); font-weight: 500; line-height: 1.4; pointer-events: none; box-shadow: 0 6px 20px rgba(0, 0, 0, .28) }
+
+/* api.ui.notify on a host that draws no notices itself. */
+.conai-toasts { position: fixed; right: 12px; bottom: 16px; left: 12px; z-index: 60; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none }
+.conai-toast { display: flex; align-items: center; gap: 8px; width: min(420px, 100%); padding: 8px 8px 8px 14px; border: 1px solid color-mix(in srgb, var(--conai-primary) 30%, transparent); border-radius: var(--conai-radius); background: var(--conai-surface-high); box-shadow: var(--conai-float-shadow); font-size: var(--conai-text-sm); pointer-events: auto }
+.conai-toast.error { border-color: color-mix(in srgb, var(--conai-destructive) 46%, transparent) }
+.conai-toast > span { flex: 1; min-width: 0; overflow-wrap: anywhere }
+
+/* ---------- Touch and motion ---------- */
+
+.conai-app section + section { margin-top: 0 }
+@media (pointer: coarse) {
+  .conai-icon-button.sm, .conai-icon-button.overlay { width: 36px; min-height: 36px }
+  .conai-segmented > button { min-height: 34px }
+  .conai-tabs > button { min-width: 40px; min-height: 44px }
+  .conai-chip { min-height: 36px; padding: 0 12px }
+  /* These stay a little under 40px to keep their rows compact; the press around them counts. */
+  :where(.conai-chip, .conai-icon-button.sm, .conai-icon-button.overlay, .conai-segmented > button) { position: relative }
+  :where(.conai-chip, .conai-icon-button.sm, .conai-icon-button.overlay)::before { content: ""; position: absolute; inset: -2px }
+  :where(.conai-segmented > button)::before { content: ""; position: absolute; inset: -3px -1px }
+  .conai-nav-item, button.badge { min-height: 40px }
+  .conai-field-row { min-height: 48px }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important }
+}

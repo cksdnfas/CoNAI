@@ -1,10 +1,11 @@
-import { $, esc, clamp, ports, thumbUrl, patch } from './util.mjs'
+import { patch, openMenu } from './conai-plugin.js'
+import { $, esc, clamp, ports, thumbUrl } from './util.mjs'
 import { continuationPort, activePorts } from './domain.mjs'
 import { s, ctx, nodeById, cutOrder, allLinks, activeChain, frameSource, frameLabel, trayFrames, continues, activeContinuation, SLOT_KINDS } from './state.mjs'
 import { nodeEl } from './nodes.mjs'
-import { showMenu } from './menu.mjs'
 import { openDetail } from './session.mjs'
 import { applySelection, continueFromPrevious, linkMenu, takeOutFrame, eraseFrames } from './actions.mjs'
+import { t } from './lang.mjs'
 
 // ---- geometry ----
 export const center = el => { const rect = el.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } }
@@ -64,7 +65,7 @@ export function drawEdges() {
     const before = order[index - 1], a = output(before.id), b = mediaLeft(cut.id)
     if (!a || !b) return
     items.push({ cls: 'rail', d: curve(a, b), from: before.id, to: cut.id })
-    if (continuationPort(cut.data.mode) === 'ref_image' || !s.project.edges.some(edge => edge.to === cut.id && edge.port === 'start')) chips.push({ key: `o:${cut.id}`, cls: 'offer', cut: cut.id, ...middle(a, b), html: '잇기', title: `${before.data.name}의 마지막 프레임으로 이어가기` })
+    if (continuationPort(cut.data.mode) === 'ref_image' || !s.project.edges.some(edge => edge.to === cut.id && edge.port === 'start')) chips.push({ key: `o:${cut.id}`, cls: 'offer', cut: cut.id, ...middle(a, b), html: t({ ko: '잇기', en: 'Link' }), title: t({ ko: `${before.data.name}의 마지막 프레임으로 이어가기`, en: `Continue from the last frame of ${before.data.name}` }) })
   })
   for (const link of links) {
     const a = output(link.source.id), b = at(slots.get(link.edge.id)?.querySelector('.vc-input'))
@@ -73,8 +74,8 @@ export function drawEdges() {
     const running = single && chain?.current === link.target.id && RUNNING.includes(step?.status)
     const label = frameLabel(link.frame)
     items.push({ cls: `${single ? 'chain' : 'refimg'}${used(link.edge) ? '' : ' unused'}${link.stale ? ' stale' : ''}${running ? ' run' : ''}`, d: curve(a, b), from: link.source.id, to: link.target.id, edge: link.edge.id, hit: true })
-    chips.push({ key: `l:${link.edge.id}`, cls: 'link', edge: link.edge.id, ...middle(a, b), title: `${label} → ${link.target.data.name} ${ports[link.edge.port]}${link.stale ? ' · 앞 컷이 다시 만들어졌어. 다시 뽑기로 새 결과를 가져와.' : ''}`,
-      html: `<img src="${thumbUrl(link.frame.data.ref.compositeHash)}" alt="">${link.stale ? '<span class="conai-overlay-badge xs warn">이전</span>' : ''}` })
+    chips.push({ key: `l:${link.edge.id}`, cls: 'link', edge: link.edge.id, ...middle(a, b), title: `${label} → ${link.target.data.name} ${ports[link.edge.port]}${link.stale ? ` · ${t({ ko: '앞 컷이 다시 만들어졌어. 다시 뽑기로 새 결과를 가져와.', en: 'The previous cut was generated again. Update the frame to use the new result.' })}` : ''}`,
+      html: `<img src="${thumbUrl(link.frame.data.ref.compositeHash)}" alt="">${link.stale ? `<span class="conai-overlay-badge xs warn">${t({ ko: '이전', en: 'Old' })}</span>` : ''}` })
   }
   // a frame pulled out as a card: the cut it came from points at it
   for (const node of s.project.nodes) {
@@ -101,10 +102,10 @@ export function renderTray() {
   const frames = s.project ? trayFrames() : []
   if (!frames.length) trayOpen = false
   $('tray').hidden = !frames.length
-  $('tray-chip').textContent = `남은 프레임 ${frames.length}`
+  $('tray-chip').textContent = `${t({ ko: '남은 프레임', en: 'Unused frames' })} ${frames.length}`
   $('tray-chip').setAttribute('aria-pressed', String(trayOpen))
   $('tray-pop').hidden = !trayOpen
-  if (trayOpen) patch($('tray-pop'), `<div class="vc-tray-head"><b>남은 프레임</b><button class="sm" data-tray="clear">모두 지우기</button></div><div class="vc-tray-grid">${frames.map(frame => `<div class="vc-tray-item" data-frame="${esc(frame.id)}"><span class="conai-media"><img src="${thumbUrl(frame.data.ref.compositeHash)}" alt="" loading="lazy"></span><span class="conai-media-title" title="${esc(frameLabel(frame))}">${esc(frameLabel(frame))}</span><span class="toolbar"><button class="sm" data-tray="open">꺼내기</button><button class="sm ghost" data-tray="erase">지우기</button></span></div>`).join('')}</div>`)
+  if (trayOpen) patch($('tray-pop'), `<div class="vc-tray-head"><b>${t({ ko: '남은 프레임', en: 'Unused frames' })}</b><button class="sm" data-tray="clear">${t({ ko: '모두 지우기', en: 'Delete all' })}</button></div><div class="vc-tray-grid">${frames.map(frame => `<div class="vc-tray-item" data-frame="${esc(frame.id)}"><span class="conai-media"><img src="${thumbUrl(frame.data.ref.compositeHash)}" alt="" loading="lazy"></span><span class="conai-media-title" title="${esc(frameLabel(frame))}">${esc(frameLabel(frame))}</span><span class="toolbar"><button class="sm" data-tray="open">${t({ ko: '꺼내기', en: 'Take out' })}</button><button class="sm ghost" data-tray="erase">${t({ ko: '지우기', en: 'Delete' })}</button></span></div>`).join('')}</div>`)
 }
 export function bindLinks() {
   const host = $('nodes')
@@ -114,8 +115,7 @@ export function bindLinks() {
     if (chip.dataset.cut) return void continueFromPrevious(chip.dataset.cut)
     applySelection([]); s.edgeSel = chip.dataset.edge
     drawEdges(); ctx.hooks.afterSelection?.()
-    const rect = chip.getBoundingClientRect()
-    showMenu(rect.left, rect.bottom + 4, linkMenu(chip.dataset.edge))
+    openMenu(chip, linkMenu(chip.dataset.edge), { label: t({ ko: '이어진 프레임', en: 'Linked frame' }) })
   })
   host.addEventListener('dblclick', event => {
     const chip = event.target.closest('.vc-link-chip[data-edge]'), hash = chip?.dataset.edge && linkFrame(chip.dataset.edge)?.data.ref.compositeHash

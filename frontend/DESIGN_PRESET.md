@@ -257,6 +257,7 @@ buttons up one tone.
   | `--shell-content-height` | 100dvh − header − `--shell-bottom-inset` | full-height pages and sticky columns |
   | `--shell-bottom-inset` | phone bottom tabs + home indicator (below md), else 0 | the room `AppBottomNav` takes at the bottom of the viewport |
   | `--shell-float-bottom` | max(`--shell-bottom-inset`, safe area) | the edge a floating bar rests on |
+  | `--page-bottom-bar` | set while a page shows a bar at its bottom, else unset | snackbars stay above it (`plugin-page.tsx` sets it for a plugin's bar and its review bar) |
 - Anything anchored to the bottom of the viewport keeps `--shell-bottom-inset` free: fixed bars and drawers
   `bottom-(--shell-bottom-inset)`, a floating bar or the save bar `bottom-[calc(var(--shell-float-bottom)+…)]`, a sticky
   bar in the document scroll `bottom-(--shell-bottom-inset)`. Don't add `env(safe-area-inset-bottom)` beside them; a
@@ -316,9 +317,12 @@ buttons up one tone.
   `selected` is the picked / multi-select wash, `current` is where you are in a navigation list (the sidebar's fill +
   2px primary bar, e.g. the open chat thread); with
   `asChild` a `<button>` / `<a>` / `<li>` child becomes the row (lint allows `<ListRow asChild><button/></ListRow>`).
-- `ResourceRow` (`leading?`, `name`, `extra?`, `meta?`, `trailing?`, `menu?`, `onOpen?`, `openLabel?`): one named thing in a list
-  (preset, profile, lorebook…). Name + extras over one muted meta line; `onOpen` makes the whole row clickable and shows
-  the pencil on hover (always on touch). Clicks in `trailing` do not open the row. Colour the leading icon with
+- `ResourceRow` (`leading?`, `name`, `description?`, `extra?`, `aside?`, `trailing?`, `menu?`, `onOpen?`, `openKind?` edit|detail,
+  `openLabel?`): one named thing in a list (preset, profile, lorebook, plugin…) on one line: name + extras, muted facts, controls.
+  `description` adds one muted line under the name, cut with an ellipsis (a summary the thing itself carries, never help text).
+  On phones the extras and facts drop under the name before the name is cut. `onOpen` makes the whole row clickable and ends
+  it in a pencil; `openKind="detail"` shows an info key instead, and on phones the row itself is the key. Clicks in
+  `trailing` do not open the row. Colour the leading icon with
   `text-resource-*` (tool / generation / block / lorebook) and wrap a state that needs attention in `ResourceRowStatus`.
   A nonempty `menu` (`ActionMenuEntry[]`) shares actions between right-click / touch long-press and the trailing `…`,
   revealed by this row's hover or focus (always visible on coarse pointers).

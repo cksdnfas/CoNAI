@@ -1,3 +1,4 @@
+import { t } from './lang.mjs'
 import { fail, outputOf, profileOf, representativeTake, sameValue, sequenceOf } from './domain.mjs'
 
 // These are host transport boundaries, not limits on a canvas, prompt or operation.
@@ -26,12 +27,12 @@ const editPublication = batch => ({
 })
 const offsetOf = cursor => {
   if (cursor === undefined || cursor === null) return 0
-  if (!/^\d+$/.test(String(cursor)) || !Number.isSafeInteger(Number(cursor))) fail('페이지 커서가 올바르지 않아.')
+  if (!/^\d+$/.test(String(cursor)) || !Number.isSafeInteger(Number(cursor))) fail(t({ ko: '페이지 커서가 올바르지 않아.', en: 'The page cursor is not valid.' }))
   return Number(cursor)
 }
 export function jsonPage(value, cursor, budget = SNAPSHOT_CHARS) {
   const text = JSON.stringify(value), offset = offsetOf(cursor)
-  if (offset > text.length) fail('페이지 커서가 범위를 벗어났어.')
+  if (offset > text.length) fail(t({ ko: '페이지 커서가 범위를 벗어났어.', en: 'The page cursor is out of range.' }))
   const complete = { data: value, cursor: null, nextCursor: null }
   if (!offset && hostShape(value, 2) && size(complete) <= budget) return complete
   let low = 0, high = text.length - offset
@@ -41,12 +42,12 @@ export function jsonPage(value, cursor, budget = SNAPSHOT_CHARS) {
     if (size(result(mid)) <= budget) low = mid
     else high = mid - 1
   }
-  if (!low && text.length > offset) fail('화면 정보 공간이 부족해. 다른 결과 페이지를 먼저 읽어줘.')
+  if (!low && text.length > offset) fail(t({ ko: '화면 정보 공간이 부족해. 다른 결과 페이지를 먼저 읽어줘.', en: 'There is no room left for the page data. Read another result page first.' }))
   return result(low)
 }
 export function recordPage(rows, { cursor, limit = rows.length || 1, budget = SNAPSHOT_CHARS / 2 } = {}) {
   const offset = offsetOf(cursor)
-  if (!Number.isInteger(limit) || limit < 1 || offset > rows.length) fail('페이지 범위가 올바르지 않아.')
+  if (!Number.isInteger(limit) || limit < 1 || offset > rows.length) fail(t({ ko: '페이지 범위가 올바르지 않아.', en: 'The page range is not valid.' }))
   const items = []
   let index = offset
   while (index < rows.length && items.length < Math.min(limit, HOST_COLLECTION_ITEMS)) {
@@ -126,7 +127,7 @@ export function createAssistantState() {
     },
     clear() { sections.clear(); cursors.clear() },
     page(name, cursor) {
-      if (!sections.has(name)) fail('아직 그 작업 결과가 없어.')
+      if (!sections.has(name)) fail(t({ ko: '아직 그 작업 결과가 없어.', en: 'That action has no result yet.' }))
       let offset
       try { offset = offsetOf(cursor) } catch { cursors.delete(name); return }
       if (offset > JSON.stringify(sections.get(name).value).length) { cursors.delete(name); return }
@@ -143,7 +144,7 @@ export function createAssistantState() {
         const budget = Math.floor(remaining / (entries.length - index))
         data[name] = { summary: section.summary, fresh: section.fresh, ...jsonPage(section.value, cursors.get(name), budget) }
       }
-      if (size(envelope()) > SNAPSHOT_CHARS) fail('화면 정보가 호스트 전송 범위를 넘었어.')
+      if (size(envelope()) > SNAPSHOT_CHARS) fail(t({ ko: '화면 정보가 호스트 전송 범위를 넘었어.', en: 'The page data is too large to send.' }))
       return envelope()
     },
   }

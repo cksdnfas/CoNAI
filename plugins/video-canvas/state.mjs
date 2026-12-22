@@ -1,14 +1,17 @@
 import { createAssistantState } from './assistant-state.mjs'
 import { PORTS, GEN_PORTS, outputOf, roleOf, withResults, staleUpstream, isContinuation, activePorts, outdatedFrame } from './domain.mjs'
-import { isTerminal, fraction } from './util.mjs'
+import { isTerminal, fraction, seconds } from './util.mjs'
+import { t } from './lang.mjs'
 
 export const DOCK_H = 212
 // `sel` is the multi-selection; `selection` is the primary node the inspector and assistant follow. `open` lists the extracted
 // frames the person pulled out as cards (the project's stored view keeps it); `edges` is 'all' sources' lines or only the selection's.
 export const s = {
-  project: null, projects: [], projectTotal: 0, nextOffset: null, home: { query: '', sort: 'updated', archived: false, loading: false },
-  sel: [], selection: null, edgeSel: null, edges: 'all', x: 24, y: 24, zoom: 1, open: [], ghostEdge: null,
+  project: null, projects: [], projectTotal: 0, nextOffset: null, home: { query: '', sort: 'updated', archived: false, loading: false, first: true, error: '' },
+  sel: [], selection: null, edgeSel: null, edges: 'all', x: 24, y: 24, zoom: 1, placed: true, open: [], locks: [], ghostEdge: null,
   launch: null, checks: null, tab: 'detail', batch: null, runBusy: false, timelineView: true, editorDirty: false,
+  // '' while everything is saved, else 'saving' (told only once it takes a while) or 'failed' while `unsaved` holds edits that did not get through.
+  saveState: '', unsaved: [],
   wf: null, viewTake: {}, inspectorOpen: false, seqOpen: true, seqH: DOCK_H,
   // The detail panel's own view state, kept across redraws: expanded rows (`edge:<id>`, `take:<id>`), the prompt tab, textarea height and
   // 안 쓰는 연결 group the person opened or closed of each node, and the caret of the prompt texts (a chip inserts there after the field lost the focus).
@@ -28,8 +31,10 @@ export const takesOf = cutId => (s.project?.takes ?? []).filter(take => take.cut
 /** A take listed outside its own cut is titled by the cut and its ordinal; the workflow name is only secondary text. */
 export function takeTitle(take) {
   const cut = s.project?.nodes?.find(node => node.id === take.cutId)
-  return cut ? `${cut.data.name} · take ${takesOf(cut.id).findIndex(item => item.id === take.id) + 1}` : take.label
+  return cut ? `${cut.data.name} · ${takeName(take)}` : take.label
 }
+/** "테이크 2": a take by its place among its cut's takes. */
+export const takeName = take => `${t({ ko: '테이크', en: 'Take' })} ${takesOf(take.cutId).findIndex(item => item.id === take.id) + 1}`
 export const profileOf =cut => s.project?.profiles?.find(profile => profile.id === cut?.data.profileId)
 /** The kind each input slot takes: a cut's typed slots and a generation node's image slots. */
 export const SLOT_KINDS = { ...PORTS, ...GEN_PORTS }
@@ -92,7 +97,7 @@ export function frameTake(cut) {
   return take?.upscaleOf ? takesOf(cut.id).find(item => item.id === take.upscaleOf) : take
 }
 /** What a running take is doing, in the words of the card: finishing, upscaling or generating. */
-export const runningWord = take => finishing(take) ? '마무리 중' : take.upscaleOf ? '업스케일 중' : '생성 중'
+export const runningWord = take => finishing(take) ? t({ ko: '마무리 중', en: 'Finishing' }) : take.upscaleOf ? t({ ko: '업스케일 중', en: 'Upscaling' }) : t({ ko: '생성 중', en: 'Generating' })
 /** A completed take whose result is not there yet: the server is still finishing it while it has a history row and has not given up on it. */
 export const finishing = take => take.status === 'completed' && !take.resultHash && Boolean(take.historyId) && !take.postprocessFailed && !take.error
 /** A failed take, or a completed one that will never have a result (no output, or its postprocessing failed). */
@@ -119,12 +124,12 @@ export function cutState(cut) {
   const takes = takesOf(cut.id).filter(take => take.status !== 'discarded'), chain = activeChain(), step = stepOf(cut)
   const live = takes.filter(working).at(-1), last = takes.at(-1), ratio = live && !finishing(live) ? fraction(live.progress) : null
   const percent = ratio === null ? '' : ` ${Math.round(ratio * 100)}%`
-  if (step && chain.current === cut.id && ['extracting', 'generating'].includes(step.status)) return { key: 'current', word: `이어 생성 ${chain.steps.indexOf(step) + 1}/${chain.steps.length}`, ratio, take: live ?? null, step }
-  if (live) return WAITING.includes(live.status) ? { key: 'queued', word: live.upscaleOf ? '업스케일 대기 중' : '대기 중', ratio, take: live, step } : { key: 'generating', word: `${runningWord(live)}${percent}`, ratio, take: live, step }
-  if (step?.status === 'pending') return { key: 'waiting', word: '대기', ratio: null, take: null, step }
-  if (last?.status === 'proposed') return { key: 'proposed', word: '승인 대기', ratio: null, take: last, step }
+  if (step && chain.current === cut.id && ['extracting', 'generating'].includes(step.status)) return { key: 'current', word: `${t({ ko: '이어 생성', en: 'Chain' })} ${chain.steps.indexOf(step) + 1}/${chain.steps.length}`, ratio, take: live ?? null, step }
+  if (live) return WAITING.includes(live.status) ? { key: 'queued', word: live.upscaleOf ? t({ ko: '업스케일 대기 중', en: 'Upscale queued' }) : t({ ko: '대기 중', en: 'Queued' }), ratio, take: live, step } : { key: 'generating', word: `${runningWord(live)}${percent}`, ratio, take: live, step }
+  if (step?.status === 'pending') return { key: 'waiting', word: t({ ko: '대기', en: 'Waiting' }), ratio: null, take: null, step }
+  if (last?.status === 'proposed') return { key: 'proposed', word: t({ ko: '승인 대기', en: 'Needs approval' }), ratio: null, take: last, step }
   // A cancelled latest take is not a result and not a failure: the cut reads as it did before the run (done by an earlier take, or empty).
-  if (last && failedTake(last)) return { key: 'failed', word: last.upscaleOf ? '업스케일 실패' : '실패', ratio: null, take: last, step }
+  if (last && failedTake(last)) return { key: 'failed', word: last.upscaleOf ? t({ ko: '업스케일 실패', en: 'Upscale failed' }) : t({ ko: '실패', en: 'Failed' }), ratio: null, take: last, step }
   const rep = repTake(cut)
   return rep ? { key: 'done', word: '', ratio: null, take: rep, step } : { key: 'empty', word: '', ratio: null, take: null, step }
 }
@@ -173,20 +178,22 @@ export const continues = edge => Boolean(s.project) && isContinuation(s.project,
 /** True when an edge shows its cut as continued: a continuation link on a slot the cut's mode uses. One left on a slot the mode ignores is a stray
  *  the cut does not generate from, so the cut still offers to continue (which replaces it). */
 export const activeContinuation = edge => continues(edge) && activePorts(nodeById(edge.to)?.data.mode).includes(edge.port)
-const FIELD_NAMES = { prompt: '프롬프트', raw: '원문' }, INTO = { start: '시작 프레임으로', ref_image: '참조 이미지로' }
+const FIELD_NAMES = { prompt: t({ ko: '프롬프트', en: 'prompt' }), raw: t({ ko: '원문', en: 'raw prompt' }) }
+const INTO = { start: t({ ko: '시작 프레임으로', en: 'the start frame' }), ref_image: t({ ko: '참조 이미지로', en: 'the reference images' }) }
+const cutName = id => nodeById(id)?.data.name ?? t({ ko: '컷', en: 'the cut' })
 /** The one text change the server makes by itself (a `promptChange`): a replaced continuation frame's @mentions renamed to the new frame, as a toast line. */
 export function promptChangeText(change) {
-  const cut = nodeById(change.cutId)?.data.name ?? '컷', field = FIELD_NAMES[change.field] ?? '프롬프트'
-  return `${cut}의 ${field}에서 앞 컷 프레임 이름을 바꿨어: @${change.renamed} → @${change.name}`
+  const cut = cutName(change.cutId), field = FIELD_NAMES[change.field] ?? FIELD_NAMES.prompt
+  return t({ ko: `${cut}의 ${field}에서 앞 컷 프레임 이름을 바꿨어: @${change.renamed} → @${change.name}`, en: `Renamed the previous cut's frame in the ${field} of ${cut}: @${change.renamed} → @${change.name}` })
 }
 /** A continuation link that followed its cut's new mode (a `continuationMove`). */
-export const moveText = move => `${nodeById(move.cutId)?.data.name ?? '컷'}의 앞 컷 프레임을 ${INTO[move.to] ?? move.to} 옮겼어.`
+export const moveText = move => t({ ko: `${cutName(move.cutId)}의 앞 컷 프레임을 ${INTO[move.to] ?? move.to} 옮겼어.`, en: `Moved the previous cut's frame to ${INTO[move.to] ?? move.to} of ${cutName(move.cutId)}.` })
 /** The cut's continuation link on a slot its mode uses, as allLinks gives it ({ edge, frame, source, take, target, stale }), or null. */
 export const continuationOf = cut => allLinks(true).find(link => link.target.id === cut.id && activeContinuation(link.edge)) ?? null
-const POSITIONS = { first: '처음', middle: '가운데', last: '마지막' }
+const POSITIONS = { first: t({ ko: '처음', en: 'first' }), middle: t({ ko: '가운데', en: 'middle' }), last: t({ ko: '마지막', en: 'last' }) }
 /** "Cut 1 · 마지막": which cut, and where in it, a frame was taken from. */
 export function frameLabel(frame) {
   const origin = frame.data.origin, source = frameSource(frame)?.cut ?? nodeById(origin?.nodeId)
-  const where = POSITIONS[origin?.position] ?? (origin?.seconds != null ? `${Number(Number(origin.seconds).toFixed(1))}초` : origin?.frame_index != null ? `${origin.frame_index}번` : '')
+  const where = POSITIONS[origin?.position] ?? (origin?.seconds != null ? seconds(origin.seconds) : origin?.frame_index != null ? t({ ko: `${origin.frame_index}번`, en: `#${origin.frame_index}` }) : '')
   return [source?.data.name, where].filter(Boolean).join(' · ') || frame.data.name
 }

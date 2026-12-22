@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { t } from './lang.mjs'
 import { hostEnv, run } from './process.mjs'
 
 // The renderer package is installed with npm into the plugin's data folder, one folder per pinned version.
@@ -36,7 +37,7 @@ export function rendererInstaller(dataDir) {
       void install(controller.signal)
       return this.snapshot()
     },
-    cancel() { controller?.abort(new Error('설치를 취소했어.')); return this.snapshot() },
+    cancel() { controller?.abort(new Error(t({ ko: '설치를 취소했어.', en: 'Installation cancelled.' }))); return this.snapshot() },
     snapshot() { return { ...state, log: [...(state.log ?? [])] } },
   }
 }

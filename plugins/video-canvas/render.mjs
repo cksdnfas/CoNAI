@@ -2,7 +2,9 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { t } from './lang.mjs'
 import { canonical } from './domain.mjs'
+import { drawOrder } from './timeline.mjs'
 
 // Exclude playlists and input formats that can reference other files.
 const images = ['png_pipe', 'jpeg_pipe', 'webp_pipe', 'gif', 'gif_pipe', 'apng', 'bmp_pipe', 'tiff_pipe']
@@ -11,7 +13,7 @@ const localInput = ['-protocol_whitelist', 'file', '-format_whitelist', formats.
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(path|systemroot|windir|home|userprofile|lang|temp|tmp)$/i.test(key)))
 const sampleRate = 48000
 const outputLimit = 512 * 1024 * 1024
-const tooLarge = '결과가 라이브러리의 512MB 저장 한도를 넘었어. 길이를 줄이거나 해상도를 낮춰줘.'
+const tooLarge = { ko: '결과가 라이브러리의 512MB 저장 한도를 넘었어. 길이를 줄이거나 해상도를 낮춰줘.', en: 'The video is over the 512 MB limit of the Library. Shorten it or lower the resolution.' }
 class RenderError extends Error {}
 
 function run(command, args, signal, cwd, progress) {
@@ -21,8 +23,8 @@ function run(command, args, signal, cwd, progress) {
     const kill = () => child.kill('SIGKILL')
     signal?.addEventListener('abort', kill, { once: true })
     let output = '', errors = '', failure, lastTime = -1
-    const timeout = setTimeout(() => { failure = `${command} 작업이 응답하지 않아 중단했어.`; kill() }, progress ? 120000 : 30000)
-    child.on('error', () => { failure = `${command} 실행에 실패했어. 서버의 FFmpeg 설치와 PATH를 확인해줘.` })
+    const timeout = setTimeout(() => { failure = t({ ko: `${command} 작업이 응답하지 않아 중단했어.`, en: `${command} stopped responding and was ended. Try again.` }); kill() }, progress ? 120000 : 30000)
+    child.on('error', () => { failure = t({ ko: `${command} 실행에 실패했어. 서버의 FFmpeg 설치와 PATH를 확인해줘.`, en: `Could not start ${command}. Check that FFmpeg is installed on the server and in its PATH.` }) })
     child.stderr.on('data', bytes => { errors = (errors + bytes).slice(-4096) })
     child.stdout.on('data', bytes => {
       output = (output + bytes).slice(-65536)
@@ -37,7 +39,7 @@ function run(command, args, signal, cwd, progress) {
           progress(lastTime / 1e6)
         }
         if (name === 'total_size' && args.at(-1) === 'output.mp4' && Number(value) > outputLimit) {
-          failure = tooLarge
+          failure = t(tooLarge)
           kill()
         }
       }
@@ -48,9 +50,9 @@ function run(command, args, signal, cwd, progress) {
       if (signal?.aborted) return reject(signal.reason)
       if (!failure && code === 0) return resolve(output)
       // Never return stderr, which may contain private file names and metadata.
-      if (!failure && /No space left/i.test(errors)) failure = '서버의 영상 작업 공간이 부족해.'
-      if (!failure && /No such filter|Unknown encoder|Encoder .*not found/i.test(errors)) failure = '서버의 FFmpeg에 필요한 필터나 인코더가 없어. drawtext, libx264, AAC 지원을 확인해줘.'
-      reject(new RenderError(failure ?? `${command} 처리에 실패했어 (종료 코드 ${code}). 원본 형식과 재생 구간을 확인해줘.`))
+      if (!failure && /No space left/i.test(errors)) failure = t({ ko: '서버의 영상 작업 공간이 부족해.', en: 'The server has no space left to make the video.' })
+      if (!failure && /No such filter|Unknown encoder|Encoder .*not found/i.test(errors)) failure = t({ ko: '서버의 FFmpeg에 필요한 필터나 인코더가 없어. drawtext, libx264, AAC 지원을 확인해줘.', en: 'FFmpeg on the server lacks a filter or an encoder. Check that it supports drawtext, libx264 and AAC.' })
+      reject(new RenderError(failure ?? t({ ko: `${command} 처리에 실패했어 (종료 코드 ${code}). 원본 형식과 재생 구간을 확인해줘.`, en: `${command} failed (exit code ${code}). Check the format of the sources and the parts in use.` })))
     })
   })
 }
@@ -67,14 +69,14 @@ async function probe(file, signal) {
 
 export async function probeDuration(file, signal) {
   const source = await probe(file, signal)
-  if (!source.kind || !Number.isFinite(source.duration) || source.duration <= 0) throw new RenderError('원본의 재생 길이를 확인할 수 없어.')
+  if (!source.kind || !Number.isFinite(source.duration) || source.duration <= 0) throw new RenderError(t({ ko: '원본의 재생 길이를 확인할 수 없어.', en: 'The length of the source could not be read.' }))
   return source.duration
 }
 
 export async function probePeaks(file, signal) {
   const { audio, duration } = await probe(file, signal)
   if (!audio) return []
-  if (!Number.isFinite(duration) || duration <= 0) throw new RenderError('파형을 만들 원본의 재생 길이를 확인할 수 없어.')
+  if (!Number.isFinite(duration) || duration <= 0) throw new RenderError(t({ ko: '파형을 만들 원본의 재생 길이를 확인할 수 없어.', en: 'The length of the source could not be read for its waveform.' }))
   // Fit the source to 512 whole bins, each at most 1 MiB of mono float samples.
   const bins = 512
   const samples = Math.max(1, Math.min(262144, Math.floor(24000 * duration / bins)))
@@ -89,24 +91,26 @@ export async function probePeaks(file, signal) {
     '-map', `0:${audio.index}`, '-af', filters.join(','), '-frames:a', String(bins), '-f', 'null', '-'], signal)
   const peaks = Array.from(output.matchAll(/lavfi\.astats\.Overall\.Peak_level=(\S+)/g),
     ([, db]) => Math.min(1, Math.round(1000 * 10 ** (Number(db) / 20)) / 1000 || 0))
-  if (!peaks.length) throw new RenderError('FFmpeg에서 오디오 파형을 읽지 못했어.')
+  if (!peaks.length) throw new RenderError(t({ ko: 'FFmpeg에서 오디오 파형을 읽지 못했어.', en: 'FFmpeg could not read the waveform.' }))
   return peaks.slice(0, bins)
 }
 
+const wrongKind = ({ name }) => new RenderError(t({ ko: `'${name}'의 원본이 다른 종류의 파일이야. 소재를 다시 골라줘.`, en: `The source of “${name}” is another kind of file. Choose the asset again.` }))
+
 async function resolveSource(conai, clip, previous) {
-  if (!clip.ref) throw new RenderError('생성이 끝나지 않은 소재가 있어. 결과를 선택하고 다시 시도해줘.')
-  const media = await conai.media.resolve(clip.ref).catch(() => { throw new RenderError('원본을 열 수 없어. 소재 연결과 읽기 권한을 확인해줘.') })
+  if (!clip.ref) throw new RenderError(t({ ko: `'${clip.name}'의 생성 결과가 없어. 결과를 고른 뒤 다시 내보내줘.`, en: `“${clip.name}” has no result. Choose one and export again.` }))
+  const media = await conai.media.resolve(clip.ref).catch(() => { throw new RenderError(t({ ko: `'${clip.name}'의 원본을 열 수 없어. 라이브러리에서 지워졌거나 읽을 권한이 없어.`, en: `The source of “${clip.name}” cannot be opened. It was deleted from the Library or you have no access to it.` })) })
   if (!media.fingerprint || (clip.fingerprint && clip.fingerprint !== media.fingerprint) || (previous && previous.fingerprint !== media.fingerprint)) {
-    throw new RenderError('원본이 변경됐어. 소재를 다시 확인한 뒤 내보내줘.')
+    throw new RenderError(t({ ko: `'${clip.name}'의 원본이 바뀌었어. 소재를 확인한 뒤 다시 내보내줘.`, en: `The source of “${clip.name}” changed. Check the asset and export again.` }))
   }
-  if (!media.mimeType.startsWith(`${clip.kind}/`)) throw new RenderError('클립과 원본의 미디어 종류가 달라.')
+  if (!media.mimeType.startsWith(`${clip.kind}/`)) throw wrongKind(clip)
   return media
 }
 
 // Split at clip starts, preserving layer order and carrying only overlapping clips forward.
 function* sections({ clips, fps, duration }) {
   const total = Math.round(duration * fps)
-  const starts = clips.map((clip, order) => ({
+  const starts = drawOrder(clips).map((clip, order) => ({
     clip, order, start: Math.round(clip.at * fps), end: Math.round((clip.at + clip.duration) * fps),
   })).sort((a, b) => a.start - b.start)
   let from = 0, active = [], cursor = 0
@@ -174,7 +178,7 @@ function fontFile() {
     'C:/Windows/Fonts/malgunbd.ttf', 'C:/Windows/Fonts/malgun.ttf',
     '/System/Library/Fonts/AppleSDGothicNeo.ttc',
   ].find(file => existsSync(file))
-  if (!file) throw new RenderError('자막에 사용할 한국어 글꼴이 없어. 서버에 Noto Sans CJK 글꼴을 설치해줘.')
+  if (!file) throw new RenderError(t({ ko: '자막에 사용할 한국어 글꼴이 없어. 서버에 Noto Sans CJK 글꼴을 설치해줘.', en: 'The server has no font for captions. Install Noto Sans CJK on it.' }))
   return file.replace(':', '\\:')
 }
 
@@ -183,7 +187,7 @@ async function drawText(clip, plan, work, index, enable) {
   const stroke = Math.round(clip.stroke * plan.height / 1080)
   const x = Math.round(clip.x * plan.width) + ({ left: '', center: '-text_w/2', right: '-text_w' })[clip.align]
   const lines = clip.text.split(/\r\n?|\n/), filters = []
-  if (!/^#[a-f\d]{6}$/i.test(clip.color)) throw new RenderError('자막 색상을 확인해줘.')
+  if (!/^#[a-f\d]{6}$/i.test(clip.color)) throw new RenderError(t({ ko: `자막 색상을 확인해줘: ${clip.text}`, en: `Check the color of this caption: ${clip.text}` }))
   for (const [i, text] of lines.entries()) {
     if (!text.trim()) continue
     const y = Math.round(clip.y * plan.height + (i - (lines.length - 1) / 2) * 1.2 * size)
@@ -221,10 +225,10 @@ async function renderSection(conai, plan, section, sources, fades, work, output,
     const key = canonical(clip.ref), previous = sources.get(key)
     const media = await resolveSource(conai, clip, previous)
     const info = previous?.info ?? await probe(media.path, signal)
-    if (info.kind !== clip.kind) throw new RenderError('파일 안의 미디어 종류가 클립과 달라. 원본을 다시 선택해줘.')
+    if (info.kind !== clip.kind) throw wrongKind(clip)
     sources.set(key, { clip, fingerprint: media.fingerprint, info })
     if (clip.kind !== 'image' && info.duration && clip.out > Math.max(info.duration, Number(info.audio?.duration) || 0) + 1 / fps) {
-      throw new RenderError('클립의 끝이 원본 재생 길이를 넘어. 자르기 구간을 확인해줘.')
+      throw new RenderError(t({ ko: `'${clip.name}'의 끝이 원본 길이를 넘어. 자르기 구간을 확인해줘.`, en: `“${clip.name}” ends after its source does. Check its trim.` }))
     }
     const audible = info.audio && clip.volume > 0
     if (!audible && clip.track === 'audio') continue
@@ -282,7 +286,7 @@ export async function renderTimeline(conai, plan, { signal, report }) {
     void Promise.resolve(report({ phase: 'rendering', percent: next })).catch(() => {})
   }
   try {
-    await report({ phase: 'preparing', percent: 0, message: '타임라인 소재 확인 중…' })
+    await report({ phase: 'preparing', percent: 0, message: t({ ko: '타임라인 소재 확인 중…', en: 'Checking the assets of the timeline…' }) })
     work = await fs.mkdtemp(path.join(conai.dataDir, 'video-'))
     const list = []
     for (const section of sections(plan)) {
@@ -309,28 +313,28 @@ export async function renderTimeline(conai, plan, { signal, report }) {
       signal, work, seconds => progress(91 + 5 * seconds / plan.duration))
     }
     const file = path.join(work, 'output.mp4')
-    if ((await fs.stat(file)).size > outputLimit) throw new RenderError(tooLarge)
+    if ((await fs.stat(file)).size > outputLimit) throw new RenderError(t(tooLarge))
     const { video, audio, duration } = await probe(file, signal)
     const [frames, seconds] = (video?.avg_frame_rate ?? '').split('/').map(Number)
     const fps = frames / seconds
     if (video?.codec_name !== 'h264' || audio?.codec_name !== 'aac' || video.width !== plan.width || video.height !== plan.height || !Number.isFinite(fps)) {
-      throw new RenderError('완성본의 영상·오디오 형식이 올바르지 않아 저장하지 않았어.')
+      throw new RenderError(t({ ko: '완성본의 영상·오디오 형식이 올바르지 않아 저장하지 않았어.', en: 'The finished video has the wrong format, so it was not saved. Export again.' }))
     }
-    if (!Number.isFinite(duration) || Math.abs(duration - plan.duration) > 1 / plan.fps) throw new RenderError('완성된 영상 길이가 타임라인과 달라 저장하지 않았어.')
-    await report({ phase: 'saving', percent: 97, message: '라이브러리에 영상 저장 중…' })
+    if (!Number.isFinite(duration) || Math.abs(duration - plan.duration) > 1 / plan.fps) throw new RenderError(t({ ko: '완성된 영상 길이가 타임라인과 달라 저장하지 않았어.', en: 'The finished video is not as long as the timeline, so it was not saved. Export again.' }))
+    await report({ phase: 'saving', percent: 97, message: t({ ko: '라이브러리에 영상 저장 중…', en: 'Saving the video to the Library…' }) })
     for (const source of sources.values()) {
       signal.throwIfAborted()
       await resolveSource(conai, source.clip, source)
     }
     signal.throwIfAborted()
-    const saved = await conai.media.save({ path: `${path.basename(work)}/output.mp4`, groupPath: 'Video Canvas/완성' })
+    const saved = await conai.media.save({ path: `${path.basename(work)}/output.mp4`, groupPath: `Video Canvas/${t({ ko: '완성', en: 'Finished' })}` })
     return { resultHash: saved.compositeHash, duration, groupId: saved.groupId,
       format: { width: video.width, height: video.height, fps, videoCodec: video.codec_name, audioCodec: audio.codec_name } }
   } catch (error) {
     signal.throwIfAborted()
     if (error instanceof RenderError) throw error
-    if (error?.status === 403) throw new RenderError('영상을 저장할 권한이 없어.')
-    throw new RenderError('영상을 만들거나 저장하지 못했어. 서버의 저장 공간과 권한을 확인해줘.')
+    if (error?.status === 403) throw new RenderError(t({ ko: '영상을 저장할 권한이 없어.', en: 'You are not allowed to save the video.' }))
+    throw new RenderError(t({ ko: '영상을 만들거나 저장하지 못했어. 서버의 저장 공간과 권한을 확인해줘.', en: 'The video could not be made or saved. Check the storage space and permissions on the server.' }))
   } finally {
     if (work) await fs.rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {})
   }

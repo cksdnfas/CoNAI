@@ -2,11 +2,12 @@
 // the prompt is a JSON document whose boxes are `yxyx` pixels measured from the canvas centre (`abs_centralized`).
 // Here a draft keeps every box as fractions of the canvas, so resizing the canvas keeps the composition.
 // Pure functions only (no DOM, no host calls) so they can be tested on their own.
+import { t } from './lang.js'
 
 export const KINDS = [
-  { id: 'character', label: '인물' },
-  { id: 'object', label: '오브젝트' },
-  { id: 'text', label: '텍스트' },
+  { id: 'character', label: t({ ko: '인물', en: 'Character' }) },
+  { id: 'object', label: t({ ko: '오브젝트', en: 'Object' }) },
+  { id: 'text', label: t({ ko: '텍스트', en: 'Text' }) },
 ]
 
 /** Sizes are multiples of 16, which the model requires. */
@@ -22,14 +23,14 @@ export const SIZE_PRESETS = [
 export const REGION_COLORS = ['#f95e14', '#4cc9f0', '#ffd166', '#9be564', '#f78fb3', '#b8a1ff']
 
 export const MIN_BOX = 0.02
+/** The shortest and the longest side a canvas can have. */
+const MIN_SIDE = 64, MAX_SIDE = 4096
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value))
 const text = (value) => (typeof value === 'string' ? value.trim() : '')
+const roundTo = (value, step) => Math.round(value / step) * step
 
-export function snapSize(value) {
-  return Math.max(64, Math.round(Number(value) / 16) * 16)
-}
-
+/** `size` is the size that was asked for; plannedSize() gives the one the workflow makes of it. */
 export function newDraft(size = SIZE_PRESETS[0].size) {
   return { size: [...size], summary: '', meta: [], canvas: 'single', items: [] }
 }
@@ -50,8 +51,16 @@ export function normalizeBox(box) {
   return result[2] - result[0] >= MIN_BOX && result[3] - result[1] >= MIN_BOX ? result : null
 }
 
+/** A new region without a box goes to the middle, one step down and right of any box already there. */
+function freeBox(items) {
+  for (let step = 0; step < 10; step++) {
+    const shift = step * 0.04
+    if (step === 9 || !items.some(({ box }) => Math.abs(box[0] - 0.3 - shift) < 0.01 && Math.abs(box[1] - 0.4 - shift) < 0.01)) return [0.3 + shift, 0.4 + shift, 0.6 + shift, 0.6 + shift]
+  }
+}
+
 export function addRegion(draft, region = {}) {
-  const box = normalizeBox(region.box) ?? [0.3, 0.4, 0.6, 0.6]
+  const box = normalizeBox(region.box) ?? freeBox(draft.items)
   draft.items.push({ label: kindId(region.label), caption: text(region.caption), text: text(region.text), box })
   return draft.items.length - 1
 }
@@ -61,6 +70,24 @@ export function moveRegion(draft, index, delta) {
   if (!draft.items[index] || target < 0 || target >= draft.items.length) return index
   ;[draft.items[index], draft.items[target]] = [draft.items[target], draft.items[index]]
   return target
+}
+
+/** Remove one region; returns the selection that keeps following `selected`, or the neighbour when that one was removed. */
+export function removeRegion(draft, index, selected) {
+  draft.items.splice(index, 1)
+  return Math.min(selected > index ? selected - 1 : selected, draft.items.length - 1)
+}
+
+/** A box after one of its pixel values (`x`, `y`, `w`, `h`) was typed: kept inside the canvas and at least the smallest size. */
+export function setBoxPixels(box, size, key, pixels) {
+  const axis = key === 'x' || key === 'w' ? 0 : 1
+  const value = pixels / size[axis]
+  if (!Number.isFinite(value)) return box
+  const next = [...box]
+  const length = box[axis + 2] - box[axis]
+  if (key === 'x' || key === 'y') { next[axis] = clamp(value, 0, 1 - length); next[axis + 2] = next[axis] + length }
+  else next[axis + 2] = clamp(box[axis] + Math.max(value, MIN_BOX), 0, 1)
+  return next
 }
 
 /** The document the model reads: boxes converted to `yxyx` pixels from the canvas centre. */
@@ -139,30 +166,33 @@ export function parseRatio(value) {
   return Number.isFinite(ratio) && ratio > 0 ? ratio : null
 }
 
-/** A size of `megapixels` at `ratio` (width ÷ height), each side a multiple of 16. */
-export function sizeFromRatio(ratio, megapixels) {
-  const width = Math.sqrt(megapixels * 1e6 * ratio)
-  return [snapSize(width), snapSize(width / ratio)]
+/** A size of `megapixels` at `ratio` (width ÷ height), each side a multiple of `step`. */
+export function sizeFromRatio(ratio, megapixels, { pixels = 1e6, step = 16 } = {}) {
+  const width = Math.sqrt(megapixels * pixels * ratio)
+  return [roundTo(width, step), roundTo(width / ratio, step)]
 }
 
-export const megapixelsOf = (size) => Math.round((size[0] * size[1]) / 1e4) / 100
+export const megapixelsOf = (size, pixels = 1e6) => Math.round((size[0] * size[1] * 100) / pixels) / 100
 
 /** Marked-field roles the plugin fills; each maps to the id of one of the workflow's Marked Fields (or ''). `size` roles apply to one size mode. */
 export const FIELD_ROLES = [
-  { id: 'prompt', label: '레이아웃 프롬프트', required: true },
-  { id: 'negative', label: '네거티브 프롬프트' },
-  { id: 'seed', label: '시드' },
-  { id: 'width', label: '너비', size: 'size' },
-  { id: 'height', label: '높이', size: 'size' },
-  { id: 'ratio', label: '종횡비', size: 'ratio' },
-  { id: 'megapixels', label: '메가픽셀', size: 'ratio' },
+  { id: 'prompt', label: t({ ko: '레이아웃 프롬프트', en: 'Layout prompt' }), required: true },
+  { id: 'negative', label: t({ ko: '네거티브 프롬프트', en: 'Negative prompt' }) },
+  { id: 'seed', label: t({ ko: '시드', en: 'Seed' }) },
+  { id: 'width', label: t({ ko: '너비', en: 'Width' }), size: 'size' },
+  { id: 'height', label: t({ ko: '높이', en: 'Height' }), size: 'size' },
+  { id: 'ratio', label: t({ ko: '종횡비', en: 'Aspect ratio' }), size: 'ratio' },
+  { id: 'megapixels', label: t({ ko: '메가픽셀', en: 'Megapixels' }), size: 'ratio' },
 ]
 
 /** `sizeMode` says how the workflow takes its size: 'size' = width and height fields, 'ratio' = an aspect ratio and a megapixel field. */
 export const emptyMapping = () => ({ sizeMode: 'size', prompt: '', negative: '', seed: '', width: '', height: '', ratio: '', megapixels: '' })
 
-/** `options` holds the values the user set for the workflow's other fields, keyed by Marked Field id; a field not in it keeps the workflow's own value. */
-export const emptySetup = () => ({ workflowId: null, mapping: emptyMapping(), options: {} })
+/**
+ * `options` holds the values the user set for the workflow's other fields, keyed by Marked Field id; a field not in it keeps the
+ * workflow's own value. `others` keeps the mapping and options of the workflows chosen before, by workflow id.
+ */
+export const emptySetup = () => ({ workflowId: null, mapping: emptyMapping(), options: {}, others: {} })
 
 /** The select value that makes the server pick one of the list's items at random (the generation tab offers it too). */
 export const RANDOM_OPTION = '__random__'
@@ -201,19 +231,25 @@ export function setOptionValue(options, field, raw) {
   return next
 }
 
-/** Why a value cannot be used for a field, as a Korean sentence; '' when it can. */
+/** Why a value cannot be used for a field, as a sentence; '' when it can. */
 export function optionProblem(field, raw) {
   const entry = String(raw ?? '')
   const name = field.label || field.id
   if (field.type === 'number') {
     const value = Number(entry)
-    if (entry.trim() === '' || !Number.isFinite(value)) return `${name} 값은 숫자여야 해.`
-    if ((typeof field.min === 'number' && value < field.min) || (typeof field.max === 'number' && value > field.max)) return `${name} 값은 ${field.min ?? '제한 없음'}~${field.max ?? '제한 없음'} 사이여야 해.`
+    if (entry.trim() === '' || !Number.isFinite(value)) return t({ ko: `${name} 값은 숫자여야 해.`, en: `${name} must be a number.` })
+    if ((typeof field.min === 'number' && value < field.min) || (typeof field.max === 'number' && value > field.max)) {
+      const range = field.min === undefined ? `at most ${field.max}` : field.max === undefined ? `at least ${field.min}` : `between ${field.min} and ${field.max}`
+      return t({ ko: `${name} 값은 ${field.min ?? '제한 없음'}~${field.max ?? '제한 없음'} 사이여야 해.`, en: `${name} must be ${range}.` })
+    }
   }
   if (field.type === 'select' && field.options?.length && !selectChoices(field).includes(entry)) {
     // The published snapshot omits a long list's items, so name the ones that contain the entry.
     const near = selectChoices(field).filter((choice) => choice.toLowerCase().includes(entry.toLowerCase())).slice(0, 20)
-    return `${name}에 없는 선택지야. ${near.length ? `비슷한 선택지: ${near.join(' | ')}` : '화면의 선택지에서 골라줘.'}`
+    return t({
+      ko: `${name}에 없는 선택지야. ${near.length ? `비슷한 선택지: ${near.join(' | ')}` : '화면의 선택지에서 골라줘.'}`,
+      en: `${name} has no such choice. ${near.length ? `Similar ones: ${near.join(' | ')}` : 'Pick one from the list.'}`,
+    })
   }
   return ''
 }
@@ -284,34 +320,76 @@ export function guessFieldMapping(fields) {
 /** True when the workflow gets the canvas size, in whichever mode is chosen. */
 export const sizeConnected = (mapping) => (mapping.sizeMode === 'ratio' ? Boolean(mapping.ratio && mapping.megapixels) : Boolean(mapping.width && mapping.height))
 
-/** Problems that stop a generation request, as short Korean sentences. `size` is the canvas, to check that a ratio field has a matching option. */
-export function mappingIssues(fields, mapping, size) {
+const inputs = (field) => String(field?.jsonPath ?? '').split('.inputs.')[0]
+
+/** The pixels of one megapixel and the step of each side in the node that makes the size: read from ComfyUI's Resolution Selector, an estimate for any other. */
+function sizeRule(field, { fields, options, graph }) {
+  const node = graph?.[inputs(field)]
+  const multiple = fields.find((item) => item.jsonPath === `${inputs(field)}.inputs.multiple`)
+  const step = Number(multiple ? optionValue(multiple, options) : node?.inputs?.multiple ?? 8)
+  return node?.class_type === 'ResolutionSelector' && step > 0 ? { pixels: 1024 ** 2, step, exact: true } : { pixels: 1e6, step: 16, exact: false }
+}
+
+/**
+ * The size the workflow makes of the canvas and the values its size fields get. The server keeps a number inside its field's own
+ * limits, so the page stays inside them too. `exact` is false when the workflow rounds the size in a way the page cannot see, `graph`
+ * is its node graph, and `raw` the size before that rounding.
+ */
+export function plannedSize({ size }, { mapping, fields = [], options = {}, graph = null }) {
+  const field = (role) => fields.find((item) => item.id === mapping[role])
+  if (mapping.sizeMode !== 'ratio') {
+    const range = ({ min, max } = {}) => [Math.max(MIN_SIDE, Math.ceil((min ?? 0) / 16) * 16), Math.min(MAX_SIDE, Math.floor((max ?? MAX_SIDE) / 16) * 16)]
+    const limits = { width: range(field('width')), height: range(field('height')) }
+    // A picture larger than the limits keeps its shape.
+    const fit = Math.min(1, limits.width[1] / size[0], limits.height[1] / size[1])
+    const planned = [clamp(roundTo(size[0] * fit, 16), ...limits.width), clamp(roundTo(size[1] * fit, 16), ...limits.height)]
+    return { size: planned, raw: planned, megapixels: megapixelsOf(planned), limits, pixels: 1e6, exact: true }
+  }
+  const rule = sizeRule(field('megapixels'), { fields, options, graph }), sent = ratioValue(field('ratio'), size)
+  const ratio = (typeof sent === 'number' ? sent : parseRatio(sent)) ?? size[0] / size[1]
+  const longest = Math.floor((MAX_SIDE ** 2 * Math.min(ratio, 1 / ratio) * 100) / rule.pixels) / 100
+  const limits = { megapixels: [Math.max(0.1, field('megapixels')?.min ?? 0), Math.min(16, field('megapixels')?.max ?? 16, longest)] }
+  const megapixels = clamp(megapixelsOf(size, rule.pixels), ...limits.megapixels)
+  return { size: sizeFromRatio(ratio, megapixels, rule), raw: sizeFromRatio(ratio, megapixels, { ...rule, step: 1 }), megapixels, limits, pixels: rule.pixels, exact: rule.exact }
+}
+
+/**
+ * Problems that stop a generation request, as `{ role, text }` with a short sentence. `size` is the canvas, to check that a
+ * ratio field has a matching option; that one is solved in the editor, not in the connection, and carries `canvas: true`.
+ */
+export function mappingProblems(fields, mapping, size) {
   const list = fields ?? []
   const ids = new Set(list.map((field) => field.id))
   const roles = rolesFor(mapping)
-  const issues = []
-  if (!mapping.prompt || !ids.has(mapping.prompt)) issues.push('레이아웃 프롬프트를 받을 칸을 골라줘.')
+  const problems = []
+  if (!mapping.prompt || !ids.has(mapping.prompt)) problems.push({ role: 'prompt', text: t({ ko: '레이아웃 프롬프트를 받을 칸을 골라줘', en: 'Choose the field for the layout prompt' }) })
+  const taken = new Map()
   for (const role of roles) {
-    if (mapping[role.id] && !ids.has(mapping[role.id])) issues.push(`${role.label} 칸이 워크플로우에 없어. 다시 골라줘.`)
+    const id = mapping[role.id]
+    if (!id) continue
+    if (!ids.has(id)) problems.push({ role: role.id, text: t({ ko: `${role.label} 칸이 워크플로우에 없어. 다시 골라줘`, en: `${role.label}: this field is gone from the workflow. Choose another` }) })
+    else if (taken.has(id)) problems.push({ role: role.id, text: t({ ko: `${taken.get(id)}에 이미 연결한 칸이야. 다른 칸을 골라줘`, en: `Already used for ${taken.get(id).toLowerCase()}. Choose another field` }) })
+    else taken.set(id, role.label)
   }
-  const used = roles.map((role) => mapping[role.id]).filter(Boolean)
-  if (new Set(used).size !== used.length) issues.push('한 칸을 두 곳에 연결할 수 없어.')
   const ratioField = list.find((field) => field.id === mapping.ratio)
-  if (mapping.sizeMode === 'ratio' && ratioField && size && ratioValue(ratioField, size) === null) issues.push('캔버스 비율에 맞는 종횡비 선택지가 워크플로우에 없어. 편집기에서 종횡비를 골라줘.')
-  return issues
+  if (mapping.sizeMode === 'ratio' && ratioField && size && ratioValue(ratioField, size) === null) problems.push({ role: 'ratio', canvas: true, text: t({ ko: '워크플로우에 없는 종횡비야. 다시 골라줘', en: 'The workflow lacks this aspect ratio. Choose another' }) })
+  return problems
 }
 
-/** The `prompt_data` of a queue request: values keyed by Marked Field id. A blank seed is left out so each run draws a new one; fields the user did not touch are left to the workflow. */
-export function buildPromptData(mapping, { draft, negative = '', seed = '', fields = [], options = {} }) {
-  const data = { [mapping.prompt]: stringifyLayout(draft) }
+export const mappingIssues = (fields, mapping, size) => mappingProblems(fields, mapping, size).map((problem) => problem.text)
+
+/** The `prompt_data` of a queue request: values keyed by Marked Field id, with the size of plannedSize(). A blank seed is left out so each run draws a new one; fields the user did not touch are left to the workflow. */
+export function buildPromptData(mapping, { draft, negative = '', seed = '', fields = [], options = {}, graph = null }) {
+  const { size, megapixels } = plannedSize(draft, { mapping, fields, options, graph })
+  const data = { [mapping.prompt]: stringifyLayout({ ...draft, size }) }
   if (mapping.negative && text(negative)) data[mapping.negative] = text(negative)
   if (mapping.sizeMode === 'ratio') {
     const ratio = mapping.ratio ? ratioValue(fields.find((field) => field.id === mapping.ratio), draft.size) : null
     if (ratio !== null) data[mapping.ratio] = ratio
-    if (mapping.megapixels) data[mapping.megapixels] = megapixelsOf(draft.size)
+    if (mapping.megapixels) data[mapping.megapixels] = megapixels
   } else {
-    if (mapping.width) data[mapping.width] = draft.size[0]
-    if (mapping.height) data[mapping.height] = draft.size[1]
+    if (mapping.width) data[mapping.width] = size[0]
+    if (mapping.height) data[mapping.height] = size[1]
   }
   const parsedSeed = Number(seed)
   if (mapping.seed && String(seed).trim() !== '' && Number.isInteger(parsedSeed) && parsedSeed >= 0) data[mapping.seed] = parsedSeed

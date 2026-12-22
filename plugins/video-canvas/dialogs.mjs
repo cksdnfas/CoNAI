@@ -1,31 +1,26 @@
-import { $, esc, names, ports, statusNames, progressText, seconds, isTerminal, thumbUrl, fileUrl, audioUrl } from './util.mjs'
+import { $, esc, iconButton, names, ports, statusNames, progressText, seconds, isTerminal, thumbUrl, fileUrl, audioUrl } from './util.mjs'
 import { s, ctx, nodeById, cuts, profileOf, selected, takeTitle, prevCut, continues, promptChangeText } from './state.mjs'
-import { toast, notice } from './toast.mjs'
+import { toast, notice, tell } from './toast.mjs'
 import { request, native, http, task, ui, edit, reload, reloadQueued, pinFrames } from './session.mjs'
 import { freeSpots, spotsAt } from './viewport.mjs'
+import { t, count } from './lang.mjs'
 
 export const extractionWatches = new Map()
-// Every dialog is title, fields, then one footer row: close/cancel and at most one primary action (#dialog-primary).
-export function modal(title, body, { primary, close = '취소', danger = false, extra = '' } = {}) {
-  $('modal').innerHTML = `<h2>${esc(title)}</h2>${body}<p id="dialog-message" class="error" role="alert" hidden></p><div class="conai-dialog-foot"><button id="dialog-close" class="ghost" data-close>${close}</button>${extra}${primary ? `<button id="dialog-primary" class="${danger ? 'destructive' : 'primary'}">${primary}</button>` : ''}</div>`
+// Every dialog is a title row with ✕, its fields (the only part that scrolls), then one footer row: close/cancel and at most one primary action (#dialog-primary).
+export function modal(title, body, { primary, close = t({ ko: '취소', en: 'Cancel' }), danger = false, extra = '' } = {}) {
+  $('modal').innerHTML = `<div class="conai-dialog"><div class="conai-dialog-head"><h2 id="modal-title">${esc(title)}</h2>${iconButton('x', t({ ko: '닫기', en: 'Close' }), 'data-close')}</div><div class="conai-dialog-body">${body}<p id="dialog-message" class="conai-field-note destructive" role="alert" hidden></p></div>
+    <div class="conai-dialog-foot">${extra}<button id="dialog-close" class="ghost" data-close>${close}</button>${primary ? `<button id="dialog-primary" class="${danger ? 'destructive' : 'primary'}">${primary}</button>` : ''}</div></div>`
   if (!$('modal').open) $('modal').showModal()
 }
-export function confirmDialog(title, body, primary, danger = true) {
+export const confirmDialog = (title, description, confirmLabel, danger = true) => ctx.api.ui.confirm({ title, description, confirmLabel, danger })
+/** A text prompt dialog; resolves with the trimmed text or null when cancelled. `missing` is what it says when nothing was written. */
+export function promptDialog(title, label, value, primary, missing = t({ ko: '이름을 써줘.', en: 'Enter a name.' })) {
   return new Promise(resolve => {
-    modal(title, body, { primary, danger })
-    let ok = false
-    $('dialog-primary').onclick = () => { ok = true; $('modal').close() }
-    $('modal').addEventListener('close', () => resolve(ok), { once: true })
-  })
-}
-/** A text prompt dialog; resolves with the trimmed text or null when cancelled. */
-export function promptDialog(title, label, value, primary) {
-  return new Promise(resolve => {
-    modal(title, `<label>${esc(label)}<input id="prompt-text" value="${esc(value)}"></label>`, { primary })
+    modal(title, `<input id="prompt-text" aria-label="${esc(label)}" placeholder="${esc(label)}" value="${esc(value)}">`, { primary })
     let result = null
-    const submit = () => { if (!$('prompt-text').value.trim()) return notice('이름을 써줘.', true); result = $('prompt-text').value.trim(); $('modal').close() }
+    const submit = () => { if (!$('prompt-text').value.trim()) return notice(missing, true); result = $('prompt-text').value.trim(); $('modal').close() }
     $('dialog-primary').onclick = submit
-    $('prompt-text').onkeydown = event => { if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) submit() }
+    $('prompt-text').onkeydown = event => { if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); submit() } }
     $('modal').addEventListener('close', () => resolve(result), { once: true })
     $('prompt-text').select()
   })
@@ -42,13 +37,15 @@ export async function importRows(rows, at, track) {
 }
 const memberCounts = members => ['image', 'video', 'audio'].map(kind => [kind, members.filter(member => member.kind === kind).length]).filter(([, count]) => count).map(([kind, count]) => `${names[kind]} ${count}`).join(' · ')
 export async function picker(kind, at, track) {
+  const title = t({ ko: `${names[kind]} 가져오기`, en: `Import ${names[kind].toLowerCase()}` })
   const library = kind === 'image' || kind === 'video'
   if (library && ctx.api.supports('pickMedia')) {
-    const picked = await ctx.api.pickMedia({ kind, title: `${names[kind]} 가져오기` })
+    const picked = await ctx.api.pickMedia({ kind, title })
     if (picked.length) await ui(() => importRows(picked.map(item => ({ kind: item.kind, name: item.name, ref: { source: 'library', compositeHash: item.compositeHash } })), at, track))
     return
   }
-  modal(`${names[kind]} 가져오기`, `<div id="asset-form"><label class="conai-search"><input id="asset-query" type="search" aria-label="검색" placeholder="${{ audio: '오디오 그룹', bundle: '번들 이름' }[kind] ?? '프롬프트'}"></label></div><div id="asset-group" class="toolbar" hidden><button id="asset-back" class="ghost">← 그룹</button><b id="asset-group-name"></b></div><div id="asset-results" class="${library ? 'picker-grid' : 'conai-list picker-list'}"></div><div class="toolbar"><button id="asset-next" hidden>더 보기</button></div>`)
+  const hint = { audio: t({ ko: '소리 그룹', en: 'Audio group' }), bundle: t({ ko: '번들 이름', en: 'Bundle name' }) }[kind] ?? t({ ko: '프롬프트', en: 'Prompt' })
+  modal(title, `<div id="asset-form"><label class="conai-search"><input id="asset-query" type="search" aria-label="${t({ ko: '검색', en: 'Search' })}" placeholder="${hint}"></label></div><div id="asset-group" class="toolbar" hidden>${iconButton('left', t({ ko: '그룹 목록', en: 'Back to groups' }), 'id="asset-back"')}<b id="asset-group-name"></b></div><div id="asset-results" class="${library ? 'picker-grid' : 'conai-list picker-list'}"></div><div class="toolbar"><button id="asset-next" hidden>${t({ ko: '더 보기', en: 'Show more' })}</button></div>`)
   let page = 1, offset = 0, group = null, cursor = null, rows = []
   async function search(next = false) {
     if (!next) { page = 1; offset = 0; cursor = null; rows = [] }
@@ -63,11 +60,11 @@ export async function picker(kind, at, track) {
     } else if (kind === 'audio') {
       if (group) {
         const result = await native('list_audio_candidates', { group_id: group.id, limit: 20, offset })
-        rows.push(...result.candidates.map(item => ({ kind, name: item.name, candidateId: item.candidate_id, meta: [item.duration_seconds == null ? '' : seconds(item.duration_seconds), { selected: '선택됨', rejected: '제외' }[item.review] ?? ''].filter(Boolean).join(' · '), ref: { source: 'audio', candidateId: item.candidate_id } })))
+        rows.push(...result.candidates.map(item => ({ kind, name: item.name, candidateId: item.candidate_id, meta: [item.duration_seconds == null ? '' : seconds(item.duration_seconds), { selected: t({ ko: '선택됨', en: 'Selected' }), rejected: t({ ko: '제외', en: 'Rejected' }) }[item.review] ?? ''].filter(Boolean).join(' · '), ref: { source: 'audio', candidateId: item.candidate_id } })))
         more = offset + 20 < result.total
       } else {
         const result = await native('list_audio_groups', { search: query, limit: 20, ...(cursor ? { cursor } : {}) })
-        rows.push(...result.items.map(item => ({ group: item, name: item.name, meta: item.candidate_count == null ? '' : `후보 ${item.candidate_count}개` })))
+        rows.push(...result.items.map(item => ({ group: item, name: item.name, meta: item.candidate_count == null ? '' : t({ ko: `후보 ${item.candidate_count}개`, en: count(item.candidate_count, 'candidate') }) })))
         cursor = result.next_cursor
         more = Boolean(cursor)
       }
@@ -86,8 +83,8 @@ export async function picker(kind, at, track) {
     $('asset-results').innerHTML = rows.map((row, index) => library
       ? `<button class="conai-media-card" data-pick="${index}" aria-label="${esc([row.name, row.meta].filter(Boolean).join(' · '))}"><span class="conai-media"><img src="${thumbUrl(row.hash)}" alt="" loading="lazy"></span><span class="conai-media-body"><span class="conai-media-title">${esc(row.name)}</span>${row.meta ? `<span class="conai-media-meta">${esc(row.meta)}</span>` : ''}</span></button>`
       : row.candidateId
-        ? `<div class="conai-list-row"><div class="conai-row-main"><span class="conai-row-title">${esc(row.name)}</span>${row.meta ? `<span class="conai-row-meta">${esc(row.meta)}</span>` : ''}<audio controls preload="none" src="${audioUrl(row.candidateId)}"></audio></div><button data-pick="${index}">가져오기</button></div>`
-        : `<button class="conai-list-row" data-pick="${index}"><span class="conai-row-main"><span class="conai-row-title">${esc(row.name)}</span>${row.meta ? `<span class="conai-row-meta">${esc(row.meta)}</span>` : ''}</span></button>`).join('') || '<p class="conai-empty">찾은 소재가 없어.</p>'
+        ? `<div class="conai-list-row"><div class="conai-row-main"><span class="conai-row-title">${esc(row.name)}</span>${row.meta ? `<span class="conai-row-meta">${esc(row.meta)}</span>` : ''}<audio controls preload="none" src="${audioUrl(row.candidateId)}"></audio></div><button data-pick="${index}">${t({ ko: '가져오기', en: 'Import' })}</button></div>`
+        : `<button class="conai-list-row" data-pick="${index}"><span class="conai-row-main"><span class="conai-row-title">${esc(row.name)}</span>${row.meta ? `<span class="conai-row-meta">${esc(row.meta)}</span>` : ''}</span></button>`).join('') || `<p class="conai-empty">${t({ ko: '찾은 소재가 없어.', en: 'No assets found.' })}</p>`
     $('asset-next').hidden = !more
   }
   $('asset-results').onclick = event => {
@@ -98,7 +95,7 @@ export async function picker(kind, at, track) {
     void ui(async () => {
       await importRows([row], at, track)
       $('modal').close()
-    })
+    }, event.target.closest('[data-pick]'))
   }
   // The page runs without allow-forms, so the search is Enter on its field (not while an IME is composing).
   $('asset-query').onkeydown = event => { if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); void task(() => search()) } }
@@ -130,11 +127,13 @@ export async function extractionTarget(cutId, port, position, takeId, frame) {
 }
 export async function extractionDialog({ nodeId, takeId, target: preset, after } = {}) {
   const node = nodeById(nodeId), take = s.project.takes.find(take => take.id === takeId)
-  if (take && !take.resultHash) throw new Error('결과 해시가 준비될 때까지 기다려줘.')
-  if (node && (node.kind !== 'video' || node.data.ref.source !== 'library')) throw new Error('라이브러리 영상만 프레임을 뽑을 수 있어.')
-  if (!node && !take) throw new Error('영상 노드나 준비된 take를 골라줘.')
+  if (take && !take.resultHash) throw new Error(t({ ko: '결과가 아직 준비되지 않았어. 잠시 뒤 다시 해줘.', en: 'The result is not ready yet. Try again in a moment.' }))
+  if (node && (node.kind !== 'video' || node.data.ref.source !== 'library')) throw new Error(t({ ko: '라이브러리 영상만 프레임을 뽑을 수 있어.', en: 'Frames can only be extracted from videos in the Library.' }))
+  if (!node && !take) throw new Error(t({ ko: '영상 노드나 준비된 테이크를 골라줘.', en: 'Choose a video node or a finished take.' }))
   const targets = cuts().filter(cut => cut.id !== take?.cutId).flatMap(cut => ['start', 'end', 'ref_image'].map(port => `${cut.id}|${port}`))
-  modal(`프레임 추출 · ${node?.data.name ?? takeTitle(take)}`, `<video id="frame-player" controls></video><label>위치<select id="frame-position"><option value="first">첫 프레임</option><option value="middle">가운데</option><option value="last" selected>마지막 프레임</option><option value="current">현재 재생 위치</option><option value="seconds">시간(초)</option><option value="index">프레임 번호</option></select></label><p id="frame-current-note" class="warning" hidden>재생 위치는 한 프레임 어긋날 수 있어. 정확히 뽑으려면 프레임 번호를 골라줘.</p><label id="frame-seconds-field" hidden>시간(초)<input id="frame-seconds" type="number" step="any" min="0" value="0"></label><label id="frame-index-field" hidden>프레임 번호 (0부터)<input id="frame-index" type="number" min="0" value="0"></label><label>형식<select id="frame-format"><option>png</option><option>webp</option></select></label><label>연결할 곳<select id="frame-target"><option value="">연결 안 함</option>${targets.map(value => { const [cutId, port] = value.split('|'); return `<option value="${esc(value)}" ${preset && `${preset.cut}|${preset.port}` === value ? 'selected' : ''}>${esc(nodeById(cutId).data.name)} · ${ports[port]}</option>` }).join('')}</select></label><p id="extract-result" role="status"></p><div id="extract-job" class="toolbar" hidden><button id="extract-status">상태 갱신</button><button id="extract-cancel">작업 취소</button></div>`, { primary: '추출' })
+  const positions = [['first', t({ ko: '첫 프레임', en: 'First frame' })], ['middle', t({ ko: '가운데', en: 'Middle' })], ['last', t({ ko: '마지막 프레임', en: 'Last frame' })], ['current', t({ ko: '현재 재생 위치', en: 'Playback position' })],
+    ['seconds', t({ ko: '시간(초)', en: 'Time (s)' })], ['index', t({ ko: '프레임 번호', en: 'Frame number' })]].map(([value, label]) => `<option value="${value}"${value === 'last' ? ' selected' : ''}>${label}</option>`).join('')
+  modal(`${t({ ko: '프레임 추출', en: 'Extract frame' })} · ${node?.data.name ?? takeTitle(take)}`, `<video id="frame-player" controls></video><label>${t({ ko: '위치', en: 'Position' })}<select id="frame-position">${positions}</select></label><p id="frame-current-note" class="warning" hidden>${t({ ko: '재생 위치는 한 프레임 어긋날 수 있어. 정확히 뽑으려면 프레임 번호를 골라줘.', en: 'The playback position can be off by one frame. For an exact frame, choose Frame number.' })}</p><label id="frame-seconds-field" hidden>${t({ ko: '시간(초)', en: 'Time (s)' })}<input id="frame-seconds" type="number" step="any" min="0" value="0"></label><label id="frame-index-field" hidden>${t({ ko: '프레임 번호 (0부터)', en: 'Frame number (from 0)' })}<input id="frame-index" type="number" min="0" value="0"></label><label>${t({ ko: '형식', en: 'Format' })}<select id="frame-format"><option>png</option><option>webp</option></select></label><label>${t({ ko: '연결할 곳', en: 'Connect to' })}<select id="frame-target"><option value="">${t({ ko: '연결 안 함', en: 'Nothing' })}</option>${targets.map(value => { const [cutId, port] = value.split('|'); return `<option value="${esc(value)}" ${preset && `${preset.cut}|${preset.port}` === value ? 'selected' : ''}>${esc(nodeById(cutId).data.name)} · ${ports[port]}</option>` }).join('')}</select></label><p id="extract-result" role="status"></p><div id="extract-job" class="toolbar" hidden><button id="extract-status">${t({ ko: '상태 갱신', en: 'Refresh status' })}</button><button id="extract-cancel">${t({ ko: '작업 취소', en: 'Cancel extraction' })}</button></div>`, { primary: t({ ko: '추출', en: 'Extract' }) })
   $('frame-position').onchange = () => {
     const position = $('frame-position').value
     $('frame-current-note').hidden = position !== 'current'
@@ -143,14 +142,17 @@ export async function extractionDialog({ nodeId, takeId, target: preset, after }
   }
   $('frame-player').src = fileUrl(node?.data.ref.compositeHash ?? take.resultHash)
   let extraction
+  const line = $('extract-result')
   const status = result => {
     extraction = result
     settleExtraction(result)
-    $('extract-result').textContent = result.error ?? [statusNames[result.status] ?? result.status, progressText(result.progress), result.nodeIds?.length ? `프레임 ${result.nodeIds.length}개` : '', result.rejected?.length ? `연결 실패: ${result.rejected.map(item => item.reason).join(', ')}` : ''].filter(Boolean).join(' · ')
-    $('extract-result').className = result.error ? 'error' : ''
+    // The job goes on without this dialog; another one may show by then.
+    if (!line.isConnected) return
+    line.textContent = result.error ?? [statusNames[result.status] ?? result.status, progressText(result.progress), result.nodeIds?.length ? t({ ko: `프레임 ${result.nodeIds.length}개`, en: count(result.nodeIds.length, 'frame') }) : '', result.rejected?.length ? `${t({ ko: '연결 실패', en: 'Could not connect' })}: ${result.rejected.map(item => item.reason).join(', ')}` : ''].filter(Boolean).join(' · ')
+    line.className = result.error ? 'error' : ''
     $('extract-job').hidden = isTerminal(result.status)
     $('dialog-primary').disabled = true
-    $('dialog-close').textContent = '닫기'
+    $('dialog-close').textContent = t({ ko: '닫기', en: 'Close' })
   }
   $('dialog-primary').onclick = () => void ui(async () => {
     const position = $('frame-position').value, [cutId, port] = $('frame-target').value.split('|')
@@ -166,7 +168,7 @@ export async function extractionDialog({ nodeId, takeId, target: preset, after }
     status(result)
     await reload()
     if (!isTerminal(result.status)) watchExtraction(result.id, status)
-  })
+  }, $('dialog-primary'))
   for (const cancel of [false, true]) $(cancel ? 'extract-cancel' : 'extract-status').onclick = () => void task(async () => {
     if (cancel) extractionWatches.get(extraction.id)?.abort()
     status(await request('extract_frame', { expected_revision: s.project.revision, extraction_id: extraction.id, cancel }))
@@ -193,15 +195,15 @@ export function watchExtraction(id, update) {
     try {
       while (!controller.signal.aborted) {
         const result = await request('extract_frame', { project_id: projectId, extraction_id: id, wait_seconds: 30 }, { signal: controller.signal })
-        if (update && $('extract-result')) update(result)
+        update?.(result)
         settleExtraction(result)
         await reloadQueued()
         if (isTerminal(result.status)) {
-          if (result.status === 'completed' && result.nodeIds?.length) toast('프레임을 뽑았어.', { action: { label: '보기', run: () => ctx.hooks.focusFrame?.(result.nodeIds[0]) } })
+          if (result.status === 'completed' && result.nodeIds?.length) toast(t({ ko: '프레임을 뽑았어.', en: 'Frame extracted.' }), { action: { label: t({ ko: '보기', en: 'View' }), run: () => ctx.hooks.focusFrame?.(result.nodeIds[0]) } })
           break
         }
       }
-    } catch (error) { if (!controller.signal.aborted) notice(error.message, true) }
+    } catch (error) { if (!controller.signal.aborted) tell(error) }
     finally { extractionWatches.delete(id) }
   })()
 }

@@ -1,4 +1,4 @@
-import { connectPlugin } from './conai-plugin.js'
+import { busy, connectPlugin, errorText } from './conai-plugin.js'
 
 const editor = document.querySelector('#editor'), files = document.querySelector('#files'), status = document.querySelector('#status')
 const comparison = document.querySelector('#comparison'), latestText = document.querySelector('#latest')
@@ -16,6 +16,8 @@ async function select(id) {
   try {
     const loaded = await api.request('files.readText', { fileId: id })
     if (request !== selection) return
+    // The undo of a discarded draft belongs to the file it came from.
+    if (current && current.id !== id) api.ui.notify('', { key: 'draft' })
     current = loaded; original = loaded.text; editor.value = loaded.text; files.value = id
     comparison.hidden = true
     status.textContent = loaded.name; publish()
@@ -31,7 +33,7 @@ async function refresh() {
   current = latest; original = latest.text
   if (!keepDraft) editor.value = latest.text
   latestText.value = latest.text; comparison.hidden = false; comparison.open = true
-  publish(); status.textContent = '최신 원본을 불러왔어. 초안과 비교한 뒤 저장 검토를 다시 요청해줘.'
+  publish(); status.textContent = keepDraft ? '미저장 초안' : latest.name
 }
 function format() { editor.value = JSON.stringify(JSON.parse(editor.value), null, 2) + '\n'; publish() }
 async function propose() {
@@ -42,7 +44,8 @@ async function propose() {
   if (pendingProposals.size > 4) pendingProposals.delete(pendingProposals.keys().next().value)
   status.textContent = '앱 아래쪽의 검토 카드에서 내용을 확인하고 적용해줘.'
 }
-function showError(error) { status.textContent = error instanceof Error ? error.message : String(error) }
+const showError = error => api.ui.notify(errorText(error), { tone: 'error' })
+const press = (id, run) => document.querySelector(id).addEventListener('click', event => { void busy(event.currentTarget, async () => run()).catch(showError) })
 api = await connectPlugin({
   'text-editor.select': ({ id }) => select(id),
   'text-editor.refresh': () => refresh(),
@@ -56,10 +59,15 @@ api = await connectPlugin({
 for (const file of api.files) { const option = document.createElement('option'); option.value = file.id; option.textContent = file.name; files.append(option) }
 files.addEventListener('change', () => { const target = files.value; files.value = current?.id ?? ''; void select(target).catch(showError) })
 editor.addEventListener('input', () => { status.textContent = dirty() ? '미저장 초안' : current?.name ?? ''; publish() })
-document.querySelector('#format').addEventListener('click', () => { try { format() } catch (error) { showError(error) } })
-document.querySelector('#refresh').addEventListener('click', () => { void refresh().catch(showError) })
-document.querySelector('#save').addEventListener('click', () => { void propose().catch(showError) })
-document.querySelector('#revert').addEventListener('click', () => { editor.value = original; publish(); status.textContent = '초안을 버렸어.' })
+press('#format', format)
+press('#refresh', refresh)
+press('#save', propose)
+document.querySelector('#revert').addEventListener('click', () => {
+  if (!dirty()) return
+  const draft = editor.value, show = text => { editor.value = text; publish(); status.textContent = dirty() ? '미저장 초안' : current.name }
+  show(original)
+  api.ui.notify('초안을 버렸어', { key: 'draft', action: { label: '되돌리기', run: () => show(draft) } })
+})
 api.onSaved(async ({ proposalId }) => {
   const fileId = pendingProposals.get(proposalId)
   pendingProposals.delete(proposalId)

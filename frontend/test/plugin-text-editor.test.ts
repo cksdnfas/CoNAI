@@ -14,6 +14,7 @@ test('extension conflict recovery preserves drafts, including edits made during 
   const proposals: unknown[] = []
   let snapshot: { dirty: boolean; data: { selected: { latestExcerpt?: string } } }
   // Execute the shipped editor/DOM; substitute only the host SDK transport at the module boundary.
+  Object.assign(dom.window, { errorText: String, busy: (_button: Element, run: () => unknown) => run() })
   dom.window.connectPlugin = async (handlers: typeof actions) => {
     actions = handlers
     return {
@@ -26,6 +27,7 @@ test('extension conflict recovery preserves drafts, including edits made during 
       },
       publish: (value: typeof snapshot | (() => typeof snapshot)) => { snapshot = typeof value === 'function' ? value() : value },
       onSaved: () => {},
+      ui: { notify: () => {} },
     }
   }
   const source = readFileSync(new URL('main.js', root), 'utf8').replace(/^import .*?\r?\n/, '')

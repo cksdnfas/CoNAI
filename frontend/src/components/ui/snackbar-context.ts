@@ -23,7 +23,8 @@ export interface ShowSnackbarOptions {
 
 export interface SnackbarContextValue {
   showSnackbar: (options: ShowSnackbarOptions) => void
-  closeSnackbar: () => void
+  /** Closes the card with this key, or every card without one. */
+  closeSnackbar: (key?: string) => void
 }
 
 export const SnackbarContext = createContext<SnackbarContextValue | null>(null)

@@ -8,11 +8,22 @@
   "skills": [
     "skills/agent-pc"
   ],
+  "en": {
+    "name": "Agent PC",
+    "description": "Connect a PC running in Docker: see its remote screen and exchange files. Each PC gets its own agent to chat with and its own chat routines.",
+    "pages": { "console": "Agent PC" },
+    "actions": {
+      "agent-pc.select_instance": { "label": "Select agent PC" },
+      "agent-pc.check_status": { "label": "Check connection" },
+      "agent-pc.reload_screen": { "label": "Reload screen" }
+    }
+  },
   "pages": [
     {
       "id": "console",
       "title": "에이전트 PC",
       "entry": "index.html",
+      "layout": "app",
       "icon": "terminal",
       "accepts": [],
       "actions": [

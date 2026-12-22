@@ -1,8 +1,7 @@
 import { useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
 import { generationLayoutPluginBlockId, type GenerationLayoutPluginBlock, type GenerationLayoutSurface, type PluginGenerationAction, type PluginPage } from '@conai/shared'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
-import { listPlugins, PLUGINS_QUERY_KEY } from '@/lib/api-plugins'
+import { usePluginList } from './use-plugin-list'
 
 export type PluginLayoutBlock = { key: GenerationLayoutPluginBlock; pluginId: string; pluginName: string; version: string; page: PluginPage; surfaces: GenerationLayoutSurface[]; height: number }
 export type PluginGenerationButton = { key: string; pluginId: string; pluginName: string; action: PluginGenerationAction }
@@ -13,7 +12,7 @@ const DEFAULT_BLOCK_HEIGHT = 320
 export function usePluginGenerationContributions() {
   const auth = useAuthStatusQuery()
   const allowed = auth.data?.authenticated === true || auth.data?.hasCredentials === false
-  const plugins = useQuery({ queryKey: PLUGINS_QUERY_KEY, queryFn: listPlugins, enabled: allowed, staleTime: 30_000 })
+  const plugins = usePluginList({ enabled: allowed, staleTime: 30_000 })
   const data = allowed ? plugins.data : undefined
   return useMemo(() => {
     const blocks: PluginLayoutBlock[] = []

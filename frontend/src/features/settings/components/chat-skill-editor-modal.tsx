@@ -30,7 +30,7 @@ import {
   type ChatSkill,
   type ChatSkillSnapshot,
 } from '@/lib/api-codex-chat'
-import { PLUGINS_QUERY_KEY, listPlugins } from '@/lib/api-plugins'
+import { usePluginList } from '@/features/plugins/use-plugin-list'
 import { getErrorMessage } from '@/lib/error-message'
 import { useChatResourceDelete, useChatSkillExport } from './use-chat-resource-actions'
 import {
@@ -132,7 +132,7 @@ export function ChatSkillEditorModal({ open, skillId, initial, imported, onClose
   }, [open, sessionId, loaded, openedFor])
 
   const readOnly = base?.source === 'plugin'
-  const pluginsQuery = useQuery({ queryKey: PLUGINS_QUERY_KEY, queryFn: listPlugins, enabled: open && readOnly })
+  const pluginsQuery = usePluginList({ enabled: open && readOnly })
   const pluginName = base?.pluginId ? (pluginsQuery.data?.find((plugin) => plugin.manifest.id === base.pluginId)?.manifest.name ?? base.pluginId) : ''
 
   const refresh = async () => {

@@ -29,8 +29,8 @@ export const PLUGIN_APP_ROUTES = {
   'workflow-input-assets': { keys: ['content.read', 'files.attach'], rules: [[['POST'], /^\/api\/workflow-input-assets$/], [['GET', 'HEAD', 'DELETE'], /^\/api\/workflow-input-assets\/[a-f0-9]{32}$/]] },
   /** The viewer's own generation records (the route scopes non-administrators to their account). */
   'generation-history.read': { keys: ['content.read'], rules: [[READ, /^\/api\/generation-history(?:\/\d+(?:\/[a-z]+)?)?$/]] },
-  /** Queue a ComfyUI workflow run, follow it and cancel it (own jobs only; the workflow's role limits still apply). */
-  'generation-queue': { keys: ['content.read'], rules: [[['POST'], /^\/api\/generation-queue$/, comfyuiOnly], [READ, /^\/api\/generation-queue\/\d+$/], [['POST'], /^\/api\/generation-queue\/\d+\/cancel$/]] },
+  /** Queue a ComfyUI workflow run, follow, cancel and retry it (own jobs only, which any signed-in account may already do; the workflow's role limits still apply). */
+  'generation-queue': { keys: ['content.read'], rules: [[['POST'], /^\/api\/generation-queue$/, comfyuiOnly], [READ, /^\/api\/generation-queue\/\d+$/], [['POST'], /^\/api\/generation-queue\/\d+\/(?:cancel|retry)$/]] },
   /**
    * The host's media picker (`api.pickMedia`) opened from the window: browse the library and its groups, search, and
    * read the picked records. The host names the window on these requests only while that picker is open.

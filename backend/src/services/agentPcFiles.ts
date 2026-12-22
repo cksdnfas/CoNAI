@@ -12,6 +12,8 @@ import { AuthAccessControlService } from './authAccessControlService';
 import { getUserSettingsDb } from '../database/userSettingsDb';
 import {
   AgentPcError,
+  describeAgentPcNetworkError,
+  describeAgentPcRefusal,
   getAgentPcInstance,
   loadAgentPcInstances,
   type AgentPcInstanceConfig,
@@ -85,14 +87,14 @@ function resolveInstance(instanceId?: string): AgentPcInstanceConfig {
   const trimmed = typeof instanceId === 'string' ? instanceId.trim() : '';
   if (trimmed) {
     const found = getAgentPcInstance(trimmed);
-    if (!found) throw new AgentPcError(`Agent PC "${trimmed}" was not found.`, 404);
+    if (!found) throw new AgentPcError(`에이전트 PC "${trimmed}"를 찾을 수 없어.`, 404);
     return found;
   }
   const all = loadAgentPcInstances();
   if (all.length === 1) return all[0];
-  if (all.length === 0) throw new AgentPcError('No Agent PC is configured yet.', 404);
+  if (all.length === 0) throw new AgentPcError('아직 등록한 에이전트 PC가 없어.', 404);
   throw new AgentPcError(
-    `Multiple Agent PCs are registered (${all.map((item) => item.id).join(', ')}). Specify instance_id.`,
+    `에이전트 PC가 여러 대야 (${all.map((item) => item.id).join(', ')}). instance_id로 골라줘.`,
     400,
   );
 }
@@ -125,11 +127,11 @@ function buildFilesEndpoint(instance: AgentPcInstanceConfig, pathname: string, q
 function validateRemotePath(raw: string): string {
   const normalized = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '');
   if (!normalized || normalized === '.' || normalized.includes('\0')) {
-    throw new AgentPcError('Provide a valid relative path inside /data/workspace.');
+    throw new AgentPcError('/data/workspace 안의 상대 경로를 적어줘.');
   }
   for (const seg of normalized.split('/')) {
     if (seg === '..') {
-      throw new AgentPcError('Path must stay inside /data/workspace.');
+      throw new AgentPcError('/data/workspace 밖의 경로는 쓸 수 없어.');
     }
   }
   return normalized;
@@ -144,15 +146,35 @@ function sanitizeFileName(raw: string): string {
   return cleaned;
 }
 
-async function readUpstreamError(response: globalThis.Response): Promise<string> {
-  const text = await response.text().catch(() => '');
+const MAX_TRANSFER_MB = Math.round(AGENT_PC_MAX_TRANSFER_BYTES / (1024 * 1024));
+const TOO_LARGE = `파일은 한 개에 ${MAX_TRANSFER_MB}MB까지만 옮길 수 있어.`;
+
+/** The Agent PC answers failures as `{ error }`; anything else at the address may answer with a page. */
+function refusal(status: number, body: string): AgentPcError {
+  let detail = body.trim().slice(0, 500);
   try {
-    const parsed = JSON.parse(text) as { error?: string };
-    if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error.trim();
+    const parsed = JSON.parse(body) as { error?: unknown };
+    if (typeof parsed.error === 'string') detail = parsed.error;
   } catch {
-    // non-JSON upstream error
+    // not JSON: the body itself is the detail
   }
-  return text.trim().slice(0, 200) || `HTTP ${response.status}`;
+  return new AgentPcError(status === 413 ? TOO_LARGE : describeAgentPcRefusal(status, detail), status === 401 ? 502 : status);
+}
+
+/** `fetch` to the Agent PC's file API; a refusal or an unreachable PC throws one readable sentence. */
+async function requestAgentPc(url: URL, method: 'GET' | 'DELETE', auth: string | null): Promise<globalThis.Response> {
+  let response: globalThis.Response;
+  try {
+    response = await fetch(url, {
+      method,
+      headers: auth ? { Authorization: auth } : undefined,
+      signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+    });
+  } catch (error) {
+    throw new AgentPcError(describeAgentPcNetworkError(error), 502);
+  }
+  if (!response.ok) throw refusal(response.status, await response.text().catch(() => ''));
+  return response;
 }
 
 export async function listAgentPcFiles(
@@ -165,23 +187,14 @@ export async function listAgentPcFiles(
     depth: String(options.depth ?? 3),
     limit: String(options.limit ?? 200),
   });
-  const auth = mcpAuthHeaderOf(instance);
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: auth ? { Authorization: auth } : undefined,
-    signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    throw new AgentPcError(
-      `Failed to list Agent PC files: ${await readUpstreamError(response)}`,
-      response.status === 401 ? 502 : response.status,
-    );
+  const response = await requestAgentPc(url, 'GET', mcpAuthHeaderOf(instance));
+  const text = await response.text();
+  let body: { root?: string; entries?: AgentPcWorkspaceEntry[]; truncated?: boolean };
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw refusal(502, text);
   }
-  const body = (await response.json()) as {
-    root?: string;
-    entries?: AgentPcWorkspaceEntry[];
-    truncated?: boolean;
-  };
   return {
     instanceId: instance.id,
     root: body.root ?? '.',
@@ -194,18 +207,7 @@ export async function deleteAgentPcFile(instanceId: string | undefined, remotePa
   const instance = resolveInstance(instanceId);
   const safePath = validateRemotePath(remotePath);
   const url = buildFilesEndpoint(instance, '/files', { path: safePath });
-  const auth = mcpAuthHeaderOf(instance);
-  const response = await fetch(url, {
-    method: 'DELETE',
-    headers: auth ? { Authorization: auth } : undefined,
-    signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    throw new AgentPcError(
-      `Failed to delete Agent PC file: ${await readUpstreamError(response)}`,
-      response.status === 401 ? 502 : response.status,
-    );
-  }
+  await requestAgentPc(url, 'DELETE', mcpAuthHeaderOf(instance));
   return { instanceId: instance.id, path: safePath };
 }
 
@@ -238,15 +240,8 @@ export function streamAgentPcFileDownload(
         upstreamRes.on('data', (c: Buffer) => chunks.push(c));
         upstreamRes.on('end', () => {
           if (res.headersSent) return;
-          const raw = Buffer.concat(chunks).toString('utf8');
-          let message = `HTTP ${status}`;
-          try {
-            const parsed = JSON.parse(raw) as { error?: string };
-            if (parsed.error) message = parsed.error;
-          } catch {
-            if (raw.trim()) message = raw.trim().slice(0, 200);
-          }
-          res.status(status === 401 ? 502 : status).json({ success: false, error: message });
+          const failure = refusal(status, Buffer.concat(chunks).toString('utf8'));
+          res.status(failure.status).json({ success: false, error: failure.message });
         });
         return;
       }
@@ -270,7 +265,7 @@ export function streamAgentPcFileDownload(
   upstreamReq.on('timeout', () => upstreamReq.destroy(new Error('Agent PC file download timed out.')));
   upstreamReq.on('error', (error) => {
     if (!res.headersSent) {
-      res.status(502).json({ success: false, error: `Agent PC file download failed: ${error.message}` });
+      res.status(502).json({ success: false, error: describeAgentPcNetworkError(error) });
     } else if (!res.writableEnded) {
       res.end();
     }
@@ -291,9 +286,9 @@ export async function uploadLocalFileToAgentPc(
   const instance = resolveInstance(instanceId);
   const safePath = validateRemotePath(remotePath);
   const stat = await fsp.stat(localFilePath);
-  if (!stat.isFile()) throw new AgentPcError('Source path is not a regular file.', 400);
+  if (!stat.isFile()) throw new AgentPcError('파일만 보낼 수 있어.', 400);
   if (stat.size > AGENT_PC_MAX_TRANSFER_BYTES) {
-    throw new AgentPcError(`File exceeds the ${Math.round(AGENT_PC_MAX_TRANSFER_BYTES / (1024 * 1024))} MiB transfer limit.`, 413);
+    throw new AgentPcError(TOO_LARGE, 413);
   }
 
   const url = buildFilesEndpoint(instance, '/files/upload', { path: safePath });
@@ -319,15 +314,15 @@ export async function uploadLocalFileToAgentPc(
         upstreamRes.on('end', () => {
           const raw = Buffer.concat(chunks).toString('utf8');
           const status = upstreamRes.statusCode ?? 502;
-          let parsed: { path?: string; size?: number; mimeType?: string; error?: string } | null = null;
+          if (status < 200 || status >= 300) {
+            reject(refusal(status, raw));
+            return;
+          }
+          let parsed: { path?: string; size?: number; mimeType?: string } | null = null;
           try {
-            parsed = JSON.parse(raw) as { path?: string; size?: number; mimeType?: string; error?: string };
+            parsed = JSON.parse(raw) as { path?: string; size?: number; mimeType?: string };
           } catch {
             // ignore
-          }
-          if (status < 200 || status >= 300) {
-            reject(new AgentPcError(parsed?.error || `Upload failed (HTTP ${status})`, status === 401 ? 502 : status));
-            return;
           }
           resolve({
             path: parsed?.path ?? safePath,
@@ -338,7 +333,7 @@ export async function uploadLocalFileToAgentPc(
       },
     );
     upstreamReq.on('timeout', () => upstreamReq.destroy(new Error('Agent PC file upload timed out.')));
-    upstreamReq.on('error', (error) => reject(new AgentPcError(`Agent PC file upload failed: ${error.message}`, 502)));
+    upstreamReq.on('error', (error) => reject(new AgentPcError(describeAgentPcNetworkError(error), 502)));
 
     const readStream = fs.createReadStream(localFilePath);
     readStream.on('error', (error) => {
@@ -403,21 +398,11 @@ export async function pullAgentPcFileToConai(options: {
   assertFileTypeAllowed(desiredName, canStoreAnyFileType(options.requester));
 
   const url = buildFilesEndpoint(instance, '/files/download', { path: safePath });
-  const auth = mcpAuthHeaderOf(instance);
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: auth ? { Authorization: auth } : undefined,
-    signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
-  });
-  if (!response.ok || !response.body) {
-    throw new AgentPcError(
-      `Failed to pull file from Agent PC: ${await readUpstreamError(response)}`,
-      response.status === 401 ? 502 : response.status,
-    );
-  }
+  const response = await requestAgentPc(url, 'GET', mcpAuthHeaderOf(instance));
+  if (!response.body) throw refusal(502, '');
   const declaredLen = Number(response.headers.get('content-length') || 0);
   if (Number.isFinite(declaredLen) && declaredLen > AGENT_PC_MAX_TRANSFER_BYTES) {
-    throw new AgentPcError(`File exceeds the ${Math.round(AGENT_PC_MAX_TRANSFER_BYTES / (1024 * 1024))} MiB transfer limit.`, 413);
+    throw new AgentPcError(TOO_LARGE, 413);
   }
 
   ensureFileStoreDirectories();
@@ -431,7 +416,7 @@ export async function pullAgentPcFileToConai(options: {
     nodeStream.on('data', (chunk: Buffer) => {
       totalBytes += chunk.length;
       if (totalBytes > AGENT_PC_MAX_TRANSFER_BYTES) {
-        nodeStream.destroy(new AgentPcError('File exceeded transfer size limit.', 413));
+        nodeStream.destroy(new AgentPcError(TOO_LARGE, 413));
       }
     });
     await pipeline(nodeStream, out);
@@ -472,7 +457,7 @@ export async function pullAgentPcFileToConai(options: {
 
     if (options.importToLibrary) {
       if (!/^(image|video)\//.test(mimeType)) {
-        libraryError = 'Only image or video files can be imported into the library (saved in shared file store).';
+        libraryError = '이미지나 영상만 라이브러리에 넣을 수 있어. 파일함에는 저장했어.';
       } else {
         try {
           const { filePath } = FileStoreService.resolveFile(owner, entry.id);
@@ -491,7 +476,7 @@ export async function pullAgentPcFileToConai(options: {
           });
           groupId = resolvedGroup ?? null;
         } catch (error) {
-          libraryError = error instanceof Error ? error.message : 'Library import failed.';
+          libraryError = error instanceof Error ? error.message : '라이브러리에 넣지 못했어.';
         }
       }
     }
@@ -530,7 +515,7 @@ export async function pushConaiFileToAgentPc(options: {
   const hasFileId = Boolean(options.fileId?.trim());
   const hasHash = Boolean(options.compositeHash?.trim());
   if (hasFileId === hasHash) {
-    throw new AgentPcError('Specify exactly one of file_id or composite_hash.');
+    throw new AgentPcError('file_id와 composite_hash 중 하나만 적어줘.');
   }
 
   let localPath: string;
@@ -577,7 +562,7 @@ export async function pushConaiFileToAgentPc(options: {
     } else {
       const { entry, filePath } = FileStoreService.resolveFile(sharedOwner, fileId);
       if (entry.kind !== 'file' || entry.chatAttachment) {
-        throw new FileStoreError('File not found in shared file store or this chat.', 404);
+        throw new FileStoreError('파일함이나 이 대화에서 그 파일을 찾을 수 없어.', 404);
       }
       const mime = await filePreviewMime(entry, filePath);
       if (mime && /^(image|video)\//.test(mime) && options.contentLimit !== undefined) {
@@ -592,7 +577,7 @@ export async function pushConaiFileToAgentPc(options: {
     const hash = options.compositeHash!.trim();
     const accountId = options.requester?.accountId ?? null;
     if (accountId !== null && !AuthAccessControlService.hasPermission(accountId, 'content.read')) {
-      throw new FileStoreError('Reading library media requires content.read permission.', 403);
+      throw new FileStoreError('라이브러리를 읽을 권한이 없어.', 403);
     }
     const meta = MediaMetadataModel.findByHashes([hash])[0];
     if (
@@ -601,11 +586,11 @@ export async function pushConaiFileToAgentPc(options: {
       ImageSafetyService.isHidden(meta.rating_score) ||
       (options.contentLimit !== undefined && !(await libraryMediaAllowed(hash, options.contentLimit)))
     ) {
-      throw new FileStoreError('Library media is hidden, unavailable, or rating-restricted.', 403);
+      throw new FileStoreError('숨겨졌거나 등급 제한이 있거나 없어진 미디어야.', 403);
     }
     const media = findLibraryMedia(hash);
     if (!media) {
-      throw new FileStoreError('Library original file was not found.', 404);
+      throw new FileStoreError('라이브러리 원본 파일을 찾을 수 없어.', 404);
     }
     localPath = media.filePath;
     sourceName = `${hash.slice(0, 12)}${path.extname(media.name).toLowerCase() || '.png'}`;

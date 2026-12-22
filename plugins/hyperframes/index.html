@@ -1,10 +1,8 @@
 <!doctype html>
-<html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HyperFrames 영상 제작</title><link rel="stylesheet" href="conai-plugin.css"><link rel="stylesheet" href="style.css"></head>
-<body class="conai-app" data-panel="ai" data-mtab="timeline" data-view="edit">
+<html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HyperFrames</title><link rel="stylesheet" href="conai-plugin.css"><link rel="stylesheet" href="style.css"></head>
+<body class="conai-app" data-screen="start" data-panel="adjust">
 <svg width="0" height="0" class="sprite" aria-hidden="true">
   <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
-  <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/></symbol>
-  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="1"/><path d="M5 15V3h12"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
   <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
   <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></symbol>
@@ -13,243 +11,225 @@
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
-  <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-7z"/></symbol>
   <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></symbol>
-  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></symbol>
-  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/></symbol>
   <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/></symbol>
-  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v12M6 10l6 6 6-6M4 20h16"/></symbol>
-  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
-  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
   <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
   <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
   <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
   <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
-  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
   <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s-6-5.5-6-11a6 6 0 0 1 12 0c0 5.5-6 11-6 11z"/><circle cx="12" cy="10" r="2"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l5-5 4 4 3-3 4 4"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/></symbol>
 </svg>
 
-<header class="conai-header top">
-  <button id="projects" class="conai-icon-button" title="프로젝트" aria-label="프로젝트" aria-expanded="false"><svg><use href="#i-menu"/></svg></button>
-  <input id="title" class="title" value="새 영상" maxlength="100" aria-label="영상 제목">
-  <span id="save-state" class="badge dot"><span class="t">새 프로젝트</span></span>
-  <span class="conai-spacer"></span>
-  <div id="view-mode" class="conai-segmented" role="tablist" aria-label="화면" hidden><button data-mode="live" role="tab" class="active">편집</button><button data-mode="output" role="tab">결과 보기</button></div>
-  <button id="renderer" class="badge dot renderer-badge" title="렌더러 상태"><span class="t">렌더러 확인 중</span></button>
-  <div id="job" class="job" hidden><progress id="progress" max="100" value="0"></progress><span id="job-state"></span><button id="cancel" class="conai-icon-button sm" title="렌더 취소" aria-label="렌더 취소"><svg><use href="#i-stop"/></svg></button></div>
-  <button id="undo" class="ghost" title="실행 취소 (Ctrl+Z)" disabled><svg><use href="#i-undo"/></svg><span class="label">실행 취소</span></button>
-  <button id="save" class="ghost" title="저장 (Ctrl+S)"><svg><use href="#i-save"/></svg><span class="label">저장</span></button>
-  <div class="export">
-    <button id="export" class="primary" title="영상 출력" aria-haspopup="menu" aria-expanded="false"><svg><use href="#i-film"/></svg><span class="label keep">영상 출력</span><svg><use href="#i-chevron"/></svg></button>
-    <div id="export-menu" class="menu" role="menu" hidden>
-      <button id="preview" class="ghost" role="menuitem" title="초안 화질 MP4로 빠르게 렌더">초안 화질</button>
-      <button id="render" class="ghost" role="menuitem" title="최종 화질 MP4로 렌더">최종 화질</button>
-    </div>
+<header class="conai-appbar">
+  <div class="conai-appbar-lead">
+    <button type="button" id="projects" class="conai-icon-button" title="프로젝트" data-en-title="Projects" aria-label="프로젝트" aria-expanded="false"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
+    <h1 id="app-name" class="conai-title">HyperFrames</h1>
+    <input id="title" class="conai-title" value="새 영상" data-en-value="New video" maxlength="100" aria-label="영상 제목" data-en-aria-label="Video title">
+    <button type="button" id="save-state" class="badge dot" hidden></button>
+  </div>
+  <div id="view-mode" class="conai-appbar-view conai-segmented" role="tablist" aria-label="화면" data-en-aria-label="View"><button type="button" data-view="live" role="tab" data-en="Edit">편집</button><button type="button" data-view="output" role="tab" data-en="Result">결과 보기</button></div>
+  <div class="conai-appbar-tools">
+    <div id="job" class="job" hidden><progress id="progress" max="100" value="0"></progress><span id="job-state"></span><button type="button" id="cancel" class="conai-icon-button sm" title="출력 취소" data-en-title="Cancel render" aria-label="출력 취소"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <button type="button" id="renderer" class="badge dot warn" hidden></button>
+    <button type="button" id="undo" class="conai-icon-button" title="실행 취소 (Ctrl+Z)" data-en-title="Undo (Ctrl+Z)" aria-label="실행 취소 (Ctrl+Z)" disabled><svg aria-hidden="true"><use href="#i-undo"/></svg></button>
+    <button type="button" id="redo" class="conai-icon-button" title="다시 실행 (Ctrl+Shift+Z)" data-en-title="Redo (Ctrl+Shift+Z)" aria-label="다시 실행 (Ctrl+Shift+Z)" disabled><svg aria-hidden="true"><use href="#i-redo"/></svg></button>
+    <button type="button" id="save" class="conai-icon-button" title="저장 (Ctrl+S)" data-en-title="Save (Ctrl+S)" aria-label="저장 (Ctrl+S)"><svg aria-hidden="true"><use href="#i-save"/></svg></button>
+    <button type="button" id="more" class="conai-icon-button" title="더 보기" data-en-title="More" aria-label="더 보기" aria-haspopup="menu" aria-expanded="false"><svg aria-hidden="true"><use href="#i-more"/></svg></button>
+    <button type="button" id="export" class="primary" aria-haspopup="menu" aria-expanded="false" aria-label="영상 출력" data-en-aria-label="Render video"><svg aria-hidden="true"><use href="#i-film"/></svg><span data-en="Render video">영상 출력</span></button>
   </div>
 </header>
-<div id="toasts" class="toasts"></div>
 
-<div id="recovery" class="recovery" role="alert" hidden><span id="recovery-title"></span><div class="toolbar"><button id="restore-draft" class="primary">초안 복구</button><button id="discard-recovery" class="ghost">임시 초안 버리기</button></div></div>
-
-<main id="workspace" class="workspace conai-split">
-  <aside id="pane-sources" class="sources conai-sidebar" aria-label="소재">
-    <section class="tray">
-      <div class="conai-group-head"><span>이 영상의 소재</span><span id="source-count" class="muted"></span></div>
-      <div id="source-list" class="conai-list"></div>
+<section id="start" class="start" aria-label="시작" data-en-aria-label="Start">
+  <div id="start-scroll" class="start-scroll">
+    <div id="recovery" class="conai-alert warn" role="status" hidden><svg aria-hidden="true"><use href="#i-alert"/></svg><span id="recovery-title"></span><button type="button" id="discard-recovery" class="ghost" data-en="Discard">버리기</button><button type="button" id="restore-draft" data-en="Continue editing">이어서 편집</button></div>
+    <section id="recent" hidden>
+      <div class="start-head"><h2 data-en="Recent projects">최근 프로젝트</h2><button type="button" id="recent-all" class="ghost" data-en="View all">전체 보기</button></div>
+      <div id="start-recent" class="recent"></div>
     </section>
-    <section class="library">
-      <div class="conai-tabs" role="tablist" aria-label="소재 출처">
-        <button class="active" data-kind="library" role="tab">라이브러리</button>
-        <button data-kind="files" role="tab">파일함</button>
-        <button data-kind="meaning" role="tab">장면 설명</button>
+    <div id="start-library" class="start-library"><h2 data-en="New video">새 영상</h2></div>
+  </div>
+  <div class="start-bar">
+    <form id="draft" class="draft" hidden>
+      <div class="draft-head"><h2 data-en="AI draft">AI 초안</h2><button type="button" id="draft-close" class="conai-icon-button sm" title="닫기" data-en-title="Close" aria-label="닫기"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <textarea id="start-brief" rows="3" aria-label="영상 설명" data-en-aria-label="Video description" placeholder="두 장면을 잇는 8초 여행 소개, 제목은 겨울 여행" data-en-placeholder="An 8-second travel intro that joins two scenes, titled Winter trip"></textarea>
+      <div class="aspect conai-segmented full" role="group" aria-label="화면 비율" data-en-aria-label="Aspect ratio"><button type="button" data-size="1280x720" data-en="Landscape">가로</button><button type="button" data-size="1080x1920" data-en="Portrait">세로</button><button type="button" data-size="1080x1080" data-en="Square">정사각</button></div>
+      <div class="draft-foot"><select id="start-profile" class="profile" aria-label="AI 프로필" data-en-aria-label="AI profile"></select><span class="no-profile" hidden data-en="No AI profile">AI 프로필이 없어</span><button type="submit" id="start-ai" class="primary" data-en="Create">만들기</button></div>
+    </form>
+    <div class="start-bar-inner">
+      <div id="start-sources" class="strip" role="list" aria-label="고른 소재" data-en-aria-label="Picked assets"></div>
+      <span id="start-count" class="start-count"></span>
+      <button type="button" id="start-blank" data-en="Blank video">빈 영상</button>
+      <button type="button" id="start-html" class="ghost" data-en="Import HTML">HTML 가져오기</button>
+      <span class="conai-spacer"></span>
+      <div class="aspect conai-segmented" role="group" aria-label="화면 비율" data-en-aria-label="Aspect ratio"><button type="button" data-size="1280x720" data-en="Landscape">가로</button><button type="button" data-size="1080x1920" data-en="Portrait">세로</button><button type="button" data-size="1080x1080" data-en="Square">정사각</button></div>
+      <button type="button" id="start-edit" hidden data-en="Start editing">편집 시작</button>
+      <button type="button" id="start-draft" class="primary" aria-expanded="false" aria-controls="draft" data-en="AI draft">AI 초안</button>
+    </div>
+  </div>
+</section>
+
+<main id="workspace" class="workspace">
+  <nav id="phone-tabs" class="conai-tabs phone-tabs" role="tablist" aria-label="작업" data-en-aria-label="Panels">
+    <button type="button" data-panel="adjust" role="tab" data-en="Scenes">장면</button>
+    <button type="button" data-panel="sources" role="tab" data-en="Assets">소재 <span class="conai-tabs-count source-count"></span></button>
+    <button type="button" data-panel="ai" role="tab" class="ai-tab">AI</button>
+    <button type="button" data-view="output" role="tab" data-en="Result">결과 <span id="phone-job" class="conai-tabs-count"></span></button>
+  </nav>
+
+  <aside id="assets" class="assets" aria-label="소재" data-en-aria-label="Assets">
+    <div class="assets-rail"><button type="button" id="assets-open" class="conai-icon-button" title="소재 펼치기" data-en-title="Show assets" aria-label="소재 펼치기"><svg aria-hidden="true"><use href="#i-panel"/></svg></button><span class="source-count"></span><button type="button" id="assets-add" class="conai-icon-button" title="소재 담기" data-en-title="Add assets" aria-label="소재 담기"><svg aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+    <div class="assets-head"><h2 data-en="Assets ">소재 <span class="conai-tabs-count source-count"></span></h2><button type="button" id="assets-close" class="conai-icon-button sm" title="소재 접기" data-en-title="Hide assets" aria-label="소재 접기"><svg aria-hidden="true"><use href="#i-panel"/></svg></button></div>
+    <div id="picking" class="picking" hidden><span id="picking-title"></span><button type="button" id="picking-cancel" class="ghost" data-en="Cancel">취소</button></div>
+    <div id="source-list" class="tray conai-list"></div>
+    <div id="source-strip" class="strip" role="list" aria-label="이 영상의 소재" data-en-aria-label="Assets in this video"></div>
+    <section id="library" class="library" aria-label="소재 찾기" data-en-aria-label="Find assets">
+      <div class="conai-tabs line" role="tablist" aria-label="소재 출처" data-en-aria-label="Asset source">
+        <button type="button" data-kind="library" role="tab" data-en="Library">라이브러리</button><button type="button" data-kind="files" role="tab" data-en="Files">파일함</button><button type="button" data-kind="meaning" role="tab" data-en="Description">장면 설명</button>
       </div>
-      <label class="conai-search"><input id="query" type="search" aria-label="소재 검색" placeholder="프롬프트로 검색"></label>
-      <div id="media-filter" class="conai-chips" role="radiogroup" aria-label="미디어 종류">
-        <button class="conai-chip active" data-media="all">전체</button><button class="conai-chip" data-media="image">이미지</button><button class="conai-chip" data-media="video">영상</button>
+      <label class="conai-search"><input id="query" type="search" aria-label="소재 검색" data-en-aria-label="Search assets"></label>
+      <div id="media-filter" class="conai-chips" role="group" aria-label="미디어 종류" data-en-aria-label="Media type">
+        <button type="button" class="conai-chip" data-media="all" data-en="All">전체</button><button type="button" class="conai-chip" data-media="image" data-en="Images">이미지</button><button type="button" class="conai-chip" data-media="video" data-en="Videos">영상</button>
       </div>
-      <div id="library-scroll" class="lib-scroll"><div id="search-results" class="masonry"></div><div id="more" class="sentinel" hidden></div><div id="library-loading" class="loading" hidden>불러오는 중…</div></div>
+      <div id="library-scroll" class="lib-scroll"><div id="search-results" class="masonry"></div><div id="more-results" class="sentinel" hidden></div><div id="library-state" class="library-state" hidden></div></div>
     </section>
   </aside>
 
-  <section id="start" class="start conai-pane" aria-label="새 영상 시작" hidden>
-    <div class="start-inner">
-      <h2>어떤 영상을 만들까?</h2>
-      <div class="ways">
-        <div class="way">
-          <h3>소재 고르고 AI에게 맡기기</h3>
-          <div id="start-sources" class="start-sources"></div>
-          <textarea id="start-brief" rows="3" aria-label="영상 설명" placeholder="두 장면을 잇는 8초 여행 소개, 제목은 겨울 여행 소개"></textarea>
-          <div class="way-row">
-            <div id="start-aspect" class="conai-segmented" role="group" aria-label="화면 비율"><button data-size="1280x720">가로</button><button data-size="1080x1920">세로</button><button data-size="1080x1080">정사각</button></div>
-            <select id="start-profile" aria-label="AI 프로필"></select>
-            <span class="conai-spacer"></span>
-            <button id="start-ai" class="primary">초안 만들기</button>
-          </div>
-        </div>
-        <div class="way">
-          <h3>직접 구성하기</h3>
-          <div><button id="start-blank">빈 영상으로 시작</button></div>
-          <h3>HTML 가져오기</h3>
-          <div><button id="start-html">HTML 붙여넣기</button></div>
-        </div>
-      </div>
-      <div class="conai-group-head"><span>최근 프로젝트</span></div>
-      <div id="start-recent" class="recent"></div>
-    </div>
-  </section>
-
-  <section id="pane-center" class="center conai-pane">
-    <div id="stage-bar" class="stage-bar"></div>
-    <div id="stage-box" class="stage">
+  <section id="center" class="center" aria-label="영상" data-en-aria-label="Video">
+    <div id="stage" class="stage">
       <div id="viewer" class="viewer">
-        <div id="live" class="live" hidden></div>
-        <video id="output" controls playsinline hidden></video>
-        <div id="empty-preview" class="empty" hidden></div>
+        <div id="live" class="live"></div>
+        <video id="output" playsinline hidden></video>
+        <div id="viewer-note" class="viewer-note" hidden></div>
       </div>
     </div>
-    <div id="transport" class="transport" hidden>
-      <button id="play" class="conai-icon-button" title="재생 (Space)" aria-label="재생"><svg><use href="#i-play"/></svg></button>
-      <input id="scrub" type="range" min="0" max="4" step="0.01" value="0" aria-label="재생 위치">
-      <span id="clock" class="clock">0:00.0 / 0:04.0</span>
-      <button id="mute" class="conai-icon-button" title="소리 끄기" aria-label="소리 끄기"><svg><use href="#i-volume"/></svg></button>
-    </div>
-    <div id="result-bar" class="result-bar" hidden>
-      <div class="result-row">
-        <button id="mark" class="ghost" title="지금 재생 위치에 표시"><svg><use href="#i-pin"/></svg>이 시점 표시</button>
-        <span id="result-clock" class="clock"></span>
-        <span class="conai-spacer"></span>
+    <div id="transport" class="transport">
+      <button type="button" id="play" class="conai-icon-button" title="재생 (Space)" data-en-title="Play (Space)" aria-label="재생 (Space)"><svg aria-hidden="true"><use href="#i-play"/></svg></button>
+      <div class="seek"><input id="scrub" type="range" min="0" max="4" step="0.01" value="0" aria-label="재생 위치" data-en-aria-label="Playback position"><div id="pins" class="pins"></div></div>
+      <span id="clock" class="clock"></span>
+      <button type="button" id="mute" class="conai-icon-button" title="소리 끄기" data-en-title="Mute" aria-label="소리 끄기"><svg aria-hidden="true"><use href="#i-volume"/></svg></button>
+      <button type="button" id="fullscreen" class="conai-icon-button" title="전체 화면" data-en-title="Full screen" aria-label="전체 화면"><svg aria-hidden="true"><use href="#i-full"/></svg></button>
+      <button type="button" id="expand" class="conai-icon-button" title="크게 보기" data-en-title="Expand player" aria-label="크게 보기" aria-expanded="false"><svg aria-hidden="true"><use href="#i-down"/></svg></button>
+      <div class="result-tools">
+        <button type="button" id="mark" class="conai-icon-button" title="이 시점 표시" data-en-title="Mark this moment" aria-label="이 시점 표시"><svg aria-hidden="true"><use href="#i-pin"/></svg></button>
+        <button type="button" id="result" class="conai-icon-button" title="라이브러리에서 열기" data-en-title="Open in Library" aria-label="라이브러리에서 열기"><svg aria-hidden="true"><use href="#i-external"/></svg></button>
+        <button type="button" id="download" data-en="Download">내려받기</button>
       </div>
-      <form id="mark-form" class="mark-form" hidden><input id="mark-note" maxlength="100" aria-label="표시 메모" placeholder="한 줄 메모"><button id="mark-save" class="primary" type="submit">추가</button><button id="mark-cancel" class="ghost" type="button">취소</button></form>
-      <div id="pins" class="pins" hidden></div>
+      <form id="mark-form" class="mark-form" hidden><span id="mark-time" class="clock"></span><input id="mark-note" maxlength="100" aria-label="표시 메모" data-en-aria-label="Mark note" placeholder="한 줄 메모" data-en-placeholder="Short note"><button type="submit" data-en="Mark">표시</button><button type="button" id="mark-cancel" class="conai-icon-button sm" title="닫기" data-en-title="Close" aria-label="닫기"><svg aria-hidden="true"><use href="#i-x"/></svg></button></form>
     </div>
-    <nav id="mobile-tabs" class="conai-tabs mtabs" role="tablist" aria-label="편집">
-      <button class="active" data-mtab="timeline" role="tab">타임라인</button>
-      <button data-mtab="sources" role="tab">소재</button>
-      <button data-mtab="ai" role="tab">AI 지시</button>
-      <button data-mtab="adjust" role="tab">조정</button>
-      <button data-mtab="html" role="tab">HTML</button>
-    </nav>
-    <div id="timeline-block" class="board">
-      <div class="board-head"><span id="board-summary" class="muted"></span></div>
-      <div class="track-wrap"><div id="scenes" class="track"></div></div>
+    <div id="board" class="board">
+      <div class="board-head"><button type="button" id="whole" class="conai-chip" data-en="Whole video">영상 전체</button><span class="conai-spacer"></span><span id="board-summary" class="board-summary"></span></div>
+      <div id="scenes" class="track" role="list" aria-label="장면" data-en-aria-label="Scenes"></div>
       <div id="music" class="music-list"></div>
     </div>
-    <div id="versions" class="versions" hidden></div>
   </section>
 
-  <aside id="panel" class="panel conai-sidebar end" aria-label="작업 패널">
-    <nav id="panel-tabs" class="conai-tabs panel-tabs" role="tablist" aria-label="작업 패널">
-      <button id="ptab-sources" data-ptab="sources" role="tab" hidden>소재</button>
-      <button class="active" data-ptab="ai" role="tab">AI 지시</button>
-      <button data-ptab="adjust" role="tab">조정</button>
-      <button data-ptab="html" role="tab">HTML</button>
-    </nav>
+  <aside id="panel" class="panel" aria-label="작업 패널" data-en-aria-label="Side panel">
+    <div class="panel-head">
+      <nav class="conai-tabs" role="tablist" aria-label="작업 패널" data-en-aria-label="Side panel"><button type="button" data-panel="sources" role="tab" class="tab-sources" data-en="Assets">소재</button><button type="button" data-panel="adjust" role="tab" data-en="Edit">편집</button><button type="button" data-panel="ai" role="tab" class="ai-tab">AI</button></nav>
+      <button type="button" id="html-open" class="conai-icon-button" title="HTML 보기" data-en-title="Show HTML" aria-label="HTML 보기" aria-pressed="false"><svg aria-hidden="true"><use href="#i-code"/></svg></button>
+    </div>
 
-    <section id="tab-ai" class="ptab" aria-label="AI 지시">
-      <div class="ai-scroll">
-        <div id="result-info" class="block" hidden>
-          <div class="conai-group-head"><span>이 출력본</span></div>
-          <dl class="conai-kv"><dt>라이브러리</dt><dd><button id="result" class="ghost"><svg><use href="#i-external"/></svg>열기</button></dd><dt>사용한 저장본</dt><dd id="result-revision"></dd></dl>
+    <section id="review" class="review" aria-label="결과" data-en-aria-label="Result">
+      <h2 id="versions-head" data-en="Versions">버전 <span id="version-count" class="conai-tabs-count"></span></h2>
+      <div id="versions" class="conai-list versions"></div>
+      <div id="markers" hidden><h2 data-en="Marks">표시 <span id="marker-count" class="conai-tabs-count"></span></h2><div id="marker-list" class="conai-list"></div></div>
+    </section>
+
+    <section id="tab-adjust" class="ptab adjust" aria-label="편집" data-en-aria-label="Edit">
+      <div id="controls-group" class="group" hidden><div class="group-head"><h2 data-en="Controls made by AI">AI가 만든 조정 항목</h2></div><div id="controls" class="fields"></div></div>
+      <div id="adjust-note" class="adjust-note" hidden><span data-en="Made with HTML">HTML로 만든 영상이야</span><button type="button" id="slideshow" data-en="Rebuild from scenes">장면으로 다시 만들기</button></div>
+      <div id="scene-group" class="group">
+        <div class="group-head"><h2 id="scene-title"></h2><span id="scene-meta" class="scene-meta"></span>
+          <button type="button" id="scene-left" class="conai-icon-button sm" title="앞으로 옮기기" data-en-title="Move earlier" aria-label="앞으로 옮기기"><svg aria-hidden="true"><use href="#i-left"/></svg></button><button type="button" id="scene-right" class="conai-icon-button sm" title="뒤로 옮기기" data-en-title="Move later" aria-label="뒤로 옮기기"><svg aria-hidden="true"><use href="#i-right"/></svg></button><button type="button" id="scene-remove" class="conai-icon-button sm" title="장면 빼기" data-en-title="Remove scene" aria-label="장면 빼기"><svg aria-hidden="true"><use href="#i-trash"/></svg></button>
         </div>
-        <div id="markers" class="block" hidden></div>
-        <div id="chat" class="chat"></div>
+        <div class="fields">
+          <div class="conai-field-row"><span data-en="Asset">소재</span><div class="scene-source"><span id="scene-cover" class="cover"></span><span id="scene-source" class="scene-source-name"></span><button type="button" id="scene-replace" aria-pressed="false" data-en="Replace">바꾸기</button></div></div>
+          <div class="conai-field-row"><span data-en="Length">길이</span><div class="slider"><input id="scene-seconds" type="range" min="0.5" max="20" step="0.5" aria-label="장면 길이" data-en-aria-label="Scene length"><label class="unit"><input id="scene-seconds-text" type="number" min="0.5" max="60" step="0.1" aria-label="장면 길이(초)" data-en-aria-label="Scene length in seconds"><span data-en="s">초</span></label></div><small id="scene-seconds-note" class="conai-field-note warn" hidden></small></div>
+          <div class="conai-field-row"><span data-en="Caption">자막</span><input id="scene-caption" maxlength="200" aria-label="자막" data-en-aria-label="Caption" placeholder="없음" data-en-placeholder="None"></div>
+          <div class="conai-field-row" id="position-field"><span data-en="Position">자막 위치</span><div id="scene-position" class="conai-segmented full" role="group" aria-label="자막 위치" data-en-aria-label="Caption position"><button type="button" data-pos="top" data-en="Top">위</button><button type="button" data-pos="center" data-en="Middle">가운데</button><button type="button" data-pos="bottom" data-en="Bottom">아래</button></div></div>
+          <div class="conai-field-row" id="motion-field"><span data-en="Motion">움직임</span><select id="scene-motion" aria-label="장면 움직임" data-en-aria-label="Scene motion"><option value="zoom-in" data-en="Zoom in">확대</option><option value="zoom-out" data-en="Zoom out">축소</option><option value="pan-left" data-en="Pan left">왼쪽으로</option><option value="pan-right" data-en="Pan right">오른쪽으로</option><option value="none" data-en="None">없음</option></select></div>
+          <div class="conai-field-row" id="transition-field"><span data-en="Transition">전환</span><div class="slider"><input id="scene-transition" type="range" min="0" max="2" step="0.1" aria-label="앞 장면에서 넘어오는 전환" data-en-aria-label="Transition from the previous scene"><output id="scene-transition-out"></output></div></div>
+        </div>
       </div>
-      <div id="composer" class="composer">
-        <div class="scope"><span class="muted">범위</span><div id="scope-chips" class="conai-chips"></div><span class="conai-spacer"></span><select id="profile" aria-label="AI 프로필"></select></div>
-        <textarea id="brief" rows="3" aria-label="AI 요청" placeholder="노을 장면을 2초 더 길게 하고 마지막에 제목이 천천히 사라지게 해줘"></textarea>
-        <div class="composer-row">
-          <div class="mention">
-            <button id="mention" class="conai-chip" aria-haspopup="menu" aria-expanded="false">＠ 소재 넣기</button>
-            <div id="mention-menu" class="menu up" role="menu" hidden></div>
-          </div>
-          <span class="conai-spacer"></span>
-          <button id="ai-cancel" class="ghost" hidden><svg><use href="#i-stop"/></svg>중단</button>
-          <button id="ai" class="primary"><svg><use href="#i-send"/></svg>지시 보내기</button>
+      <div id="video-group" class="group">
+        <div class="group-head"><h2 data-en="Whole video">영상 전체</h2></div>
+        <div class="fields">
+          <div class="conai-field-row"><span data-en="Size">화면</span><select id="size" aria-label="화면 크기" data-en-aria-label="Video size"><option value="1280x720" data-en="Landscape 1280×720">가로 1280×720</option><option value="1920x1080" data-en="Landscape 1920×1080">가로 1920×1080</option><option value="1080x1920" data-en="Portrait 1080×1920">세로 1080×1920</option><option value="1080x1080" data-en="Square 1080×1080">정사각 1080×1080</option></select></div>
+          <div class="conai-field-row"><span data-en="Frame rate">프레임</span><select id="fps" aria-label="프레임" data-en-aria-label="Frame rate"><option value="30">30fps</option><option value="24">24fps</option></select></div>
+          <div class="conai-field-row" id="duration-field"><span data-en="Length">길이</span><label class="unit"><input id="duration" type="number" min="1" max="120" step="0.1" value="4" aria-label="영상 길이(초)" data-en-aria-label="Video length in seconds"><span data-en="s">초</span></label></div>
+          <div class="conai-field-row style-field"><span data-en="Caption size">자막 크기</span><div class="slider"><input id="style-caption-size" type="range" min="3" max="25" step="0.5" aria-label="자막 크기" data-en-aria-label="Caption size"><output id="style-caption-size-out"></output></div></div>
+          <div class="conai-field-row style-field"><span data-en="Caption color">자막 색</span><div class="color-row"><input id="style-accent" type="color" aria-label="자막 색" data-en-aria-label="Caption color"><button type="button" id="style-accent-reset" class="ghost" data-en="Default color">기본 색</button></div></div>
+          <div class="conai-field-row" id="volume-field"><span data-en="Music volume">음악 볼륨</span><div class="slider"><input id="style-volume" type="range" min="0" max="1" step="0.05" aria-label="음악 볼륨" data-en-aria-label="Music volume"><output id="style-volume-out"></output></div></div>
         </div>
       </div>
     </section>
 
-    <section id="tab-adjust" class="ptab" aria-label="조정" hidden>
-      <div class="adjust-scroll">
-        <div id="adjust-note" class="note" hidden><span>HTML을 직접 고친 영상이야. 아래 장면·스타일 값은 장면으로 다시 구성할 때 적용돼.</span><button id="slideshow" class="ghost" title="장면 순서·길이·자막으로 영상 HTML을 다시 만들어"><svg><use href="#i-layers"/></svg><span>장면으로 다시 구성</span></button></div>
-        <div class="group" id="scene-group">
-          <div class="conai-group-head"><span id="scene-title">장면</span><span id="scene-meta" class="muted"></span>
-            <span class="scene-tools" id="scene-tools">
-              <button id="scene-left" class="conai-icon-button sm" title="앞으로" aria-label="앞으로"><svg><use href="#i-left"/></svg></button>
-              <button id="scene-right" class="conai-icon-button sm" title="뒤로" aria-label="뒤로"><svg><use href="#i-right"/></svg></button>
-              <button id="scene-remove" class="conai-icon-button sm" title="장면 빼기" aria-label="장면 빼기"><svg><use href="#i-trash"/></svg></button>
-            </span>
-          </div>
-          <div id="scene-empty" class="conai-empty">타임라인에서 장면을 골라줘</div>
-          <div id="scene-fields">
-            <div class="field"><span class="fl">길이</span><div class="slider"><input id="scene-seconds" type="range" min="0.5" max="20" step="0.5" aria-label="장면 길이"><output id="scene-seconds-out"></output></div></div>
-            <div class="field"><span class="fl">움직임</span><select id="scene-motion" aria-label="장면 움직임"><option value="zoom-in">확대</option><option value="zoom-out">축소</option><option value="pan-left">왼쪽으로</option><option value="pan-right">오른쪽으로</option><option value="none">없음</option></select></div>
-            <div class="field"><span class="fl">전환</span><div class="slider"><input id="scene-transition" type="range" min="0" max="2" step="0.1" aria-label="앞 장면에서 넘어오는 전환"><output id="scene-transition-out"></output></div></div>
-            <div class="field"><span class="fl">자막</span><input id="scene-caption" maxlength="200" aria-label="자막" placeholder="자막"></div>
-            <div class="field"><span class="fl">자막 위치</span><div id="scene-position" class="conai-segmented full" role="group" aria-label="자막 위치"><button data-pos="top">위</button><button data-pos="center">가운데</button><button data-pos="bottom">아래</button></div></div>
-          </div>
-        </div>
-        <div class="group">
-          <div class="conai-group-head"><span>영상 전체</span></div>
-          <div class="field"><span class="fl">화면</span><select id="size" aria-label="화면 비율"><option value="1280x720">가로 1280×720</option><option value="1920x1080">가로 1920×1080</option><option value="1080x1920">세로 1080×1920</option><option value="1080x1080">정사각 1080×1080</option></select></div>
-          <div class="field"><span class="fl">프레임</span><select id="fps" aria-label="프레임"><option value="30">30fps</option><option value="24">24fps</option></select></div>
-          <div class="field" id="duration-field"><span class="fl">길이</span><label class="inline" title="영상 길이(초)"><input id="duration" type="number" min="1" max="120" step="0.1" value="4" aria-label="영상 길이(초)"><span>초</span></label></div>
-          <div class="field"><span class="fl">자막 크기</span><div class="slider"><input id="style-caption-size" type="range" min="3" max="25" step="0.5" aria-label="자막 크기"><output id="style-caption-size-out"></output></div></div>
-          <div class="field"><span class="fl">자막 색</span><div class="color-row"><input id="style-accent" type="color" aria-label="자막 색"><button id="style-accent-reset" class="ghost" title="기본 색으로">기본</button></div></div>
-          <div class="field" id="volume-field"><span class="fl">음악 볼륨</span><div class="slider"><input id="style-volume" type="range" min="0" max="1" step="0.05" aria-label="음악 볼륨"><output id="style-volume-out"></output></div></div>
-        </div>
-        <div class="group" id="controls-group" hidden>
-          <div class="conai-group-head"><span>AI가 만든 조정 항목</span><span id="controls-count" class="muted"></span></div>
-          <div id="controls"></div>
-        </div>
-      </div>
+    <section id="tab-html" class="ptab html" aria-label="HTML">
+      <div class="group-head"><h2>HTML</h2><button type="button" id="html-close" class="conai-icon-button sm" title="닫기" data-en-title="Close" aria-label="닫기"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <textarea id="html" spellcheck="false" aria-label="영상 HTML" data-en-aria-label="Video HTML" placeholder="여기에 붙여넣어" data-en-placeholder="Paste it here"></textarea>
+      <p id="html-note" class="html-note" role="status" hidden></p>
     </section>
 
-    <section id="tab-html" class="ptab" aria-label="HTML" hidden>
-      <textarea id="html" spellcheck="false" aria-label="HyperFrames HTML"></textarea>
+    <section id="tab-ai" class="ptab ai" aria-label="AI">
+      <div id="chat" class="chat"></div>
+      <form id="composer" class="composer">
+        <div class="scope"><div id="scope-chips" class="conai-chips"></div><select id="profile" class="profile" aria-label="AI 프로필" data-en-aria-label="AI profile"></select><span class="no-profile" hidden data-en="No AI profile">AI 프로필이 없어</span></div>
+        <textarea id="brief" rows="1" aria-label="AI 요청" data-en-aria-label="AI request"></textarea>
+        <button type="button" id="mention" class="conai-icon-button" title="소재 넣기" data-en-title="Insert asset" aria-label="소재 넣기" aria-haspopup="menu" aria-expanded="false">@</button>
+        <button type="button" id="ai-cancel" hidden data-en="Stop">멈추기</button>
+        <button type="submit" id="ai" data-tip="Ctrl+Enter" data-en="Send">보내기</button>
+      </form>
     </section>
   </aside>
 </main>
 
 <div id="drawer-backdrop" class="conai-backdrop" hidden></div>
-<aside id="project-manager" class="conai-drawer" aria-label="프로젝트" hidden>
+<aside id="project-manager" class="conai-drawer" role="dialog" aria-modal="true" aria-label="프로젝트" data-en-aria-label="Projects" hidden>
   <div class="drawer-head">
-    <label class="conai-search"><input id="project-query" type="search" maxlength="100" aria-label="프로젝트 검색" placeholder="프로젝트 검색"></label>
-    <button id="new" class="conai-icon-button" title="새 프로젝트" aria-label="새 프로젝트"><svg><use href="#i-plus"/></svg></button>
-    <button id="close-projects" class="conai-icon-button" title="닫기" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
+    <label class="conai-search"><input id="project-query" type="search" maxlength="100" aria-label="프로젝트 검색" data-en-aria-label="Search projects" placeholder="프로젝트 검색" data-en-placeholder="Search projects"></label>
+    <button type="button" id="new" class="conai-icon-button" title="새 영상" data-en-title="New video" aria-label="새 영상"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+    <button type="button" id="close-projects" class="conai-icon-button" title="닫기" data-en-title="Close" aria-label="닫기"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
-  <div id="project-filter" class="conai-chips" role="radiogroup" aria-label="프로젝트 상태">
-    <button class="conai-chip active" data-stage="active">진행·완료</button><button class="conai-chip" data-stage="draft">제작 중</button><button class="conai-chip" data-stage="completed">완료</button><button class="conai-chip" data-stage="archived">보관</button><button class="conai-chip" data-stage="all">전체</button>
+  <div id="project-filter" class="conai-chips" role="group" aria-label="프로젝트 상태" data-en-aria-label="Project status">
+    <button type="button" class="conai-chip" data-stage="active" data-en="Active">진행·완료</button><button type="button" class="conai-chip" data-stage="draft" data-en="In progress">제작 중</button><button type="button" class="conai-chip" data-stage="completed" data-en="Done">완료</button><button type="button" class="conai-chip" data-stage="archived" data-en="Archived">보관</button><button type="button" class="conai-chip" data-stage="all" data-en="All">전체</button>
   </div>
-  <div id="project-scroll" class="project-list"><div id="project-list" class="conai-list"></div><div id="project-more" class="sentinel" hidden></div></div>
-  <div class="drawer-foot"><span id="project-page" class="muted"></span><span class="conai-spacer"></span><button id="legacy-projects" class="ghost" title="목록에 없는 기존 HyperFrames 파일 찾기"><svg><use href="#i-file"/></svg>기존 파일</button></div>
-  <div id="legacy-list" class="project-list conai-list" hidden></div>
-  <div class="current">
-    <div class="conai-group-head"><span>이 프로젝트</span></div>
-    <dl class="conai-kv">
-      <dt>상태</dt><dd><select id="stage" aria-label="프로젝트 상태"><option value="draft">제작 중</option><option value="completed">완료</option><option value="archived">보관</option></select></dd>
-      <dt>저장</dt><dd id="identity">저장 전</dd>
-    </dl>
-    <div class="toolbar">
-      <button id="save-copy" class="ghost" title="현재 초안을 새 프로젝트로 저장"><svg><use href="#i-copy"/></svg>복사본으로 저장</button>
-      <button id="files" class="ghost" title="프로젝트 파일이 있는 폴더 열기"><svg><use href="#i-folder"/></svg>파일함</button>
-      <button id="discard" class="ghost" title="편집을 버리고 마지막 저장본 다시 열기"><svg><use href="#i-refresh"/></svg>저장본 다시 열기</button>
-    </div>
+  <div id="project-scroll" class="project-list"><div id="project-list" class="conai-list"></div><div id="project-more" class="sentinel" hidden></div><div id="project-state" class="library-state" hidden></div></div>
+  <div class="drawer-foot"><span id="project-page" class="muted"></span><span class="conai-spacer"></span><button type="button" id="legacy-projects" class="ghost" data-en="Unlisted files">목록에 없는 파일</button></div>
+  <div id="legacy-list" class="legacy conai-list" hidden></div>
+  <div id="current" class="current">
+    <h2 data-en="This project">이 프로젝트</h2>
+    <div class="conai-field-row"><span data-en="Status">상태</span><select id="stage" aria-label="프로젝트 상태" data-en-aria-label="Project status"><option value="draft" data-en="In progress">제작 중</option><option value="completed" data-en="Done">완료</option><option value="archived" data-en="Archived">보관</option></select></div>
+    <div class="conai-field-row"><span data-en="File">저장</span><span id="identity"></span></div>
+    <div class="toolbar"><button type="button" id="save-copy" class="ghost" data-en="Save a copy">복사본 저장</button><button type="button" id="files" class="ghost" data-en="Files">파일함</button><button type="button" id="discard" class="ghost" data-en="Reopen last save">저장본 다시 열기</button></div>
   </div>
 </aside>
 
-<dialog id="renderer-dialog">
-  <h2 id="renderer-title">렌더러</h2>
-  <div class="checks">
-    <div class="conai-list-row"><span id="check-browser" class="st"></span><span class="conai-row-main">Chromium 브라우저</span><small id="check-browser-note" class="muted"></small></div>
-    <div class="conai-list-row"><span id="check-package" class="st"></span><span class="conai-row-main">렌더러 패키지</span><small id="check-package-note" class="muted"></small></div>
-  </div>
-  <p id="renderer-admin" class="muted" hidden>관리자만 렌더러를 설치할 수 있어. 관리자에게 설치를 요청해줘.</p>
-  <pre id="renderer-log" class="log" hidden></pre>
-  <div class="conai-dialog-foot"><button id="renderer-recheck" class="ghost"><svg><use href="#i-refresh"/></svg>다시 확인</button><button id="install-cancel" class="ghost" hidden>설치 취소</button><button id="install" class="primary" hidden><svg><use href="#i-down"/></svg>렌더러 설치</button><button id="renderer-close" class="ghost">닫기</button></div>
+<dialog id="renderer-dialog" aria-labelledby="renderer-title">
+  <form method="dialog" class="conai-dialog">
+    <div class="conai-dialog-head"><h2 id="renderer-title"></h2><button class="conai-icon-button" title="닫기" data-en-title="Close" aria-label="닫기"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="conai-dialog-body">
+      <div class="conai-list-row"><span id="check-browser" class="st"></span><span class="conai-row-main" data-en="Chromium browser">Chromium 브라우저</span><small id="check-browser-note" class="check-note"></small></div>
+      <div class="conai-list-row"><span id="check-package" class="st"></span><span class="conai-row-main" data-en="Renderer">렌더러</span><small id="check-package-note" class="check-note"></small></div>
+      <p id="renderer-hint" class="renderer-hint" hidden></p>
+      <pre id="renderer-log" class="log" hidden></pre>
+    </div>
+    <div class="conai-dialog-foot"><button type="button" id="renderer-recheck" class="ghost" data-en="Check again">다시 확인</button><button type="button" id="install-cancel" hidden data-en="Cancel install">설치 취소</button><button type="button" id="install" class="primary" hidden data-en="Install renderer">렌더러 설치</button></div>
+  </form>
 </dialog>
-<dialog id="leave-dialog"><h2>저장하지 않은 초안이 있어</h2><p class="muted">저장한 뒤 이동하거나 현재 초안을 버릴 수 있어.</p><div class="toolbar"><button id="leave-save" class="primary">저장 후 계속</button><button id="leave-discard" class="destructive">초안 버리고 계속</button><button id="leave-cancel" class="ghost">계속 편집</button></div></dialog>
+<dialog id="choice-dialog" aria-labelledby="choice-title"><h2 id="choice-title"></h2><div id="choice-foot" class="conai-dialog-foot"></div></dialog>
+<dialog id="rename-dialog" aria-labelledby="rename-title"><form id="rename-form"><h2 id="rename-title" data-en="Asset name">소재 이름</h2><input id="rename-name" maxlength="40" aria-label="소재 이름" data-en-aria-label="Asset name"><div class="conai-dialog-foot"><button type="button" id="rename-cancel" class="ghost" data-en="Cancel">취소</button><button type="submit" class="primary" data-en="Rename">바꾸기</button></div></form></dialog>
 <script type="module" src="main.js"></script>
 </body></html>

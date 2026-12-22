@@ -91,7 +91,7 @@ test('real render installs the renderer, consumes bound image/video files, refus
       assert.ok(pixel[expected] > 150 && pixel[(expected + 1) % 3] < 80, `selected media must appear at ${time}s: ${[...pixel]}`)
     }
     stale = true
-    await assert.rejects(renderProject(conai, { project }, { ...context, jobId: randomUUID() }), /원본이 변경/)
+    await assert.rejects(renderProject(conai, { project }, { ...context, jobId: randomUUID() }), /원본이 바뀌었어/)
     stale = false
     // Cancel once the renderer process reports progress, so its process tree has to be stopped.
     const cancelled = new AbortController()

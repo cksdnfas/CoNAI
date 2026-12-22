@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
+import { t } from './lang.mjs'
 
 // Child processes get none of CoNAI's environment (secrets, configuration): only what Node, npm, Chromium and FFmpeg need.
 const PASSED_ENV = ['PATH', 'HOME', 'USERPROFILE', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'LANG', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'HYPERFRAMES_FFMPEG_PATH', 'HYPERFRAMES_FFPROBE_PATH']
 export const hostEnv = extra => ({ ...Object.fromEntries(PASSED_ENV.filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]])), ...extra })
 
-/** Runs a command to completion and returns the tail of its output. Abort or the deadline kills its whole process tree. */
+/** Runs a command to completion and returns the tail of its output, without the lines `onLine` answers true for. Abort or the deadline kills its whole process tree. */
 export function run(command, args, { cwd, env, signal, timeoutMs, onLine, shell = false } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted()
@@ -27,7 +28,7 @@ export function run(command, args, { cwd, env, signal, timeoutMs, onLine, shell 
     }
     const timer = timeoutMs ? setTimeout(() => { timedOut = true; kill() }, timeoutMs) : null
     signal?.addEventListener('abort', kill, { once: true })
-    const emit = line => { if (line) { tail = `${tail}${line}\n`.slice(-6000); onLine?.(line) } }
+    const emit = line => { if (line && onLine?.(line) !== true) tail = `${tail}${line}\n`.slice(-6000) }
     const flushes = [child.stdout, child.stderr].map(stream => {
       let partial = ''
       stream.setEncoding('utf8')
@@ -43,9 +44,9 @@ export function run(command, args, { cwd, env, signal, timeoutMs, onLine, shell 
     child.on('error', settle)
     child.on('close', code => {
       for (const flush of flushes) flush()
-      if (signal?.aborted) settle(signal.reason ?? new Error('취소됐어.'))
-      else if (timedOut) settle(new Error('실행 시간 상한을 넘겨서 중단했어.'))
-      else settle(code === 0 ? null : new Error(tail.trim() || `종료 코드: ${code}`))
+      if (signal?.aborted) settle(signal.reason ?? new Error(t({ ko: '취소됐어.', en: 'Cancelled.' })))
+      else if (timedOut) settle(new Error(t({ ko: '실행 시간 상한을 넘겨서 중단했어.', en: 'Stopped after reaching the time limit.' })))
+      else settle(code === 0 ? null : new Error(tail.trim() || t({ ko: `종료 코드: ${code}`, en: `Exit code: ${code}` })))
     })
   })
 }

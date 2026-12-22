@@ -1,8 +1,9 @@
-import { $, clamp } from './util.mjs'
+import { $, clamp, phone } from './util.mjs'
 import { s, nodeById, frameRole } from './state.mjs'
 import { saveView } from './session.mjs'
 
 export const ZOOM_MIN = 0.2, ZOOM_MAX = 2
+const CHROME = 64
 /** Node size in stage pixels; without layout the CSS widths and a typical height stand in. */
 export function nodeSize(node) {
   const el = document.querySelector(`[data-id="${CSS.escape(node.id)}"]`)
@@ -38,15 +39,23 @@ export function toStage(clientX, clientY) {
   return { x: (clientX - rect.x - s.x) / s.zoom, y: (clientY - rect.y - s.y) / s.zoom }
 }
 export function fit(ids) {
+  s.placed = true
   const nodes = (ids ? ids.map(nodeById) : s.project?.nodes ?? []).filter(node => node && frameRole(node) === 'card')
   if (!nodes.length) return
   const boxes = nodes.map(node => ({ x: node.x, y: node.y, ...nodeSize(node) }))
   const minX = Math.min(...boxes.map(box => box.x)), minY = Math.min(...boxes.map(box => box.y))
   const width = Math.max(...boxes.map(box => box.x + box.w)) - minX, height = Math.max(...boxes.map(box => box.y + box.h)) - minY
-  const viewWidth = $('canvas').clientWidth, viewHeight = $('canvas').clientHeight - 16
-  s.zoom = clamp(Math.min(viewWidth / (width + 48), viewHeight / (height + 48), 1), ZOOM_MIN, ZOOM_MAX)
-  s.x = (viewWidth - width * s.zoom) / 2 - minX * s.zoom; s.y = (viewHeight - height * s.zoom) / 2 - minY * s.zoom
+  // The controls on the canvas keep their own rows above and below the nodes.
+  const viewWidth = $('canvas').clientWidth, viewHeight = $('canvas').clientHeight - 2 * CHROME
+  s.zoom = clamp(Math.min(viewWidth / (width + 48), viewHeight / height, 1), ZOOM_MIN, ZOOM_MAX)
+  s.x = (viewWidth - width * s.zoom) / 2 - minX * s.zoom; s.y = CHROME + (viewHeight - height * s.zoom) / 2 - minY * s.zoom
   transform()
+}
+/** The first look at a canvas: everything, or on a phone one readable card when everything would be too small to read. */
+export function placeFirst() {
+  fit()
+  const cards = (s.project?.nodes ?? []).filter(node => frameRole(node) === 'card'), first = nodeById(s.selection) ?? cards.find(node => node.kind === 'cut') ?? cards[0]
+  if (phone() && s.zoom < 0.6 && first) fit([first.id])
 }
 /** Positions for new nodes inside the visible canvas that do not cover an existing node or each other. */
 export function freeSpots(count, kind) {
@@ -61,7 +70,7 @@ export const spotsAt = (at, count) => Array.from({ length: count }, (_, index) =
 export function reveal(id) {
   const node = nodeById(id)
   if (!node) return
-  const { w, h } = nodeSize(node), view = $('canvas'), margin = 16, bottomMargin = 16
+  const { w, h } = nodeSize(node), view = $('canvas'), margin = 16, bottomMargin = CHROME
   const left = node.x * s.zoom + s.x, top = node.y * s.zoom + s.y
   const pan = (low, high, limit, highMargin) => {
     let delta = 0
@@ -69,7 +78,7 @@ export function reveal(id) {
     if (low + delta < margin) delta = margin - low
     return delta
   }
-  const dx = pan(left, left + w * s.zoom, view.clientWidth, margin), dy = pan(top, top + h * s.zoom, view.clientHeight, bottomMargin)
+  const dx = pan(left, left + w * s.zoom, view.clientWidth, margin), dy = pan(top - CHROME + margin, top + h * s.zoom, view.clientHeight, bottomMargin)
   if (!dx && !dy) return
   s.x += dx; s.y += dy
   transform()

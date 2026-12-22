@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import { once } from 'node:events'
 import { MessageChannel } from 'node:worker_threads'
 import { ReadableStream } from 'node:stream/web'
-import { connectPlugin } from '../../plugins/sdk/conai-plugin.js'
+import { JSDOM } from 'jsdom'
+import { connectPlugin, patch } from '../../plugins/sdk/conai-plugin.js'
 
 test('plugin SDK preserves cancellation, structured errors, binary uploads and response backpressure', { timeout: 15000 }, async t => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
@@ -167,9 +168,35 @@ test('plugin SDK preserves cancellation, structured errors, binary uploads and r
     const incoming = once(channel.port1, 'message')
     const task = api.request('workspace.read', {})
     await incoming
-    const rejection = assert.rejects(task, /closed/)
+    const rejection = assert.rejects(task, /끊겼어/)
     channel.port1.postMessage({ type: 'closed' })
     await rejection
-    await assert.rejects(api.request('workspace.read', {}), /closed/)
+    await assert.rejects(api.request('workspace.read', {}), /끊겼어/)
   })
+})
+
+test('patch keeps what the person typed and lets a field they only focused take the new value', () => {
+  const dom = new JSDOM('<div id="panel"></div>')
+  const globals = { document: dom.window.document, CSS: { escape: (value: string) => value }, Event: dom.window.Event }
+  const previous = Object.keys(globals).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const)
+  for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { configurable: true, value })
+  try {
+    const panel = dom.window.document.getElementById('panel')!, saved: string[] = []
+    panel.addEventListener('change', event => saved.push((event.target as HTMLTextAreaElement).value))
+    const draw = (text: string) => patch(panel, `<textarea data-field="prompt">${text}</textarea><button>x</button>`)
+    const field = () => panel.querySelector('textarea')!
+    const leave = () => panel.querySelector('button')!.focus()
+    draw('first'); field().focus()
+    draw('written by someone else')
+    assert.equal(field().value, 'written by someone else'); assert.equal(dom.window.document.activeElement, field())
+    leave()
+    assert.deepEqual(saved, [])
+    field().focus(); field().value = 'typed'
+    draw('written meanwhile')
+    assert.equal(field().value, 'typed')
+    leave()
+    assert.deepEqual(saved, ['typed'])
+  } finally {
+    for (const [name, descriptor] of previous) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else Reflect.deleteProperty(globalThis, name)
+  }
 })
