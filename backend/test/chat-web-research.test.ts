@@ -277,7 +277,7 @@ test('chat web research: settings gate, isolated runs, page text', { timeout: 60
     const args = research.codexResearchArgs(new Set(['shell_tool', 'unified_exec', 'code_mode_host', 'browser_use']), 'C:\\work', 'answer.txt', 'gpt-x')
     assert.equal(args[0], 'exec')
     assert.ok(args.includes('mcp_servers={}'))
-    assert.ok(args.includes('features={"shell_tool"=false,"unified_exec"=false,"code_mode_host"=true,"browser_use"=false}'))
+    assert.match(args.join(' '), /--disable shell_tool --disable unified_exec --enable code_mode_host --disable browser_use/)
     assert.deepEqual(args.slice(args.indexOf('--sandbox'), args.indexOf('--sandbox') + 2), ['--sandbox', 'read-only'])
     assert.equal(args.at(-1), '-', 'the prompt goes in on stdin')
   })

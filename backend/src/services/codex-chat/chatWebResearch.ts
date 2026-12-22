@@ -11,7 +11,7 @@ import { rawTokenEstimate, recordLlmUsage, type LlmTokenCounts, type LlmUsageTag
 import { download } from './chatCardAssets'
 import { loadChatSettings, type WebResearchSettings } from './chatSettings'
 import { CLAUDE_CHAT_PROVIDER, streamClaudeChatCompletion } from './claudeChatCompletion'
-import { chatFeatureOverrides, parseChatFeatureInventory, prepareChatRuntime } from './codexChatRuntime'
+import { chatFeatureArgs, parseChatFeatureInventory, prepareChatRuntime } from './codexChatRuntime'
 import { resolveChatCompletionTarget } from './llmChatCompletion'
 
 /**
@@ -115,10 +115,9 @@ function researchFeatures(runtime: ReturnType<typeof prepareChatRuntime>) {
  * web search through the code-mode host, so that stays; shell and every other host tool are off) and no MCP server.
  */
 export function codexResearchArgs(features: Set<string>, cwd: string, lastMessageFile: string, model: string | null) {
-  const overrides = chatFeatureOverrides(features)
   return [
     'exec', '--strict-config',
-    '-c', `features={${Object.entries(overrides).map(([feature, enabled]) => `${JSON.stringify(feature)}=${enabled}`).join(',')}}`,
+    ...chatFeatureArgs(features),
     '-c', `projects={${JSON.stringify(cwd)}={trust_level="untrusted"}}`,
     '-c', 'mcp_servers={}',
     '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '--json', '--output-last-message', lastMessageFile,

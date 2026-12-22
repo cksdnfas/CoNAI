@@ -57,5 +57,6 @@ export function pluginLlmFailure(error: unknown, options: { measurement?: Plugin
   }
   if (classified === 'unreachable' || /LLM 서버에 연결/.test(text)) return new PluginError('모델 서버에 연결하지 못했어. 연결 주소와 서버 실행 상태를 확인해줘.', 503)
   if (text.includes('판단 모델이 일부 질문에 답하지 않았어.')) return new PluginError('판단 답변이 불완전해. 일부 질문에 답하지 않았어.', 502)
-  return new PluginError('모델 응답을 처리하지 못했어. 제공자 응답 형식과 서버 로그를 확인해줘.', 502)
+  // The message sends the reader to the server log, so the unrecognised error goes there; callers only pass the message on.
+  return Object.assign(new PluginError('모델 응답을 처리하지 못했어. 제공자 응답 형식과 서버 로그를 확인해줘.', 502), { cause: error })
 }

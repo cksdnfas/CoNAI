@@ -319,7 +319,7 @@ mock.method(OwnedLorebookStore, 'chatBookOf', () => null)
 mock.method(OwnedLorebookStore, 'threadLinks', () => [])
 
 test('chat runtime fails closed on unknown host capabilities, invalid inventories and inherited MCP', async () => {
-  const features = parseChatFeatureInventory(['shell_tool', 'unified_exec', 'hooks', 'plugins', 'apps', 'code_mode_host', 'code_mode', 'browser_use', 'computer_use', 'multi_agent', 'image_generation', 'view_image', 'skill_mcp_dependency_install', 'skill_search', 'skip_host_skill_discovery', 'future_host_tool'].map((name) => `${name} stable true`).join('\n'))
+  const features = parseChatFeatureInventory(['shell_tool', 'unified_exec', 'hooks', 'plugins', 'apps', 'code_mode_host', 'code_mode', 'browser_use', 'computer_use', 'multi_agent', 'image_generation', 'view_image', 'skill_mcp_dependency_install', 'skip_host_skill_discovery', 'future_host_tool', 'guarded', 'guarded.shadow_enabled'].map((name) => `${name} stable true`).concat('skill_search removed false').join('\n'))
   assert.throws(() => parseChatFeatureInventory(''), /cannot enforce/)
   assert.throws(() => parseChatFeatureInventory('shell_tool ??? true'), /could not be verified/)
   assert.equal(chatFeatureOverrides(features).future_host_tool, false)
@@ -328,7 +328,12 @@ test('chat runtime fails closed on unknown host capabilities, invalid inventorie
   assert.equal(chatFeatureOverrides(features).code_mode_host, true)
   assert.equal(chatFeatureOverrides(features).code_mode, false)
   assert.equal(chatFeatureOverrides(features).shell_tool, false)
-  assert.ok(chatRuntimeArgs(features, 'private-work', '1666').some((arg) => arg.includes('"future_host_tool"=false')))
+  // As flags: `-c features={…}` refuses names the CLI itself lists. A removed one is not passed at all.
+  assert.match(chatRuntimeArgs(features, 'private-work', '1666').join(' '), /--disable future_host_tool .*--disable guarded\.shadow_enabled/)
+  assert.match(chatRuntimeArgs(features, 'private-work', '1666').join(' '), /--enable code_mode_host/)
+  // An optional MCP server that is slow to connect is left out of the turn, and the model answers that it has no tools.
+  assert.match(chatRuntimeArgs(features, 'private-work', '1666').join(' '), /mcp_servers=\{conai=\{[^}]*required=true/)
+  assert.doesNotMatch(chatRuntimeArgs(features, 'private-work', '1666').join(' '), /skill_search/)
   assert.throws(() => chatRuntimeArgs(features, 'private-work', '1666/injected'), /port/)
   assert.deepEqual(chatTurnRestrictions('private-work'), { cwd: 'private-work', approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false } })
   assert.equal(declineServerRequest('item/commandExecution/requestApproval').result !== undefined, true)
@@ -337,6 +342,12 @@ test('chat runtime fails closed on unknown host capabilities, invalid inventorie
   const config = { approval_policy: 'never', sandbox_mode: 'read-only', web_search: 'disabled', project_doc_max_bytes: 0, features: chatFeatureOverrides(features), mcp_servers: { conai: { url: 'http://127.0.0.1:1666/mcp' } }, projects: { 'private-work': { trust_level: 'untrusted' } } }
   const client = (configuration: unknown, pages: unknown[]) => ({ request: async (method: string) => method === 'config/read' ? { config: configuration } : pages.shift() }) as never
   await assert.doesNotReject(verifyChatRuntime(client(config, [{ data: [{ name: 'conai' }], nextCursor: null }]), features, 'private-work', '1666'))
+  // Codex reads a switch with its own settings back as a table; one left on there still fails closed.
+  const { guarded: _on, 'guarded.shadow_enabled': _shadow, ...flat } = config.features
+  const nested = (guarded: unknown) => client({ ...config, features: { ...flat, guarded } }, [{ data: [{ name: 'conai' }], nextCursor: null }])
+  await assert.doesNotReject(verifyChatRuntime(nested({ enabled: false, shadow_enabled: false }), features, 'private-work', '1666'))
+  await assert.rejects(verifyChatRuntime(nested({ enabled: false, shadow_enabled: true }), features, 'private-work', '1666'), /restriction/)
+  await assert.rejects(verifyChatRuntime(nested({ shadow_enabled: false }), features, 'private-work', '1666'), /restriction/)
   // A turn re-reads the configuration only (the MCP inventory handshake is done once per session), still failing closed.
   let listed = 0
   const counting = { request: async (method: string) => { if (method === 'config/read') return { config }; listed += 1; return { data: [{ name: 'conai' }], nextCursor: null } } } as never

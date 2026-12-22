@@ -14,7 +14,7 @@ const INERT_FEATURES = new Set(['secret_auth_storage', 'enable_request_compressi
  * sandbox still blocks writes; shell, the experimental `code_mode` and every other host tool stay off.
  */
 const KEPT_FEATURES = new Set(['skip_host_skill_discovery', 'code_mode_host'])
-const REQUIRED_FEATURES = ['shell_tool', 'unified_exec', 'hooks', 'plugins', 'apps', 'code_mode_host', 'code_mode', 'browser_use', 'computer_use', 'multi_agent', 'image_generation', 'view_image', 'skill_mcp_dependency_install', 'skill_search', 'skip_host_skill_discovery']
+const REQUIRED_FEATURES = ['shell_tool', 'unified_exec', 'hooks', 'plugins', 'apps', 'code_mode_host', 'code_mode', 'browser_use', 'computer_use', 'multi_agent', 'image_generation', 'view_image', 'skill_mcp_dependency_install', 'skip_host_skill_discovery']
 
 /** Strictly parse the installed CLI inventory; absence/malformed output never means an empty capability set. */
 export function parseChatFeatureInventory(output: string): Set<string> {
@@ -30,6 +30,21 @@ export function parseChatFeatureInventory(output: string): Set<string> {
 
 export function chatFeatureOverrides(features: Set<string>): Record<string, boolean> {
   return Object.fromEntries([...features].map((feature) => [feature, KEPT_FEATURES.has(feature) || INERT_FEATURES.has(feature)]))
+}
+
+/**
+ * The switches as the CLI's own flags: `-c features={…}` refuses names that `codex features list` itself prints
+ * (0.179: pets, defer_goal_tools, …), the flags take every listed one and still refuse an unknown one.
+ */
+export function chatFeatureArgs(features: Set<string>) {
+  return Object.entries(chatFeatureOverrides(features)).flatMap(([feature, enabled]) => [enabled ? '--enable' : '--disable', feature])
+}
+
+/** A switch with settings of its own reads back as a table: `guardianv3: { enabled, shadow_enabled }`. */
+function effectiveFeature(features: Record<string, unknown> | undefined, name: string) {
+  if (typeof features?.[name] === 'boolean') return features[name]
+  const [parent, part = 'enabled'] = name.split('.')
+  return (features?.[parent] as Record<string, unknown> | null | undefined)?.[part]
 }
 
 /**
@@ -75,13 +90,13 @@ export function prepareChatRuntime(requester: McpRequester, purpose: 'chat' | 'r
 
 export function chatRuntimeArgs(features: Set<string>, cwd: string, port: string) {
   if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw new Error('Invalid CoNAI MCP port.')
-  const overrides = chatFeatureOverrides(features)
   return [
     '--strict-config',
-    '-c', `features={${Object.entries(overrides).map(([feature, enabled]) => `${JSON.stringify(feature)}=${enabled}`).join(',')}}`,
+    ...chatFeatureArgs(features),
     '-c', `projects={${JSON.stringify(cwd)}={trust_level="untrusted"}}`,
     // Replace the table as a whole: inherited commands/header helpers can never survive URL overrides.
-    '-c', `mcp_servers={conai={url="http://127.0.0.1:${port}/mcp",bearer_token_env_var="CONAI_CHAT_MCP_TOKEN",default_tools_approval_mode="approve"}}`,
+    // required: Codex starts the turn without an optional server's tools after 1 s, and the model answers that it has none.
+    '-c', `mcp_servers={conai={url="http://127.0.0.1:${port}/mcp",bearer_token_env_var="CONAI_CHAT_MCP_TOKEN",required=true,default_tools_approval_mode="approve"}}`,
   ]
 }
 
@@ -97,7 +112,7 @@ export async function verifyChatRuntime(client: Pick<CodexAppServerClient, 'requ
   if (!config || config.approval_policy !== 'never' || config.sandbox_mode !== 'read-only' || config.web_search !== 'disabled' || config.project_doc_max_bytes !== 0) throw new Error('Codex chat effective safety configuration could not be verified.')
   const actualFeatures = config.features as Record<string, unknown> | undefined
   for (const [name, enabled] of Object.entries(chatFeatureOverrides(features))) {
-    if (actualFeatures?.[name] !== enabled) throw new Error(`Codex chat feature restriction was not applied: ${name}`)
+    if (effectiveFeature(actualFeatures, name) !== enabled) throw new Error(`Codex chat feature restriction was not applied: ${name}`)
   }
   const servers = config.mcp_servers as Record<string, Record<string, unknown>> | undefined
   if (!servers || Object.keys(servers).length !== 1 || servers.conai?.url !== `http://127.0.0.1:${port}/mcp` || servers.conai.command || servers.conai.http_headers_helper) throw new Error('Codex chat MCP configuration is not isolated.')
