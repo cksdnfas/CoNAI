@@ -11,9 +11,11 @@ import {
 
 let watcherStartupPromise: Promise<void> | null = null
 let watcherStartupController: AbortController | null = null
+let storedMediaBackfillTimer: NodeJS.Timeout | undefined
 
-/** Cancel detached watcher startup before shutdown drains watcher registries. */
+/** Cancel detached watcher startup before shutdown drains watcher registries, and the stored media backfill still to come. */
 export function cancelRuntimeWatcherStartup(): void {
+  clearTimeout(storedMediaBackfillTimer)
   watcherStartupController?.abort(new Error('Runtime watcher startup cancelled for shutdown'))
 }
 
@@ -104,7 +106,8 @@ export async function startRuntimeSideEffectServices(
   const { BackgroundQueueService } = await import('../services/backgroundQueue')
   BackgroundQueueService.startMetadataRecovery()
   const { registerStoredMedia } = await import('../services/storedFileMedia')
-  void registerStoredMedia()
+  // Waits out the boot-time load; a file someone opens before then is registered on the spot (ensureStoredMedia).
+  storedMediaBackfillTimer = setTimeout(() => void registerStoredMedia(), 90_000).unref()
   const { GeneratedVideoOptimizationService } = await import('../services/generatedVideoOptimizationService')
   GeneratedVideoOptimizationService.start()
 

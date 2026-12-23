@@ -26,6 +26,7 @@ import { findMediaItem, finishedTags, schedulePruneUnheldMediaItems, type MediaI
 import { MediaPostprocessVisibilityService } from './mediaPostprocessVisibilityService';
 import { fileTaggingKey, mediaTaggingState, runMediaTagging, runningMediaTagging } from './mediaTaggingRuns';
 import { MetadataExtractor } from './metadata';
+import { yieldToEventLoop } from './maintenance/libraryBatch';
 import { QueryCacheService } from './QueryCacheService';
 import { settingsService } from './settingsService';
 import { SystemMaintenanceLockService } from './systemMaintenanceLockService';
@@ -72,16 +73,33 @@ export async function storedMediaFormat(entry: StoredFileEntry, filePath: string
   return isMedia(other) ? { mimeType: other, extension: nameExtension.slice(1), library: false } : null;
 }
 
-/** The media hash of a file: the one the library gives the same bytes, or a hash of the bytes for what it does not take. */
-async function mediaIdentity(filePath: string, { mimeType, extension, library }: StoredFormat): Promise<{ compositeHash: string; pixelHash?: string }> {
-  // The store names every file <id>.bin, and the type goes by extension.
-  if (mimeType.startsWith('video/') || (library && determineMediaFileType(mimeType, `x.${extension}`) !== 'image')) return { compositeHash: await generateFileHash(filePath) };
-  if (library) {
+/** The most a still image is read into memory whole; the hashes and the generation info then share that one read. */
+const SHARED_READ_MAX_BYTES = 64 * 1024 * 1024;
+type ImageSize = { width: number; height: number };
+
+/** A picture the library identifies by its pixels. The store names every file <id>.bin, and the type goes by extension. */
+const isStillImage = ({ mimeType, extension, library }: StoredFormat) =>
+  library && !mimeType.startsWith('video/') && determineMediaFileType(mimeType, `x.${extension}`) === 'image';
+
+/**
+ * The media hash of a file: the one the library gives the same bytes, or a hash of the bytes for what it does not take.
+ * `bytes`: the file when it is already read. `size`: a still image's, learned on the way.
+ */
+async function mediaIdentity(filePath: string, format: StoredFormat, bytes: Buffer | null): Promise<{ compositeHash: string; pixelHash?: string; size?: ImageSize }> {
+  const still = isStillImage(format);
+  if (format.mimeType.startsWith('video/') || (format.library && !still)) return { compositeHash: await generateFileHash(filePath) };
+  if (still) {
     const decoded = await (async () => {
-      const source = await ImageSimilarityService.createSharedSourceImage(filePath);
-      return { source, hashes: (await ImageSimilarityService.generateImageHashes(filePath, source)).hashes };
+      const source = bytes ? sharp(bytes) : await ImageSimilarityService.createSharedSourceImage(filePath);
+      return { source, ...await ImageSimilarityService.generateImageHashes(filePath, source) };
     })().catch(() => null);
-    if (decoded) return resolveImageIdentity({ filePath, perceptualCompositeHash: decoded.hashes.compositeHash, source: decoded.source });
+    if (decoded) {
+      const { width, height } = decoded.metadata;
+      return {
+        ...await resolveImageIdentity({ filePath, perceptualCompositeHash: decoded.hashes.compositeHash, source: decoded.source }),
+        size: width && height ? { width, height } : undefined,
+      };
+    }
   }
   const hash = crypto.createHash('sha256');
   for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk as Buffer);
@@ -89,7 +107,7 @@ async function mediaIdentity(filePath: string, { mimeType, extension, library }:
 }
 
 /** Size and embedded generation info, as media row columns; what cannot be read is left out. A video is only probed, never read whole. */
-async function readFacts(filePath: string, { mimeType, extension, library }: StoredFormat) {
+async function readFacts(filePath: string, { mimeType, extension, library }: StoredFormat, bytes: Buffer | null, knownSize?: ImageSize) {
   if (mimeType.startsWith('video/')) {
     const video = await VideoProcessor.extractMetadata(filePath).catch(() => null);
     return { size: video && {
@@ -98,8 +116,8 @@ async function readFacts(filePath: string, { mimeType, extension, library }: Sto
     }, info: null };
   }
   const readable = library || mimeType === 'image/avif';
-  const source = readable ? await fs.promises.readFile(filePath) : filePath;
-  const size = await sharp(source).metadata().catch(() => null);
+  const source = readable ? bytes ?? await fs.promises.readFile(filePath) : filePath;
+  const size = knownSize ?? await sharp(source).metadata().catch(() => null);
   // The readers go by extension, so they get the bytes under their real type.
   const metadata = typeof source === 'string' ? null : await MetadataExtractor.extractMetadata(`stored.${extension}`, source).catch(() => null);
   return { size: size && { width: size.width, height: size.height }, info: metadata?.ai_info ? metadataPersistenceFields(metadata.ai_info).updates : null };
@@ -152,12 +170,15 @@ async function registerFile(fileId: string): Promise<MediaItem | null> {
   const entry = getUserSettingsDb().prepare("SELECT * FROM stored_file_entries WHERE id = ? AND kind = 'file'").get(fileId) as FileRow | undefined;
   if (!entry) return null;
   const filePath = storedFilePath(entry.owner_key, fileId);
-  const revision = contentRevision(filePath);
-  const format = revision && await storedMediaFormat(toEntry(entry), filePath);
+  const stat = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });
+  const revision = stat ? statRevision(stat) : null;
+  const format = stat && await storedMediaFormat(toEntry(entry), filePath);
   if (!format) return null;
-  const { compositeHash, pixelHash } = await mediaIdentity(filePath, format);
+  // Null leaves each reader to open the file itself.
+  const bytes = isStillImage(format) && stat.size > 0n && stat.size <= SHARED_READ_MAX_BYTES ? await fs.promises.readFile(filePath).catch(() => null) : null;
+  const { compositeHash, pixelHash, size } = await mediaIdentity(filePath, format, bytes);
   const seen = findMediaItem(compositeHash);
-  const facts = !seen || shouldBackfillDuplicateMetadata(seen) ? await readFacts(filePath, format) : null;
+  const facts = !seen || shouldBackfillDuplicateMetadata(seen) ? await readFacts(filePath, format, bytes, size) : null;
 
   // From here on nothing yields. The row comes first: a link without one is registered again, a row without one is pruned.
   const known = findMediaItem(compositeHash);
@@ -177,7 +198,7 @@ async function registerFile(fileId: string): Promise<MediaItem | null> {
   })();
   const linked = getUserSettingsDb().prepare('UPDATE stored_file_entries SET composite_hash = ? WHERE id = ?').run(compositeHash, fileId).changes > 0;
   if (!linked) {
-    schedulePruneUnheldMediaItems();
+    schedulePruneUnheldMediaItems([compositeHash]);
     return null;
   }
   if (fills && known!.in_library) {
@@ -193,6 +214,36 @@ export function reidentifyStoredMedia(compositeHash: string): void {
   if (getUserSettingsDb().prepare('UPDATE stored_file_entries SET composite_hash = NULL WHERE composite_hash = ?').run(compositeHash).changes > 0) void registerStoredMedia();
 }
 
+/** Files waiting to be registered by registerStoredMediaFiles. */
+const written = new Set<string>();
+let registeringWritten = false;
+
+/**
+ * Link these stored files in the background, one at a time and without rating them. They do not wait behind the full
+ * pass (registerStoredMedia); one that fails is left to it.
+ */
+export function registerStoredMediaFiles(fileIds: Iterable<string>): void {
+  for (const id of fileIds) written.add(id);
+  if (!registeringWritten) void registerWritten();
+}
+
+async function registerWritten() {
+  registeringWritten = true;
+  // Entries added meanwhile join this loop.
+  for (const fileId of written) {
+    written.delete(fileId);
+    try {
+      await SystemMaintenanceLockService.waitUntilUnlocked();
+      if (!db.open || !getUserSettingsDb().open) continue;
+      const file = getUserSettingsDb().prepare("SELECT name, mime_type FROM stored_file_entries WHERE id = ? AND kind = 'file'").get(fileId) as Pick<FileRow, 'name' | 'mime_type'> | undefined;
+      if (file && looksLikeMedia(file)) await ensureStoredMedia(fileId);
+    } catch (error) {
+      if (db.open) console.warn('[StoredFileMedia] Reading a stored file failed; the next start tries again:', fileId, error instanceof Error ? error.message : error);
+    }
+  }
+  registeringWritten = false;
+}
+
 /** Between two files of the background pass, which has no reason to hurry. */
 const REGISTER_PAUSE_MS = 100;
 let registerPass = false;
@@ -200,7 +251,7 @@ let registerAgain = false;
 
 /**
  * Link every stored picture and video that has no media row, trash and chats included, one at a time: files from before
- * migration 048, and writes that announce nothing (chat attachments). Then the storage they used to have goes away.
+ * migration 048, and any whose own registration failed. Then the storage they used to have goes away.
  */
 export async function registerStoredMedia(): Promise<void> {
   registerAgain = true;
@@ -228,6 +279,9 @@ export async function registerStoredMedia(): Promise<void> {
           await new Promise<void>((resolve) => setTimeout(resolve, REGISTER_PAUSE_MS).unref());
           if (!db.open) return;
         }
+        // A page without pictures awaits nothing above.
+        await yieldToEventLoop();
+        if (!db.open) return;
       }
     }
     dropLegacyMeta();

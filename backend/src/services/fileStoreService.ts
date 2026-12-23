@@ -514,6 +514,7 @@ export const FileStoreService = {
       return folderId;
     };
     let kept: string | null = null;
+    let previousHash: string | null | undefined;
     return withFileStoreWrites(() => {
       const entries = files.flatMap((file, index) => {
         const name = uploadedName(file.originalname);
@@ -535,6 +536,7 @@ export const FileStoreService = {
           // Bytes no version keeps go to the trash first while delete protection is on.
           if (!kept && !isChatAttachmentOwner(owner) && settingsService.loadSettings().general.deleteProtection.enabled) trashReplacedBytes(owner, previous);
           // Other bytes, other media; its prompt, tags and score belong to the old one.
+          previousHash = previous.composite_hash;
           getUserSettingsDb().prepare('UPDATE stored_file_entries SET size = ?, mime_type = ?, composite_hash = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
             .run(size, /^[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+$/.test(file.mimetype) ? file.mimetype : 'application/octet-stream', previous.id);
           getUserSettingsDb().prepare("DELETE FROM search_db.search_documents WHERE source = 'file' AND source_id = ?").run(previous.id);
@@ -556,7 +558,8 @@ export const FileStoreService = {
         FileStoreRevisions.setWriter(replace.id, replace.source ?? null);
         if (kept) FileStoreRevisions.trim(replace.id);
         afterFileStoreCommit(() => fs.rmSync(fileStoreThumbnailPath(replace.id), { force: true }));
-        afterFileStoreCommit(schedulePruneUnheldMediaItems);
+        const replacedHash = previousHash;
+        if (replacedHash) afterFileStoreCommit(() => schedulePruneUnheldMediaItems([replacedHash]));
       }
       notifyChange({ owner, action: 'write', entries: [...created, ...entries].map((entry) => ({ id: entry.id, kind: entry.kind, name: entry.name, parentId: entry.parentId })) });
       return entries;
@@ -970,6 +973,7 @@ export const FileStoreService = {
           throw new FileStoreError('다른 곳에서 파일이 변경됐어. 초안을 보관하고 최신 파일을 다시 열어줘.', 409);
         }
         const id = existing?.id ?? crypto.randomBytes(16).toString('hex');
+        const previousHash = existing && requireRow(owner, id).composite_hash;
         if (existing) {
           assertNotOwnedCopy(existing, '덮어쓸');
           if (options.history !== false) {
@@ -988,7 +992,7 @@ export const FileStoreService = {
         const row = requireRow(owner, id);
         FileStoreRevisions.setWriter(id, options.source ?? null);
         afterFileStoreCommit(() => fs.rmSync(fileStoreThumbnailPath(id), { force: true }));
-        if (existing) afterFileStoreCommit(schedulePruneUnheldMediaItems);
+        if (previousHash) afterFileStoreCommit(() => schedulePruneUnheldMediaItems([previousHash]));
         if (!options.silent) notifyChange({ owner, action: 'write', entries: [changedEntry(row)] });
         if (options.source) {
           const event = { owner, entry: toEntry(row), source: options.source, created: !existing };
@@ -1131,9 +1135,10 @@ export const FileStoreService = {
       WHERE chat_owner_key IS NOT NULL AND deleted_at IS NULL AND created_at < datetime('now', '-1 day')
       AND NOT EXISTS (SELECT 1 FROM chat_file_attachments a WHERE a.file_id = stored_file_entries.id)`).run();
     // Settle a dead writer before removing committed tombstones; a later replay must not resurrect their bytes.
+    const removedHashes: string[] = [];
     const removed = withFileStoreWrites(() => {
-      const rows = db.prepare(`SELECT id, kind, owner_key FROM stored_file_entries e WHERE deleted_at IS NOT NULL AND trash_root_id IS NULL
-        AND NOT EXISTS (SELECT 1 FROM stored_file_entries child WHERE child.parent_id=e.id) LIMIT ?`).all(limit) as Array<{ id: string; kind: string; owner_key: string }>;
+      const rows = db.prepare(`SELECT id, kind, owner_key, composite_hash FROM stored_file_entries e WHERE deleted_at IS NOT NULL AND trash_root_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM stored_file_entries child WHERE child.parent_id=e.id) LIMIT ?`).all(limit) as Array<{ id: string; kind: string; owner_key: string; composite_hash: string | null }>;
       let count = 0;
       for (const row of rows) {
         try {
@@ -1142,7 +1147,9 @@ export const FileStoreService = {
             fs.rmSync(fileStoreThumbnailPath(row.id), { force: true });
             FileStoreRevisions.purge(row.owner_key, row.id);
           }
-          count += db.prepare('DELETE FROM stored_file_entries WHERE id = ? AND deleted_at IS NOT NULL AND trash_root_id IS NULL AND NOT EXISTS (SELECT 1 FROM stored_file_entries WHERE parent_id = ?)').run(row.id, row.id).changes;
+          const { changes } = db.prepare('DELETE FROM stored_file_entries WHERE id = ? AND deleted_at IS NOT NULL AND trash_root_id IS NULL AND NOT EXISTS (SELECT 1 FROM stored_file_entries WHERE parent_id = ?)').run(row.id, row.id);
+          count += changes;
+          if (changes > 0 && row.composite_hash) removedHashes.push(row.composite_hash);
           if (row.kind === 'folder') db.prepare('DELETE FROM stored_audio_mounts WHERE folder_id = ?').run(row.id);
           db.prepare("DELETE FROM search_db.search_documents WHERE source = 'file' AND source_id = ?").run(row.id);
         } catch (error) {
@@ -1152,7 +1159,7 @@ export const FileStoreService = {
       return count;
     });
     if (removed > 0) {
-      schedulePruneUnheldMediaItems();
+      if (removedHashes.length > 0) schedulePruneUnheldMediaItems(removedHashes);
       scheduleDeletedFilePurge();
     }
     return removed;

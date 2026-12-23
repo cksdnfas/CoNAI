@@ -1,6 +1,7 @@
 import { db } from '../database/init';
 import { userSettingsDb } from '../database/userSettingsDb';
 import type { ImageMetadataRecord } from '../types/image';
+import { chunkSqliteValues, sqliteInPlaceholders } from '../utils/sqliteBatch';
 import { AutoTagsComposeService } from './autoTagsComposeService';
 
 /**
@@ -44,24 +45,37 @@ export function releaseFromLibrary(compositeHash: string): boolean {
   return db.prepare(statement).run(compositeHash).changes > 0;
 }
 
-/** Remove rows outside the library that no stored file is any more. */
-export function pruneUnheldMediaItems(): number {
+/** Remove rows outside the library that no stored file is any more: among `candidateHashes`, or all of them when left out. */
+export function pruneUnheldMediaItems(candidateHashes?: Iterable<string>): number {
   if (!userSettingsDb?.open) return 0;
-  const outside = db.prepare('SELECT composite_hash FROM media_items WHERE in_library = 0').pluck().all() as string[];
-  const unheld = outside.filter((hash) => !storedFilesHold(hash));
+  const outside = candidateHashes === undefined
+    ? db.prepare('SELECT composite_hash FROM media_items WHERE in_library = 0').pluck().all() as string[]
+    : chunkSqliteValues([...new Set(candidateHashes)].filter(Boolean)).flatMap((hashes) =>
+      db.prepare(`SELECT composite_hash FROM media_items WHERE in_library = 0 AND composite_hash IN (${sqliteInPlaceholders(hashes)})`).pluck().all(...hashes) as string[]);
+  const unheld = chunkSqliteValues(outside).flatMap((hashes) => {
+    const held = new Set(userSettingsDb.prepare(`SELECT DISTINCT composite_hash FROM stored_file_entries WHERE composite_hash IN (${sqliteInPlaceholders(hashes)})`).pluck().all(...hashes));
+    return hashes.filter((hash) => !held.has(hash));
+  });
   if (unheld.length === 0) return 0;
   const remove = db.prepare('DELETE FROM media_items WHERE composite_hash = ? AND in_library = 0');
   return db.transaction(() => unheld.reduce((sum, hash) => sum + remove.run(hash).changes, 0))();
 }
 
 let pruneTimer: NodeJS.Timeout | undefined;
-/** Called when stored bytes were deleted or replaced; one pass serves a burst of them. */
-export function schedulePruneUnheldMediaItems(): void {
-  if (pruneTimer) return;
+let pendingPruneHashes = new Set<string>();
+let pendingFullPrune = false;
+/** Called with the hashes stored files gave up (none given: check every row); one pass serves a burst of them. */
+export function schedulePruneUnheldMediaItems(compositeHashes?: Iterable<string>): void {
+  if (compositeHashes === undefined) pendingFullPrune = true;
+  else for (const hash of compositeHashes) if (hash) pendingPruneHashes.add(hash);
+  if (pruneTimer || (!pendingFullPrune && pendingPruneHashes.size === 0)) return;
   pruneTimer = setTimeout(() => {
+    const hashes = pendingFullPrune ? undefined : pendingPruneHashes;
     pruneTimer = undefined;
+    pendingPruneHashes = new Set();
+    pendingFullPrune = false;
     try {
-      if (db.open) pruneUnheldMediaItems();
+      if (db.open) pruneUnheldMediaItems(hashes);
     } catch (error) {
       console.warn('[MediaItems] Removing unused media information failed:', error instanceof Error ? error.message : error);
     }
