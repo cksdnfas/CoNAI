@@ -198,14 +198,13 @@ export class ImageStatsModel {
       return [];
     }
 
-    // A join keyed by media_id: the planner turned `media_id IN (visible ids)` into a probe per term and visible id
-    // (seconds on 60k media); the join checks visibility once per tag row instead (~20ms).
-    const visibleJoin = options.visibleOnly ? 'JOIN media_metadata vm ON vm.media_id = mat.media_id' : '';
-    const visibleFilter = options.visibleOnly ? `AND ${buildVisibleMediaCondition('vm')}` : '';
+    // Join tags first and exclude partial indexes whose stale counts can favor a scan over a rowid lookup.
+    const visibleJoin = options.visibleOnly ? 'CROSS JOIN media_items vm NOT INDEXED ON vm.media_id = mat.media_id' : '';
+    const visibleFilter = options.visibleOnly ? `AND vm.in_library = 1 AND ${buildVisibleMediaCondition('vm')}` : '';
     return db.prepare(`
       SELECT t.tag_key AS tag, COUNT(DISTINCT mat.media_id) AS count
       FROM auto_tag_terms t
-      JOIN media_auto_tags mat ON mat.term_id = t.term_id
+      ${options.visibleOnly ? 'CROSS JOIN' : 'JOIN'} media_auto_tags mat ON mat.term_id = t.term_id
       ${visibleJoin}
       WHERE t.tag_type = 'general'
         AND t.source_path IN ('$.general', '$.tagger.general')

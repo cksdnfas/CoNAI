@@ -29,6 +29,7 @@ const KEPT_MIGRATIONS = [
   '047_track_group_collection_type',
   '048_unify_media_items',
   '049_drop_unused_tables',
+  '050_analyze_media_items',
 ]
 
 let dbCounter = 0

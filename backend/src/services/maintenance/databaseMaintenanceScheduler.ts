@@ -44,13 +44,23 @@ export function readDatabaseBackupKeep(): number {
 /** Run `PRAGMA optimize` on one connection and return how long it took. */
 export function optimizeSqliteConnection(db: Database.Database, label: string): number {
   const startedAt = Date.now();
+  let prevLimit: unknown;
   try {
+    prevLimit = db.pragma('analysis_limit', { simple: true });
     db.pragma(`analysis_limit = ${OPTIMIZE_ANALYSIS_LIMIT}`);
     // 0x10002: analyze tables whose statistics are missing or stale, considering every table — not only the ones
     // this connection happened to query since it opened.
     db.pragma('optimize = 0x10002');
   } catch (error) {
     console.warn(`⚠️  PRAGMA optimize failed for ${label}:`, error instanceof Error ? error.message : error);
+  } finally {
+    if (db.open && typeof prevLimit === 'number' && Number.isInteger(prevLimit) && prevLimit >= 0) {
+      try {
+        db.pragma(`analysis_limit = ${prevLimit}`);
+      } catch (error) {
+        console.warn(`⚠️  Failed to restore analysis_limit for ${label}:`, error instanceof Error ? error.message : error);
+      }
+    }
   }
   return Date.now() - startedAt;
 }
