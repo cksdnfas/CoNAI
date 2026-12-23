@@ -1,15 +1,15 @@
-import { useEffect, useRef } from 'react'
+import { createContext, useContext, useEffect, useRef } from 'react'
 import { useLocation, useNavigate, type NavigateOptions } from 'react-router-dom'
-import { CHAT_DOCK_MIN_WIDTH_PX, useCodexChatReference } from '@/features/codex-chat/codex-chat-context'
-import { useImageViewModal } from '@/features/images/components/detail/image-view-modal-context'
-import { useMinWidth } from '@/lib/use-min-width'
+import { isChatDockWidth, useCodexChatMenuActions } from '@/features/codex-chat/codex-chat-context'
+
+/** Closes the image viewer. Apart from its full API, which changes with every image shown: pages that own a menu only close it. */
+export const ImageViewCloseContext = createContext<(() => void) | null>(null)
 
 /** The phone's chat panel covers the whole page; docked beside it, it stays. */
 function useCloseCoveringChat() {
-  const chat = useCodexChatReference()
-  const wide = useMinWidth(CHAT_DOCK_MIN_WIDTH_PX)
+  const chat = useCodexChatMenuActions()
   return () => {
-    if (!wide && chat?.panelOpen) void chat.closePanel()
+    if (chat?.latest().panelOpen && !isChatDockWidth()) void chat.closePanel()
   }
 }
 
@@ -21,7 +21,7 @@ function useCloseCoveringChat() {
 export function useOpenPage(onLeave?: () => void): (to: string, options?: NavigateOptions) => void {
   const navigate = useNavigate()
   const { key } = useLocation()
-  const viewer = useImageViewModal()
+  const closeImageView = useContext(ImageViewCloseContext)
   const closeChat = useCloseCoveringChat()
   const leftFrom = useRef<string | null>(null)
   // The returned function can be called long after its render (a snackbar action, a job card): it leaves the page of then.
@@ -32,7 +32,7 @@ export function useOpenPage(onLeave?: () => void): (to: string, options?: Naviga
     if (leftFrom.current === null || leftFrom.current === key) return
     leftFrom.current = null
     onLeave?.()
-    viewer?.closeImageView()
+    closeImageView?.()
     closeChat()
   })
 
@@ -44,12 +44,12 @@ export function useOpenPage(onLeave?: () => void): (to: string, options?: Naviga
 
 /** Show the page that is open already: closes what covers it, without going anywhere. */
 export function useShowPage(onLeave?: () => void): () => void {
-  const viewer = useImageViewModal()
+  const closeImageView = useContext(ImageViewCloseContext)
   const closeChat = useCloseCoveringChat()
 
   return () => {
     onLeave?.()
-    viewer?.closeImageView()
+    closeImageView?.()
     // The viewer steps the history back as it closes. The chat can take back its own entry, the one below, only after that.
     window.setTimeout(closeChat, 100)
   }

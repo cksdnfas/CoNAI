@@ -55,11 +55,11 @@ export function ItemTransferProvider({ children }: PropsWithChildren) {
   const location = useLocation()
   const leaveRef = useRef<(() => void) | undefined>(undefined)
   const openPage = useOpenPage(() => leaveRef.current?.())
-  // A save ends long after the render that started it: it then needs the page of that moment.
-  const pageRef = useRef({ location, openPage })
-  useEffect(() => { pageRef.current = { location, openPage } })
-  const runningRef = useRef(new Set<string>())
   const bulkSave = useBulkSave()
+  // A save ends long after the render that started it: it then needs the page of that moment.
+  const pageRef = useRef({ location, openPage, bulkSave })
+  useEffect(() => { pageRef.current = { location, openPage, bulkSave } })
+  const runningRef = useRef(new Set<string>())
   const [dialog, setDialog] = useState<ItemTransferDialog | null>(null)
 
   const openLabel = t({ ko: '열기', en: 'Open' })
@@ -101,10 +101,11 @@ export function ItemTransferProvider({ children }: PropsWithChildren) {
   }
 
   /**
-   * Open a page on a copy once the library shows it. Whoever went to another page since the press (`startedAt`, its
+   * Open a page on a copy once the library shows it. Whoever went to another page since the press (`pressedAt`, its
    * location key) gets the link instead.
    */
-  const openCopy = async (copy: LibraryCopy, to: string, onLeave?: () => void, startedAt = pageRef.current.location.key) => {
+  const openCopy = async (copy: LibraryCopy, to: string, onLeave?: () => void, pressedAt?: string) => {
+    const startedAt = pressedAt ?? pageRef.current.location.key
     showSnackbar({ key: copy.key, message: t({ ko: '라이브러리 사본을 준비하는 중', en: 'Preparing the library copy' }), durationMs: WORKING_MESSAGE_MS })
     try {
       await queryClient.fetchQuery({
@@ -147,7 +148,7 @@ export function ItemTransferProvider({ children }: PropsWithChildren) {
     },
     saveAllToLibrary: async (files) => {
       const groupIds = new Set<number>()
-      await bulkSave(t({ ko: '라이브러리에 저장', en: 'Save to the library' }), files, async (file) => {
+      await pageRef.current.bulkSave(t({ ko: '라이브러리에 저장', en: 'Save to the library' }), files, async (file) => {
         const copy = await saveStoredFileToLibrary(file.id)
         if (copy.groupId !== null) groupIds.add(copy.groupId)
         return copy
@@ -170,7 +171,7 @@ export function ItemTransferProvider({ children }: PropsWithChildren) {
       kind: 'files-bulk',
       save: async (parentId) => {
         onStart()
-        await bulkSave(t({ ko: '파일함에 저장', en: 'Save to files' }), compositeHashes, (compositeHash) => saveLibraryImageToFiles(compositeHash, parentId))
+        await pageRef.current.bulkSave(t({ ko: '파일함에 저장', en: 'Save to files' }), compositeHashes, (compositeHash) => saveLibraryImageToFiles(compositeHash, parentId))
         void queryClient.invalidateQueries({ queryKey: FILES_QUERY_KEY })
       },
     }),

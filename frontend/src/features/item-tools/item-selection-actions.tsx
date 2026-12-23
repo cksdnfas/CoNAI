@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { isLibraryMediaName, isViewerMediaName, type StoredFileEntry } from '@conai/shared'
-import { FolderDown, Images, Reply, Tags } from 'lucide-react'
+import { FolderDown, Images, Tags } from 'lucide-react'
 import { SelectionBarAction } from '@/components/common/selection-action-bar'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
-import { useChatReferenceEntry } from '@/features/codex-chat/chat-reference'
+import { ChatReferenceSelectionAction } from '@/features/codex-chat/chat-reference'
 import { useI18n } from '@/i18n'
 import type { MediaTagTarget } from '@/lib/api-media-tag'
 import type { ImageRecord } from '@/types/image'
@@ -35,13 +35,12 @@ export function LibrarySelectionActions({ images, selectedCount, onDone }: { ima
   const fittingLabel = useFittingLabel(selectedCount)
   const items = images.flatMap(({ composite_hash, mime_type }) => composite_hash ? [{ compositeHash: composite_hash, name: t({ ko: '참조 이미지', en: 'Referenced image' }), mimeType: mime_type ?? null }] : [])
   const compositeHashes = items.map((item) => item.compositeHash)
-  const reference = useChatReferenceEntry()({ kind: 'media', items }, onDone)
   if (!items.length) return null
 
   return (
     <>
       {canEditImages ? <TagSelectionAction target={{ compositeHashes }} label={fittingLabel(t({ ko: '태그 추출', en: 'Extract tags' }), items.length)} onDone={onDone} /> : null}
-      {reference ? <SelectionBarAction icon={Reply} label={fittingLabel(reference.label, items.length)} onClick={reference.onSelect} /> : null}
+      <ChatReferenceSelectionAction target={{ kind: 'media', items }} formatLabel={(label) => fittingLabel(label, items.length)} onAccepted={onDone} />
       {canEditImages && transfer ? <SelectionBarAction icon={FolderDown} label={fittingLabel(t({ ko: '파일함에 저장', en: 'Save to files' }), items.length)} onClick={() => transfer.saveAllToFiles(compositeHashes, onDone)} /> : null}
     </>
   )

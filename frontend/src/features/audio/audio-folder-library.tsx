@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent, type Keyboard
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
-import { ArrowDown, ArrowUp, AudioLines, Download, Folder, FolderInput, FolderOpen, FolderUp, MoreHorizontal, Music, Pause, Pencil, Play, Plus, RefreshCw, Reply, Search, Trash2, Unlink, Upload } from 'lucide-react'
+import { ArrowDown, ArrowUp, AudioLines, Download, Folder, FolderInput, FolderOpen, FolderUp, MoreHorizontal, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, Trash2, Unlink, Upload } from 'lucide-react'
 import { CONTENT_PERMISSIONS, type StoredAudioSubfolder, type StoredAudioTrack, type StoredAudioTrackSortKey, type StoredFileEntry } from '@conai/shared'
 import { MoveDialog, NameDialog } from '@/components/common/entry-dialogs'
 import { PageToolbar } from '@/components/common/page-toolbar'
@@ -28,7 +28,7 @@ import { useAudioPlayerFor, useAudioPlayerKey } from '@/features/audio/audio-pla
 import { SendToAudioDialog, useCanSendToAudio } from '@/features/audio/send-to-audio-dialog'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
-import { useChatReferenceEntry } from '@/features/codex-chat/chat-reference'
+import { ChatReferenceSelectionAction, useChatReferenceEntry } from '@/features/codex-chat/chat-reference'
 import { pageAction, pageArray, pageChoice, pageObject, pageText } from '@/features/codex-chat/page-action-helpers'
 import { useChatPageDataPermissions } from '@/features/codex-chat/use-chat-page-permissions'
 import { useI18n } from '@/i18n'
@@ -356,7 +356,6 @@ export function AudioFolderLibrary() {
     { key: 'open', label: t({ ko: '열기', en: 'Open' }), icon: FolderOpen, onSelect: () => onNavigate(folder.id) },
     onStore ? { key: 'open-store', label: t({ ko: '파일함에서 열기', en: 'Open in Files' }), icon: FolderOpen, onSelect: () => onStore(folder.id) } : null,
   ]
-  const selectionReference = reference({ kind: 'files', entries: selected.map(trackEntry) })
   const trackMenu = (track: StoredAudioTrack): ActionMenuEntry[] => [
     canSendAudio && { key: 'audio', label: t({ ko: '오디오 작업실로 보내기', en: 'Send to Audio' }), icon: AudioLines, onSelect: () => setAudioSend([track]) },
     { key: 'download', label: t({ ko: '다운로드', en: 'Download' }), icon: Download, onSelect: () => triggerBrowserDownload(storedFileDownloadUrl(track.id), track.name) },
@@ -685,7 +684,7 @@ export function AudioFolderLibrary() {
         actions={(
           <>
             {canSendAudio ? <SelectionBarAction icon={AudioLines} label={t({ ko: '오디오 작업실로 보내기', en: 'Send to Audio' })} disabled={working} onClick={() => setAudioSend(selected)} /> : null}
-            {selectionReference ? <SelectionBarAction icon={Reply} label={selectionReference.label} onClick={() => { selectionReference.onSelect(); setSelected([]) }} /> : null}
+            {selected.length > 0 ? <ChatReferenceSelectionAction target={{ kind: 'files', entries: selected.map(trackEntry) }} onPress={() => setSelected([])} /> : null}
             {canOrganize ? <SelectionBarAction icon={FolderInput} label={t({ ko: '이동', en: 'Move' })} disabled={working} onClick={() => openMove(selected)} /> : null}
             {canDelete ? <SelectionBarAction icon={Trash2} label={t({ ko: '삭제', en: 'Delete' })} variant="destructive" disabled={working} onClick={() => void remove(selected.map((track) => track.id))} /> : null}
           </>

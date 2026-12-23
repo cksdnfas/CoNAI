@@ -23,6 +23,7 @@ import {
   CodexChatContext,
   CodexChatDraftsContext,
   CodexChatLiveContext,
+  CodexChatMenuActionsContext,
   CodexChatReferenceContext,
   codexChatHistoryQueryKey,
   codexChatMediaQueryKey,
@@ -39,6 +40,7 @@ import {
   type CodexChatPendingChat,
   type CodexChatLiveReply,
   type CodexChatLiveTurn,
+  type CodexChatMenuActions,
   type CodexChatReferenceApi,
   type CodexChatView,
 } from './codex-chat-context'
@@ -862,14 +864,23 @@ export function CodexChatProvider({ children }: PropsWithChildren) {
 
   const referencePanelOpen = canUse && isPanelOpen
   const referenceApi = useMemo<CodexChatReferenceApi>(() => ({ canUse, panelOpen: referencePanelOpen, openPanel, closePanel, setListOpen: showList, draftMediaAttachments, addMediaAttachments, toggleMediaAttachment, draftPostRefs, togglePostReference, draftAttachments, addAttachments, removeAttachment, focusMessage }), [canUse, referencePanelOpen, openPanel, closePanel, showList, draftMediaAttachments, addMediaAttachments, toggleMediaAttachment, draftPostRefs, togglePostReference, draftAttachments, addAttachments, removeAttachment, focusMessage])
+  const panelOpenRef = useRef(referencePanelOpen)
+  panelOpenRef.current = referencePanelOpen
+  const menuActions = useMemo<CodexChatMenuActions>(() => ({
+    canUse, openPanel, closePanel, setListOpen: showList, addMediaAttachments, toggleMediaAttachment, togglePostReference, addAttachments, removeAttachment,
+    isPanelOpen: () => panelOpenRef.current,
+    latest: () => ({ panelOpen: panelOpenRef.current, draftMediaAttachments: mediaAttachmentsRef.current, draftPostRefs: postRefsRef.current, draftAttachments: attachmentsRef.current }),
+  }), [canUse, openPanel, closePanel, showList, addMediaAttachments, toggleMediaAttachment, togglePostReference, addAttachments, removeAttachment])
 
   return (
     <CodexChatContext.Provider value={api}>
       <CodexChatDraftsContext.Provider value={drafts}>
         <CodexChatReferenceContext.Provider value={referenceApi}>
-          <ChatLiveStateProvider turns={liveTurns}>
-            <CodexChatLiveContext.Provider value={liveTurns}>{children}</CodexChatLiveContext.Provider>
-          </ChatLiveStateProvider>
+          <CodexChatMenuActionsContext.Provider value={menuActions}>
+            <ChatLiveStateProvider turns={liveTurns}>
+              <CodexChatLiveContext.Provider value={liveTurns}>{children}</CodexChatLiveContext.Provider>
+            </ChatLiveStateProvider>
+          </CodexChatMenuActionsContext.Provider>
         </CodexChatReferenceContext.Provider>
       </CodexChatDraftsContext.Provider>
     </CodexChatContext.Provider>

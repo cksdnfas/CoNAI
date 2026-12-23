@@ -3,7 +3,7 @@ import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useNavigate } from 'react-router-dom'
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AudioLines, ClipboardPaste, Download, FilePlus, Folder, FolderOpen, FolderUp, FolderInput, FolderPlus, LayoutGrid, List, Pencil, Puzzle, RefreshCw, Reply, Scissors, Search, Tags, Trash2, Upload } from 'lucide-react'
+import { AudioLines, ClipboardPaste, Download, FilePlus, Folder, FolderOpen, FolderUp, FolderInput, FolderPlus, LayoutGrid, List, Pencil, Puzzle, RefreshCw, Scissors, Search, Tags, Trash2, Upload } from 'lucide-react'
 import type { FileSearchStatus, StoredFileEntry, StoredFileSearchHit } from '@conai/shared'
 import { PageWithSidebar } from '@/components/common/page-with-sidebar'
 import { PageToolbar } from '@/components/common/page-toolbar'
@@ -27,7 +27,8 @@ import { Text } from '@/components/ui/text'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { SendToAudioDialog, useCanSendToAudio } from '@/features/audio/send-to-audio-dialog'
 import { useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
-import { useChatReferenceEntry } from '@/features/codex-chat/chat-reference'
+import { ChatReferenceSelectionAction } from '@/features/codex-chat/chat-reference'
+import { useCodexChatMenuActions } from '@/features/codex-chat/codex-chat-context'
 import { pageAction, pageArray, pageChoice, pageObject, pageText } from '@/features/codex-chat/page-action-helpers'
 import { useChatPageDataPermissions } from '@/features/codex-chat/use-chat-page-permissions'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
@@ -243,7 +244,7 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
   const audioSelection = selection.length > 0 && selection.every((entry) => entry.kind === 'file' && mediaKind(entry) === 'audio')
   const selectedFiles = selection.filter((entry) => entry.kind === 'file')
   // "채팅에 참조": files go on the chat's next message, the same reference as the paperclip's 파일함 tab.
-  const selectionReference = useChatReferenceEntry()({ kind: 'files', entries: selectedFiles }, () => setSelected([]))
+  const canReferenceSelection = useCodexChatMenuActions()?.canUse === true && selectedFiles.length > 0
   const itemMenu = useItemMenu()
   const startTagJob = useStartMediaTagJob()
   // A name edited in place needs its item on this page; once it is gone (another page, a delete, a search) the draft goes too.
@@ -768,9 +769,9 @@ export function FileBrowser({ parentId, onNavigate, onPick, pickLabel, pickFolde
           selectedCount={selected.length}
           onClear={() => setSelected([])}
           responsiveActions
-          actions={canOrganize || canDelete || (canSendAudio && audioSelection) || selectionReference ? (
+          actions={canOrganize || canDelete || (canSendAudio && audioSelection) || canReferenceSelection ? (
             <>
-              {selectionReference ? <SelectionBarAction icon={Reply} label={selectionReference.label} onClick={selectionReference.onSelect} /> : null}
+              {canReferenceSelection ? <ChatReferenceSelectionAction target={{ kind: 'files', entries: selectedFiles }} onAccepted={() => setSelected([])} /> : null}
               {canSendAudio && audioSelection ? <SelectionBarAction icon={AudioLines} label={t({ ko: '오디오로 보내기', en: 'Send to Audio' })} disabled={busy} onClick={() => setAudioSend(selection)} /> : null}
               <FileSelectionActions files={selectedFiles} selectedCount={selected.length} disabled={busy} onDone={() => setSelected([])} />
               {canOrganize ? <SelectionBarAction icon={Pencil} label={t({ ko: '이름 변경', en: 'Rename' })} disabled={selection.length !== 1 || busy} onClick={() => setNameDialog({ id: selection[0].id, name: selection[0].name, inline: !searching })} /> : null}

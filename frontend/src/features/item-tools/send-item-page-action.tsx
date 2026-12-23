@@ -4,7 +4,7 @@ import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { SEND_ITEM_PRIORITY, useChatPageRegistration } from '@/features/codex-chat/chat-page-context'
-import { CodexChatReferenceContext } from '@/features/codex-chat/codex-chat-context'
+import { CodexChatMenuActionsContext, CodexChatReferenceContext } from '@/features/codex-chat/codex-chat-context'
 import { pageAction, pageChoice, pageObject, pageText } from '@/features/codex-chat/page-action-helpers'
 import { usePluginMediaPages } from '@/features/plugins/use-plugin-pages'
 import { useI18n } from '@/i18n'
@@ -52,5 +52,9 @@ function SendItemRegistration() {
 /** The assistant's `page.send_item`: an item in view goes to another page through the entry its ⋯ list has. */
 export function SendItemPageAction() {
   // Without the chat's state, opening the page leaves a phone's chat panel open: its reply is still running.
-  return <CodexChatReferenceContext.Provider value={null}><SendItemRegistration /></CodexChatReferenceContext.Provider>
+  return (
+    <CodexChatReferenceContext.Provider value={null}>
+      <CodexChatMenuActionsContext.Provider value={null}><SendItemRegistration /></CodexChatMenuActionsContext.Provider>
+    </CodexChatReferenceContext.Provider>
+  )
 }

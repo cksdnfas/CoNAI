@@ -16,6 +16,8 @@ export const CODEX_CHAT_ROUTE = '/chat'
 export const CODEX_CHAT_THREADS_QUERY_KEY = ['codex-chat-threads'] as const
 /** The side panel docks beside the page from this width (Tailwind `lg`); below it the panel covers the screen. */
 export const CHAT_DOCK_MIN_WIDTH_PX = 1024
+/** The width at this moment, for a press; what renders by it uses `useMinWidth`. */
+export const isChatDockWidth = () => window.matchMedia(`(min-width: ${CHAT_DOCK_MIN_WIDTH_PX}px)`).matches
 
 export function codexChatThreadQueryKey(threadId: number | null) {
   return ['codex-chat-thread', threadId] as const
@@ -229,6 +231,17 @@ export type CodexChatReferenceApi = {
 export const CodexChatReferenceContext = createContext<CodexChatReferenceApi | null>(null)
 
 /**
+ * The same slice for menus and page jumps, which act on a press: `latest` reads the panel and the draft of that moment,
+ * so a page that owns a menu does not re-render when they change.
+ */
+export type CodexChatMenuActions = Pick<CodexChatReferenceApi, 'canUse' | 'openPanel' | 'closePanel' | 'setListOpen' | 'addMediaAttachments' | 'toggleMediaAttachment' | 'togglePostReference' | 'addAttachments' | 'removeAttachment'> & {
+  isPanelOpen: () => boolean
+  latest: () => Pick<CodexChatReferenceApi, 'panelOpen' | 'draftMediaAttachments' | 'draftPostRefs' | 'draftAttachments'>
+}
+
+export const CodexChatMenuActionsContext = createContext<CodexChatMenuActions | null>(null)
+
+/**
  * The composer text of each chat (chats without one are left out), on its own context: typing re-renders only what
  * shows a draft, not every useCodexChat consumer across the app.
  */
@@ -256,6 +269,10 @@ export function useCodexChatLiveState() {
 
 export function useCodexChatReference() {
   return useContext(CodexChatReferenceContext)
+}
+
+export function useCodexChatMenuActions() {
+  return useContext(CodexChatMenuActionsContext)
 }
 
 export function useCodexChat() {

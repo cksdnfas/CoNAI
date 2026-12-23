@@ -3,6 +3,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type
 import { useQueryClient } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
 import { useOverlayBackClose } from '@/components/ui/use-overlay-back-close'
+import { ImageViewCloseContext } from '@/features/item-tools/use-open-page'
 import type { ImageRecord } from '@/types/image'
 import {
   ImageViewModalContext,
@@ -524,27 +525,29 @@ export function ImageViewModalProvider({ children }: PropsWithChildren) {
 
   return (
     <ImageViewModalContext.Provider value={contextValue}>
-      {children}
-      {modalState.compositeHash && (canViewImages || activeSourceItem?.detail_url) ? (
-        <Suspense fallback={null}>
-          <ImageViewModalOverlayLazy
-            compositeHash={modalState.compositeHash}
-            initialImage={activeSourceItem}
-            activeIndex={activeIndex}
-            totalCount={modalState.compositeHashes.length}
-            sequenceTotal={modalState.sequenceTotal}
-            sequenceHasMore={modalState.sequenceHasMore}
-            openSessionId={modalState.openSessionId}
-            canViewPrevious={canViewPrevious}
-            canViewNext={canViewNext}
-            accessOptions={modalState.accessOptions}
-            dialogRef={dialogRef}
-            onClose={closeImageView}
-            onViewPrevious={viewPreviousImage}
-            onViewNext={viewNextImage}
-          />
-        </Suspense>
-      ) : null}
+      <ImageViewCloseContext.Provider value={closeImageView}>
+        {children}
+        {modalState.compositeHash && (canViewImages || activeSourceItem?.detail_url) ? (
+          <Suspense fallback={null}>
+            <ImageViewModalOverlayLazy
+              compositeHash={modalState.compositeHash}
+              initialImage={activeSourceItem}
+              activeIndex={activeIndex}
+              totalCount={modalState.compositeHashes.length}
+              sequenceTotal={modalState.sequenceTotal}
+              sequenceHasMore={modalState.sequenceHasMore}
+              openSessionId={modalState.openSessionId}
+              canViewPrevious={canViewPrevious}
+              canViewNext={canViewNext}
+              accessOptions={modalState.accessOptions}
+              dialogRef={dialogRef}
+              onClose={closeImageView}
+              onViewPrevious={viewPreviousImage}
+              onViewNext={viewNextImage}
+            />
+          </Suspense>
+        ) : null}
+      </ImageViewCloseContext.Provider>
     </ImageViewModalContext.Provider>
   )
 }

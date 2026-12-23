@@ -6,6 +6,7 @@ import { useLocation } from 'react-router-dom'
 import { ImageIcon, Play, Reply } from 'lucide-react'
 import type { StoredFileEntry } from '@conai/shared'
 import { useMediaHoverPreview } from '@/components/common/media-hover-preview'
+import { SelectionBarAction } from '@/components/common/selection-action-bar'
 import type { ActionMenuAction } from '@/components/ui/action-menu'
 import { IconButton } from '@/components/ui/icon-button'
 import { useSnackbar } from '@/components/ui/snackbar-context'
@@ -16,7 +17,7 @@ import { buildApiUrl } from '@/lib/api-url'
 import { getCodexChatThreadMedia, type ChatMediaAttachment, type CodexChatMediaItem } from '@/lib/api-codex-chat'
 import { useMinWidth } from '@/lib/use-min-width'
 import { cn } from '@/lib/utils'
-import { CHAT_DOCK_MIN_WIDTH_PX, CODEX_CHAT_ROUTE, codexChatMediaQueryKey, useCodexChatReference, type ChatPostReference } from './codex-chat-context'
+import { CHAT_DOCK_MIN_WIDTH_PX, CODEX_CHAT_ROUTE, codexChatMediaQueryKey, isChatDockWidth, useCodexChatMenuActions, useCodexChatReference, type ChatPostReference, type CodexChatMenuActions } from './codex-chat-context'
 
 /**
  * "참조": attach a library image seen in the chat to the next message (it goes along as an app-media attachment, the
@@ -72,66 +73,115 @@ export type ChatReferenceTarget =
   | { kind: 'media'; items: ChatMediaAttachment[]; delivered?: boolean }
   | { kind: 'post'; item: ChatPostReference }
 
+type ChatReferenceEntry = ActionMenuAction & { label: string }
+
+function isReferenced(target: ChatReferenceTarget, { draftAttachments, draftMediaAttachments, draftPostRefs }: ReturnType<CodexChatMenuActions['latest']>) {
+  if (target.kind === 'files') return target.entries.every((entry) => draftAttachments.some((file) => file.id === entry.id))
+  if (target.kind === 'media') return target.items.every(({ compositeHash }) => draftMediaAttachments.some((item) => item.compositeHash === compositeHash))
+  return draftPostRefs.some((item) => item.postId === target.item.postId && item.commentId === target.item.commentId)
+}
+
+/** Outside the hook: the React Compiler skips a hook with a getter in it. */
+function buildChatReferenceEntry(target: ChatReferenceTarget, { chat, panelOpenAtRender, pathname, t, showSnackbar, openPage, onAccepted }: {
+  chat: CodexChatMenuActions
+  panelOpenAtRender: boolean
+  pathname: string
+  t: ReturnType<typeof useI18n>['t']
+  showSnackbar: ReturnType<typeof useSnackbar>['showSnackbar']
+  openPage: ReturnType<typeof useOpenPage>
+  onAccepted?: () => void
+}): ChatReferenceEntry {
+  // What the label said when it was last read (a menu reads it as it opens): the press does that. Null when code runs the
+  // entry without showing it, which only ever adds.
+  let shownActive: boolean | null = null
+  /** False when the attachment limit refused it; the provider already said why. */
+  const change = () => {
+    const latest = chat.latest()
+    if (target.kind === 'post') {
+      if (isReferenced(target, latest) === (shownActive === true)) chat.togglePostReference(target.item)
+      return true
+    }
+    if (!shownActive) return target.kind === 'media' ? chat.addMediaAttachments(target.items) : chat.addAttachments(target.entries)
+    if (target.kind === 'files') target.entries.forEach((entry) => chat.removeAttachment(entry.id))
+    else target.items.filter(({ compositeHash }) => latest.draftMediaAttachments.some((item) => item.compositeHash === compositeHash)).forEach(chat.toggleMediaAttachment)
+    return true
+  }
+  return {
+    key: 'chat-reference',
+    icon: Reply,
+    get label() {
+      shownActive = isReferenced(target, chat.latest())
+      return shownActive ? t({ ko: '채팅 참조 빼기', en: 'Remove chat reference' }) : t({ ko: '채팅에 참조', en: 'Reference in chat' })
+    },
+    onSelect: () => {
+      if (!change()) return
+      onAccepted?.()
+      if (shownActive) return
+      // Code that runs the entry (the audio workspace) may have opened the panel itself since its press: the panel of then counts.
+      const panelOpen = shownActive === null ? panelOpenAtRender : chat.isPanelOpen()
+      const wide = isChatDockWidth()
+      if (panelOpen && wide && pathname !== CODEX_CHAT_ROUTE) return
+      // The chat is on screen already, or is the phone panel right under the image viewer.
+      const chatIsHere = pathname === CODEX_CHAT_ROUTE || pathname === '/wallpaper/runtime' || panelOpen
+      if (wide && !chatIsHere) {
+        chat.setListOpen(false)
+        chat.openPanel()
+        return
+      }
+      showSnackbar({
+        message: t({ ko: '채팅에 참조했어', en: 'Referenced in chat' }),
+        action: chatIsHere ? undefined : {
+          label: t({ ko: '채팅 열기', en: 'Open chat' }),
+          // Not the panel: on a phone it would open under the image viewer.
+          onClick: () => { chat.setListOpen(false); openPage(CODEX_CHAT_ROUTE) },
+        },
+      })
+    },
+  }
+}
+
+/** Read on each render without subscribing; memoized, it would keep its first answer. */
+function usePanelOpenAtRender(chat: CodexChatMenuActions | null) {
+  'use no memo'
+  return chat?.isPanelOpen() === true
+}
+
 /**
  * "채팅에 참조" outside the chat, as a menu entry: puts the target on the next message (a chip over the composer), or
  * takes it off again. A closed chat opens beside a wide page; on a phone, where it would cover the page, a message
  * offers it instead. The target goes to the returned function, so a list calls the hook once; null when it does not apply.
- * `onAccepted` runs unless the attachment limit refused the target.
+ * `onAccepted` runs unless the attachment limit refused the target. A button that stays on screen is a
+ * ChatReferenceSelectionAction instead: this one does not re-render with the chat.
  */
-export function useChatReferenceEntry(onLeave?: () => void): (target: ChatReferenceTarget, onAccepted?: () => void) => (ActionMenuAction & { label: string }) | null {
+export function useChatReferenceEntry(onLeave?: () => void) {
+  return useReferenceEntry(useCodexChatMenuActions(), onLeave)
+}
+
+function useReferenceEntry(chat: CodexChatMenuActions | null, onLeave?: () => void): (target: ChatReferenceTarget, onAccepted?: () => void) => ChatReferenceEntry | null {
   const { t } = useI18n()
   const { showSnackbar } = useSnackbar()
   const { canViewImages } = useImagePermissions()
   const { pathname } = useLocation()
-  const chat = useCodexChatReference()
-  const docked = useChatDockedBesidePage()
-  const wide = useMinWidth(CHAT_DOCK_MIN_WIDTH_PX)
+  const panelOpenAtRender = usePanelOpenAtRender(chat)
   const openPage = useOpenPage(onLeave)
 
   return (target, onAccepted) => {
     if (!chat?.canUse) return null
     if (target.kind === 'media' && ((!canViewImages && !target.delivered) || target.items.length === 0)) return null
     if (target.kind === 'files' && target.entries.length === 0) return null
-    const active = target.kind === 'files'
-      ? target.entries.every((entry) => chat.draftAttachments.some((file) => file.id === entry.id))
-      : target.kind === 'media'
-        ? target.items.every(({ compositeHash }) => chat.draftMediaAttachments.some((item) => item.compositeHash === compositeHash))
-        : chat.draftPostRefs.some((item) => item.postId === target.item.postId && item.commentId === target.item.commentId)
-    /** False when the attachment limit refused it; the provider already said why. */
-    const toggle = () => {
-      if (target.kind === 'media' && !active) return chat.addMediaAttachments(target.items)
-      if (target.kind === 'files' && !active) return chat.addAttachments(target.entries)
-      if (target.kind === 'media') target.items.forEach(chat.toggleMediaAttachment)
-      else if (target.kind === 'files') target.entries.forEach((entry) => chat.removeAttachment(entry.id))
-      else chat.togglePostReference(target.item)
-      return true
-    }
-    return {
-      key: 'chat-reference',
-      icon: Reply,
-      label: active ? t({ ko: '채팅 참조 빼기', en: 'Remove chat reference' }) : t({ ko: '채팅에 참조', en: 'Reference in chat' }),
-      onSelect: () => {
-        if (!toggle()) return
-        onAccepted?.()
-        if (active || docked) return
-        // The chat is on screen already, or is the phone panel right under the image viewer.
-        const chatIsHere = pathname === CODEX_CHAT_ROUTE || pathname === '/wallpaper/runtime' || chat.panelOpen
-        if (wide && !chatIsHere) {
-          chat.setListOpen(false)
-          chat.openPanel()
-          return
-        }
-        showSnackbar({
-          message: t({ ko: '채팅에 참조했어', en: 'Referenced in chat' }),
-          action: chatIsHere ? undefined : {
-            label: t({ ko: '채팅 열기', en: 'Open chat' }),
-            // Not the panel: on a phone it would open under the image viewer.
-            onClick: () => { chat.setListOpen(false); openPage(CODEX_CHAT_ROUTE) },
-          },
-        })
-      },
-    }
+    return buildChatReferenceEntry(target, { chat, panelOpenAtRender, pathname, t, showSnackbar, openPage, onAccepted })
   }
+}
+
+/** "채팅에 참조" in a selection bar: follows the chat's draft while the bar is up. `onPress` runs even when the limit refused the target. */
+export function ChatReferenceSelectionAction({ target, formatLabel, onAccepted, onPress }: {
+  target: ChatReferenceTarget; formatLabel?: (label: string) => string; onAccepted?: () => void; onPress?: () => void
+}) {
+  const chat = useCodexChatReference()
+  const reference = useReferenceEntry(chat && { ...chat, isPanelOpen: () => chat.panelOpen, latest: () => chat })(target, onAccepted)
+  if (!reference) return null
+  const { label, onSelect } = reference
+  return <SelectionBarAction icon={Reply} label={formatLabel ? formatLabel(label) : label} onClick={() => { onSelect(); onPress?.() }} />
 }
 
 /** "참조" for images outside the chat (library tiles, the image viewer): only while the docked chat is beside them. */
