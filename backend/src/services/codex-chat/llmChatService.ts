@@ -53,6 +53,7 @@ import { redactChatRequestBody, saveChatRequestCapture } from './chatRequestCapt
 import { ChatGroupStore, groupLimitsOf } from './chatGroupStore'
 import { buildGroupLlmMessages, groupSummaryOn, readGroupReplyHistory, withoutStaleWakes, type GroupHistory } from './groupChatContext'
 import { skipThreadGenerationReactions } from './chatReplyRegistry'
+import { skillLoopStuck } from './chatSkillLoop'
 import { isChatOrderRunning, stopChatOrderRun } from './chatOrderRuns'
 import { cancelJudgeFollowUp, endJudgedTurn, judgeAfterReply, judgeBeforeReply, judgeDirectiveText, judgeSetupOf, readReplyHistory, type JudgedTurn } from './chatJudge'
 import { withSemanticContext, type JudgedContext } from './chatJudgeContext'
@@ -594,7 +595,7 @@ async function streamReply(turn: LlmTurn, requester: McpRequester, profile: Chat
     let turnStart = messages.length
     let wrapUp = false
     // Research carries its own count of the same limit (ChatResearchExecution); a chat reply reads it as it starts.
-    const toolRounds = turn.research ? turn.research.maxTurns - 1 : chatToolRoundLimit()
+    let toolRounds = turn.research ? turn.research.maxTurns - 1 : chatToolRoundLimit()
     for (let round = 1; ; round += 1) {
       turn.controller.signal.throwIfAborted()
       if (turn.research && !turn.research.canCallModel()) return
@@ -666,6 +667,7 @@ async function streamReply(turn: LlmTurn, requester: McpRequester, profile: Chat
           canRetry: () => turn.text.length === (turn.continuing?.length ?? 0) && turn.reasoning.length === 0,
           stopLoops: true,
           maxToolRounds: toolRounds,
+          toolsDone: () => skillLoopStuck(chatContext),
           research: turn.research,
           usage: { purpose: 'chat', profileId: profile.id, threadId: turn.threadId, replyId: chatContext?.replyId, round: target.transport ? null : round },
           callTool: bridge ? async (name, args, id, nested?: boolean) => {
@@ -765,6 +767,8 @@ async function streamReply(turn: LlmTurn, requester: McpRequester, profile: Chat
           ? (await runToolCall(turn, bridge, call, profile.toolOutputLimit, images)).text
           : chatProposalToolRefusal(chatContext, target) ?? (blocked.has(target) ? `${target} is not available in this reply.` : `Unknown or not permitted tool: ${target}`) })
       }
+      // Stuck loading one skill over and over: its tools end as if the budget were used up, and it answers in text.
+      if (skillLoopStuck(chatContext)) toolRounds = Math.min(toolRounds, round)
       // An order is done once its job went through: what the model would say about it is never shown.
       if (turn.order && [...turn.toolCalls.values()].some((call) => call.status === 'completed' && turn.order!.done(call))) return
       // Tool messages carry text only, so images ride in a user message right after them (this request only).

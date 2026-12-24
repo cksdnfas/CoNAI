@@ -607,4 +607,30 @@ test('chat diagnostics: capture, read-time permissions, alternatives, branches a
       assert.match(call.output ?? '', /Call use_skill again/)
     } finally { ChatSkillStore.delete(skill.id) }
   })
+
+  await t.test('skills: the same call over and over is refused, then the reply has to answer', async (s) => {
+    const { ChatSkillStore } = await import('../src/services/codex-chat/chatSkills')
+    const skill = ChatSkillStore.create({ name: 'Loop', description: 'Always.', instructions: 'LOOP_BODY' })
+    ChatProfileStore.update(profile.id, { skillIds: [skill.id] })
+    // Another tool in between starts the count over; after it the model never stops by itself.
+    const script = ['use_skill', 'use_skill', 'get_chat_settings']
+    const sent: Array<{ messages: ChatCompletionMessage[]; tool_choice?: string }> = []
+    s.mock.method(globalThis, 'fetch', async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      sent.push(body)
+      const name = script[sent.length - 1] ?? 'use_skill'
+      return Response.json({ choices: [body.tool_choice === 'none'
+        ? { message: { content: 'answered' }, finish_reason: 'stop' }
+        : { message: { content: '', tool_calls: [{ id: `call-${sent.length}`, type: 'function', function: { name, arguments: name === 'use_skill' ? '{"name":"Loop"}' : '{}' } }] }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10 } })
+    })
+    try {
+      await LlmChatService.sendMessage(requester, thread(), 'go', () => {})
+      const reply = CodexChatStore.listMessages(threadId).at(-1)!
+      const results = sent.at(-1)!.messages.filter((message) => message.role === 'tool').map((message) => String(message.content)).slice(-7)
+      assert.deepEqual(results.map((text) => text.includes('LOOP_BODY')), [true, true, false, true, true, false, false])
+      assert.match(results.at(-1)!, /same use_skill call/)
+      assert.equal(reply.status, 'completed', reply.error ?? '')
+      assert.equal(reply.content, 'answered')
+    } finally { ChatSkillStore.delete(skill.id) }
+  })
 })

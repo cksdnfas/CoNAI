@@ -401,6 +401,8 @@ async function requestChatCompletion(meter: { sent: boolean; usage: LlmTokenCoun
   /** 'none': the tools stay in the request (and the prompt cache) but the model must answer in text. */
   toolChoice?: 'none'
   maxToolRounds?: number
+  /** pi: ends the run's tools before the round limit, asked after each round (see skillLoopStuck). */
+  toolsDone?: () => boolean
   research?: import('./chatResearch').ChatResearchExecution
   /** Hang up on a model that starts looping and cut the loop off (finishReason 'repetition', see repetitionGuard). */
   stopLoops?: boolean

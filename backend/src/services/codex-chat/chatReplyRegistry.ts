@@ -5,7 +5,7 @@ import { bindKnowledgeGenerationOperation } from '../posts/knowledge/knowledgeTa
 
 export type ReplyRouteInput = { messageId?: number; recipients?: ChatRecipient[] }
 /** `onCard`: the running reply's stream, told of each card it stores (headless runs have none). */
-type ReplyHandler = { context: ChatExecutionContext; signal: AbortSignal; route: (input: ReplyRouteInput) => ChatMessageRouting; onCard?: (proposal: ChatProposal) => void }
+type ReplyHandler = { context: ChatExecutionContext; signal: AbortSignal; route: (input: ReplyRouteInput) => ChatMessageRouting; onCard?: (proposal: ChatProposal) => void; repeated?: { key: string; count: number } }
 const replies = new Map<string, ReplyHandler>()
 const finishedListeners = new Set<(context: ChatExecutionContext) => void>()
 
@@ -48,6 +48,17 @@ export function requireActiveChatReply(context: ChatExecutionContext | undefined
     throw new Error('This reply has ended or was interrupted. No new action can be routed from it.')
   }
   return entry
+}
+
+/** Counts a call the reply makes again right after itself; `key` null (any other call) starts over. */
+export function countRepeatedCall(context: ChatExecutionContext | undefined, key: string | null) {
+  const entry = context?.replyId ? replies.get(context.replyId) : undefined
+  if (entry) entry.repeated = key === null ? undefined : { key, count: entry.repeated?.key === key ? entry.repeated.count + 1 : 1 }
+}
+
+/** How many times in a row the reply has made its latest counted call. */
+export function repeatedCallCount(context: ChatExecutionContext | undefined) {
+  return (context?.replyId ? replies.get(context.replyId)?.repeated?.count : undefined) ?? 0
 }
 
 export function routeChatReply(context: ChatExecutionContext | undefined, input: ReplyRouteInput) {

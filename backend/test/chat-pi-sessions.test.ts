@@ -331,6 +331,18 @@ test('pi sessions: tool rounds, forked turns, failures leave no trace, compactio
       assert.deepEqual(calls, ['lookup'], 'the written call never runs')
       assert.doesNotMatch(streamed, /DSML/)
     }
+
+    // The caller can end the tools before the limit (a reply stuck on one skill).
+    mock.requests.length = 0
+    mock.script.push({ kind: 'tool' }, { kind: 'text', text: 'Stopped early.' })
+    const stopped = await streamPiChatCompletion({
+      target: target({ resumeId: sessionId, onDone: (id) => { sessionId = id } }),
+      messages: [{ role: 'system', content: 'You are a test.' }, { role: 'user', content: 'stuck' }],
+      tools, signal: new AbortController().signal, maxToolRounds: 4, toolsDone: () => true,
+      callTool: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
+    })
+    assert.match(stopped.content, /Stopped early\./)
+    assert.deepEqual(mock.requests.map((request) => request.tools.length), [1, 0])
   })
 
   await t.test('with codemode on, a script\'s calls run through CoNAI and stop at the per-script cap', async () => {

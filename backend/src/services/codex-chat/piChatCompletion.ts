@@ -521,6 +521,7 @@ async function runPiChatCompletion(params: {
   callTool?: (name: string, args: Record<string, unknown>, id: string, nested?: boolean) => Promise<ChatMcpToolResult>
   catalogued?: ReadonlySet<string>
   maxToolRounds?: number
+  toolsDone?: () => boolean
   stopLoops?: boolean
   research?: import('./chatResearch').ChatResearchExecution
 }): Promise<ChatCompletionResult> {
@@ -743,7 +744,7 @@ async function runPiChatCompletion(params: {
     // Past the budget the tools go (from the next turn, as pi applies it), so the model has to answer in text.
     if (event.type === 'turn_end' && (params.research
       ? params.research.finalNativeTurn(Boolean(produced.at(-1)?.content.some(part => part.type === 'toolCall')))
-      : round >= toolRounds)) {
+      : round >= toolRounds || params.toolsDone?.())) {
       agent.setActiveToolsByName([])
       recovering = false
       if (!params.research) budgetSpent = true

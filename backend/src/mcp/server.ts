@@ -53,6 +53,7 @@ import { ChatGenerationPresetStore } from '../services/codex-chat/chatGeneration
 import { createToolCatalog, DIRECT_ALLOWLIST_MAX, isDirectChatTool, type ToolCategoryId } from './toolCatalog';
 import { registerAppGuideTools } from './tools/appGuideTools';
 import { chatResultMediaRecorder } from '../services/codex-chat/chatResultMediaGrants';
+import { refuseSkillLoop } from '../services/codex-chat/chatSkillLoop';
 
 type ToolRegistrar = (server: McpServer, context: McpRequestContext) => void;
 // These native result formats contain actual lookup rows, not arbitrary text, echoed inputs or download errors.
@@ -123,6 +124,7 @@ export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_H
             if (!context.research.takeTool()) throw new Error('A summary has no tools. Answer only from the text already supplied.');
           }
           requireMcpToolAccess(context, toolName, input[0] as Record<string, unknown> | undefined);
+          refuseSkillLoop(chatContext, toolName, input[0] as Record<string, unknown> | undefined);
         }
         catch (error) { return { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }; }
         const recordMedia = nativeImageResult ? chatResultMediaRecorder(context, toolName) : undefined;
