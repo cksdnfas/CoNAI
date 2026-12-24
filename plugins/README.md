@@ -21,7 +21,7 @@ Agent PC 1.2 uses the host's admin-only `GET /api/chat-routines/profiles/:profil
 
 Use `api.navigation.open('/chat/routines?newProfile=42')` to preselect a profile or `api.navigation.open('/chat/routines?routine=7')` to edit a routine. Both links open the existing editor without saving or running anything. This requires the updated host and leaves the SDK and assistant approval rules unchanged. The plugin's `agent-pc.select_instance` action accepts `tab: 'routines'` and a help `topic` in addition to the previous views.
 
-Build an example with `node scripts/build-plugin.mjs text-editor`, then upload `build-output/plugins/text-editor.zip` at `/#/settings?section=plugins` and enable it as an administrator.
+Build an example with `node scripts/build-plugin.mjs text-editor`, then upload `build-output/plugins/text-editor.zip` at `/#/extensions` and enable it as an administrator.
 
 [Video Canvas](video-canvas/README.md) is a bundled video editor. Its timeline combines library media, audio candidates, generated takes, overlays, captions, and dissolves. The node view manages Director workflows, seeds, reference inputs, and chained generation. The editor renders MP4 through FFmpeg in a plugin job. The node view uses `join_videos` for the original takes. Both views, 21 page actions, and 13 headless tools share account-scoped storage and revision checks. Connect the open page in chat to work with the selected clip and playhead. Page waits last up to 15 seconds and headless waits last up to 120 seconds. Project deletion requires a person or a commit card. Headless generation proposals wait for a person to approve or discard the proposed take. The plugin uses the existing SDK. For DaSiWa MiniMax H3 Director, expose the Director and a numeric seed as Marked Fields. `workflow_options` detects these fields. A field's role takes precedence over its name. Use `seed` for the numeric seed, `positive` for the generation prompt, `video_input` for the upscale input, and `custom` to opt out of automatic selection.
 
@@ -48,7 +48,7 @@ Profile setup proposals accept `folderId` (`folder_id`) and retain review/confli
 
 ### In-app authoring and distribution
 
-Administrators can create inactive source drafts in Settings → Plugins, copy an installed package for editing, edit text/add/rename/delete files, upload binary assets, review and apply a package, and export a distributable ZIP. Installed exports contain package assets only; server databases, plugin data directories and account settings are never included. The host SDK is included in new drafts and shipped with backend builds (`backend/dist/plugin-sdk`, copied beside portable/SEA applications). Existing drafts keep their SDK until explicitly edited or replaced.
+Administrators can create inactive source drafts in Extensions → Plugins, copy an installed package for editing, edit text/add/rename/delete files, upload binary assets, review and apply a package, and export a distributable ZIP. Installed exports contain package assets only; server databases, plugin data directories and account settings are never included. The host SDK is included in new drafts and shipped with backend builds (`backend/dist/plugin-sdk`, copied beside portable/SEA applications). Existing drafts keep their SDK until explicitly edited or replaced.
 
 All authoring HTTP calls live under `/api/plugins/authoring`, behind the existing authenticated host header/origin check and a live administrator check:
 

@@ -668,7 +668,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 
 ### 채팅 설정 (configure)
 
-화면에서 채팅 프로필은 **채팅 → 프로필**(`/chat/profiles`), 프리셋·표시 블록·로어북은 **채팅 → 자원**(`/chat/resources?tab=presets|blocks|lorebooks`), 루틴은 **채팅 → 루틴**(`/chat/routines`), 판단 기록은 **설정 → 채팅 → 판단 기록**(`/settings?section=chat&group=judge`)에서 관리합니다. 관리자는 **설정 → 채팅**에서 기억·도구 사용(pi codemode 포함)·웹 검색·진단 같은 공용 동작도 바꿉니다. 개인 페르소나·플래그는 **채팅 → 내 설정**(`/chat/mine`) 또는 **설정 → 내 설정 → 페르소나·플래그**입니다. 프로필·자원·루틴·판단 기록은 `page.settings.view`, 내 설정은 `page.chat.view`를 따릅니다. 채팅과 외형 라이브러리는 독립적이며 프로필의 외형 연결은 선택입니다. 제안·저장·관리자 권한 계약은 그대로입니다.
+화면에서 채팅 프로필은 **채팅 → 프로필**(`/chat/profiles`), 프리셋·표시 블록·로어북은 **채팅 → 자원**(`/chat/resources?tab=presets|blocks|lorebooks`), 루틴은 **채팅 → 루틴**(`/chat/routines`), 판단 기록은 **설정 → 채팅 → 판단 기록**(`/settings?section=chat&group=judge`)에서 관리합니다. 관리자는 **설정 → 채팅**에서 기억·도구 사용(pi codemode 포함)·웹 검색·진단 같은 공용 동작도 바꿉니다. 개인 페르소나·플래그는 **채팅 → 내 설정**(`/chat/mine`)에서 관리합니다. 프로필·자원·루틴·판단 기록은 `page.settings.view`, 내 설정은 `page.chat.view`를 따릅니다. 채팅과 외형 라이브러리는 독립적이며 프로필의 외형 연결은 선택입니다. 제안·저장·관리자 권한 계약은 그대로입니다.
 
 채팅 에이전트가 채팅 프로필과 표시 블록의 설정을 읽고, 새 설정을 **제안**하는 도구입니다. `configure` 권한은 채팅 전용이며 관리자 전용입니다. HTTP MCP 키에는 이 권한이 없습니다.
 
@@ -902,9 +902,9 @@ claude mcp list
 
 관리자 1:1 채팅의 `configure` 범위에는 `plugins` 카테고리의 제작 도구가 제공됩니다. `list_plugin_drafts`로 설치된 패키지와 제작 초안을 확인하고, `create_plugin_draft`로 새 패키지 또는 설치된 패키지의 복사본을 만듭니다. `read_plugin_draft`는 파일 목록·리비전과 필요한 텍스트 구간만 읽고, `edit_plugin_draft`는 현재 리비전과 재시도용 요청 ID로 파일 작성·정확한 문구 교체·이름 변경·삭제를 수행합니다. 변경은 비실행 초안에만 저장됩니다.
 
-`prepare_plugin_install`은 저장한 리비전을 검증하여 변경 파일과 관리 화면 링크를 반환합니다. 상태 `needs_human_review`는 설치 성공이 아닙니다. 관리자는 링크를 열어 검토한 패키지를 적용하거나 ZIP으로 내보냅니다. 설치·활성화를 자동 승인하는 도구는 없으며, 외부 HTTP 키·게시판 봇 호출·플러그인 실행 문맥에는 제작 도구를 제공하지 않습니다. 제작 전 `get_app_guide`로 `PLUGIN_DEVELOPMENT`의 필요한 절을 읽습니다. [플러그인 가이드](PLUGINS.md#앱에서-제작수정내보내기)를 참고하세요.
+`prepare_plugin_install`은 저장한 리비전을 검증하여 변경 파일과 플러그인 화면 링크(`/#/extensions?draft=<초안 ID>`)를 반환합니다. 상태 `needs_human_review`는 설치 성공이 아닙니다. 관리자는 링크를 열어 검토한 패키지를 적용하거나 ZIP으로 내보냅니다. 설치·활성화를 자동 승인하는 도구는 없으며, 외부 HTTP 키·게시판 봇 호출·플러그인 실행 문맥에는 제작 도구를 제공하지 않습니다. 제작 전 `get_app_guide`로 `PLUGIN_DEVELOPMENT`의 필요한 절을 읽습니다. [플러그인 가이드](PLUGINS.md#앱에서-제작수정내보내기)를 참고하세요.
 
-`check_plugin_updates({pluginId?})`는 Git 저장소에 연결된 플러그인(전체 또는 하나)의 브랜치·태그가 가리키는 최신 커밋만 확인합니다. 아무것도 내려받거나 설치·활성화하지 않습니다. 결과는 플러그인별 연결 정보(`source`: 저장소·브랜치·설치 커밋·최신 커밋·확인 오류·`updateAvailable`)와 관리 화면 링크이며, 새 커밋이 있으면 상태가 `needs_human_review`, 없으면 `up_to_date`입니다. Git 업데이트는 관리자가 플러그인 관리의 **업데이트 검토**에서 검토하고 적용합니다. `list_plugin_drafts`의 설치 목록에도 연결된 플러그인의 `source`가 포함됩니다. 같은 제작 도구 범위(관리자 1:1 채팅, `configure`)에서만 제공합니다. [Git 저장소에서 설치·업데이트](PLUGINS.md#git-저장소에서-설치업데이트)를 참고하세요.
+`check_plugin_updates({pluginId?})`는 Git 저장소에 연결된 플러그인(전체 또는 하나)의 브랜치·태그가 가리키는 최신 커밋만 확인합니다. 아무것도 내려받거나 설치·활성화하지 않습니다. 결과는 플러그인별 연결 정보(`source`: 저장소·브랜치·설치 커밋·최신 커밋·확인 오류·`updateAvailable`)와 플러그인 화면 링크(`/#/extensions`)이며, 새 커밋이 있으면 상태가 `needs_human_review`, 없으면 `up_to_date`입니다. Git 업데이트는 관리자가 플러그인 관리의 **업데이트 검토**에서 검토하고 적용합니다. `list_plugin_drafts`의 설치 목록에도 연결된 플러그인의 `source`가 포함됩니다. 같은 제작 도구 범위(관리자 1:1 채팅, `configure`)에서만 제공합니다. [Git 저장소에서 설치·업데이트](PLUGINS.md#git-저장소에서-설치업데이트)를 참고하세요.
 
 ## 채팅 프로젝트 파일 도구
 

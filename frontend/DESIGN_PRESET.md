@@ -299,9 +299,9 @@ buttons up one tone.
   whose first step is the page (files, groups, posts). Tabs over a list inside the page sit in a
   TextTabs row right under the toolbar (posts). Chat's 자원 screen switches 프리셋 / 표시 블록 / 로어북 with a
   SegmentedControl below the workspace row. The generation and 캐릭터 pages lead with their view switch instead,
-  since it names the page; 캐릭터 switches 외형 라이브러리 / 캐릭터 카탈로그 (needs `content.read`) / 그림 스타일 / RefMod.
-  The toolbar stays one row on a desktop (1280px and up): a long view switch uses short names below `2xl` (외형 · 카탈로그 ·
-  스타일), a folder path beside one sits over the list, and what the list shows now (search or filter results) is the
+  since it names the page; 캐릭터 switches 외형 라이브러리 / 캐릭터 카탈로그 (needs `content.read`) and 스타일 switches
+  그림 스타일 / RefMod.
+  The toolbar stays one row on a desktop (1280px and up): a folder path beside a view switch sits over the list, and what the list shows now (search or filter results) is the
   list's own group heading, not a second title in the toolbar. A page that is one screen of a workspace row still opens with its
   own PageToolbar: 예약 작업 and 채팅 › 루틴 show their name, the count and one worded create key.
   A page root takes the full content width (no

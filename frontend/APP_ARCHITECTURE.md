@@ -25,7 +25,7 @@ current screen state. Inside it, `ItemTransferProvider` (copies between the file
 | `/access` | `features/auth` | shell |
 | `/groups`, `/groups/:groupId` | `features/groups` | `page.groups.view` |
 | `/prompts` | `features/prompts` | `page.prompts.view` |
-| `/characters` (`?view=catalog`, `?folder=`, `?q=`, `?page=`, `?setting=`, `?new=`) | `features/characters` (외형 라이브러리 / 캐릭터 카탈로그) | `page.characters.view`; catalog also needs `content.read` |
+| `/characters` (`?view=catalog\|styles\|refmods`, `?folder=`, `?q=`, `?page=`, `?setting=`, `?new=`) | `features/characters` (캐릭터 tab: 외형 라이브러리 / 캐릭터 카탈로그; 스타일 tab: 그림 스타일 / RefMod) | `page.characters.view`; catalog also needs `content.read` |
 | `/generation` (NAI, ComfyUI, workflows, queue) | `features/image-generation`, `features/module-graph` | `page.generation.view` |
 | `/wildcards` | `features/image-generation` | `page.wildcards.view` |
 | `/public/workflows/:slug` | `features/image-generation` | public workflow page |
@@ -41,7 +41,7 @@ current screen state. Inside it, `ItemTransferProvider` (copies between the file
 | `/posts` | `features/posts` (board and knowledge) | `page.posts.view` |
 | `/audio` (tasks by default, `?group=<id>` opens a task, optional `take=<id>` selects a take once, `view=review`, `history`, `library&folder=<id>`) | `features/audio/audio-page.tsx`, `audio-folder-library.tsx`. Task and review editors open in a modal. Legacy `view=editor` opens it once over the task. The folder view uses shared Files IDs and the global `file:<id>` queue. | `page.audio.view` |
 | `/sprite` | `features/sprite` | `page.sprite.view` |
-| `/settings` | `features/settings` | `page.settings.view`; `section=mine` uses `page.chat.view` |
+| `/settings` | `features/settings`; `section=mine` redirects to `/chat/mine` and `section=plugins` to `/extensions` (`MOVED_SECTIONS` in `settings-tabs.ts`) | `page.settings.view`; an account without it still follows those two redirects |
 | `/wallpaper` | `features/wallpaper` | `page.wallpaper.view` |
 | `/wallpaper/runtime` | `features/wallpaper` | separate runtime access flow; outside app shell |
 | `/graph` | redirect to `/generation?tab=workflows` | |
@@ -52,7 +52,7 @@ The public workflow route has its own access flow; being inside the shell does n
 
 ## App shell navigation
 
-The library search drawer dismisses suggestions on an outside `click`. Collapsing the list on `pointerdown` moves the search, filter and history controls before the pointer is released.
+Where the header folds search into the account menu (`useHeaderKeys`), the gallery toolbar shows a search key with the applied filter count (`HomeSearchToolbarKey`) that opens the same drawer. The library search drawer dismisses suggestions on an outside `click`. Collapsing the list on `pointerdown` moves the search, filter and history controls before the pointer is released.
 
 The skip link focuses the current main region without changing the router hash. A mobile sidebar keeps its opener for the entire open interval. `openDialogs()` excludes closed and inert surfaces so the top dialog owns Escape and background shortcuts resume on close.
 
@@ -63,7 +63,7 @@ menu group (라이브러리 · 만들기 · 확장; `area` for `/characters`, `/
 enabled plugin pages, filtered by the account's page permissions (names and icons from `page-access-catalog.tsx`).
 The header shows the pinned pages and `AppNavGroupMenu` (`app-nav-menu.tsx`; group icons in `GROUPS` of `app-navigation.ts`); below md `AppBottomNav`
 (`app-bottom-nav.tsx`) shows the first four pins and 전체 (`/access`, which lists the same groups with the generation area's 생성 block between 라이브러리 and 만들기: `overview` of `useAppNavigation`). Settings and
-내 설정 are in the account menu. The pins are the shared `general.headerNavigation` page flags in
+내 설정 (`/chat/mine`) are in the account menu, which opens pages with `useOpenPage` so a first load is not cancelled when the menu closes. The pins are the shared `general.headerNavigation` page flags in
 `headerNavigationOrder` (tool flags show queue, search and account); before `HEADER_NAVIGATION_VERSION` 2 the page flags
 meant shown/hidden, so loading an older settings file keeps only the tool flags and starts from the default pins
 (`settingsServiceStorage.ts`). While mounted, the bottom tabs set `data-bottom-nav` on `<html>`, and
@@ -76,7 +76,7 @@ on unmount.
 
 ## Layers
 
-Settings use a **Mine / Shared administration** sidebar and scrolling sections with group links, not inner tabs.
+Settings use one sidebar list (`SETTINGS_TABS`) and scrolling sections with group links, not inner tabs.
 `section`, `group` and `setting` select a section, scroll group and highlighted registry row. `settings-tabs.ts`
 normalizes legacy section/view links; `section=llm&group=log` becomes `section=chat&group=judge`. Settings › 채팅 groups that moved into the
 chat workspace (`profiles`, `presets`, `blocks`, `lorebooks`, `routines`, `?profile=`, `?lorebook=`) redirect to the owning chat screen
@@ -93,7 +93,8 @@ replaces it with the saved key while keeping the modal and any later draft edits
 Settings › AI 연결 contains
 only AI 연결·모델 슬롯, AI 사용량 and AI 프롬프트; pi codemode belongs to chat's 도구 사용, diagnostics to 진단.
 The usage dashboard's judge link opens Settings › 채팅 › 판단 기록.
-Settings' `section=mine` and `/chat/mine` render the same personas/flags screen. NovelAI authentication and ComfyUI
+Personas and flags live only at `/chat/mine` and plugin management only at `/extensions`; their registry rows stay in settings
+search and Ctrl K and open those pages (`settingRowHref`). NovelAI authentication and ComfyUI
 server editors are available directly on generation screens as well as Settings, without a Settings-management link.
 - `src/components/ui/` — design-system primitives (Button, IconButton, Panel, Section, Modal, Input, …). No feature
   knowledge, no API calls. Visual rules live here.
@@ -178,9 +179,10 @@ preset and delete in one 40px strip under the text area below sm.
 
 ### Generation area
 
-`features/image-generation/generation-area.ts` is the one source of the five screens (생성 · 예약 작업 · 캐릭터 · 프롬프트 · 와일드카드)
+`features/image-generation/generation-area.ts` is the one source of the six screens (생성 · 예약 작업 · 캐릭터 · 스타일 · 프롬프트 · 와일드카드)
 and of `resolveGenerationScreen(pathname, searchParams)`: `/generation` is 생성 with any engine tab, the module graph
-(`tab=workflows`) included; `tab=reservations` is 예약 작업.
+(`tab=workflows`) included; `tab=reservations` is 예약 작업. `/characters` with `view=styles` or `view=refmods` is 스타일, any other
+view is 캐릭터; `CharacterViewSwitch` shows only the open tab's views.
 `generation-area-layout.tsx` is the layout route around `/generation`, `/characters`, `/prompts` and `/wildcards`; it renders the shared
 `AreaTabLayout` (`components/common/area-tab-layout.tsx`, also the chat workspace's row) for the screens the account may open (hidden
 below two). The row's height is `--page-top-offset`: sticky on the three pages (PageWithSidebar and PageToolbar stick below it), scrolling
@@ -289,7 +291,7 @@ tab and its ComfyUI workflow in this browser (`rememberGenerationTab`, `lastGene
 
 ## Checks
 
-Optional extensions live in `features/plugins/`: `/settings?section=plugins` embeds package management; `/extensions` is the standalone launcher and operation view and `/ext/:pluginId/:pageId`
+Optional extensions live in `features/plugins/`: `/extensions` is the launcher, package management and operation view, and `/ext/:pluginId/:pageId`
 hosts an opaque `sandbox="allow-scripts"` iframe. Use the private MessageChannel SDK, never inject plugin code
 into the app bundle. Installed plugins use native account permissions; opening a page does not require file access.
 Direct app calls execute normally, while assistant changes and explicit save proposals keep host review cards.
