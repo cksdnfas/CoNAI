@@ -5,13 +5,34 @@ interface UseOverlayBackCloseOptions {
   open: boolean
   onClose: () => void
   enabled?: boolean
+  /**
+   * A fixed name for the history entry, for a screen that is up again when its page comes back or reloads: it takes up
+   * the entry it left there instead of stacking another. Without it every opening gets an entry of its own.
+   */
+  entryName?: string
+}
+
+/** Whether the page stands on the history entry of the overlay with this `entryName`. */
+export function isOnOverlayEntry(entryName: string) {
+  return (window.history.state as { __conaiOverlayBackClose?: string } | null)?.__conaiOverlayBackClose === entryName
 }
 
 const overlayRewinds = new WeakSet<PopStateEvent>()
+/** A close stepped the history back and its popstate has not come yet. */
+let isRewinding = false
 
-/** Only the popstate caused by this close should be ignored by other overlays. */
+// Marks the popstate of a close, for the overlays to ignore. Added here, before any overlay adds its own listener:
+// Chromium calls the popstate listeners of window in the order they were added, capture or not.
+if (typeof window !== 'undefined') {
+  window.addEventListener('popstate', (event) => {
+    if (!isRewinding) return
+    isRewinding = false
+    overlayRewinds.add(event)
+  }, true)
+}
+
 function rewindOverlayEntry() {
-  window.addEventListener('popstate', (event) => overlayRewinds.add(event), { capture: true, once: true })
+  isRewinding = true
   window.history.back()
 }
 
@@ -23,7 +44,7 @@ let pendingOverlayHandoff: string | null = null
  * `handOff()` before closing lets an overlay opened in the same update take over this one's history entry,
  * so the switch neither rewinds nor stacks one: back then closes the new overlay straight to the page.
  */
-export function useOverlayBackClose({ open, onClose, enabled = true }: UseOverlayBackCloseOptions) {
+export function useOverlayBackClose({ open, onClose, enabled = true, entryName }: UseOverlayBackCloseOptions) {
   // The history entry of this opening, null without one. Each opening gets its own id: a page opened from the overlay
   // leaves that entry behind, and back to it must close a later opening.
   const entryRef = useRef<string | null>(null)
@@ -49,21 +70,29 @@ export function useOverlayBackClose({ open, onClose, enabled = true }: UseOverla
     if (open && entryRef.current === null) {
       // Strict Mode replays mount effects. Only the surviving setup should write a history entry.
       let cancelled = false
-      queueMicrotask(() => {
+      const addEntry = () => {
         if (cancelled) return
+        // Another overlay closed in the same update and its step back is under way: an entry added now would be stepped over.
+        if (isRewinding) {
+          window.addEventListener('popstate', addEntry, { once: true })
+          return
+        }
         const baseState = window.history.state && typeof window.history.state === 'object'
           ? window.history.state
           : {}
         const takeOver = pendingOverlayHandoff !== null && baseState.__conaiOverlayBackClose === pendingOverlayHandoff
         pendingOverlayHandoff = null
-        const entryId = createRandomUuid()
+        const entryId = entryName ?? createRandomUuid()
 
-        window.history[takeOver ? 'replaceState' : 'pushState']({
-          ...baseState,
-          __conaiOverlayBackClose: entryId,
-        }, '', window.location.href)
+        if (!isOnOverlayEntry(entryId)) {
+          window.history[takeOver ? 'replaceState' : 'pushState']({
+            ...baseState,
+            __conaiOverlayBackClose: entryId,
+          }, '', window.location.href)
+        }
         entryRef.current = entryId
-      })
+      }
+      queueMicrotask(addEntry)
       return () => { cancelled = true }
     }
 
@@ -88,7 +117,7 @@ export function useOverlayBackClose({ open, onClose, enabled = true }: UseOverla
 
       rewindOverlayEntry()
     }
-  }, [backCloseAttempt, enabled, open])
+  }, [backCloseAttempt, enabled, entryName, open])
 
   useEffect(() => {
     if (typeof window === 'undefined' || !enabled) {
@@ -96,6 +125,11 @@ export function useOverlayBackClose({ open, onClose, enabled = true }: UseOverla
     }
 
     const handlePopState = (event: PopStateEvent) => {
+      // A dialog above that closes after this overlay rewinds onto the entry this one could not take back: step over it.
+      if (entryName && !openRef.current && overlayRewinds.has(event) && isOnOverlayEntry(entryName)) {
+        rewindOverlayEntry()
+        return
+      }
       if (entryRef.current === null || overlayRewinds.has(event)) return
       if (window.history.state?.__conaiOverlayBackClose === entryRef.current) return
 
@@ -117,7 +151,7 @@ export function useOverlayBackClose({ open, onClose, enabled = true }: UseOverla
       entryRef.current = null
       if (window.history.state?.__conaiOverlayBackClose === entryId) rewindOverlayEntry()
     }
-  }, [enabled])
+  }, [enabled, entryName])
 
   const handOff = useCallback(() => {
     handOffRef.current = true

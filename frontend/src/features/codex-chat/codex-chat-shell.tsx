@@ -7,12 +7,12 @@ import { MessageSquare } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { CountBadge } from '@/components/ui/count-badge'
 import { LoadingState } from '@/components/ui/loading-state'
-import { useOverlayBackClose } from '@/components/ui/use-overlay-back-close'
+import { isOnOverlayEntry, useOverlayBackClose } from '@/components/ui/use-overlay-back-close'
 import { useI18n } from '@/i18n'
 import { getCodexChatDirectoryUnread } from '@/lib/api-codex-chat'
 import { useMinWidth } from '@/lib/use-min-width'
 import { cn } from '@/lib/utils'
-import { CHAT_DOCK_MIN_WIDTH_PX, CODEX_CHAT_ROUTE, CODEX_CHAT_THREADS_QUERY_KEY, useCodexChat } from './codex-chat-context'
+import { CHAT_DOCK_MIN_WIDTH_PX, CHAT_THREAD_HISTORY_ENTRY, CODEX_CHAT_ROUTE, CODEX_CHAT_THREADS_QUERY_KEY, useCodexChat } from './codex-chat-context'
 import { lockBodyScroll } from '@/lib/body-scroll-lock'
 import { useStreamFallbackInterval } from '@/features/runtime-events/use-runtime-event-stream'
 
@@ -125,7 +125,8 @@ export function useLeaveCodexChatPage() {
   return useCallback(() => {
     const historyIndex = (window.history.state as { idx?: number } | null)?.idx ?? 0
     if (historyIndex > 0) {
-      navigate(-1)
+      // On a phone a chat opened from the list has an entry of its own above the page's.
+      navigate(isOnOverlayEntry(CHAT_THREAD_HISTORY_ENTRY) ? -2 : -1)
     } else {
       navigate('/', { replace: true })
     }

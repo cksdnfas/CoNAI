@@ -16,6 +16,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { pageGutterStyle, SidebarColumn } from '@/components/common/sidebar-layout'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { Tip } from '@/components/ui/tooltip'
+import { isOnOverlayEntry, useOverlayBackClose } from '@/components/ui/use-overlay-back-close'
 import { ErrorState } from '@/components/ui/error-state'
 import { LoadingState, Spinner } from '@/components/ui/loading-state'
 import { Modal, ModalBody } from '@/components/ui/modal'
@@ -90,6 +91,8 @@ import { ChatRoutineEditor, useRoutineThreadIds } from './chat-routines'
 import { ChatSuggestTray } from './chat-suggestions'
 import { ChatUserProfilePickModal, newChatUserProfile, useChatUserProfiles, userSpeakerOf } from './chat-user-profiles'
 import {
+  CHAT_THREAD_HISTORY_ENTRY,
+  CODEX_CHAT_ROUTE,
   CODEX_CHAT_THREADS_QUERY_KEY,
   codexChatCompactMutationKey,
   codexChatOrderMutationKey,
@@ -417,6 +420,22 @@ function CodexChatViewContent({ chat, layout, onClose, onExpand, onCollapse }: C
   // and a chat (or the picker) goes back to it. With no chat saved yet the picker is all there is.
   const canOpenList = threads.length > 0 && (layout === 'panel' || !hasSideList)
   const showList = canOpenList && listOpen
+  // Phone-width page: once the list was up, browser back from a chat steps to it (the panel does the same in CodexChatDock).
+  // A chat opened straight from a link has no list behind it, so back leaves the page.
+  const listReplacesChat = layout === 'page' && !hasSideList
+  const [listBehind, setListBehind] = useState(() => isOnOverlayEntry(CHAT_THREAD_HISTORY_ENTRY))
+  if (showList && !listBehind) setListBehind(true)
+  useOverlayBackClose({
+    open: listBehind && canOpenList && !showList,
+    enabled: listReplacesChat,
+    entryName: CHAT_THREAD_HISTORY_ENTRY,
+    onClose: () => {
+      // Back went past the whole page (the header's fold into the panel).
+      if (window.location.hash.split('?')[0] !== `#${CODEX_CHAT_ROUTE}`) setListBehind(false)
+      else if (activeView !== 'chat') setView('chat')
+      else setListOpen(true)
+    },
+  })
   // Off while the list covers the chat: coming back remounts the transcript, which scrolls down again.
   const isTranscript = !showList
   const sheetView = activeView !== 'chat' && !dockView

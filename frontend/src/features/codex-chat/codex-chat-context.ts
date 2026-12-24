@@ -13,6 +13,8 @@ export type ChatFormCardData = ChatFormProposal & { id: number }
 export type ChatChoiceDraft = { threadId: number; proposalId: number; question: string; labels: string[]; withoutPage: boolean; form?: { action: string; values: Record<string, unknown> } }
 
 export const CODEX_CHAT_ROUTE = '/chat'
+/** The phone-width page's history entry for a chat opened from the list (useOverlayBackClose `entryName`). */
+export const CHAT_THREAD_HISTORY_ENTRY = 'chat-thread'
 export const CODEX_CHAT_THREADS_QUERY_KEY = ['codex-chat-threads'] as const
 /** The side panel docks beside the page from this width (Tailwind `lg`); below it the panel covers the screen. */
 export const CHAT_DOCK_MIN_WIDTH_PX = 1024
