@@ -404,10 +404,8 @@ export function PostEditor({ post, categories, defaultCategoryId, onSaved, onCan
             {t({ ko: '위에 고정', en: 'Pin' })}
           </label>
         ) : null}
-        <span className="flex-1" />
-        <Button variant="ghost" onClick={() => void cancel()} disabled={save.isPending}>{t({ ko: '취소', en: 'Cancel' })}</Button>
       </div>
-      {!base || dirty || save.isPending ? <FloatingSaveBar label={t({ ko: '저장 안 한 변경', en: 'Unsaved changes' })} saving={save.isPending} canSave={Boolean(title.trim()) && !rebasing} onSave={() => save.mutate(draft)} onDiscard={base ? () => void revert() : undefined} /> : null}
+      {!base || dirty || save.isPending ? <FloatingSaveBar label={dirty ? t({ ko: '저장 안 한 변경', en: 'Unsaved changes' }) : t({ ko: '새 글', en: 'New post' })} unsaved={dirty} saving={save.isPending} canSave={Boolean(title.trim()) && !rebasing} onSave={() => save.mutate(draft)} onDiscard={base ? () => void revert() : undefined} onCancel={() => void cancel()} /> : null}
 
       {picker ? <PostAttachPicker initialTab={picker} onClose={() => setPicker(null)} onInsert={(lines) => { setPicker(null); insert(lines) }} /> : null}
     </div>

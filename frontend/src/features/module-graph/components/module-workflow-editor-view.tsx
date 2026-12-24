@@ -9,6 +9,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { usePageSaveShortcut, withShortcut } from '@/lib/keyboard-shortcut'
 import { cn } from '@/lib/utils'
+import { NEW_WORKFLOW_NAME } from '../module-graph-status-labels'
 import type { WorkflowValidationIssue } from '../module-graph-types'
 import { WorkflowValidationIndicator } from './workflow-validation-indicator'
 
@@ -257,7 +258,8 @@ export function ModuleWorkflowEditorView({
     <div className="pointer-events-none absolute inset-x-(--page-gutter) bottom-4 z-30">
       <div className="pointer-events-auto">
         <FloatingSaveBar
-          label={t({ ko: '저장 안 한 변경', en: 'Unsaved changes' })}
+          label={isDirty ? t({ ko: '저장 안 한 변경', en: 'Unsaved changes' }) : workflowName.trim() || t(NEW_WORKFLOW_NAME)}
+          unsaved={isDirty}
           saving={isSavingGraph}
           canSave={canEdit && nodesCount > 0}
           onSave={onSave}

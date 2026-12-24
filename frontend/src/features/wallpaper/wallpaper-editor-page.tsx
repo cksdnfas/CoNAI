@@ -1399,7 +1399,7 @@ export function WallpaperEditorPage() {
             }}
           />
         ) : null}
-        {(!activePreset && wallpaperEditorSettingsQuery.isFetchedAfterMount) || hasUnsavedPresetChanges || wallpaperPresetMutation.isPending ? <FloatingSaveBar label={unsavedLabel} saving={wallpaperPresetMutation.isPending} canSave={isAdmin && hasWallpaperRevision} onSave={() => runPresetAction(handleSavePreset())} onDiscard={activePreset ? () => runPresetAction(handleRevertPreset()) : undefined} /> : null}
+        {(!activePreset && wallpaperEditorSettingsQuery.isFetchedAfterMount) || hasUnsavedPresetChanges || wallpaperPresetMutation.isPending ? <FloatingSaveBar label={hasUnsavedEdits ? unsavedLabel : activePreset?.name ?? t({ ko: '새 월페이퍼', en: 'New wallpaper' })} unsaved={hasUnsavedEdits} saving={wallpaperPresetMutation.isPending} canSave={isAdmin && hasWallpaperRevision} onSave={() => runPresetAction(handleSavePreset())} onDiscard={activePreset ? () => runPresetAction(handleRevertPreset()) : undefined} /> : null}
         <WallpaperTemplateModal
           open={isTemplateModalOpen}
           onClose={() => setIsTemplateModalOpen(false)}
