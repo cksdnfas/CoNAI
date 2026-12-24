@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useLocation, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { Code, FilePlus, Plus, RefreshCw, Upload } from 'lucide-react'
 import type { ChatPageAction, ChatPageData, PluginDraft, PluginPackageReview } from '@conai/shared'
 import { Button } from '@/components/ui/button'
@@ -34,15 +34,9 @@ export type PluginManagementPage = {
   applyAction: (id: string, args: Record<string, ChatPageData>) => Promise<void>
 }
 
-/** This list also lives on the 플러그인 page (/extensions), where the `settings` kind (bound to /settings) doesn't apply. */
-function usePluginPageKind() {
-  return useLocation().pathname === '/settings' ? 'settings' as const : 'page' as const
-}
-
 /** The 제작 section at the end of plugin management: `actions` (install, updates) and the source drafts. */
 export function PluginAuthoring({ page, actions }: { page?: PluginManagementPage; actions?: ReactNode }) {
   const { t } = useI18n()
-  const kind = usePluginPageKind()
   const cache = useQueryClient()
   const [params, setParams] = useSearchParams()
   const selected = params.get('draft')
@@ -64,7 +58,7 @@ export function PluginAuthoring({ page, actions }: { page?: PluginManagementPage
     try { await operation() } catch (reason) { setError(getErrorMessage(reason, t({ ko: '플러그인 작업에 실패했어.', en: 'Plugin operation failed.' }))) } finally { setBusy(false) }
   }
   useChatPageRegistration(!selected ? {
-    kind, title: t({ ko: '플러그인 관리', en: 'Plugin management' }), resourceId: 'plugin-authoring', priority: 15, localRevision: page?.localRevision,
+    kind: 'page', title: t({ ko: '플러그인 관리', en: 'Plugin management' }), resourceId: 'plugin-authoring', priority: 15, localRevision: page?.localRevision,
     fields: [], data: { drafts: (drafts.data ?? []).map(item => ({ id: item.id, pluginId: item.pluginId, name: item.name, revision: item.revision })), ...page?.data }, apply: () => {},
     actions: [
       pageAction('plugin_author.open', t({ ko: '초안 열기', en: 'Open draft' }), '', pageObject({ draftId: pageText(32) }, ['draftId'])),
@@ -105,7 +99,6 @@ export function PluginAuthoring({ page, actions }: { page?: PluginManagementPage
 
 function PluginDraftEditor({ initial, remoteRevision, onClose }: { initial: PluginDraft; remoteRevision: number; onClose: () => void }) {
   const { t } = useI18n()
-  const pageKind = usePluginPageKind()
   const cache = useQueryClient()
   const confirm = useConfirm()
   const [draft, setDraft] = useState(initial)
@@ -232,7 +225,7 @@ function PluginDraftEditor({ initial, remoteRevision, onClose }: { initial: Plug
     await deletePluginDraft(draft.id, draft.revision); await refresh(); onClose()
   }
   useChatPageRegistration({
-    kind: pageKind, title: t({ ko: '플러그인 소스 편집', en: 'Plugin source editor' }), resourceId: draft.id, priority: 30, dirty,
+    kind: 'page', title: t({ ko: '플러그인 소스 편집', en: 'Plugin source editor' }), resourceId: draft.id, priority: 30, dirty,
     localRevision: `${draft.revision}:${textRevision}:${busy}`, fields: [],
     data: { draftId: draft.id, pluginId: draft.pluginId, revision: draft.revision, fileCount: draft.files.length, files: draft.files.slice(0, 80).map(file => ({ ...file })),
       selected: document ? { target: document.target, revision: document.revision, offset: chunkOffset, excerpt: pageFreeText(document.text.slice(chunkOffset, chunkOffset + EXCERPT_CHARS)), chars: document.text.length, unsaved: dirty } : null,

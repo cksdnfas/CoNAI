@@ -4,6 +4,7 @@ import { ChatLorebookEditorModal } from '@/features/settings/components/chat-lor
 import { ChatSettingsMine } from '@/features/settings/components/chat-settings-mine'
 import { ChatSettingsProfiles } from '@/features/settings/components/chat-settings-profiles'
 import { ChatSettingsResources } from '@/features/settings/components/chat-settings-resources'
+import { SettingsJumpTarget } from '@/features/settings/components/settings-navigation'
 import { registerTranslationCatalog, useI18n } from '@/i18n'
 import { charactersCatalog } from '@/i18n/resources/characters'
 import { settingsCatalog } from '@/i18n/resources/settings'
@@ -50,7 +51,7 @@ export function ChatRoutinesScreen() {
   return <ChatSettingsRoutines />
 }
 
-/** 내 설정: the account's own personas and flags (for everyone who can chat). */
+/** 내 설정: the account's own personas and flags (for everyone who can chat); ?group= and ?setting= jump to one. */
 export function ChatMineScreen() {
-  return <div className="pt-3"><ChatSettingsMine /></div>
+  return <SettingsJumpTarget><div className="pt-3"><ChatSettingsMine /></div></SettingsJumpTarget>
 }

@@ -13,7 +13,7 @@ import { requestApiData } from '@/lib/api-request'
 import { createRuntimeEventStream } from '@/lib/runtime-event-stream'
 import { createRandomUuid } from '@/lib/random-uuid'
 import { listAccessiblePageAccessItems } from '@/features/auth/page-access-catalog'
-import { SETTINGS_TAB_ITEMS } from '@/features/settings/settings-tabs'
+import { SETTINGS_TABS } from '@/features/settings/settings-tabs'
 import { IMAGE_GENERATION_TAB_ORDER } from '@/features/image-generation/image-generation-tabs'
 import { PROMPT_PAGE_VIEWS } from '@/features/prompts/prompt-page-view'
 import { pageAction, pageChoice, pageObject } from './page-action-helpers'
@@ -94,11 +94,11 @@ const NAVIGATION_PRIORITY = -100
 export const SEND_ITEM_PRIORITY = NAVIGATION_PRIORITY - 1
 /** Pages whose views live in one query parameter; navigation offers each view as its own destination. */
 const PAGE_VIEWS: Record<string, { param: string; values: readonly string[] }> = {
-  '/settings': { param: 'section', values: SETTINGS_TAB_ITEMS.map((item) => item.value) },
+  '/settings': { param: 'section', values: SETTINGS_TABS },
   '/generation': { param: 'tab', values: IMAGE_GENERATION_TAB_ORDER },
   '/prompts': { param: 'tab', values: PROMPT_PAGE_VIEWS },
   '/sprite': { param: 'tab', values: ['extract', 'normalize', 'animation'] },
-  '/characters': { param: 'view', values: ['appearance', 'catalog'] },
+  '/characters': { param: 'view', values: ['appearance', 'catalog', 'styles', 'refmods'] },
 }
 /** Screens nested inside one of those pages: settings groups, and the chat workspace's own routes. */
 const NESTED_VIEWS: Record<string, string[]> = {

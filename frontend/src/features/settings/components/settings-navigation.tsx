@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { ListRow } from '@/components/ui/list-row'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useI18n } from '@/i18n'
-import { SETTINGS_TAB_LABELS, type SettingsTab } from '../settings-tabs'
+import { SETTINGS_SECTION_LABELS } from '../settings-tabs'
 
 export function SettingsSearch() {
   const { t } = useI18n()
@@ -17,7 +17,7 @@ export function SettingsSearch() {
   return <div className="min-w-0 flex-1">
     <SearchField value={query} onChange={setQuery} placeholder={t({ ko: '설정 검색', en: 'Search settings' })} onSubmit={() => { if (results[0]) { navigate(settingRowHref(results[0])); setQuery('') } }} />
     {query.trim() ? <div className="absolute z-20 max-h-80 overflow-y-auto border border-line bg-surface-low shadow-elevation-2">
-      {results.map((row) => <ListRow key={row.id} asChild interactive><Link to={settingRowHref(row)} onClick={() => setQuery('')}><span>{t(row.label)} <span className="text-xs text-muted-foreground">· {t(SETTINGS_TAB_LABELS[row.section as SettingsTab])}</span></span></Link></ListRow>)}
+      {results.map((row) => <ListRow key={row.id} asChild interactive><Link to={settingRowHref(row)} onClick={() => setQuery('')}><span>{t(row.label)} <span className="text-xs text-muted-foreground">· {t(SETTINGS_SECTION_LABELS[row.section])}</span></span></Link></ListRow>)}
       {!results.length ? <p className="p-3 text-sm">{t({ ko: '맞는 설정이 없어.', en: 'No matching settings.' })}</p> : null}
     </div> : null}
   </div>

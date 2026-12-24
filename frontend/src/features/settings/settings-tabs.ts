@@ -1,34 +1,13 @@
 import type { TranslationDictionary } from '@/i18n'
 import { CHAT_GROUP_WORKSPACE_HREF, SETTINGS_ROW_BY_ID } from '@conai/shared'
 
-export type SettingsTab = 'mine' | 'general' | 'library' | 'media' | 'auto' | 'generation' | 'chat' | 'posts' | 'llm' | 'plugins' | 'accounts' | 'system' | 'maintenance'
+/** In sidebar order. */
+export const SETTINGS_TABS = ['general', 'library', 'media', 'auto', 'generation', 'llm', 'chat', 'posts', 'accounts', 'system', 'maintenance'] as const
 
-export type SettingsTabGroup = 'mine' | 'shared'
-
-export interface SettingsTabItem {
-  value: SettingsTab
-  group: SettingsTabGroup
-}
-
-export const SETTINGS_TAB_ITEMS: SettingsTabItem[] = [
-  { value: 'mine', group: 'mine' },
-  { value: 'general', group: 'shared' },
-  { value: 'library', group: 'shared' },
-  { value: 'media', group: 'shared' },
-  { value: 'auto', group: 'shared' },
-  { value: 'generation', group: 'shared' },
-  { value: 'llm', group: 'shared' },
-  { value: 'chat', group: 'shared' },
-  { value: 'posts', group: 'shared' },
-  { value: 'accounts', group: 'shared' },
-  { value: 'plugins', group: 'shared' },
-  { value: 'system', group: 'shared' },
-  { value: 'maintenance', group: 'shared' },
-]
+export type SettingsTab = (typeof SETTINGS_TABS)[number]
 
 /** Sidebar row label and toolbar title of each section. */
 export const SETTINGS_TAB_LABELS: Record<SettingsTab, TranslationDictionary> = {
-  mine: { ko: '페르소나·플래그', en: 'Personas and flags' },
   general: { ko: '공용 화면 테마', en: 'Shared appearance' },
   library: { ko: '라이브러리', en: 'Library' },
   media: { ko: '미디어 처리', en: 'Media processing' },
@@ -38,12 +17,24 @@ export const SETTINGS_TAB_LABELS: Record<SettingsTab, TranslationDictionary> = {
   chat: { ko: '채팅', en: 'Chat' },
   posts: { ko: '게시판·지식', en: 'Posts and knowledge' },
   accounts: { ko: '계정·권한', en: 'Accounts and access' },
-  plugins: { ko: '플러그인 관리', en: 'Plugin management' },
   system: { ko: '시스템', en: 'System' },
   maintenance: { ko: '유지보수', en: 'Maintenance' },
 }
 
-const SETTINGS_TAB_VALUES = new Set<SettingsTab>(SETTINGS_TAB_ITEMS.map((item) => item.value))
+/** Sections that left Settings: the page that holds each now, and the parameters of an old address it still reads. */
+const MOVED_SECTIONS: Record<string, { path: string; keeps: string[] }> = {
+  mine: { path: '/chat/mine', keeps: ['group', 'setting'] },
+  plugins: { path: '/extensions', keeps: ['draft', 'files'] },
+}
+
+/** Where a settings search row or an old settings address leads: its tab, or the page its section moved to. */
+export const SETTINGS_SECTION_LABELS: Record<string, TranslationDictionary> = {
+  ...SETTINGS_TAB_LABELS,
+  mine: { ko: '내 설정', en: 'My settings' },
+  plugins: { ko: '확장', en: 'Extensions' },
+}
+
+const SETTINGS_TAB_VALUES = new Set<string>(SETTINGS_TABS)
 
 /** Old `?section=` ids (earlier layouts and bookmarks) mapped to the tab that now holds their content. */
 export const LEGACY_SETTINGS_TAB_MAP: Record<string, SettingsTab> = {
@@ -60,7 +51,7 @@ export const LEGACY_SETTINGS_TAB_MAP: Record<string, SettingsTab> = {
 /** Resolve current and legacy settings links to the canonical section. */
 export function parseSettingsTab(value: string | null): SettingsTab {
   if (!value) return 'general'
-  if (SETTINGS_TAB_VALUES.has(value as SettingsTab)) return value as SettingsTab
+  if (SETTINGS_TAB_VALUES.has(value)) return value as SettingsTab
   return LEGACY_SETTINGS_TAB_MAP[value] ?? 'general'
 }
 
@@ -87,8 +78,17 @@ export function resolveChatWorkspaceLegacyLocation(pathname: string, params: URL
   return `/settings?${next}`
 }
 
+function movedSectionLocation(params: URLSearchParams): string | null {
+  const moved = MOVED_SECTIONS[params.get('section') ?? '']
+  if (!moved) return null
+  const kept = new URLSearchParams([...params].filter(([key]) => moved.keeps.includes(key)))
+  return kept.size ? `${moved.path}?${kept}` : moved.path
+}
+
 /** Canonicalize old bookmarks without losing unrelated editor parameters. */
 export function resolveSettingsLocation(params: URLSearchParams): string | null {
+  const movedPage = movedSectionLocation(params)
+  if (movedPage) return movedPage
   const next = new URLSearchParams(params)
   const raw = params.get('section')
   const section = parseSettingsTab(raw)
@@ -118,5 +118,6 @@ export function resolveSettingsLocation(params: URLSearchParams): string | null 
     const moved = chatWorkspaceLocation(next)
     if (moved) return moved
   }
-  return next.toString() === params.toString() ? null : `/settings?${next}`
+  // `section=chat&view=mine` and the rows of a moved section get here with that section's name.
+  return movedSectionLocation(next) ?? (next.toString() === params.toString() ? null : `/settings?${next}`)
 }

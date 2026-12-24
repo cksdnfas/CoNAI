@@ -1,8 +1,7 @@
-import { Bot, BrainCircuit, Image, Library, MessageSquare, Newspaper, Palette, Puzzle, Server, Users, Wand, Wrench, type LucideIcon } from 'lucide-react'
-import { SidebarGroupLabel, SidebarItem, SidebarNav } from '@/components/ui/sidebar'
-import { type TranslationDictionary, useI18n } from '@/i18n'
-import { SETTINGS_TAB_ITEMS, SETTINGS_TAB_LABELS, type SettingsTab, type SettingsTabGroup } from '../settings-tabs'
-import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
+import { Bot, BrainCircuit, Image, Library, MessageSquare, Newspaper, Palette, Server, Users, Wand, Wrench, type LucideIcon } from 'lucide-react'
+import { SidebarItem, SidebarNav } from '@/components/ui/sidebar'
+import { useI18n } from '@/i18n'
+import { SETTINGS_TAB_LABELS, SETTINGS_TABS, type SettingsTab } from '../settings-tabs'
 
 interface SettingsTabNavProps {
   activeTab: SettingsTab
@@ -10,7 +9,6 @@ interface SettingsTabNavProps {
 }
 
 const SETTINGS_TAB_ICONS: Record<SettingsTab, LucideIcon> = {
-  mine: Users,
   general: Palette,
   library: Library,
   media: Image,
@@ -20,36 +18,25 @@ const SETTINGS_TAB_ICONS: Record<SettingsTab, LucideIcon> = {
   posts: Newspaper,
   llm: BrainCircuit,
   accounts: Users,
-  plugins: Puzzle,
   system: Server,
   maintenance: Wrench,
 }
 
-const SETTINGS_TAB_GROUP_LABELS: Record<SettingsTabGroup, TranslationDictionary> = {
-  mine: { ko: '내 설정', en: 'My settings' },
-  shared: { ko: '앱 관리', en: 'App management' },
-}
-
-/** Settings sections as sidebar rows, grouped; the current section gets the fill + accent bar. Labels and rows stay
- * direct children of the nav so only the first group label drops its top padding. */
+/** Settings sections as sidebar rows; the current section gets the fill + accent bar. */
 export function SettingsTabNav({ activeTab, onChange }: SettingsTabNavProps) {
   const { t } = useI18n()
-  const auth = useAuthStatusQuery().data
 
   return (
     <SidebarNav aria-label={t({ ko: '설정 항목', en: 'Settings sections' })}>
-      {(Object.keys(SETTINGS_TAB_GROUP_LABELS) as SettingsTabGroup[]).filter((group) => group === 'mine' || auth?.isAdmin || !auth?.hasCredentials).flatMap((group) => [
-        <SidebarGroupLabel key={`group-${group}`}>{t(SETTINGS_TAB_GROUP_LABELS[group])}</SidebarGroupLabel>,
-        ...SETTINGS_TAB_ITEMS.filter((item) => item.group === group).map((item) => (
-          <SidebarItem
-            key={item.value}
-            icon={SETTINGS_TAB_ICONS[item.value]}
-            label={t(SETTINGS_TAB_LABELS[item.value])}
-            active={activeTab === item.value}
-            onClick={() => onChange(item.value)}
-          />
-        )),
-      ])}
+      {SETTINGS_TABS.map((tab) => (
+        <SidebarItem
+          key={tab}
+          icon={SETTINGS_TAB_ICONS[tab]}
+          label={t(SETTINGS_TAB_LABELS[tab])}
+          active={activeTab === tab}
+          onClick={() => onChange(tab)}
+        />
+      ))}
     </SidebarNav>
   )
 }

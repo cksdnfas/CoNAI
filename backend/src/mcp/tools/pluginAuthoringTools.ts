@@ -26,7 +26,7 @@ export function registerPluginAuthoringTools(server: McpServer, context: McpRequ
     inputSchema: pluginSourceCheckSchema,
   }, (input, ctx) => output(async () => {
     const plugins = await checkPluginSources(input, ctx?.mcpReq?.signal)
-    return { plugins, url: '/#/settings?section=plugins', status: plugins.some(plugin => plugin.source.updateAvailable) ? 'needs_human_review' : 'up_to_date' }
+    return { plugins, url: '/#/extensions', status: plugins.some(plugin => plugin.source.updateAvailable) ? 'needs_human_review' : 'up_to_date' }
   }))
   server.registerTool('create_plugin_draft', {
     description: 'Create an inactive plugin source draft with the host SDK, or copy an installed package without private data. Returns draftId, revision and files; never installs or executes. Keep requestId for identical retries.', inputSchema: pluginDraftCreateSchema.extend({
@@ -53,5 +53,5 @@ export function registerPluginAuthoringTools(server: McpServer, context: McpRequ
   }, input => output(() => changePluginDraft(context.requester!, input)))
   server.registerTool('prepare_plugin_install', {
     description: 'Validate this exact draft revision\'s package contract, not functionality. Returns files changed against the current installation, digest, conflict (installation changed/removed since the draft\'s base; the human install replaces it) and a review/install/export link; never executes, installs, activates or approves. If stale, read_plugin_draft before preparing again.', inputSchema: pluginDraftRevisionSchema,
-  }, input => output(() => ({ review: reviewPluginDraft(context.requester!, input.draftId, input.revision), url: `/#/settings?section=plugins&draft=${input.draftId}`, status: 'needs_human_review' })))
+  }, input => output(() => ({ review: reviewPluginDraft(context.requester!, input.draftId, input.revision), url: `/#/extensions?draft=${input.draftId}`, status: 'needs_human_review' })))
 }

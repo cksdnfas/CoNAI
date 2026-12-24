@@ -322,7 +322,7 @@ export function chatItemTargetPath(to: string): string | null {
   return to.startsWith('plugin:') && pluginPageRoute(path) ? path : null
 }
 export function chatPageActionAllowed(path: string, id: string): boolean {
-  // Plugin management (drafts, Git sources, official plugin updates) appears in Settings and on the 플러그인 page; the server requires an administrator.
+  // Plugin management (drafts, Git sources, official plugin updates) lives on the 플러그인 page ('/settings' stays allowed for old callers); the server requires an administrator.
   if (id.startsWith('plugin_author.') || id.startsWith('plugin_source.') || id.startsWith('plugin_bundled.')) return (path === '/settings' || path === '/extensions') && own(CHAT_PAGE_ACTION_SCOPES, id)
   const extension = pluginPageRoute(path)
   // Structural validation only. The server additionally checks the installed manifest on every use.

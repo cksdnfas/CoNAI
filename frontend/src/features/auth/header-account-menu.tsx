@@ -11,8 +11,10 @@ import { Separator } from '@/components/ui/separator'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { Tip } from '@/components/ui/tooltip'
 import { useCodexChatPanelToggle, useCodexChatUnreadCount } from '@/features/codex-chat/codex-chat-shell'
+import { CHAT_WORKSPACE_PATHS } from '@/features/codex-chat/chat-admin-location'
 import { UnreadCount } from '@/features/codex-chat/chat-unread-count'
 import { useHomeSearchToggle } from '@/features/home/components/home-search-ui'
+import { useOpenPage } from '@/features/item-tools/use-open-page'
 import { useI18n } from '@/i18n'
 import { logoutLocalAccount } from '@/lib/api-auth'
 import { formatShortcut } from '@/lib/keyboard-shortcut'
@@ -29,7 +31,7 @@ type HeaderAccountMenuProps = {
 
 /**
  * The header account key and its popup: who is signed in and the language, the way to Settings (the gear is app
- * settings only) and to 내 설정, the header keys folded on narrow screens, then sign-in or sign-out.
+ * settings only) and to the chat's 내 설정, the header keys folded on narrow screens, then sign-in or sign-out.
  */
 export function HeaderAccountMenu({ foldedSearch = false, foldedChat = false }: HeaderAccountMenuProps) {
   const location = useLocation()
@@ -63,6 +65,9 @@ export function HeaderAccountMenu({ foldedSearch = false, foldedChat = false }: 
     setIsOpen(false)
     setIsLanguageOpen(false)
   }
+
+  // Leaves the popup open until the page is there: closing it first steps the history back and cancels a page that still loads.
+  const openPage = useOpenPage(closeMenu)
 
   const logoutMutation = useMutation({
     mutationFn: logoutLocalAccount,
@@ -101,7 +106,7 @@ export function HeaderAccountMenu({ foldedSearch = false, foldedChat = false }: 
   const menuChat = foldedChat ? chatToggle : null
   // The folded chat key hands its unread dot to this key.
   const hasUnreadChat = menuChat !== null && unreadCount > 0
-  // 설정 holds both personal and shared settings (administrators); 내 설정 is its personal part, for chat users.
+  // 설정 is the administrators' shared settings; 내 설정 is the chat's screen for the account's own personas and flags.
   const canOpenSettings = hasAuthPermission(authStatus.permissionKeys, 'page.settings.view')
   const canOpenMine = isSignedIn && hasAuthPermission(authStatus.permissionKeys, 'page.chat.view')
 
@@ -164,9 +169,9 @@ export function HeaderAccountMenu({ foldedSearch = false, foldedChat = false }: 
 
           {canOpenSettings || canOpenMine ? <Separator /> : null}
 
-          {canOpenSettings ? <MenuRow icon={Settings} label={t({ ko: '설정', en: 'Settings' })} onClick={() => runAndClose(() => navigate('/settings'))} /> : null}
+          {canOpenSettings ? <MenuRow icon={Settings} label={t({ ko: '설정', en: 'Settings' })} onClick={() => openPage('/settings')} /> : null}
 
-          {canOpenMine ? <MenuRow icon={UserRound} label={t({ ko: '내 설정', en: 'My settings' })} onClick={() => runAndClose(() => navigate('/settings?section=mine'))} /> : null}
+          {canOpenMine ? <MenuRow icon={UserRound} label={t({ ko: '내 설정', en: 'My settings' })} onClick={() => openPage(CHAT_WORKSPACE_PATHS.mine)} /> : null}
 
           {showSearch || menuChat || canOpenSettings || canOpenMine ? <Separator /> : null}
 
@@ -203,7 +208,7 @@ export function HeaderAccountMenu({ foldedSearch = false, foldedChat = false }: 
             <MenuRow
               icon={LogIn}
               label={t('loginPage.signIn')}
-              onClick={() => runAndClose(() => navigate(`/login?next=${encodeURIComponent(`${location.pathname}${location.search}`)}`))}
+              onClick={() => openPage(`/login?next=${encodeURIComponent(`${location.pathname}${location.search}`)}`)}
             />
           ) : null}
 

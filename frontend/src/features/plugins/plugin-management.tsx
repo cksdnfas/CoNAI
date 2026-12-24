@@ -37,8 +37,8 @@ import { PluginSourceInstall, usePluginSourceInstall } from './plugin-source-ins
 import { createPluginDraft, downloadPluginPackage, PLUGIN_DRAFTS_QUERY_KEY } from '@/lib/api-plugin-authoring'
 import { createRandomUuid } from '@/lib/random-uuid'
 
-/** Settings › 플러그인 관리 and the 플러그인 page: install a package, switch plugins on and off, see what each may do, remove one. */
-export function PluginManagement({ assistantPage, pageContext }: { assistantPage?: PluginManagementPage; pageContext?: { search: string; blocked: string | null; takes?: (page: PluginPage) => boolean } } = {}) {
+/** The administrator's part of the 플러그인 page: install a package, switch plugins on and off, see what each may do, remove one. */
+export function PluginManagement({ assistantPage, pageContext }: { assistantPage: PluginManagementPage; pageContext: { search: string; blocked: string | null; takes?: (page: PluginPage) => boolean } }) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const [, setParams] = useSearchParams()
@@ -58,7 +58,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
   const [detail, setDetail] = useState<string | null>(null)
   const opened = plugins.data?.find((plugin) => plugin.manifest.id === detail) ?? null
   // With files carried, only the plugins that can open them.
-  const takes = pageContext?.takes
+  const takes = pageContext.takes
   const listed = takes ? plugins.data?.filter(({ enabled, manifest }) => enabled && manifest.pages.some((page) => takes(page))) : plugins.data
   // The snackbar is also seen from the details dialog and from the end of the list; the assistant reads `error`.
   const fail = (reason: unknown, fallback = t({ ko: '플러그인 작업에 실패했어.', en: 'Plugin operation failed.' })) => {
@@ -125,7 +125,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
       showSnackbar({ tone: 'info', message: t({ ko: '공용 페이지 주소를 복사했어.', en: 'Copied the shared page address.' }) })
     } catch { showSnackbar({ tone: 'error', message: t({ ko: '주소를 복사하지 못했어.', en: 'Could not copy the address.' }) }) }
   }
-  const openPage = (pluginId: string, pageId: string) => { void navigate(`/ext/${pluginId}/${pageId}${pageContext?.search ? `?${pageContext.search}` : ''}`) }
+  const openPage = (pluginId: string, pageId: string) => { void navigate(`/ext/${pluginId}/${pageId}${pageContext.search ? `?${pageContext.search}` : ''}`) }
   const showInstallResult = (result: PluginInstallResult) => {
     const { name, version } = result.plugin.manifest
     showSnackbar({
@@ -189,9 +189,9 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
   })
   // Page data and arguments never carry URLs (shared page-data rule), so the repository travels as host/owner/repo.
   const sourcePage: PluginManagementPage = {
-    localRevision: JSON.stringify([busy, switching, detail, sourceInstall.input, sourceInstall.review?.reviewId, sourceInstall.busy, bundledFailures.length, assistantPage?.localRevision]),
+    localRevision: JSON.stringify([busy, switching, detail, sourceInstall.input, sourceInstall.review?.reviewId, sourceInstall.busy, bundledFailures.length, assistantPage.localRevision]),
     data: {
-      ...assistantPage?.data,
+      ...assistantPage.data,
       bundledFailures: bundledFailures.map(({ pluginId, error: reason }) => ({ pluginId, error: pageFreeText(reason) })),
       linkedPlugins: linked.slice(0, 80).map(({ manifest, source }) => ({
         pluginId: manifest.id, name: pageFreeText(manifest.name), version: manifest.version,
@@ -214,13 +214,12 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
       })),
       ...(sourceInstall.input && sourceInstall.review ? [pageAction('plugin_source.install', t({ ko: '검토한 패키지 적용', en: 'Apply reviewed package' }), 'Install exactly the displayed Git package review. A new package stays disabled; an enabled update restarts its code.', undefined, 'save')] : []),
       ...(isAdmin ? [pageAction('plugin_bundled.sync', t({ ko: '공식 플러그인 업데이트', en: 'Update official plugins' }), 'Apply the official plugins that ship with the app now, including those listed in bundledFailures. Only packages whose build differs from the installed one are replaced.', undefined, 'save')] : []),
-      // plugins.* belongs to the 플러그인 page (/extensions), the mount that passes assistantPage.
-      ...(isAdmin && assistantPage && plugins.data?.length ? [pageAction('plugins.toggle', t({ ko: '플러그인 켜기/끄기', en: 'Turn plugin on/off' }), 'Turn an installed plugin (data.plugins) on or off, like its switch. Turning off stops its server module and open pages.', pageObject({ pluginId: pageChoice(plugins.data.map(({ manifest }) => manifest.id)), enabled: { type: 'boolean' } }, ['pluginId', 'enabled']), 'save')] : []),
-      ...(isAdmin && assistantPage && removable.length ? [pageAction('plugins.remove', t({ ko: '플러그인 제거', en: 'Remove plugin' }), 'Remove an installed plugin\'s code and data. Official plugins (official: true) can only be turned off. Files it saved stay.', pageObject({ pluginId: pageChoice(removable.map(({ manifest }) => manifest.id)) }, ['pluginId']), 'save')] : []),
-      ...assistantPage?.actions ?? [],
+      ...(isAdmin && plugins.data?.length ? [pageAction('plugins.toggle', t({ ko: '플러그인 켜기/끄기', en: 'Turn plugin on/off' }), 'Turn an installed plugin (data.plugins) on or off, like its switch. Turning off stops its server module and open pages.', pageObject({ pluginId: pageChoice(plugins.data.map(({ manifest }) => manifest.id)), enabled: { type: 'boolean' } }, ['pluginId', 'enabled']), 'save')] : []),
+      ...(isAdmin && removable.length ? [pageAction('plugins.remove', t({ ko: '플러그인 제거', en: 'Remove plugin' }), 'Remove an installed plugin\'s code and data. Official plugins (official: true) can only be turned off. Files it saved stay.', pageObject({ pluginId: pageChoice(removable.map(({ manifest }) => manifest.id)) }, ['pluginId']), 'save')] : []),
+      ...assistantPage.actions,
     ],
     applyAction: async (id, args) => {
-      if (assistantPage?.actions.some((action) => action.id === id)) { await assistantPage.applyAction(id, args); return }
+      if (assistantPage.actions.some((action) => action.id === id)) { await assistantPage.applyAction(id, args); return }
       if (busy || sourceInstall.busy || Object.keys(switching).length) throw new Error(t({ ko: '진행 중인 작업이 끝나면 다시 요청해줘.', en: 'Wait for the current operation to finish.' }))
       if (id === 'plugin_bundled.sync') await retryBundled()
       else if (id === 'plugin_source.check') await checkSources()
@@ -315,7 +314,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
                 )}
                 trailing={(
                   <span className="flex items-center gap-3 pointer-coarse:gap-1">
-                    {plugin.enabled && switching[manifest.id] !== false ? <OpenPluginButton pages={manifest.pages.filter((page) => page.menu !== false && (!takes || takes(page)))} blocked={pageContext?.blocked} onOpen={(pageId) => openPage(manifest.id, pageId)} /> : null}
+                    {plugin.enabled && switching[manifest.id] !== false ? <OpenPluginButton pages={manifest.pages.filter((page) => page.menu !== false && (!takes || takes(page)))} blocked={pageContext.blocked} onOpen={(pageId) => openPage(manifest.id, pageId)} /> : null}
                     {enableSwitch(plugin)}
                   </span>
                 )}
@@ -371,7 +370,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
                               <Switch size="sm" checked={!!opened.publicPages?.includes(page.id)} disabled={busy} aria-label={t({ ko: '{name} 공용 페이지', en: 'Share {name}' }, { name: page.title })} onCheckedChange={(value) => void setPagePublic(opened, page, value)} />
                             </label>
                           ) : null}
-                          <OpenPluginButton pages={[page]} disabled={!opened.enabled || (!!takes && !takes(page))} blocked={pageContext?.blocked} onOpen={(pageId) => openPage(opened.manifest.id, pageId)} />
+                          <OpenPluginButton pages={[page]} disabled={!opened.enabled || (!!takes && !takes(page))} blocked={pageContext.blocked} onOpen={(pageId) => openPage(opened.manifest.id, pageId)} />
                         </>
                       )}
                     />
@@ -437,7 +436,7 @@ export function PluginManagement({ assistantPage, pageContext }: { assistantPage
                   const draft = await createPluginDraft({ requestId: createRandomUuid(), pluginId: opened.manifest.id, fromInstalled: true })
                   await cache.invalidateQueries({ queryKey: PLUGIN_DRAFTS_QUERY_KEY })
                   setDetail(null)
-                  // The editor follows ?draft= on whichever page holds this list.
+                  // The editor follows ?draft=.
                   setParams((previous) => { const next = new URLSearchParams(previous); next.set('draft', draft.id); return next })
                 })}>{t({ ko: '소스 수정', en: 'Edit source' })}</Button>}
               </ModalFooter>

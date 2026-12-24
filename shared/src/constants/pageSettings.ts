@@ -286,6 +286,9 @@ export const CHAT_GROUP_WORKSPACE_HREF: Readonly<Record<string, string>> = {
 };
 export function settingRowHref(row: Pick<SettingRowDefinition, 'id' | 'section' | 'group'>): string {
   if (row.section === 'chat' && CHAT_GROUP_WORKSPACE_HREF[row.group]) return CHAT_GROUP_WORKSPACE_HREF[row.group];
+  // These two sections are pages of their own; the plugin page has no group or row to jump to.
+  if (row.section === 'plugins') return '/extensions';
+  if (row.section === 'mine') return `/chat/mine?${new URLSearchParams({ group: row.group, setting: row.id })}`;
   return `/settings?${new URLSearchParams({ section: row.section, group: row.group, setting: row.id })}`;
 }
 export function searchSettingsRows(query: string, access: { isAdmin?: boolean; permissionKeys?: readonly string[] }): SettingRowDefinition[] {

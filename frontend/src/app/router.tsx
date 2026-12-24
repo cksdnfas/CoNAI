@@ -1,9 +1,11 @@
 import { Navigate, createHashRouter, useLocation, useSearchParams, type RouteObject } from 'react-router-dom'
 import { RouteErrorBoundary } from '@/app/route-error-boundary'
+import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import { ProtectedAppShell } from '@/features/auth/protected-app-shell'
 import { RequireAuthPermission } from '@/features/auth/require-auth-permission'
+import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { audioLibraryPath } from '@/features/audio/audio-library-location'
-import { resolveChatWorkspaceLegacyLocation } from '@/features/settings/settings-tabs'
+import { resolveChatWorkspaceLegacyLocation, resolveSettingsLocation } from '@/features/settings/settings-tabs'
 import {
   AccessOverviewRoute,
   CharacterLibraryRoute,
@@ -48,10 +50,17 @@ function ChatLegacyRedirect() {
   return <Navigate to={resolveChatWorkspaceLegacyLocation(pathname, new URLSearchParams(search)) ?? '/chat'} replace />
 }
 
+/**
+ * Old settings addresses of screens that moved to a page of their own (내 설정, plugin management) open that page, which
+ * asks for its own permission. With the settings permission the settings page moves on itself, so its unsaved changes
+ * are asked about first.
+ */
 function SettingsAccess() {
   const [params] = useSearchParams()
-  const personal = params.get('section') === 'mine' || (params.get('section') === 'chat' && params.get('view') === 'mine')
-  return <RequireAuthPermission permissionKey={personal ? 'page.chat.view' : 'page.settings.view'}><SettingsRoute /></RequireAuthPermission>
+  const permissionKeys = useAuthStatusQuery().data?.permissionKeys
+  const destination = hasAuthPermission(permissionKeys, 'page.settings.view') ? null : resolveSettingsLocation(params)
+  if (destination && !destination.startsWith('/settings')) return <Navigate to={destination} replace />
+  return <RequireAuthPermission permissionKey="page.settings.view"><SettingsRoute /></RequireAuthPermission>
 }
 
 /** Old bookmarks now open through the audio page's own route guard. */

@@ -40,7 +40,6 @@ import { InstantApplyHint, SectionDirtyBadge } from './components/settings-secti
 import { SettingsSaveBar } from './components/settings-save-bar'
 import { SettingsTabNav } from './components/settings-tab-nav'
 import { RegistrySettingsGroup, SettingsContents, SettingsGroup, SettingsJumpTarget, SettingsSearch } from './components/settings-navigation'
-import { ChatSettingsMine } from './components/chat-settings-mine'
 import { GenerationConnections } from './components/generation-connections'
 import { PageSettingsSection } from './page-settings-dialog'
 import { areSettingsDraftsEqual, saveSettingsDraftSections, type SettingsDraftSection } from './settings-draft-sections'
@@ -143,11 +142,6 @@ const GENERAL_SECTIONS = Object.keys(GENERAL_SECTION_FIELDS) as GeneralPreferenc
 function pickGeneralFields(settings: GeneralSettings, fields: ReadonlyArray<keyof GeneralSettings>): Partial<GeneralSettings> {
   return Object.fromEntries(fields.map((field) => [field, settings[field]])) as Partial<GeneralSettings>
 }
-
-const PluginsTabLazy = lazy(async () => {
-  const module = await import('@/features/plugins/plugin-management')
-  return { default: module.PluginManagement }
-})
 
 function SettingsSectionFallback() {
   return <div className="min-h-[16rem] animate-pulse rounded-sm bg-fill" />
@@ -484,7 +478,7 @@ export function SettingsPage() {
       isReextracting: metadataReextractJob.isStarting || metadataReextractJob.isRunning,
     },
   }
-  useChatPageRegistration(canOpenSettings && activeTab !== 'mine' ? {
+  useChatPageRegistration(canOpenSettings ? {
     kind: 'settings', title: t({ ko: '설정 · {section}', en: 'Settings · {section}' }, { section: t(SETTINGS_TAB_LABELS[activeTab]) }), resourceId: activeTab,
     fields: settingsChatFields(activeTab, chatSources, t),
     data: { section: activeTab, ...chatFolderData, ...settingsChatData(chatActionContext), ...(activeTab === 'general' ? { appMark: { configured: Boolean(savedAppearance.appIconDataUrl), outputSize: 128, saving: appearanceTabProps.isSavingAppIcon } } : {}) },
@@ -555,7 +549,7 @@ export function SettingsPage() {
     return <div className="min-h-screen bg-surface-low animate-pulse" />
   }
 
-  if (!canOpenSettings && activeTab !== 'mine') {
+  if (!canOpenSettings) {
     // An account whose admin role was removed while the page was open gets an explanation instead of a silent bounce.
     return (
       <div className="space-y-4">
@@ -679,7 +673,6 @@ export function SettingsPage() {
       <SettingsJumpTarget>
         <div aria-busy={isSavingAll || undefined}>
         <Suspense fallback={<SettingsSectionFallback />}>
-          {activeTab === 'mine' ? <ChatSettingsMine /> : null}
           {activeTab === 'general' ? (
             <div className="space-y-8">
               <SettingsContents groups={[{ id: 'display', label: t({ ko: '언어·공용 표시', en: 'Language and shared display' }) }, { id: 'appearance', label: t({ ko: '테마', en: 'Theme' }) }]} />
@@ -742,7 +735,6 @@ export function SettingsPage() {
           {activeTab === 'llm' ? <LlmSettingsTabLazy /> : null}
 
           {activeTab === 'accounts' ? <RegistrySettingsGroup id="accounts.access" only><SecurityTabLazy /></RegistrySettingsGroup> : null}
-          {activeTab === 'plugins' ? <RegistrySettingsGroup id="plugins.management" only><PluginsTabLazy /></RegistrySettingsGroup> : null}
 
           {activeTab === 'system' ? (
             <div className="space-y-8">

@@ -8,7 +8,7 @@ import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import type { CodexChatToolCall } from '@/lib/api-codex-chat'
 import { PAGE_ACCESS_CATALOG } from '@/features/auth/page-access-catalog'
-import { SETTINGS_TAB_LABELS, type SettingsTab } from '@/features/settings/settings-tabs'
+import { SETTINGS_SECTION_LABELS } from '@/features/settings/settings-tabs'
 import { useChatPage } from './chat-page-context'
 
 const PAGE_OPERATION_PAGE_SIZE = 6
@@ -25,8 +25,8 @@ function useDestinationLabel() {
       '/chat/profiles': t({ ko: '프로필', en: 'Profiles' }), '/chat/resources': t({ ko: '자원', en: 'Resources' }), '/chat/routines': t({ ko: '루틴', en: 'Routines' }), '/chat/mine': t({ ko: '내 설정', en: 'My settings' }),
     } as Record<string, string>)[path]
     if (workspace) return t({ ko: '채팅 › {screen}', en: 'Chat › {screen}' }, { screen: workspace })
-    const section = view.get('section') as SettingsTab | null
-    const tab = section && SETTINGS_TAB_LABELS[section] ? t(SETTINGS_TAB_LABELS[section]) : view.get('tab')
+    const section = SETTINGS_SECTION_LABELS[view.get('section') ?? '']
+    const tab = section ? t(section) : view.get('tab')
     return tab ? `${name} › ${tab}` : name
   }
 }

@@ -11,7 +11,7 @@ import { RowGroup } from '@/components/ui/row-group'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { listAccessiblePageAccessItems } from '@/features/auth/page-access-catalog'
 import { usePluginPages } from '@/features/plugins/use-plugin-pages'
-import { SETTINGS_TAB_LABELS, type SettingsTab } from '@/features/settings/settings-tabs'
+import { SETTINGS_SECTION_LABELS } from '@/features/settings/settings-tabs'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useChatPage } from '@/features/codex-chat/chat-page-context'
 import { authCatalog } from '@/i18n/resources/auth'
@@ -136,7 +136,7 @@ function CommandPaletteBody({ itemEntries, onClose }: { itemEntries: ActionMenuE
     { id: 'item', heading: t({ ko: '이 항목', en: 'This item' }), items: filterItems(openItemItems, normalizedQuery) },
     { id: 'actions', heading: t({ ko: '이 화면', en: 'This screen' }), items: filterItems(actionItems, normalizedQuery) },
     { id: 'settings', heading: t({ ko: '설정', en: 'Settings' }), items: normalizedQuery ? searchSettingsRows(normalizedQuery, auth ?? {}).map((row) => ({
-      id: `setting:${row.id}`, label: `${t(row.label)} · ${t(SETTINGS_TAB_LABELS[row.section as SettingsTab])}`, terms: [], icon: Settings2, run: () => run(() => navigate(settingRowHref(row))),
+      id: `setting:${row.id}`, label: `${t(row.label)} · ${t(SETTINGS_SECTION_LABELS[row.section])}`, terms: [], icon: Settings2, run: () => run(() => navigate(settingRowHref(row))),
     })) : [] },
     { id: 'pages', heading: t({ ko: '페이지 이동', en: 'Go to page' }), items: filterItems(pageItems, normalizedQuery) },
   ].filter((group) => group.items.length > 0)

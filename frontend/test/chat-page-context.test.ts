@@ -1179,7 +1179,12 @@ test('settings deep links preserve legacy destinations and search never exposes 
     'section=chat&group=routines': '/chat/routines',
     'section=llm&setting=chat.lorebooks': '/chat/resources?tab=lorebooks',
     'section=chat&setting=chat.profiles': '/chat/profiles',
-    'section=chat&view=mine': '/settings?section=mine',
+    'section=chat&view=mine': '/chat/mine',
+    // Two sections became pages of their own.
+    'section=mine&group=flags': '/chat/mine?group=flags',
+    'section=mine&group=persona&setting=mine.persona': '/chat/mine?group=persona&setting=mine.persona',
+    'section=plugins': '/extensions',
+    'section=plugins&group=management&draft=abc': '/extensions?draft=abc',
     'section=llm&view=connections': '/settings?section=llm&group=connections',
     'section=chat&view=judge': '/settings?section=chat&group=judge',
     'section=llm&group=log': '/settings?section=chat&group=judge',
