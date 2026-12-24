@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=EGO Browser
+Icon=chromium
+Exec=ego-browser --open
+Terminal=false

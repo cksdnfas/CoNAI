@@ -74,6 +74,8 @@
 
 [플러그인 구조와 연결 지점](docs/DEV/plugins-and-extensions.md)을 참고한다. [Video Canvas](plugins/video-canvas/README.md#타임라인)는 생성 노드와 편집본이 같은 프로젝트를 쓰며 화면과 채팅이 같은 편집 규칙을 따른다. 공식 번들 `plugins/agent-pc`는 관리자 전용 `/api/agent-pc`(`agentPcService.ts`, `agentPcProxy.ts`)와 원격 화면 HTTP/WebSocket 프록시를 통해 격리 Docker 에이전트 PC를 연결한다(`backend/test/agent-pc-proxy.test.ts`).
 
+에이전트 PC의 [시작 스크립트](docker/agent-pc/entrypoint.sh)는 Openbox와 작업 표시줄, 선택한 자동 실행 스크립트를 일반 사용자로 실행한다. 브라우저는 첫 작업이나 화면에서 시작한다. [선택 VPN 구성](compose.agent-pc.vpn.yaml)을 적용하면 [VPN 스크립트](docker/agent-pc/vpn.sh)가 앱 시작 전에 외부 직결을 차단하고 OpenVPN 또는 WireGuard를 구성한다. [설치와 검증](docs/GUIDE/DOCKER.md#에이전트-pc-전용-vpn)을 참고한다. 기존 화면·MCP 계약은 동일하다.
+
 에이전트 PC의 [루틴 탭](plugins/agent-pc/main.js)은 관리자 전용 [프로필별 조회](backend/src/routes/chat-routines.routes.ts)를 사용한다. [ChatRoutineStore.forProfile](backend/src/services/codex-chat/chatRoutines.ts)은 전용 방과 1:1 대화의 요약을 페이지별로 반환한다. 추가·수정은 [기존 루틴 편집기](frontend/src/features/codex-chat/chat-routines.tsx)가 `/chat/routines`의 `newProfile` 또는 `routine`을 읽어 연다. [사용 방법](docs/GUIDE/PLUGINS.md#에이전트-pc)을 참고한다.
 
 ## 검증 선택

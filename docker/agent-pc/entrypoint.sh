@@ -10,7 +10,7 @@ ENABLE_VNC="${AGENT_PC_ENABLE_VNC:-1}"
 VNC_PORT="${AGENT_PC_VNC_INTERNAL_PORT:-6080}"
 VNC_USER="${AGENT_PC_VNC_USER:-admin}"
 VNC_MAX_FPS="${AGENT_PC_VNC_MAX_FPS:-60}"
-AUTO_OPEN_BROWSER="${AGENT_PC_AUTO_OPEN_BROWSER:-1}"
+AUTO_OPEN_BROWSER="${AGENT_PC_AUTO_OPEN_BROWSER:-0}"
 ALLOW_NO_AUTH="${AGENT_PC_ALLOW_NO_AUTH:-false}"
 
 export HOME="${DATA_ROOT}/home"
@@ -29,8 +29,7 @@ GEOMETRY="${SCREEN_SIZE%x24}"
 GEOMETRY="${GEOMETRY%x16}"
 
 mkdir -p \
-  "${HOME}/.vnc" \
-  "${HOME}/.config/openbox" \
+  "${HOME}" \
   "${XDG_DATA_HOME}" \
   "${XDG_STATE_HOME}" \
   "${XDG_CACHE_HOME}" \
@@ -41,63 +40,19 @@ mkdir -p \
 
 chmod 1777 /tmp/.X11-unix
 
-# Clear stale Chromium singleton locks and previous-container PID/port state on container boot
-# so a fresh PID namespace cannot collide with an old SingletonLock PID (keeps cookies/logins/spaces intact).
-rm -rf \
-  "${EGO_LINUX_PROFILE}/SingletonLock" \
-  "${EGO_LINUX_PROFILE}/SingletonSocket" \
-  "${EGO_LINUX_PROFILE}/SingletonCookie" \
-  "${EGO_LINUX_PROFILE}/.browser-launch.lock" \
-  "${XDG_STATE_HOME}/ego-lite-linux/browser.json" \
-  "${XDG_STATE_HOME}/ego-lite-linux/spaces-server.json" \
-  "${XDG_STATE_HOME}/ego-lite-linux/spaces-launch.lock"
-
 # Secrets directory stays root-only so unprivileged agent/pc_exec processes cannot read plaintext secrets.
 chown root:root "${SECRETS_DIR}"
 chmod 700 "${SECRETS_DIR}"
 
-# Seed Openbox config once so browser windows maximize cleanly inside KasmVNC's dynamic viewport.
-OPENBOX_RC="${HOME}/.config/openbox/rc.xml"
-if [[ ! -f "${OPENBOX_RC}" && -f /etc/xdg/openbox/rc.xml ]]; then
-  cp /etc/xdg/openbox/rc.xml "${OPENBOX_RC}"
-fi
-if [[ -f "${OPENBOX_RC}" ]]; then
-  node -e '
-    const fs = require("node:fs");
-    const file = process.argv[1];
-    let xml = fs.readFileSync(file, "utf8");
-    const rule = "\n  <application class=\"*\">\n    <maximized>yes</maximized>\n  </application>\n";
-    if (xml.includes("class=\"ego-lite-linux\"")) {
-      xml = xml.replace("class=\"ego-lite-linux\"", "class=\"*\"");
-      fs.writeFileSync(file, xml, "utf8");
-    } else if (!xml.includes("class=\"*\"") && xml.includes("</applications>")) {
-      xml = xml.replace("</applications>", rule + "</applications>");
-      fs.writeFileSync(file, xml, "utf8");
-    }
-  ' "${OPENBOX_RC}"
-fi
+chown "${AGENT_USER}:${AGENT_USER}" \
+  "${HOME}" \
+  "${XDG_DATA_HOME}" \
+  "${XDG_STATE_HOME}" \
+  "${XDG_CACHE_HOME}" \
+  "${EGO_LINUX_PROFILE}" \
+  "${AGENT_PC_WORKSPACE}"
 
-# Seed clean initial Chromium preferences on first boot only (never overwrites user logins/settings).
-DEFAULT_PREFS="${EGO_LINUX_PROFILE}/Default/Preferences"
-if [[ ! -f "${DEFAULT_PREFS}" ]]; then
-  mkdir -p "${EGO_LINUX_PROFILE}/Default"
-  cat > "${DEFAULT_PREFS}" <<'EOF'
-{
-  "intl": {
-    "accept_languages": "ko-KR,ko,en-US,en"
-  },
-  "browser": {
-    "check_default_browser": false,
-    "has_seen_welcome_page": true
-  },
-  "profile": {
-    "exit_type": "Normal",
-    "exited_cleanly": true
-  }
-}
-EOF
-fi
-
+unset AGENT_PC_TOKEN_FD
 # Resolve MCP Bearer token
 MCP_TOKEN="${AGENT_PC_MCP_TOKEN:-}"
 if [[ -z "${MCP_TOKEN}" && "${ALLOW_NO_AUTH}" != "true" ]]; then
@@ -130,21 +85,79 @@ if [[ "${ENABLE_VNC}" != "0" ]]; then
       VNC_PASS="$(cat "${VNC_PASS_FILE}")"
       echo "[agent-pc] KasmVNC login user='${VNC_USER}', read password via: docker exec <container> cat ${VNC_PASS_FILE}"
     fi
-    rm -f "${KASM_PASSWD_FILE}"
-    printf '%s\n%s\n' "${VNC_PASS}" "${VNC_PASS}" | kasmvncpasswd -u "${VNC_USER}" -wo "${KASM_PASSWD_FILE}" >/dev/null
-    chmod 600 "${KASM_PASSWD_FILE}"
+    gosu agent rm -f "${KASM_PASSWD_FILE}"
+    printf '%s\n%s\n' "${VNC_PASS}" "${VNC_PASS}" | gosu agent kasmvncpasswd -u "${VNC_USER}" -wo "${KASM_PASSWD_FILE}" >/dev/null
+    gosu agent chmod 600 "${KASM_PASSWD_FILE}"
     # HTTP BasicAuth protects both web assets and WebSocket upgrade; inner RFB uses SecurityTypes None (KasmVNC standard).
     KASM_AUTH_ARGS=(-DisableBasicAuth 0 -KasmPasswordFile "${KASM_PASSWD_FILE}" -SecurityTypes None)
   fi
 fi
 
-chown -R "${AGENT_USER}:${AGENT_USER}" \
-  "${HOME}" \
-  "${XDG_DATA_HOME}" \
-  "${XDG_STATE_HOME}" \
-  "${XDG_CACHE_HOME}" \
-  "${EGO_LINUX_PROFILE}" \
-  "${AGENT_PC_WORKSPACE}"
+unset AGENT_PC_MCP_TOKEN AGENT_PC_VNC_PASSWORD VNC_PASS
+
+if [[ -n "${AGENT_PC_VPN_PROFILE:-}" ]]; then
+  /usr/local/bin/agent-pc-vpn
+fi
+
+# Prepare user-owned files without root privileges, including on reused volumes.
+gosu agent bash -eu <<'SETUP'
+mkdir -p "${HOME}/.vnc" "${HOME}/.config/openbox"
+# Clear stale Chromium singleton locks and previous-container PID/port state on container boot
+# so a fresh PID namespace cannot collide with an old SingletonLock PID (keeps cookies/logins/spaces intact).
+rm -rf \
+  "${EGO_LINUX_PROFILE}/SingletonLock" \
+  "${EGO_LINUX_PROFILE}/SingletonSocket" \
+  "${EGO_LINUX_PROFILE}/SingletonCookie" \
+  "${EGO_LINUX_PROFILE}/.browser-launch.lock" \
+  "${XDG_STATE_HOME}/ego-lite-linux/browser.json" \
+  "${XDG_STATE_HOME}/ego-lite-linux/spaces-server.json" \
+  "${XDG_STATE_HOME}/ego-lite-linux/spaces-launch.lock"
+
+# Seed Openbox config once so browser windows maximize cleanly inside KasmVNC's dynamic viewport.
+OPENBOX_RC="${HOME}/.config/openbox/rc.xml"
+if [[ ! -f "${OPENBOX_RC}" && -f /etc/xdg/openbox/rc.xml ]]; then
+  cp /etc/xdg/openbox/rc.xml "${OPENBOX_RC}"
+fi
+if [[ -f "${OPENBOX_RC}" ]]; then
+  node -e '
+    const fs = require("node:fs");
+    const file = process.argv[1];
+    const original = fs.readFileSync(file, "utf8");
+    let xml = original;
+    const rule = `<application class="ego-lite-linux"><maximized>yes</maximized></application>`;
+    xml = xml.replace(/<application class="(?:\*|ego-lite-linux)">\s*<maximized>yes<\/maximized>\s*<\/application>/, rule);
+    if (!xml.includes(rule)) xml = xml.replace("</applications>", rule + "\n</applications>");
+    xml = xml.replace("kfmclient openProfile filemanagement", "pcmanfm /data/workspace")
+      .replace("<file>/var/lib/openbox/debian-menu.xml</file>", "");
+    if (!xml.includes("key=\"C-A-t\"")) {
+      xml = xml.replace("</keyboard>", `<keybind key="C-A-t"><action name="Execute"><command>x-terminal-emulator</command></action></keybind>\n</keyboard>`);
+    }
+    if (xml !== original) fs.writeFileSync(file, xml, "utf8");
+  ' "${OPENBOX_RC}"
+fi
+
+# Seed clean initial Chromium preferences on first boot only (never overwrites user logins/settings).
+DEFAULT_PREFS="${EGO_LINUX_PROFILE}/Default/Preferences"
+if [[ ! -f "${DEFAULT_PREFS}" ]]; then
+  mkdir -p "${EGO_LINUX_PROFILE}/Default"
+  cat > "${DEFAULT_PREFS}" <<'EOF'
+{
+  "intl": {
+    "accept_languages": "ko-KR,ko,en-US,en"
+  },
+  "browser": {
+    "check_default_browser": false,
+    "has_seen_welcome_page": true
+  },
+  "profile": {
+    "exit_type": "Normal",
+    "exited_cleanly": true
+  }
+}
+EOF
+fi
+
+SETUP
 
 # Start KasmVNC (single C++ X11 + WebP/JPEG WebSocket server on port 6080; native MIT-SHM with agent Chromium).
 rm -f "/tmp/.X${DISPLAY_NUM#:}-lock" "/tmp/.X11-unix/X${DISPLAY_NUM#:}"
@@ -190,33 +203,17 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 
-gosu "${AGENT_USER}" xsetroot -solid "#1e222a" >/dev/null 2>&1 || true
-(gosu "${AGENT_USER}" openbox >/tmp/openbox.log 2>&1 </dev/null &)
-sleep 0.3
-
-# Optionally open Chromium and the EGO Spaces panel so KasmVNC shows it immediately.
+cd "${AGENT_PC_WORKSPACE}"
+source /etc/profile.d/agent-pc.sh
+gosu agent xsetroot -solid "#202938" >/dev/null 2>&1 || true
+gosu agent openbox >/tmp/openbox.log 2>&1 </dev/null &
+gosu agent tint2 -c /etc/xdg/tint2/agent-pc.tint2rc >/tmp/tint2.log 2>&1 </dev/null &
 if [[ "${AUTO_OPEN_BROWSER}" == "1" ]]; then
-  (
-    (
-      sleep 1
-      gosu "${AGENT_USER}" env \
-        HOME="${HOME}" \
-        XDG_DATA_HOME="${XDG_DATA_HOME}" \
-        XDG_STATE_HOME="${XDG_STATE_HOME}" \
-        XDG_CACHE_HOME="${XDG_CACHE_HOME}" \
-        EGO_LINUX_PROFILE="${EGO_LINUX_PROFILE}" \
-        EGO_LINUX_CHROME="${EGO_LINUX_CHROME}" \
-        EGO_LINUX_LOW_MEMORY_MB="${EGO_LINUX_LOW_MEMORY_MB}" \
-        EGO_LINUX_WINDOW_BACKEND="${EGO_LINUX_WINDOW_BACKEND}" \
-        EGO_LINUX_TASK_SPACE_STORAGE="${EGO_LINUX_TASK_SPACE_STORAGE:-}" \
-        AGENT_PC_BROWSER_LANG="${AGENT_PC_BROWSER_LANG:-ko-KR}" \
-        DISPLAY="${DISPLAY_NUM}" \
-        sh -c 'ego-browser --open && ego-browser --spaces' >/tmp/ego-open.log 2>&1 || true
-    ) </dev/null &
-  )
+  gosu agent sh -c 'ego-browser --open && ego-browser --spaces' >/tmp/ego-open.log 2>&1 </dev/null &
 fi
-
-unset AGENT_PC_MCP_TOKEN AGENT_PC_VNC_PASSWORD VNC_PASS
+if [[ -f /data/autostart.sh ]]; then
+  gosu agent bash /data/autostart.sh >/tmp/autostart.log 2>&1 </dev/null &
+fi
 
 # Pass the MCP token via an unlinked here-string FD 3 (no child process, no env var, no disk path).
 if [[ -n "${MCP_TOKEN}" ]]; then

@@ -180,12 +180,41 @@ docker compose -f compose.qa.yaml -f compose.agent-pc.yaml up -d --build --no-de
 
 - **MCP 주소(컨테이너 내부)**: `http://agent-pc:8080/mcp` (호스트 루프백은 `http://127.0.0.1:18080/mcp`)
 - **네트워크 주의**: `compose.yaml`과 함께 띄우면 자동으로 같은 네트워크에 연결됩니다. 반대로 `compose.agent-pc.yaml`만 단독 실행하면 별도 네트워크(`conai_default`)가 생성되므로, Coolify 등 다른 Docker 네트워크에 있는 CoNAI와 연결할 때는 같은 네트워크에 `agent-pc` 별칭으로 붙여야 타임아웃이 나지 않습니다(`docker network connect --alias agent-pc coolify conai-agent-pc-1`, 컨테이너 재생성 시 재실행 필요; 영구 유지는 Coolify 배포 또는 `docker run --network coolify --network-alias agent-pc ...` 사용).
-- **화면 보기(KasmVNC)**: `http://127.0.0.1:6080/` — 시작 시 EGO **Spaces** 패널이 최대화되어 열리며, 실시간 동작 확인과 최초 사이트 로그인·2FA·캡차 개입에 사용합니다.
+- **화면 보기(KasmVNC)**: `http://127.0.0.1:6080/`에서 바탕화면 우클릭이나 아래 작업 표시줄로 EGO 브라우저, 파일 탐색기, 터미널(`Ctrl+Alt+T`), 편집기를 엽니다. 브라우저는 첫 브라우저 작업 때 시작합니다. 시작할 때부터 Spaces 패널을 열려면 `AGENT_PC_AUTO_OPEN_BROWSER=1`을 지정합니다.
 - **데이터 볼륨**: `conai-agent-pc-data` → `/data` (브라우저 프로필·로그인 쿠키·Task Space·`/data/workspace` 파일 보관, 호스트 폴더는 마운트하지 않음).
 - **리소스 기본값**: CPU `4`코어(`AGENT_PC_CPUS`), 메모리 `4g`(`AGENT_PC_MEM_LIMIT`), 공유 메모리 `/dev/shm` `1gb`(`AGENT_PC_SHM_SIZE`). 공유 메모리가 256MB 이상이면 Chromium이 `/dev/shm`을 직접 사용해 렌더링 지연을 줄입니다.
 - **동시 작업**: 브라우저 작업은 채팅이 달라도 동시에 4개까지 실행합니다. `pc_exec`에서 `&`로 띄운 서버나 프로그램은 호출이 끝난 뒤에도 계속 실행됩니다.
 - **프로그램 추가**: `pip install`과 `npm install -g`로 설치한 것은 `/data`에 남습니다. `apt` 프로그램은 에이전트가 설치할 수 없으므로 `AGENT_PC_EXTRA_PACKAGES="firefox-esr ffmpeg"`처럼 지정하고 다시 빌드합니다(Coolify는 같은 이름의 Build Variable). 명령줄 프로그램은 `pc_exec`로, 창이 있는 프로그램과 다른 브라우저는 `pc_desktop`(실행·클릭·입력·키·스크롤 후 화면 반환)으로 바로 씁니다. 별도 MCP 확장은 필요 없습니다. `browser_*` 도구는 내장 Chromium만 조작합니다.
 - **세션 격리 옵션**: 기본값은 EGO와 동일하게 로그인 상태를 공유하면서 요청별 Task Space(탭 묶음)만 분리합니다. 요청별 쿠키·스토리지 격리가 필요하면 `EGO_LINUX_TASK_SPACE_STORAGE=isolated`(또는 `isolated-sync`)를 설정하세요. 서로 다른 로그인 계정을 영구 분리하려면 프로필별로 컨테이너를 따로 띄워 외부 MCP에 개별 등록합니다.
+
+### 간단한 프로그램 실행
+
+터미널에서 `cd /data/workspace` 후 Python, Node.js, Git을 사용합니다. 예를 들어 사이트 파일이 있는 폴더에서 `python3 -m http.server 8000 --bind 127.0.0.1`을 실행하면 PC 안의 브라우저에서 `http://127.0.0.1:8000`으로 확인할 수 있습니다. 종료는 `Ctrl+C`입니다.
+
+부팅할 때마다 실행할 명령은 관리자가 UTF-8, LF 형식의 `autostart.sh`에 작성하고 `docker compose -f compose.agent-pc.yaml cp autostart.sh agent-pc:/data/autostart.sh`로 넣습니다. 다음 시작부터 작업 폴더에서 일반 사용자로 실행됩니다. 여러 서비스를 실행할 때는 각 명령 뒤에 `&`를 붙입니다. 로그는 `/tmp/autostart.log`에서 확인합니다. 중단된 프로그램은 자동 재시작하지 않습니다.
+
+### 에이전트 PC 전용 VPN
+
+기본은 VPN 없이 직접 연결합니다. VPN을 쓸 때만 아래 추가 Compose 파일을 함께 적용합니다. 같은 컨테이너에 네트워크 관리 권한과 `/dev/net/tun`이 필요합니다. 호스트와 CoNAI의 경로는 그대로 유지됩니다. 관리자만 신뢰할 수 있는 설정을 설치하세요. 특히 OpenVPN 설정은 관리자 권한으로 해석됩니다.
+
+1. [ExpressVPN 수동 설정](https://www.expressvpn.com/support/vpn-setup/manual-config-for-linux-with-openvpn/)에서 지역별 `.ovpn`을 받아 예를 들어 `seoul.ovpn`으로 저장합니다. 수동 설정 전용 사용자 이름과 암호를 한 줄씩 `openvpn.auth`에 넣습니다. 계정 로그인 암호와 다릅니다. 두 파일 모두 저장소와 작업 폴더 밖에서 보관합니다.
+2. 실행 중인 PC에 아래처럼 복사합니다. WireGuard는 두 파일 대신 `Address`, `Endpoint`, `AllowedIPs = 0.0.0.0/0`가 있는 `.conf` 한 개를 복사합니다. 호스트 커널이 WireGuard를 지원해야 합니다.
+
+```sh
+docker compose -f compose.agent-pc.yaml cp /secure/seoul.ovpn agent-pc:/data/secrets/seoul.ovpn
+docker compose -f compose.agent-pc.yaml cp /secure/openvpn.auth agent-pc:/data/secrets/openvpn.auth
+docker compose -f compose.agent-pc.yaml exec agent-pc chmod 600 /data/secrets/seoul.ovpn /data/secrets/openvpn.auth
+```
+
+3. `.env`에 `AGENT_PC_VPN_PROFILE=seoul.ovpn` 또는 `AGENT_PC_VPN_PROFILE=work.conf`를 지정합니다. 파일 이름에는 영문, 숫자, 점, 밑줄, 하이픈을 사용합니다. 아래 명령은 단독 설치 기준이며, 기존에 함께 사용한 Compose 파일과 프로젝트 이름은 유지하세요.
+
+```sh
+docker compose -f compose.agent-pc.yaml -f compose.agent-pc.vpn.yaml up -d --build --no-deps agent-pc
+```
+
+4. 터미널에서 `ip route get 1.1.1.1`로 `tun0` 또는 `wg0` 경로를 확인한 뒤 실제 접속과 출구 IP를 확인합니다. 관리자용 OpenVPN 로그는 `/run/agent-pc-openvpn.log`에 있습니다. PC 연결 상태는 VPN 연결 성공을 의미하지 않습니다.
+
+VPN 모드에서는 프로필 누락·연결 끊김 시 앱의 인터넷 직결과 Docker DNS 접근을 차단합니다. PC 내부 통신과 원격 화면·제어 요청에 대한 응답은 유지됩니다. VPN 서버 주소를 찾을 때만 초기 DNS가 필요합니다. 앱은 터널 안에서 `AGENT_PC_VPN_DNS`에 지정한 IPv4 주소, 프로필이나 서버가 제공한 DNS, `1.1.1.1` 순으로 첫 설정값을 사용합니다. IPv6 직결도 차단합니다. 지역 변경은 프로필 이름을 바꾸고 위 명령을 다시 실행합니다. VPN을 끄려면 프로필 변수를 지우고 VPN용 추가 파일을 빼고 재생성합니다.
 
 ### 인증과 보안
 

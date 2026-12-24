@@ -40,23 +40,33 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     chromium \
     curl \
+    dbus-x11 \
     file \
+    fonts-dejavu-core \
     fonts-noto-cjk \
     fonts-noto-color-emoji \
     git \
     gosu \
+    iproute2 \
+    iptables \
     jq \
+    mousepad \
     openbox \
+    openvpn \
+    pcmanfm \
     python3 \
     python3-pip \
     python3-venv \
     scrot \
     tini \
+    tint2 \
     unzip \
     wmctrl \
+    wireguard-tools \
     x11-xserver-utils \
     xclip \
     xdotool \
+    xterm \
     zip \
     ${AGENT_PC_EXTRA_PACKAGES} \
   && curl -fsSL -o /tmp/kasmvnc.deb \
@@ -64,7 +74,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && apt-get install -y --no-install-recommends /tmp/kasmvnc.deb \
   && rm -f /tmp/kasmvnc.deb \
   && rm -rf /var/lib/apt/lists/* \
-  && useradd -m -u 1001 -s /bin/bash agent \
+  && useradd -M -d /data/home -u 1001 -s /bin/bash agent \
   && mkdir -p /opt/agenticbrowser/package /opt/agenticbrowser/skills /opt/agent-pc /data
 
 COPY --from=build /src/agenticbrowser/package/ego-browser-v2/package.json /opt/agenticbrowser/package/ego-browser-v2/package.json
@@ -78,15 +88,29 @@ COPY --from=build /src/agent-pc/package.json /opt/agent-pc/package.json
 # pip and npm -g install into the persistent home (/data/home), and login shells (pc_exec) find them there.
 RUN printf '%s\n' \
     'export PIP_BREAK_SYSTEM_PACKAGES=1 PIP_USER=1 NPM_CONFIG_PREFIX="$HOME/.npm-global"' \
-    'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"' \
+    'export PATH="$PATH:$HOME/.local/bin:$HOME/.npm-global/bin"' \
     > /etc/profile.d/agent-pc.sh
 
 COPY pc-tools.mjs mcp-http-server.mjs /opt/agent-pc/
 COPY chromium-wrapper.sh /usr/local/bin/chromium-wrapper
 COPY entrypoint.sh /usr/local/bin/agent-pc-entrypoint
+COPY vpn.sh /usr/local/bin/agent-pc-vpn
+COPY menu.xml /etc/xdg/openbox/menu.xml
+COPY ego-browser.desktop /usr/share/applications/ego-browser.desktop
 
-RUN sed -i 's/\r$//' /usr/local/bin/chromium-wrapper /usr/local/bin/agent-pc-entrypoint \
+RUN sed -e '/^launcher_item_app =/d' -e 's/^panel_size = .*/panel_size = 100% 42/' \
+    -e 's/^launcher_padding = .*/launcher_padding = 8 6 10/' \
+    -e 's/^launcher_icon_size = .*/launcher_icon_size = 28/' \
+    -e 's/^clock_rclick_command = .*/clock_rclick_command =/' \
+    /etc/xdg/tint2/tint2rc > /etc/xdg/tint2/agent-pc.tint2rc \
+  && printf 'launcher_item_app = %s.desktop\n' ego-browser pcmanfm debian-xterm org.xfce.mousepad >> /etc/xdg/tint2/agent-pc.tint2rc \
+  && printf '%s\n' 'XTerm*faceName: DejaVu Sans Mono' 'XTerm*faceSize: 11' \
+    'XTerm*background: #151c28' 'XTerm*foreground: #e3ecf7' 'XTerm*internalBorder: 10' \
+    | tee -a /etc/X11/app-defaults/XTerm | sed 's/^XTerm/UXTerm/' >> /etc/X11/app-defaults/UXTerm
+
+RUN sed -i 's/\r$//' /usr/local/bin/chromium-wrapper /usr/local/bin/agent-pc-entrypoint /usr/local/bin/agent-pc-vpn \
   && chmod +x \
+    /usr/local/bin/agent-pc-vpn \
     /usr/local/bin/chromium-wrapper \
     /usr/local/bin/agent-pc-entrypoint \
     /opt/agenticbrowser/package/ego-linux/bin/ego-browser.mjs \
@@ -103,7 +127,7 @@ ENV NODE_ENV=production \
     AGENT_PC_WORKSPACE=/data/workspace \
     AGENT_PC_SCREEN_SIZE=1440x900 \
     AGENT_PC_BROWSER_LANG=ko-KR \
-    AGENT_PC_AUTO_OPEN_BROWSER=1 \
+    AGENT_PC_AUTO_OPEN_BROWSER=0 \
     EGO_LINUX_CHROME=/usr/local/bin/chromium-wrapper \
     EGO_LINUX_LOW_MEMORY_MB=0 \
     EGO_LINUX_WINDOW_BACKEND=x11

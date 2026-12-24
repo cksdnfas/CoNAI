@@ -1,0 +1,10 @@
+# Optional overlay. The administrator installs the selected profile in /data/secrets.
+services:
+  agent-pc:
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      AGENT_PC_VPN_PROFILE: ${AGENT_PC_VPN_PROFILE:?Select a .conf or .ovpn profile}
+      AGENT_PC_VPN_DNS: ${AGENT_PC_VPN_DNS:-}
