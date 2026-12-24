@@ -22,11 +22,10 @@ import { registerTranslationCatalog, useI18n } from '@/i18n'
 import { APP_BRAND_TOOLTIP, APP_ICON_SRC, APP_NAME } from '@/lib/app-metadata'
 import { cn } from '@/lib/utils'
 import { useGlobalAppearanceSettingsQuery } from '@/lib/use-global-appearance-settings'
-import { useMinWidth } from '@/lib/use-min-width'
 import { Tip } from '@/components/ui/tooltip'
 import { AppBottomNav } from './app-bottom-nav'
 import { AppNavGroupMenu } from './app-nav-menu'
-import { isNavLinkCurrent, useAppNavigation } from './app-navigation'
+import { isNavLinkCurrent, useAppNavigation, useHeaderKeys } from './app-navigation'
 import { CommandPaletteLauncher } from './command-palette-launcher'
 
 const GenerationQueueHeaderWidgetLazy = lazy(async () => {
@@ -37,9 +36,6 @@ const GenerationQueueHeaderWidgetLazy = lazy(async () => {
   registerTranslationCatalog(imageGenerationCatalog)
   return { default: module.GenerationQueueHeaderWidget }
 })
-
-/** Below Tailwind `sm` the search and chat keys fold into the account menu so the page keys get the room. */
-const FULL_HEADER_MIN_WIDTH_PX = 640
 
 /**
  * Address parameters that open a modal over the page (`profile`, `lorebook`) or jump within it (`group`, `setting`)
@@ -131,14 +127,10 @@ function AppShellLayout() {
   const authStatusQuery = useAuthStatusQuery()
   const appearanceQuery = useGlobalAppearanceSettingsQuery()
   const { items: headerNavigation, pinned, groups } = useAppNavigation()
-  const isAnonymousSession = authStatusQuery.data?.hasCredentials === true && authStatusQuery.data?.authenticated !== true
+  const headerKeys = useHeaderKeys()
   // The overview of every page: the logo here, 전체 in the phone's bottom tabs.
   const logoTarget = '/access'
   const shouldShowGenerationQueueWidget = headerNavigation.queue !== false && (authStatusQuery.data?.hasCredentials !== true || authStatusQuery.data?.authenticated === true)
-  const shouldShowHeaderSearch = headerNavigation.search !== false && !isAnonymousSession
-  const shouldShowAccountMenu = headerNavigation.account !== false
-  // With the account menu hidden by settings there is nowhere to fold into, so the keys stay out.
-  const shouldFoldKeysIntoAccountMenu = !useMinWidth(FULL_HEADER_MIN_WIDTH_PX) && shouldShowAccountMenu
   const shouldUseGlobalScrollRestoration = location.pathname !== '/' && !location.pathname.startsWith('/groups')
   const isCodexChatDockVisible = useCodexChatDockVisible()
 
@@ -215,10 +207,10 @@ function AppShellLayout() {
           <div className="flex shrink-0 items-center gap-2 lg:gap-4">
             <PageSettingsButton />
             {shouldShowGenerationQueueWidget ? <DeferredGenerationQueueHeaderWidget /> : null}
-            <HomeSearchHeaderBox active={shouldShowHeaderSearch && !shouldFoldKeysIntoAccountMenu} />
-            {shouldFoldKeysIntoAccountMenu ? null : <CodexChatHeaderButton />}
-            {shouldShowAccountMenu ? (
-              <HeaderAccountMenu foldedSearch={shouldFoldKeysIntoAccountMenu && shouldShowHeaderSearch} foldedChat={shouldFoldKeysIntoAccountMenu} />
+            <HomeSearchHeaderBox active={headerKeys.search && !headerKeys.folded} />
+            {headerKeys.folded ? null : <CodexChatHeaderButton />}
+            {headerKeys.account ? (
+              <HeaderAccountMenu foldedSearch={headerKeys.folded && headerKeys.search} foldedChat={headerKeys.folded} />
             ) : null}
           </div>
         </div>
@@ -234,7 +226,7 @@ function AppShellLayout() {
       <GlobalAudioPlayerBar />
       <AppBottomNav pinned={pinned} />
 
-      <HomeSearchDrawer active={shouldShowHeaderSearch} />
+      <HomeSearchDrawer active={headerKeys.search} />
       <CommandPaletteLauncher />
       <MediaTagJobResume />
       <DeferredSendItemPageAction />

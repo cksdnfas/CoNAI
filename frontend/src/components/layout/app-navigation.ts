@@ -11,6 +11,7 @@ import { usePluginPages } from '@/features/plugins/use-plugin-pages'
 import { useI18n, type TranslationDictionary } from '@/i18n'
 import { getPublicHeaderNavigationSettings } from '@/lib/api-settings-general'
 import { DEFAULT_HEADER_NAVIGATION_SETTINGS } from '@/lib/settings-defaults'
+import { useMinWidth } from '@/lib/use-min-width'
 
 /** The header's grouped menus; a page that is not pinned to the top bar is reached from its group. */
 export type AppNavGroupId = 'library' | 'create' | 'extend'
@@ -44,6 +45,9 @@ export interface AppNavSection {
 
 /** Saved by the settings page after a save, so the header follows without a reload. */
 export const HEADER_NAVIGATION_QUERY_KEY = ['public-header-navigation-settings'] as const
+
+/** Below Tailwind `sm` the search and chat keys fold into the account menu so the page keys get the room. */
+const FULL_HEADER_MIN_WIDTH_PX = 640
 
 type BuiltInHeaderKey = Exclude<HeaderNavigationPageKey, PluginHeaderNavigationKey>
 
@@ -101,6 +105,21 @@ export function unpinnedAreaPagePaths(pinnedKeys: ReadonlySet<string>) {
   })
 }
 
+function useHeaderNavigationQuery() {
+  return useQuery({ queryKey: HEADER_NAVIGATION_QUERY_KEY, queryFn: getPublicHeaderNavigationSettings, staleTime: 60_000 })
+}
+
+/** The header's right side: which keys the settings leave on, and whether a narrow header folds search and chat into the account menu. */
+export function useHeaderKeys() {
+  const auth = useAuthStatusQuery().data
+  const items: HeaderNavigationSettings = useHeaderNavigationQuery().data?.items ?? DEFAULT_HEADER_NAVIGATION_SETTINGS
+  const account = items.account !== false
+  const search = items.search !== false && !(auth?.hasCredentials === true && auth.authenticated !== true)
+  // With the account menu hidden by settings there is nowhere to fold into, so the keys stay out.
+  const folded = !useMinWidth(FULL_HEADER_MIN_WIDTH_PX) && account
+  return { account, search, folded }
+}
+
 /**
  * The header's pages for this account: the pinned ones in their saved order, every page it may open in its menu group
  * (plugin pages in 확장) and the pages in no group (`ungrouped`). `items` also carries the right-side tool switches.
@@ -109,7 +128,7 @@ export function useAppNavigation() {
   const { t } = useI18n()
   const permissionKeys = useAuthStatusQuery().data?.permissionKeys ?? []
   const pluginPages = usePluginPages()
-  const settingsQuery = useQuery({ queryKey: HEADER_NAVIGATION_QUERY_KEY, queryFn: getPublicHeaderNavigationSettings, staleTime: 60_000 })
+  const settingsQuery = useHeaderNavigationQuery()
   const items: HeaderNavigationSettings = settingsQuery.data?.items ?? DEFAULT_HEADER_NAVIGATION_SETTINGS
   const order = normalizeHeaderNavigationOrder(settingsQuery.data?.order, pluginPages.map((page) => page.id))
   const pinnedKeys = new Set<string>(order.filter((key) => items[key] === true))

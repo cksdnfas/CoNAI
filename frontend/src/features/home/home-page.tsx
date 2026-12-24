@@ -38,6 +38,7 @@ import { getImageViewerSettings } from '@/lib/api-settings'
 import { cn } from '@/lib/utils'
 import type { ImageViewModalAccessOptions } from '@/features/images/components/detail/image-view-modal-context'
 import type { ImageRecord } from '@/types/image'
+import { HomeSearchToolbarKey } from './components/home-search-ui'
 import { HomeSortMenu } from './components/home-sort-menu'
 import { HomeGalleryOptionsMenu } from './components/home-gallery-options-menu'
 import { useHomeSearch, type TextSearchScope } from './home-search-context'
@@ -266,6 +267,7 @@ export function HomePage() {
         ) : undefined}
         actions={(
           <>
+            <HomeSearchToolbarKey />
             <HomeSortMenu value={sortOrder} onChange={setSortOrder} meaningOrder={isMeaningSearch} />
             {!isAnonymousSession ? (
               <HomeGalleryOptionsMenu

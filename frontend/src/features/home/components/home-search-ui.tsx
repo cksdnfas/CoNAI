@@ -1,5 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { Search } from 'lucide-react'
+import { useHeaderKeys } from '@/components/layout/app-navigation'
+import { CountBadge } from '@/components/ui/count-badge'
 import { IconButton } from '@/components/ui/icon-button'
 import { useHomeSearch } from '@/features/home/home-search-context'
 import { registerTranslationCatalog, useI18n } from '@/i18n'
@@ -55,7 +57,7 @@ function scheduleHomeSearchDrawerContentPreload() {
 
 const HomeSearchDrawerContentLazy = lazy(loadHomeSearchDrawerContent)
 
-/** Open/close the search drawer and read its applied-filter count; shared by the header key and the account menu. */
+/** Open/close the search drawer and read its applied-filter count; shared by the search keys and the account menu. */
 export function useHomeSearchToggle() {
   const { appliedChips, isDrawerOpen, openDrawer, closeDrawer } = useHomeSearch()
   const toggle = () => {
@@ -100,6 +102,34 @@ export function HomeSearchHeaderBox({ active }: { active: boolean }) {
   )
 }
 
+/** The gallery toolbar's search key, only while a narrow header folds its own into the account menu. */
+export function HomeSearchToolbarKey() {
+  const { search, folded } = useHeaderKeys()
+  const { appliedChipCount, isDrawerOpen, toggle } = useHomeSearchToggle()
+  const { t, formatNumber } = useI18n()
+
+  if (!search || !folded) {
+    return null
+  }
+
+  return (
+    <IconButton
+      size="icon-sm"
+      variant="ghost"
+      data-home-search-key
+      onClick={toggle}
+      aria-expanded={isDrawerOpen}
+      className="relative"
+      label={appliedChipCount > 0
+        ? t({ ko: '라이브러리 검색 · 필터 {count}개', en: 'Search library · {count} filters' }, { count: formatNumber(appliedChipCount) })
+        : t({ ko: '라이브러리 검색', en: 'Search library' })}
+    >
+      <Search className="size-4" />
+      {appliedChipCount > 0 ? <CountBadge corner="top-right" size="xs" count={appliedChipCount} max={99} /> : null}
+    </IconButton>
+  )
+}
+
 /** Mount the heavy drawer content only after the drawer has been opened at least once. */
 export function HomeSearchDrawer({ active }: { active: boolean }) {
   const { isDrawerOpen } = useHomeSearch()
@@ -110,7 +140,7 @@ export function HomeSearchDrawer({ active }: { active: boolean }) {
     if (!active || isDrawerOpen) return
     const rememberTrigger = (event: Event) => {
       if (event.target instanceof Element) {
-        const button = event.target.closest<HTMLButtonElement>('header button')
+        const button = event.target.closest<HTMLButtonElement>('header button, [data-home-search-key]')
         if (button) triggerRef.current = button
       }
     }
