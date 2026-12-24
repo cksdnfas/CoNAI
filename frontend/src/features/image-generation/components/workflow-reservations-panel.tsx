@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
+import { PageToolbar } from '@/components/common/page-toolbar'
 import { IconButton } from '@/components/ui/icon-button'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { resolveStreamFallbackInterval } from '@/features/runtime-events/runtime-event-fallback'
@@ -137,7 +138,7 @@ export function WorkflowReservationsPanel() {
     }
   }
 
-  const toolbar = (
+  const actions = (
     <>
       {automationSwitchQuery.data?.paused ? <Badge variant="warning">{t({ ko: '전체 멈춤 중', en: 'All stopped' })}</Badge> : null}
       <IconButton size="icon-sm" variant="ghost" onClick={() => void handleRefresh()} label={t({ ko: '예약 작업 새로고침', en: 'Refresh reservation jobs' })}>
@@ -147,10 +148,10 @@ export function WorkflowReservationsPanel() {
   )
 
   return (
-    <section className="space-y-6">
+    <section>
       {!reservationContent ? (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">{toolbar}</div>
+        <div>
+          <PageToolbar sticky={false} title={t({ ko: '예약 작업', en: 'Reservations' })} actions={actions} />
           {reservationsQuery.isError ? (
             <ErrorState
               title={t({ ko: '예약 작업을 불러오지 못했어', en: 'Could not load reservation jobs' })}
@@ -162,7 +163,7 @@ export function WorkflowReservationsPanel() {
 
       {reservationContent ? (
         <ModuleWorkflowSchedulesPanel
-          toolbar={toolbar}
+          actions={actions}
           covers={covers}
           schedules={schedules}
           workflows={workflows}

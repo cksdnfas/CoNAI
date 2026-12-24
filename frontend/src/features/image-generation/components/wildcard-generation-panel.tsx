@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { useWildcardChatPage } from './use-wildcard-chat-page'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FlaskConical, Pencil, RefreshCw, Trash2 } from 'lucide-react'
+import { FlaskConical, Pencil, Plus, RefreshCw, Shuffle, Trash2, Upload } from 'lucide-react'
 import { PageToolbar } from '@/components/common/page-toolbar'
 import { PageWithSidebar } from '@/components/common/page-with-sidebar'
 import { SegmentedControl } from '@/components/common/segmented-control'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { EmptyState } from '@/components/ui/empty-state'
 import { IconButton } from '@/components/ui/icon-button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useSnackbar } from '@/components/ui/snackbar-context'
@@ -203,6 +205,7 @@ export function WildcardGenerationPanel({ refreshNonce }: WildcardGenerationPane
   const { canEditWildcardEntries, canDeleteWildcardEntries, canScanLora } = getWildcardWorkspacePermissions(permissionKeys)
   const canCreateInActiveTab = canCreateWorkspaceTabItem(activeWorkspaceTab) && canEditWildcardEntries
   const isReadonlyActiveTab = isReadonlyWorkspaceTab(activeWorkspaceTab)
+  const isActiveTabEmpty = wildcardsQuery.isSuccess && browserEntries.length === 0
   useWildcardChatPage({ records: browserEntries.map((entry) => entry.wildcard), selected: selectedWildcard, select: setSelectedWildcardId, remove: (wildcardId, cascade) => deleteMutation.mutateAsync({ wildcardId, cascade }), search: searchInput, setSearch: setSearchInput, canCreate: canCreateInActiveTab, canEdit: canEditWildcardEntries && !isReadonlyActiveTab, canDelete: canDeleteWildcardEntries && !isReadonlyActiveTab, enabled: !isSettingsTab && editorState === null })
 
   useEffect(() => {
@@ -454,7 +457,21 @@ export function WildcardGenerationPanel({ refreshNonce }: WildcardGenerationPane
                 <AlertDescription>{getErrorMessage(detailQuery.error, t('image-generation.components.wildcard.generation.panel.could.not.load.the.list'))}</AlertDescription>
               </Alert>
             ) : null}
-            <WildcardDetailCard
+            {isActiveTabEmpty ? (
+              <EmptyState
+                icon={Shuffle}
+                title={t({ ko: '아직 {tab} 항목이 없어', en: 'No {tab} items yet' }, { tab: activeTabLabel })}
+                action={canCreateInActiveTab ? (
+                  <Button size="sm" onClick={() => handleOpenCreateModal(null)}>
+                    <Plus />{t('image-generation.components.wildcard.explorer.sidebar.panel.add.item')}
+                  </Button>
+                ) : activeWorkspaceTab === 'lora' && canScanLora ? (
+                  <Button size="sm" onClick={() => setIsLoraCollectModalOpen(true)}>
+                    <Upload />{t('image-generation.components.wildcard.explorer.sidebar.panel.auto.collect')}
+                  </Button>
+                ) : undefined}
+              />
+            ) : wildcardsQuery.isLoading ? null : <WildcardDetailCard
               selectedEntry={detailedEntry}
               onCopySyntax={handleCopy}
               extraActions={selectedWildcard && !isReadonlyActiveTab && (canEditWildcardEntries || canDeleteWildcardEntries) ? (
@@ -471,9 +488,9 @@ export function WildcardGenerationPanel({ refreshNonce }: WildcardGenerationPane
                   ) : null}
                 </>
               ) : undefined}
-            />
+            />}
 
-            {activeWorkspaceTab === 'lora' ? (
+            {activeWorkspaceTab === 'lora' && !(isActiveTabEmpty && loraScanLogQuery.data === null) ? (
               loraScanLogQuery.isError ? (
                 <Alert variant="destructive">
                   <AlertTitle>{t('image-generation.components.wildcard.generation.panel.could.not.load.lora.scan.logs')}</AlertTitle>

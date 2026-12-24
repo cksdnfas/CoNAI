@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState, type SyntheticEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { MessageSquare, Pause, Play, Plus, Rocket, SquarePen, Trash2 } from 'lucide-react'
+import { AlarmClock, MessageSquare, Pause, Play, Plus, Rocket, SquarePen, Trash2 } from 'lucide-react'
 import { CHAT_ROUTINE_LIMITS, type ChatPageData } from '@conai/shared'
 import { FieldTabs, FramedField } from '@/components/common/field-tabs'
+import { PageToolbar } from '@/components/common/page-toolbar'
 import { ScheduleField, shortRunLabel, toDateTimeLocal, type ScheduleValue } from '@/components/common/schedule-field'
 import { ScheduleRow } from '@/components/common/schedule-row'
+import { Button } from '@/components/ui/button'
 import { Chip } from '@/components/ui/chip'
 import { useConfirm } from '@/components/ui/confirm-dialog'
+import { CountSummary } from '@/components/ui/count-summary'
 import { EditorFooter } from '@/components/ui/editor-footer'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Field } from '@/components/ui/field'
@@ -29,6 +32,7 @@ import {
   type ChatRoutineInput, type ChatRoutineTarget, type ChatRoutineView,
 } from '@/lib/api-chat-routines'
 import { CHAT_PROFILES_QUERY_KEY, listChatProfiles } from '@/lib/api-codex-chat'
+import { COUNT_UNITS } from '@/lib/count-display'
 import { getErrorMessage } from '@/lib/error-message'
 import { ChatProfileAvatar } from './chat-profile-avatar'
 import { ChatProfileSelect, ChatRoomFace, ChatRoomPicker } from './chat-room-picker'
@@ -370,16 +374,16 @@ export function ChatSettingsRoutines({ active = true }: { active?: boolean }) {
     setParams(next, { replace: true })
   }, [params, setParams, query.data, editor])
   useRoutinesChatPage(routines, active)
+  const createButton = <Button size="sm" onClick={() => open(null)}><Plus />{t({ ko: '루틴 추가', en: 'Add routine' })}</Button>
   return (
-    <div className="scroll-mt-36 space-y-3" data-settings-group="routines" data-setting-id="chat.routines">
-      <div className="flex items-center gap-3">
-        <div className="text-sm font-semibold text-foreground">{t({ ko: '루틴 {count}', en: 'Routines {count}' }, { count: routines.length })}</div>
-        <div className="flex-1" />
-        <AutomationSwitchControl />
-        <IconButton size="icon-sm" variant="secondary" onClick={() => open(null)} label={t({ ko: '루틴 추가', en: 'Add routine' })}><Plus /></IconButton>
-      </div>
+    <div className="scroll-mt-36" data-settings-group="routines" data-setting-id="chat.routines">
+      <PageToolbar
+        title={t({ ko: '루틴', en: 'Routines' })}
+        start={query.data ? <CountSummary status="known" total={routines.length} unit={COUNT_UNITS.items} /> : null}
+        actions={<div className="flex items-center gap-3"><AutomationSwitchControl />{createButton}</div>}
+      />
       {query.isLoading ? null : routines.length === 0
-        ? <EmptyState title={t({ ko: '루틴이 없어', en: 'No routines' })} />
+        ? <EmptyState icon={AlarmClock} title={t({ ko: '아직 루틴이 없어', en: 'No routines yet' })} action={createButton} />
         : <div className="border-t border-line"><ChatRoutineRows routines={routines} onEdit={open} /></div>}
       <ChatRoutineEditor open={editor !== null} routine={editor?.routine ?? null} presetProfileId={editor?.profileId} onClose={() => setEditor(null)} />
     </div>

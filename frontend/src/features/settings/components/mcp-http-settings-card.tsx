@@ -22,7 +22,6 @@ import {
 import { listAuthPermissionGroups } from '@/lib/api-auth'
 import { IconButton } from '@/components/ui/icon-button'
 import { SettingsSwitchRow } from '@/components/ui/settings-switch-row'
-import { InstantApplyHint } from './settings-section-status'
 import { SettingsEmptyRow, SettingsRowsSkeleton } from './settings-rows'
 import { ChatFilledLabel } from './settings-filled-label'
 
@@ -67,7 +66,7 @@ export function McpHttpSettingsCard() {
 
   return (
     <div className="space-y-8">
-      <RowGroup heading="MCP" actions={<InstantApplyHint />}>
+      <RowGroup>
         {query.isLoading ? <SettingsRowsSkeleton rows={2} /> : null}
         {query.isError ? <p className="py-3 text-sm text-destructive">{query.error instanceof Error ? query.error.message : t({ ko: 'MCP 설정을 불러오지 못했어.', en: 'Could not load MCP settings.' })}</p> : null}
         {query.data ? (

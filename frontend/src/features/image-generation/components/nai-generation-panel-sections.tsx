@@ -98,8 +98,8 @@ export function NaiConnectionHeader({ connected, tierName, anlasBalance, opusRem
   )
 }
 
-/** NovelAI connection state for the page toolbar: dot + tier, Anlas chip, and login/home icon actions. */
-export function NaiToolbarStatus({ connected, tierName, anlasBalance, opusRemainingPercent, opusExtraPercent, onOpenAuth }: Omit<NaiConnectionHeaderProps, 'compact'>) {
+/** NovelAI connection state for the page toolbar: dot + tier, Anlas chip, and login/home icon actions. Without `onOpenAuth` the login key is left out (the settings row has its own). */
+export function NaiToolbarStatus({ connected, tierName, anlasBalance, opusRemainingPercent, opusExtraPercent, onOpenAuth }: Omit<NaiConnectionHeaderProps, 'compact' | 'onOpenAuth'> & { onOpenAuth?: () => void }) {
   const { t, formatNumber } = useI18n()
   const novelAiHomeLabel = t('image-generation.components.nai.generation.panel.sections.open.novelai.homepage')
   const statusLabel = connected
@@ -111,7 +111,7 @@ export function NaiToolbarStatus({ connected, tierName, anlasBalance, opusRemain
       {connected && anlasBalance !== undefined ? <Chip size="sm" tone="muted" mono>Anlas {formatNumber(anlasBalance)}</Chip> : null}
       {connected && tierName === 'Opus' && (opusRemainingPercent != null || opusExtraPercent != null)
         ? <NaiOpusUsage percent={opusRemainingPercent ?? 0} extraPercent={opusExtraPercent ?? 0} /> : null}
-      {!connected ? (
+      {!connected && onOpenAuth ? (
         <NaiAuthButton variant="ghost" onOpenAuth={onOpenAuth} />
       ) : null}
       <Tip content={novelAiHomeLabel}>

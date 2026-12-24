@@ -1,4 +1,4 @@
-import { Folder, History, Plus, Search, Shuffle, Upload } from 'lucide-react'
+import { Folder, History, Plus, Search, Upload } from 'lucide-react'
 import { hierarchyReservesToggleColumn } from '@/components/common/hierarchy-nav'
 import { COUNT_UNITS } from '@/lib/count-display'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -122,17 +122,8 @@ export function WildcardExplorerSidebarPanel({
         ) : browserTreeNodes.length > 0 ? (
           <WildcardTree entries={browserEntries} selectedId={selectedWildcardId} onSelect={onSelectWildcard} />
         ) : (
-          <EmptyState
-            size="compact"
-            icon={Shuffle}
-            title={t('image-generation.components.wildcard.explorer.sidebar.panel.no.items.to.display.yet')}
-            action={activeWorkspaceTab !== 'lora' && canEditInActiveTab && canCreateInActiveTab ? (
-              <Button size="sm" onClick={() => onOpenCreate(null)}>
-                <Plus />
-                {t('image-generation.components.wildcard.explorer.sidebar.panel.add.item')}
-              </Button>
-            ) : undefined}
-          />
+          // The main pane's empty state holds the create action.
+          <EmptyState size="compact" title={t('image-generation.components.wildcard.explorer.sidebar.panel.no.items.to.display.yet')} />
         )
       ) : null}
     </SidebarNav>

@@ -25,7 +25,7 @@ export function SettingsSearch() {
 
 /**
  * A titled block of one settings tab; a tab's only group omits the title because the page toolbar already names it.
- * `actions` (an unsaved-changes badge) sit at the title's end, so the rows below need no second heading of their own.
+ * `actions` (an unsaved-changes badge, the instant-apply mark) sit at the title's end, so the rows below need no second heading of their own.
  */
 export function SettingsGroup({ id, title, actions, children }: PropsWithChildren<{ id: string; title?: string; actions?: ReactNode }>) {
   // The margin clears the fixed header and the sticky page toolbar when a link aligns the group to the top.
@@ -35,10 +35,10 @@ export function SettingsGroup({ id, title, actions, children }: PropsWithChildre
   </section>
 }
 
-export function RegistrySettingsGroup({ id, only = false, children }: PropsWithChildren<{ id: string; only?: boolean }>) {
+export function RegistrySettingsGroup({ id, only = false, actions, children }: PropsWithChildren<{ id: string; only?: boolean; actions?: ReactNode }>) {
   const { t } = useI18n()
   const row = SETTINGS_ROW_BY_ID[id]
-  return <SettingsGroup id={row.group} title={only ? undefined : t(row.label)}><div data-setting-id={id}>{children}</div></SettingsGroup>
+  return <SettingsGroup id={row.group} title={only ? undefined : t(row.label)} actions={actions}><div data-setting-id={id}>{children}</div></SettingsGroup>
 }
 
 /** Jump links between a tab's groups; one group has nothing to jump to. */

@@ -2,9 +2,12 @@ import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pause, Play, Plus, Rocket, SquarePen, Trash2 } from 'lucide-react'
+import { CalendarClock, Pause, Play, Plus, Rocket, SquarePen, Trash2 } from 'lucide-react'
 import { FieldTabs, FramedField } from '@/components/common/field-tabs'
+import { PageToolbar } from '@/components/common/page-toolbar'
 import { ScheduleField, toDateTimeLocal, type ScheduleValue } from '@/components/common/schedule-field'
+import { Button } from '@/components/ui/button'
+import { CountSummary } from '@/components/ui/count-summary'
 import { EditorFooter } from '@/components/ui/editor-footer'
 import { EditorGroup } from '@/components/ui/editor-group'
 import { Input } from '@/components/ui/input'
@@ -15,6 +18,7 @@ import { Modal } from '@/components/ui/modal'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { SettingsSwitchRow } from '@/components/ui/settings-switch-row'
 import { useI18n } from '@/i18n'
+import { COUNT_UNITS } from '@/lib/count-display'
 import { createRandomUuid } from '@/lib/random-uuid'
 import { createGraphWorkflowSchedule, getGraphWorkflow, updateGraphWorkflowSchedule } from '@/lib/api-module-graph'
 import type {
@@ -128,11 +132,11 @@ function payloadOf(draft: Draft): ScheduleMutationPayload | null {
 }
 
 /**
- * Render the workflow autorun list and its editor inside the reservations page. `toolbar` (the page's view tabs and
- * refresh) leads the header row; the add button ends it.
+ * The reservations page: its toolbar (name, count, the page's own `actions`, then the create key), the workflow autoruns
+ * and their editor.
  */
 export function ModuleWorkflowSchedulesPanel({
-  toolbar,
+  actions,
   covers,
   schedules,
   workflows,
@@ -144,7 +148,8 @@ export function ModuleWorkflowSchedulesPanel({
   onDeleteSchedule,
   onRunNow,
 }: {
-  toolbar?: ReactNode
+  /** Before the create key: refresh, the stop-all state. */
+  actions?: ReactNode
   /** Workflow id → its newest library image. */
   covers: Record<string, string>
   schedules: GraphWorkflowScheduleRecord[]
@@ -277,20 +282,28 @@ export function ModuleWorkflowSchedulesPanel({
 
   const draftDirty = editorMode !== null && openedSnapshot !== null && draftSnapshot !== openedSnapshot
   const canManage = canEdit
+  const createButton = (
+    <Button size="sm" onClick={openCreateEditor} disabled={!canManage || workflows.length === 0 || isMutating}>
+      <Plus />{t({ ko: '자동 실행 추가', en: 'Add autorun' })}
+    </Button>
+  )
   const canSaveDraft = canManage && !isMutating && !isSaving && reviewedWorkflow !== null && payload !== null && missingInputs.length === 0 && (draftDirty || editorMode === 'create')
 
   return (
     <>
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          {toolbar}
-          <span className="flex-1" />
-          <IconButton size="icon-sm" variant="secondary" onClick={openCreateEditor} disabled={!canManage || workflows.length === 0 || isMutating} label={t({ ko: '자동 실행 추가', en: 'Add autorun' })}>
-            <Plus />
-          </IconButton>
-        </div>
+      <div>
+        <PageToolbar
+          sticky={false}
+          title={t({ ko: '예약 작업', en: 'Reservations' })}
+          start={<CountSummary status="known" total={schedules.length} unit={COUNT_UNITS.items} />}
+          actions={<>{actions}{createButton}</>}
+        />
         {schedules.length === 0 ? (
-          <EmptyState title={t({ ko: '자동 실행이 없어', en: 'No autoruns' })} />
+          <EmptyState
+            icon={CalendarClock}
+            title={workflows.length === 0 ? t({ ko: '자동 실행할 워크플로가 아직 없어', en: 'No workflow to run yet' }) : t({ ko: '아직 자동 실행이 없어', en: 'No autoruns yet' })}
+            action={canManage && workflows.length > 0 ? createButton : undefined}
+          />
         ) : (
           <div className="border-t border-line">
             {schedules.map((schedule) => (

@@ -55,7 +55,7 @@ function ChatWorkspace() {
       onChange={(tab) => navigate(CHAT_WORKSPACE_PATHS[tab])}
       items={tabs.map((tab) => ({ value: tab, label: labels[tab], icon: TAB_ICONS[tab] }))}
       ariaLabel={t({ ko: '채팅 화면', en: 'Chat screens' })}
-      heading={t('pageAccessCatalog.chat')}
+      heading={active === 'routines' ? undefined : t('pageAccessCatalog.chat')}
       mode={conversations ? 'fill' : 'sticky'}
       className={cn(conversations && 'page-bleed flex h-(--shell-content-height) min-h-0 flex-col')}
     >

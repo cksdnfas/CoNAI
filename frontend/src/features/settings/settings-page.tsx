@@ -36,7 +36,7 @@ import type {
   VideoOptimizationSettings,
 } from '@conai/shared'
 import type { GeneralPreferenceSection } from './components/general-preferences-sections'
-import { SectionDirtyBadge } from './components/settings-section-status'
+import { InstantApplyHint, SectionDirtyBadge } from './components/settings-section-status'
 import { SettingsSaveBar } from './components/settings-save-bar'
 import { SettingsTabNav } from './components/settings-tab-nav'
 import { RegistrySettingsGroup, SettingsContents, SettingsGroup, SettingsJumpTarget, SettingsSearch } from './components/settings-navigation'
@@ -747,7 +747,7 @@ export function SettingsPage() {
           {activeTab === 'system' ? (
             <div className="space-y-8">
               <SettingsContents groups={[{ id: 'mcp', label: 'MCP' }, { id: 'safety', label: t({ ko: '안전·정리', en: 'Safety and cleanup' }) }]} />
-              <RegistrySettingsGroup id="system.mcp"><McpHttpSettingsCardLazy /></RegistrySettingsGroup>
+              <RegistrySettingsGroup id="system.mcp" actions={<InstantApplyHint />}><McpHttpSettingsCardLazy /></RegistrySettingsGroup>
               <SettingsGroup id="safety" title={t({ ko: '안전·정리', en: 'Safety and cleanup' })} actions={<SectionDirtyBadge dirty={isGeneralSectionDirty('safety')} />}>{whenLoaded(settingsQuery, <fieldset disabled={isSavingAll} className="contents"><GeneralPreferencesSectionsLazy sections={['safety']} {...generalSectionsProps} /></fieldset>)}</SettingsGroup>
             </div>
           ) : null}

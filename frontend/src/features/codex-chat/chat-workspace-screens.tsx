@@ -47,7 +47,7 @@ export function ChatResourcesScreen() {
 }
 
 export function ChatRoutinesScreen() {
-  return <div className="pt-3"><ChatSettingsRoutines /></div>
+  return <ChatSettingsRoutines />
 }
 
 /** 내 설정: the account's own personas and flags (for everyone who can chat). */

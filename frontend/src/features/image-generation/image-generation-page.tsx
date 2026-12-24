@@ -360,7 +360,7 @@ function ImageGenerationPageContent() {
     ? formatCountDisplay(countStateFromQuery({ total: historyTotal, isError: historyFeed.historyQuery.isError }), { t, formatNumber }).text
     : null
 
-  const toolbar = activeTab === 'reservations' ? <h1 className="sr-only">{t('pageAccessCatalog.generation')}</h1> : (
+  const toolbar = (
     <div data-slot="page-toolbar" className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 py-2 sm:gap-3">
       <SegmentedControl
         value={activeTab}
@@ -419,10 +419,8 @@ function ImageGenerationPageContent() {
         useFixedHeightLayout && 'flex h-[calc(100vh-var(--theme-shell-header-height)-var(--theme-shell-main-padding-bottom)-var(--shell-bottom-inset)-var(--page-top-offset,0px))] min-h-0 flex-col ring-room-clip',
       )}
     >
-      {/* Every screen keeps the same gap under the toolbar; reservations have no visible toolbar, only the gap above their own row. */}
-      <div className={activeTab === 'reservations' ? 'pb-4' : 'shrink-0 pb-2'}>
-        {toolbar}
-      </div>
+      {/* Every screen keeps the same gap under the toolbar; reservations bring their own. */}
+      {activeTab === 'reservations' ? null : <div className="shrink-0 pb-2">{toolbar}</div>}
 
       {activeTab === 'reservations' ? (
         <Suspense fallback={<PanelFallback />}>

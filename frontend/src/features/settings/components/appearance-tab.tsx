@@ -123,7 +123,7 @@ export function AppearanceTab({
       {editorProps ? (
         <>
           <RowGroup
-            heading={t({ ko: '테마', en: 'Theme' })}
+            heading={t({ ko: '마크와 색상', en: 'Mark and colors' })}
             actions={(
               <>
                 <SectionDirtyBadge dirty={isDirty} />
