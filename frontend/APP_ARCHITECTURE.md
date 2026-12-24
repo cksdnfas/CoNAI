@@ -56,7 +56,7 @@ The library search drawer dismisses suggestions on an outside `click`. Collapsin
 
 The skip link focuses the current main region without changing the router hash. A mobile sidebar keeps its opener for the entire open interval. `openDialogs()` excludes closed and inert surfaces so the top dialog owns Escape and background shortcuts resume on close.
 
-`useOverlayBackClose` adds one history entry per open overlay after React's effect replay. Closing from the UI consumes only its own `popstate` event. An immediate browser Back still reaches the next open overlay. On mobile, the audio task drawer waits for the requested group so switching tasks never opens the previous drawer in between.
+`useOverlayBackClose` adds one history entry per open overlay after React's effect replay. Closing from the UI consumes only its own `popstate` event, and an overlay that opens in the same update adds its entry after that event. Chromium calls `window`'s `popstate` listeners in the order they were added (capture or not), so the hook's module marks the event with a listener of its own; jsdom does not show this. An immediate browser Back still reaches the next open overlay. `entryName` gives the entry a fixed name for a screen that is up again when its page comes back or reloads: it takes up the entry it left there. The phone-width `/chat` uses it (`chat-thread`), so back from a chat opened out of the list returns to the list; a chat reached by a link has no list behind it and adds no entry. On mobile, the audio task drawer waits for the requested group so switching tasks never opens the previous drawer in between.
 
 `components/layout/app-navigation.ts` is the one navigation model: each built-in page's path, pinnable header key,
 menu group (라이브러리 · 만들기 · 확장; `area` for `/characters`, `/prompts`, `/wildcards`, which are pinnable but in no menu; none for `/access` and `/settings`), plus the
@@ -140,6 +140,12 @@ candidate generation needs administrator access.
   Proposal cards refuse synced look-only changes and confirm saving only the remaining fields in mixed proposals.
 - Generation's `character-setting-load-button.tsx` copies tags and optional reference into NAI/Codex/ComfyUI forms;
   later library changes do not update those forms. NAI reference placement is independent of character prompt rows.
+- 생성에 쓰기 on a setting or an art style, and 생성에 넣기 on prompts, go through `useSendItemToGeneration`
+  (`use-generation-carry.ts`; null where the generation page is out of reach). The one item waits in
+  `history-settings-load-store.ts` until a form uses it. `LibraryLoadRow` hands a character or style to its load button,
+  which picks it as its picker would (`held-item-pick.tsx`); `GenerationCarryStrip` writes prompts into an empty field and
+  asks 바꾸기 / 뒤에 붙이기 on a filled one. Where nothing takes it (ComfyUI home, module graph, reservations)
+  `HeldItemStrip` shows it with 치우기.
 - `module-graph-character-setting-input.tsx` selects `character_setting_id` on a node card/inspector, mutually exclusive
   with `profile_id`. Workflow run inputs still use a numeric field rather than this picker.
 - `use-character-library-chat-page.ts` registers `character.*`; the profile adapter exposes `profile.draft` with
@@ -180,7 +186,7 @@ and of `resolveGenerationScreen(pathname, searchParams)`: `/generation` is 생�
 below two). The row's height is `--page-top-offset`: sticky on the three pages (PageWithSidebar and PageToolbar stick below it), scrolling
 with the page on `/generation`, whose fixed-height layouts subtract it. The generation page's toolbar on 생성 is one row of engine icons with the
 name in the tooltip (NAI · Codex · API · ComfyUI · 모듈 그래프); 예약 작업 has its own PageToolbar instead. `image-generation-tabs.ts` remembers the last engine
-tab and its ComfyUI workflow in this browser (`rememberGenerationTab`, `lastGenerationPath`; NAI when none); 생성에 쓰기 opens it. The header's 생성 link also lights on an area page that is not pinned (`alsoActiveOn`,
+tab and its ComfyUI workflow in this browser (`rememberGenerationTab`, `lastGenerationPath`; NAI when none); 생성에 쓰기 and 생성에 넣기 open it. The header's 생성 link also lights on an area page that is not pinned (`alsoActiveOn`,
 `isNavLinkCurrent`). Tests: `npm run test:generation-area`.
 
 ### Item tools
