@@ -231,7 +231,7 @@ export function buildAppearanceVariables(appearance: AppearanceThemeSettings) {
     '--theme-text-scale': `${appearance.textScalePercent / 100}`,
     '--theme-selection-outline-width': `${appearance.selectionOutlineWidth}px`,
     '--theme-selection-outline-width-strong': `calc(${appearance.selectionOutlineWidth}px + 1px)`,
-    '--theme-image-gap-scale': `${(appearance.imageListGap ?? DEFAULT_APPEARANCE_THEME.imageListGap) / DEFAULT_APPEARANCE_THEME.imageListGap}`,
+    '--theme-image-gap': `${0.75 * (appearance.imageListGap ?? DEFAULT_APPEARANCE_THEME.imageListGap) / DEFAULT_APPEARANCE_THEME.imageListGap}rem`,
     '--theme-image-tile-radius': IMAGE_TILE_RADIUS_VALUES[appearance.imageTileRadius] ?? IMAGE_TILE_RADIUS_VALUES.theme,
     '--theme-image-hover-opacity': appearance.imageHoverEffect === 'dim' ? '0.85' : '1',
     '--theme-image-hover-scale': appearance.imageHoverEffect === 'zoom' ? '1.04' : '1',
