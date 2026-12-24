@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -74,12 +75,78 @@ You are controlling an isolated Linux Docker PC equipped with Chromium (agenticb
 
 Call \`browser_guide\` with \`detail: "full"\` for the complete ego-browser v2 reference.`;
 
-// Serialize all browser CLI operations across concurrent HTTP MCP requests.
-let browserQueue = Promise.resolve();
-function enqueueBrowser(work) {
-  const next = browserQueue.then(work);
-  browserQueue = next.catch(() => {});
-  return next;
+// Task spaces are independent, so several chats may drive the browser at once. First come, first served;
+// opening or stopping the browser itself takes every slot.
+const MAX_PARALLEL_BROWSER = 4;
+let browserActive = 0;
+const browserWaiting = [];
+function pumpBrowser() {
+  while (browserWaiting.length && browserActive + browserWaiting[0].slots <= MAX_PARALLEL_BROWSER) {
+    const { work, slots, resolve } = browserWaiting.shift();
+    browserActive += slots;
+    resolve(
+      Promise.resolve()
+        .then(work)
+        .finally(() => {
+          browserActive -= slots;
+          pumpBrowser();
+        }),
+    );
+  }
+}
+function enqueueBrowser(work, { exclusive = false } = {}) {
+  return new Promise((resolve) => {
+    browserWaiting.push({ work, slots: exclusive ? MAX_PARALLEL_BROWSER : 1, resolve });
+    pumpBrowser();
+  });
+}
+
+async function xdotool(args, signal, timeoutMs = 15_000) {
+  const run = await runSimpleCommand("xdotool", args, { timeoutMs, signal });
+  if (run.exitCode !== 0) {
+    throw new Error(`xdotool ${args[0]} failed: ${run.stderr.trim() || `exit ${run.exitCode}`}`);
+  }
+  return run.stdout.trim();
+}
+
+/** xdotool drops some characters outside the keyboard layout (Korean, emoji), so such text goes in through the clipboard. */
+async function pasteText(text, signal) {
+  const file = path.join(os.tmpdir(), `agent-pc-paste-${process.pid}-${Date.now()}`);
+  await fsp.writeFile(file, text, "utf8");
+  try {
+    // xclip stays behind to serve the clipboard, so its output must not be piped.
+    await new Promise((resolve, reject) => {
+      const child = spawn("xclip", ["-selection", "clipboard", "-in", file], { env: sanitizeChildEnv(process.env), stdio: "ignore" });
+      child.once("error", reject);
+      child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`xclip failed: exit ${code}`))));
+    });
+  } finally {
+    await fsp.rm(file, { force: true }).catch(() => {});
+  }
+  await xdotool(["key", "--clearmodifiers", "ctrl+v"], signal);
+}
+
+async function listWindows(signal) {
+  const run = await runSimpleCommand("wmctrl", ["-lxG"], { timeoutMs: 5_000, signal });
+  return run.stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [id, , x, y, width, height, app, , ...title] = line.trim().split(/\s+/);
+      return { id, app, title: title.join(" "), x: Number(x), y: Number(y), width: Number(width), height: Number(height) };
+    });
+}
+
+/** Start a GUI program that outlives this call. */
+function launchProgram(command) {
+  const child = spawn("bash", ["-lc", command], {
+    cwd: WORKSPACE_ROOT,
+    env: sanitizeChildEnv(process.env),
+    stdio: "ignore",
+    detached: true,
+  });
+  child.on("error", () => {});
+  child.unref();
 }
 
 function formatRunOutput(result) {
@@ -291,6 +358,7 @@ function createAgentPcMcpServer() {
           timeoutMs: 30_000,
           signal: ctx.mcpReq.signal,
         }),
+        { exclusive: action === "stop" || action === "open" },
       );
       let taskSpacesSummary = "";
       if (action !== "stop") {
@@ -522,7 +590,7 @@ function createAgentPcMcpServer() {
     {
       title: "Run Command on Agent PC",
       description:
-        "Run a bash command inside the isolated Agent PC container (working directory defaults to /data/workspace). Useful for processing downloaded files, running Python/Node snippets, or organizing outputs.",
+        "Run a bash command inside the isolated Agent PC container (working directory defaults to /data/workspace). Useful for processing downloaded files, running Python/Node snippets, or organizing outputs. A program started with `&` keeps running after the call returns. `pip install` and `npm install -g` work and persist; apt does not (no root).",
       inputSchema: z.object({
         command: z
           .string()
@@ -567,6 +635,69 @@ function createAgentPcMcpServer() {
           content: [{ type: "text", text: error?.message || String(error) }],
           isError: true,
         };
+      }
+    },
+  );
+
+  server.registerTool(
+    "pc_desktop",
+    {
+      title: "Control Desktop Programs",
+      description:
+        "Use any GUI program on the Agent PC screen with mouse and keyboard, including browsers other than the built-in one. Returns the open windows and a screenshot taken after the action; click coordinates are pixels in that screenshot. For web pages in the built-in browser use browser_run instead: it is faster and more reliable.",
+      inputSchema: z.object({
+        action: z
+          .enum(["look", "launch", "focus", "click", "type", "key", "scroll", "close"])
+          .describe('"look" only reports; "launch" starts command; "focus"/"close" take window; "click"/"scroll" take x, y; "type" enters text; "key" presses keys.'),
+        command: z.string().min(1).max(2_000).optional().describe('Program to start for "launch", e.g. "firefox-esr https://example.com".'),
+        window: z.string().regex(/^0x[0-9a-f]+$/i).optional().describe('Window id from the returned list. With "type" or "key" it is focused first.'),
+        x: z.number().int().min(0).max(10_000).optional(),
+        y: z.number().int().min(0).max(10_000).optional(),
+        button: z.enum(["left", "middle", "right"]).optional().describe("Mouse button (default left)."),
+        clicks: z.number().int().min(1).max(3).optional().describe("2 for a double click (default 1)."),
+        text: z.string().max(5_000).optional().describe('Text for "type". Text with non-ASCII characters is pasted with Ctrl+V.'),
+        keys: z.string().max(200).regex(/^[A-Za-z0-9_+ ]+$/).optional().describe('Keys for "key", separated by spaces, e.g. "ctrl+l" or "Tab Tab Return".'),
+        amount: z.number().int().min(-20).max(20).optional().describe('Wheel steps for "scroll": positive down, negative up (default 3).'),
+        waitMs: z.number().int().min(0).max(15_000).optional().describe("Wait before the screenshot (default 400, launch 2500)."),
+        screenshot: z.boolean().optional().describe("false returns only the window list (default true)."),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    },
+    async ({ action, command, window, x, y, button = "left", clicks = 1, text, keys, amount = 3, waitMs, screenshot = true }, ctx) => {
+      const { signal } = ctx.mcpReq;
+      const need = (value, name) => {
+        if (value === undefined) throw new Error(`${name} is required for action "${action}".`);
+        return value;
+      };
+      const focus = (id) => xdotool(["windowactivate", "--sync", id], signal);
+      const moveTo = () => ["mousemove", String(need(x, "x")), String(need(y, "y"))];
+      try {
+        if (action === "launch") launchProgram(need(command, "command"));
+        else if (action === "focus") await focus(need(window, "window"));
+        else if (action === "close") await runSimpleCommand("wmctrl", ["-i", "-c", need(window, "window")], { timeoutMs: 5_000, signal });
+        else if (action === "click") {
+          await xdotool([...moveTo(), "click", "--repeat", String(clicks), "--delay", "80", { left: "1", middle: "2", right: "3" }[button]], signal);
+        } else if (action === "scroll") {
+          if (amount !== 0) await xdotool([...moveTo(), "click", "--repeat", String(Math.abs(amount)), "--delay", "30", amount > 0 ? "5" : "4"], signal);
+        } else if (action === "type") {
+          need(text, "text");
+          if (window) await focus(window);
+          if (/^[\x20-\x7e\n\t]*$/.test(text)) {
+            await xdotool(["type", "--clearmodifiers", "--delay", "15", "--", text], signal, 15_000 + text.length * 60);
+          } else await pasteText(text, signal);
+        } else if (action === "key") {
+          const list = need(keys, "keys").split(" ").filter(Boolean);
+          if (window) await focus(window);
+          await xdotool(["key", "--clearmodifiers", "--delay", "60", ...list], signal);
+        }
+        const wait = waitMs ?? (action === "look" ? 0 : action === "launch" ? 2_500 : 400);
+        if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+        const windows = { type: "text", text: JSON.stringify({ action, windows: await listWindows(signal) }) };
+        if (!screenshot) return { content: [windows] };
+        const image = await captureDesktopScreenshot(signal);
+        return { content: [{ type: "image", data: image.data, mimeType: image.mimeType }, windows] };
+      } catch (error) {
+        return { content: [{ type: "text", text: error?.message || String(error) }], isError: true };
       }
     },
   );

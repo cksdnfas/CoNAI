@@ -33,14 +33,15 @@ metadata:
 
 - All file operations and commands are confined to `/data/workspace` inside the container.
 - `pc_list_files`, `pc_read_file`, `pc_write_file`: Read and write UTF-8 text notes, CSVs, scripts, and extracted outputs.
-- `pc_exec`: Run short commands for data processing, file downloads (`curl`), or small Node/Python scripts (never start long-running daemons).
+- `pc_exec`: Run commands for data processing, file downloads (`curl`), or Node/Python scripts. Start a server or other long-running program with `&`; the call returns while it keeps running. `pip install` and `npm install -g` persist; `apt` is not available, so tell the user when a missing program needs the image rebuilt.
+- `pc_desktop`: Use any GUI program on the screen, including other browsers: `launch` it, read the returned screenshot, then `click`, `type`, `key` or `scroll`. Only for programs without a command line; web pages in the built-in browser go through `browser_run`.
 
 ## 3. Delivering & Receiving Images and Files (`agent_pc_pull_file` / `agent_pc_push_file`)
 
 - **Delivering images or files to the user (Agent PC -> CoNAI)**:
   - Never give only a raw external URL when the user asks for an actual image, screenshot, or downloadable file.
   - Save the file inside `/data/workspace` first (using `browser_screenshot` with `saveTo`, `page.fetch(url, { saveAs: '/data/workspace/...' })`, `download.saveAs('/data/workspace/...')`, or `pc_exec`).
-  - Call `agent_pc_pull_file({ remote_path, import_to_library })`:
+  - Call `agent_pc_pull_file({ remote_path, import_to_library })`, or once with `remote_paths: [...]` for several files:
     - Set `import_to_library: true` for images/videos the user wants to view inline in chat (they are saved to both the shared file store and the CoNAI library and automatically shown in the reply).
     - For documents, archives, CSVs, audio, or any file the user should preview/download, include a `card` block in your reply containing `files: <file_id>` using the returned `file_id`.
 - **Sending CoNAI files into the Agent PC (CoNAI -> Agent PC)**:

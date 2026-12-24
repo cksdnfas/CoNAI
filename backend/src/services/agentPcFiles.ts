@@ -83,7 +83,8 @@ export type AgentPcPushResult = {
   source_name: string;
 };
 
-function resolveInstance(instanceId?: string): AgentPcInstanceConfig {
+/** `profileId`: the chat profile asking; without an ID, its own PC is meant. */
+function resolveInstance(instanceId?: string, profileId?: number): AgentPcInstanceConfig {
   const trimmed = typeof instanceId === 'string' ? instanceId.trim() : '';
   if (trimmed) {
     const found = getAgentPcInstance(trimmed);
@@ -91,6 +92,8 @@ function resolveInstance(instanceId?: string): AgentPcInstanceConfig {
     return found;
   }
   const all = loadAgentPcInstances();
+  const own = profileId === undefined ? [] : all.filter((item) => item.profileId === profileId);
+  if (own.length === 1) return own[0];
   if (all.length === 1) return all[0];
   if (all.length === 0) throw new AgentPcError('아직 등록한 에이전트 PC가 없어.', 404);
   throw new AgentPcError(
@@ -371,6 +374,7 @@ function ensureSharedAgentPcFolder(owner: string, instanceId: string): string {
  */
 export async function pullAgentPcFileToConai(options: {
   instanceId?: string;
+  profileId?: number;
   remotePath: string;
   requester: McpRequester | undefined;
   folderId?: string | null;
@@ -381,7 +385,7 @@ export async function pullAgentPcFileToConai(options: {
   writeSource?: FileWriteSource | null;
 }): Promise<AgentPcPullResult> {
   const owner = requireFileStoreAction(options.requester, 'upload');
-  const instance = resolveInstance(options.instanceId);
+  const instance = resolveInstance(options.instanceId, options.profileId);
   const safePath = validateRemotePath(options.remotePath);
   const desiredName = sanitizeFileName(options.fileName?.trim() || path.basename(safePath));
   assertFileTypeAllowed(desiredName, canStoreAnyFileType(options.requester));
@@ -481,6 +485,7 @@ export async function pullAgentPcFileToConai(options: {
  */
 export async function pushConaiFileToAgentPc(options: {
   instanceId?: string;
+  profileId?: number;
   remotePath?: string;
   requester: McpRequester | undefined;
   threadId?: number;
@@ -576,5 +581,5 @@ export async function pushConaiFileToAgentPc(options: {
     ? validateRemotePath(options.remotePath)
     : `inbox/${sanitizeFileName(sourceName)}`;
 
-  return uploadLocalFileToAgentPc(options.instanceId, targetRemotePath, localPath, sourceName);
+  return uploadLocalFileToAgentPc(resolveInstance(options.instanceId, options.profileId).id, targetRemotePath, localPath, sourceName);
 }

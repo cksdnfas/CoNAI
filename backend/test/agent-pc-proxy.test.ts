@@ -359,7 +359,7 @@ test('agent-pc routes and HTTP/WS display proxy enforce admin access, secret iso
     assert.ok(profileId > 0)
     const profile = ChatProfileStore.find(profileId)!
     assert.ok(Array.isArray(profile.toolAllowlist))
-    assert.equal(profile.toolAllowlist.length, 10)
+    assert.equal(profile.toolAllowlist.length, 11)
     assert.ok(profile.toolAllowlist.includes('agent_pc_pull_file'))
     assert.ok(profile.toolAllowlist.includes('agent_pc_push_file'))
     assert.ok(

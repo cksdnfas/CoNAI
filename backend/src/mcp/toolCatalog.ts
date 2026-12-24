@@ -19,6 +19,11 @@ export const CATALOG_OPEN_TOOL = 'open_tools';
 export const CATALOG_RUN_TOOL = 'run_tool';
 /** Fewer catalogued tools than this are listed directly: the catalog would cost more than it saves. */
 const CATALOG_MIN_TOOLS = 10;
+/**
+ * A profile whose tool list names at most this many tools gets them all directly: it uses them in nearly every reply,
+ * and opening the catalog first costs a model round each time (an agent PC profile has 11).
+ */
+export const DIRECT_ALLOWLIST_MAX = 16;
 /** Page at tool boundaries; a single larger definition is kept intact. */
 const CATALOG_PAGE_CHARS = 12_000;
 
@@ -123,7 +128,7 @@ function firstSentence(description: string) {
  * Collects the catalogued tools while the server is built, then either lists them directly (few of them) or puts them
  * on a private server behind `open_tools` / `run_tool`.
  */
-export function createToolCatalog(server: McpServer, registerDirect: (args: unknown[]) => void, remainingTokens?: () => number, chatContext?: McpRequestContext['chatContext'], forceCatalog = false) {
+export function createToolCatalog(server: McpServer, registerDirect: (args: unknown[]) => void, remainingTokens?: () => number, chatContext?: McpRequestContext['chatContext'], forceCatalog = false, minTools = CATALOG_MIN_TOOLS) {
   const pending: PendingTool[] = [];
   return {
     add(name: string, category: ToolCategoryId, args: unknown[], direct = false, listed = true) {
@@ -133,7 +138,7 @@ export function createToolCatalog(server: McpServer, registerDirect: (args: unkn
     install() {
       // Direct tools can be looked up by query/name too, but never become catalog-only or run_tool targets.
       const catalogued = pending.filter((tool) => !tool.direct);
-      if (!forceCatalog && catalogued.length < CATALOG_MIN_TOOLS) {
+      if (!forceCatalog && catalogued.length < minTools) {
         for (const tool of catalogued) registerDirect(tool.args);
         return;
       }

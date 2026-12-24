@@ -7,6 +7,8 @@ import { pullAgentPcFileToConai, pushConaiFileToAgentPc } from '../../services/a
 
 const fileIdSchema = z.string().regex(/^[a-f0-9]{32}$/);
 const mediaHashSchema = z.string().trim().regex(/^(?:[a-f0-9]{48}|[a-f0-9]{32})$/);
+/** Files in one pull call; results stay well under a profile's tool output limit. */
+const MAX_PULL_FILES = 20;
 const instanceIdSchema = z.string().regex(/^[a-z][a-z0-9]{0,15}$/);
 
 /**
@@ -20,23 +22,30 @@ export function registerAgentPcTools(server: McpServer, context: McpRequestConte
     'agent_pc_pull_file',
     {
       description:
-        'Pull a file or image directly from an Agent PC /data/workspace into CoNAI shared file store (and optionally import images/videos into the library so they display inline in chat). Show pulled files in chat with a `files: <file_id>` line inside a ```card block.',
+        'Pull files or images directly from an Agent PC /data/workspace into CoNAI shared file store (and optionally import images/videos into the library so they display inline in chat). Several files: one call with remote_paths. Show pulled files in chat with a `files: <file_id>` line inside a ```card block.',
       inputSchema: z.object({
         remote_path: z
           .string()
           .min(1)
           .max(500)
+          .optional()
           .describe('Relative path inside the Agent PC /data/workspace (e.g. "shots/page.png" or "downloads/report.pdf").'),
+        remote_paths: z
+          .array(z.string().min(1).max(500))
+          .min(1)
+          .max(MAX_PULL_FILES)
+          .optional()
+          .describe('Several paths instead of remote_path. Returns files in the same order; one that failed has an error and the rest are still saved.'),
         instance_id: instanceIdSchema
           .optional()
-          .describe('Agent PC ID. Optional when only one Agent PC is registered.'),
+          .describe('Agent PC ID. Optional for the profile connected to a PC, or when only one is registered.'),
         file_name: z
           .string()
           .trim()
           .min(1)
           .max(200)
           .optional()
-          .describe('Optional target filename in CoNAI shared file store (defaults to remote basename).'),
+          .describe('Optional target filename in CoNAI shared file store (defaults to remote basename; remote_path only).'),
         folder_id: fileIdSchema
           .nullable()
           .optional()
@@ -58,11 +67,14 @@ export function registerAgentPcTools(server: McpServer, context: McpRequestConte
           .describe('Optional library group path when import_to_library is true (defaults to "에이전트 PC").'),
       }),
     },
-    async ({ remote_path, instance_id, file_name, folder_id, overwrite, import_to_library, group_path }) => {
+    async ({ remote_path, remote_paths, instance_id, file_name, folder_id, overwrite, import_to_library, group_path }) => {
       try {
-        const pulled = await pullAgentPcFileToConai({
+        if ((remote_path === undefined) === (remote_paths === undefined)) throw new Error('Pass exactly one of remote_path or remote_paths.');
+        if (remote_paths && file_name !== undefined) throw new Error('file_name works only with remote_path.');
+        const pull = (remotePath: string) => pullAgentPcFileToConai({
           instanceId: instance_id,
-          remotePath: remote_path,
+          profileId: context.chatContext?.profileId,
+          remotePath,
           requester: context.requester,
           folderId: folder_id,
           fileName: file_name,
@@ -71,7 +83,14 @@ export function registerAgentPcTools(server: McpServer, context: McpRequestConte
           groupPath: group_path,
           writeSource: fileWriteSource(context),
         });
-        return textResult(pulled);
+        if (remote_path !== undefined) return textResult(await pull(remote_path));
+        const files = [];
+        for (const path of remote_paths!) {
+          files.push(await pull(path).catch((error: unknown) => ({ remote_path: path, error: error instanceof Error ? error.message : String(error) })));
+        }
+        const failed = files.filter((file) => 'error' in file).length;
+        const result = textResult({ saved: files.length - failed, failed, files });
+        return failed === files.length ? { ...result, isError: true } : result;
       } catch (error) {
         return errorResult(error);
       }
@@ -92,7 +111,7 @@ export function registerAgentPcTools(server: McpServer, context: McpRequestConte
           .describe('Composite hash of an image/video in CoNAI library. Pass exactly one of file_id or composite_hash.'),
         instance_id: instanceIdSchema
           .optional()
-          .describe('Agent PC ID. Optional when only one Agent PC is registered.'),
+          .describe('Agent PC ID. Optional for the profile connected to a PC, or when only one is registered.'),
         remote_path: z
           .string()
           .trim()
@@ -106,6 +125,7 @@ export function registerAgentPcTools(server: McpServer, context: McpRequestConte
       try {
         const pushed = await pushConaiFileToAgentPc({
           instanceId: instance_id,
+          profileId: context.chatContext?.profileId,
           remotePath: remote_path,
           requester: context.requester,
           threadId: context.chatContext?.threadId,

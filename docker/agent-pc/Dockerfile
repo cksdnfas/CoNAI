@@ -32,22 +32,33 @@ FROM node:24-bookworm-slim AS runtime
 
 ARG TARGETARCH=amd64
 ARG KASMVNC_VERSION=1.5.2
+# Space-separated Debian packages to add, e.g. "firefox-esr ffmpeg libreoffice-calc".
+ARG AGENT_PC_EXTRA_PACKAGES=""
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     ca-certificates \
     chromium \
     curl \
+    file \
     fonts-noto-cjk \
     fonts-noto-color-emoji \
+    git \
     gosu \
     jq \
     openbox \
     python3 \
+    python3-pip \
+    python3-venv \
     scrot \
     tini \
+    unzip \
+    wmctrl \
     x11-xserver-utils \
+    xclip \
     xdotool \
+    zip \
+    ${AGENT_PC_EXTRA_PACKAGES} \
   && curl -fsSL -o /tmp/kasmvnc.deb \
     "https://github.com/kasmtech/KasmVNC/releases/download/v${KASMVNC_VERSION}/kasmvncserver_debian_bookworm_${KASMVNC_VERSION}_${TARGETARCH}.deb" \
   && apt-get install -y --no-install-recommends /tmp/kasmvnc.deb \
@@ -63,6 +74,12 @@ COPY --from=build /src/agenticbrowser/package/ego-linux /opt/agenticbrowser/pack
 COPY --from=build /src/agenticbrowser/skills/ego-browser /opt/agenticbrowser/skills/ego-browser
 COPY --from=build /src/agent-pc/node_modules /opt/agent-pc/node_modules
 COPY --from=build /src/agent-pc/package.json /opt/agent-pc/package.json
+
+# pip and npm -g install into the persistent home (/data/home), and login shells (pc_exec) find them there.
+RUN printf '%s\n' \
+    'export PIP_BREAK_SYSTEM_PACKAGES=1 PIP_USER=1 NPM_CONFIG_PREFIX="$HOME/.npm-global"' \
+    'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"' \
+    > /etc/profile.d/agent-pc.sh
 
 COPY pc-tools.mjs mcp-http-server.mjs /opt/agent-pc/
 COPY chromium-wrapper.sh /usr/local/bin/chromium-wrapper

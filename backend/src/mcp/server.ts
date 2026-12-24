@@ -50,7 +50,7 @@ import { registerPluginServerTools } from './tools/pluginServerTools';
 import { findPluginServerTool } from '../services/plugins/pluginServerTools';
 import { isContextToolAllowed, requireMcpToolAccess } from './toolAccess';
 import { ChatGenerationPresetStore } from '../services/codex-chat/chatGenerationPresets';
-import { createToolCatalog, isDirectChatTool, type ToolCategoryId } from './toolCatalog';
+import { createToolCatalog, DIRECT_ALLOWLIST_MAX, isDirectChatTool, type ToolCategoryId } from './toolCatalog';
 import { registerAppGuideTools } from './tools/appGuideTools';
 import { chatResultMediaRecorder } from '../services/codex-chat/chatResultMediaGrants';
 
@@ -95,7 +95,9 @@ export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_H
   // assistant the catalog is kept even for few tools, so page tools coming and going never flip the direct list.
   const chatContext = context.chatContext;
   const catalog = !context.research && isChatMcpSource(context.source) && context.toolCatalog !== false
-    ? createToolCatalog(server, registerDirect, context.toolCatalogBudget, chatContext, !!chatContext && (!!chatContext.page || !!ChatProfileStore.pageAssistEnabled(chatContext.profileId))) : null;
+    ? createToolCatalog(server, registerDirect, context.toolCatalogBudget, chatContext, !!chatContext && (!!chatContext.page || !!ChatProfileStore.pageAssistEnabled(chatContext.profileId)),
+      // A few chat-wide tools join the listed ones, hence the room above the list itself.
+      context.toolAllowlist?.length && context.toolAllowlist.length <= DIRECT_ALLOWLIST_MAX ? DIRECT_ALLOWLIST_MAX * 2 : undefined) : null;
   // The same context without its page: a domain tool it does not allow is only lent by the page for now.
   let pagelessContext: McpRequestContext | undefined;
   const lentByPage = (toolName: string) => !!chatContext?.page && isConnectedChatPageTool(context, toolName)

@@ -14,6 +14,8 @@ const MAX_EXEC_TIMEOUT_MS = 120_000;
 const MAX_EXEC_OUTPUT_CHARS = 40_000;
 const MAX_IMAGE_BASE64_CHARS = 3_900_000;
 const FORCE_KILL_DELAY_MS = 1_000;
+/** How long output may still arrive after bash itself has exited. */
+const EXIT_DRAIN_MS = 300;
 
 const SECRET_ENV_KEYS = new Set([
   "AGENT_PC_MCP_TOKEN",
@@ -397,9 +399,20 @@ export async function execWorkspaceCommand(
       });
     });
 
-    child.once("close", (code) => {
+    // "close" waits for every holder of the pipes, so a program started with `&` would hold the call until its timeout.
+    // The pipes stay open and read (output dropped), so that program keeps running.
+    child.once("exit", (code) => {
       clearTimeout(timer);
-      if (forceKillTimer) clearTimeout(forceKillTimer);
+      setTimeout(() => finish(code, true), EXIT_DRAIN_MS);
+    });
+    child.once("close", (code) => finish(code, false));
+
+    let finished = false;
+    const finish = (code, background) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (forceKillTimer && !background) clearTimeout(forceKillTimer);
       signal?.removeEventListener("abort", onAbort);
       resolve({
         cwd: workingDir.relativePath,
@@ -410,8 +423,9 @@ export async function execWorkspaceCommand(
         durationMs: Date.now() - startedAt,
         stdout,
         stderr,
+        ...(background && !timedOut && !cancelled ? { backgroundRunning: true } : {}),
       });
-    });
+    };
   });
 }
 

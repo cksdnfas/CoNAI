@@ -113,6 +113,7 @@ const DEFAULT_AGENT_PC_TOOL_SUFFIXES = [
   'pc_read_file',
   'pc_write_file',
   'pc_exec',
+  'pc_desktop',
 ] as const;
 
 const AGENT_PC_BRIDGE_TOOLS = ['agent_pc_pull_file', 'agent_pc_push_file'] as const;

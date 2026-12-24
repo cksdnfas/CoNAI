@@ -18,6 +18,8 @@ services:
     build:
       context: ./docker/agent-pc
       dockerfile: Dockerfile
+      args:
+        AGENT_PC_EXTRA_PACKAGES: ${AGENT_PC_EXTRA_PACKAGES:-}
     hostname: agent-pc
     ports:
       - "127.0.0.1:${AGENT_PC_VNC_PORT:-6080}:6080"

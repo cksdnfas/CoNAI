@@ -183,6 +183,8 @@ docker compose -f compose.qa.yaml -f compose.agent-pc.yaml up -d --build --no-de
 - **화면 보기(KasmVNC)**: `http://127.0.0.1:6080/` — 시작 시 EGO **Spaces** 패널이 최대화되어 열리며, 실시간 동작 확인과 최초 사이트 로그인·2FA·캡차 개입에 사용합니다.
 - **데이터 볼륨**: `conai-agent-pc-data` → `/data` (브라우저 프로필·로그인 쿠키·Task Space·`/data/workspace` 파일 보관, 호스트 폴더는 마운트하지 않음).
 - **리소스 기본값**: CPU `4`코어(`AGENT_PC_CPUS`), 메모리 `4g`(`AGENT_PC_MEM_LIMIT`), 공유 메모리 `/dev/shm` `1gb`(`AGENT_PC_SHM_SIZE`). 공유 메모리가 256MB 이상이면 Chromium이 `/dev/shm`을 직접 사용해 렌더링 지연을 줄입니다.
+- **동시 작업**: 브라우저 작업은 채팅이 달라도 동시에 4개까지 실행합니다. `pc_exec`에서 `&`로 띄운 서버나 프로그램은 호출이 끝난 뒤에도 계속 실행됩니다.
+- **프로그램 추가**: `pip install`과 `npm install -g`로 설치한 것은 `/data`에 남습니다. `apt` 프로그램은 에이전트가 설치할 수 없으므로 `AGENT_PC_EXTRA_PACKAGES="firefox-esr ffmpeg"`처럼 지정하고 다시 빌드합니다(Coolify는 같은 이름의 Build Variable). 명령줄 프로그램은 `pc_exec`로, 창이 있는 프로그램과 다른 브라우저는 `pc_desktop`(실행·클릭·입력·키·스크롤 후 화면 반환)으로 바로 씁니다. 별도 MCP 확장은 필요 없습니다. `browser_*` 도구는 내장 Chromium만 조작합니다.
 - **세션 격리 옵션**: 기본값은 EGO와 동일하게 로그인 상태를 공유하면서 요청별 Task Space(탭 묶음)만 분리합니다. 요청별 쿠키·스토리지 격리가 필요하면 `EGO_LINUX_TASK_SPACE_STORAGE=isolated`(또는 `isolated-sync`)를 설정하세요. 서로 다른 로그인 계정을 영구 분리하려면 프로필별로 컨테이너를 따로 띄워 외부 MCP에 개별 등록합니다.
 
 ### 인증과 보안
