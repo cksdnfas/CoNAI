@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { callPluginServerTool, pluginServerTools } from '../../services/plugins/pluginServerTools';
+import { checkToolImages } from '../../services/toolResultImages';
 import type { McpRequestContext } from '../context';
 import { forwardedToolInputSchema } from '../forwardedToolSchema';
 
@@ -14,7 +15,9 @@ export function registerPluginServerTools(server: McpServer, context: McpRequest
       inputSchema: forwardedToolInputSchema(tool.inputSchema),
     }, async (args: unknown, extra: unknown) => {
       const signal = (extra as { mcpReq?: { signal?: AbortSignal } } | undefined)?.mcpReq?.signal;
-      return await callPluginServerTool(tool.name, (args ?? {}) as Record<string, unknown>, context.requester, signal, context.chatContext, context.source === 'plugin' ? context.pluginPublicScope : undefined) as never;
+      const result = await callPluginServerTool(tool.name, (args ?? {}) as Record<string, unknown>, context.requester, signal, context.chatContext, context.source === 'plugin' ? context.pluginPublicScope : undefined);
+      // A plugin calling its own tool gets the result as it is; a model only what its provider can read.
+      return (context.source === 'plugin' ? result : { ...result, content: await checkToolImages(result.content) }) as never;
     });
   }
 }

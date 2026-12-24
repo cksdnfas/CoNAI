@@ -5,6 +5,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { runtimePaths } from '../../config/runtimePaths'
 import { writeJsonFileAtomic } from '../../utils/jsonFile'
+import { checkToolImages } from '../toolResultImages'
 
 /**
  * Outside MCP servers an administrator connects (a search engine, a browser, a company wiki…). Their tools reach the
@@ -409,5 +410,5 @@ export async function callExternalMcpTool(name: string, args: Record<string, unk
   }
   if (content.length === 0 && result.structuredContent) addText(JSON.stringify(result.structuredContent))
   if (content.length === 0) content.push({ type: 'text', text: '(빈 결과)' })
-  return { content, ...(result.isError ? { isError: true } : {}) }
+  return { content: await checkToolImages(content), ...(result.isError ? { isError: true } : {}) }
 }

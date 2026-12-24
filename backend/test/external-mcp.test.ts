@@ -109,9 +109,11 @@ test('external mcp: settings, connection, tools in chats, calls', { timeout: 120
       const said = JSON.stringify(await chat.bridge.call('x_echo_say', { text: 'hi' }))
       assert.match(said, /echo: hi \(secret-1\)/, 'the server got its environment')
       assert.match(JSON.stringify(await chat.bridge.call('x_echo_read_file', { path: '/notes/a.md' })), /read \/notes\/a\.md/)
-      const pixel = await chat.bridge.call('x_echo_pixel', {}) as { content: Array<{ type: string; text?: string }> }
-      assert.deepEqual(pixel.content.map((part) => part.type), ['image', 'text'])
-      assert.match(pixel.content[1].text!, /https:\/\/example\.com\/a/)
+      const pixel = await chat.bridge.call('x_echo_pixel', {}) as { content: Array<{ type: string; text?: string; mimeType?: string }> }
+      assert.deepEqual(pixel.content.map((part) => part.type), ['image', 'text', 'text'])
+      assert.equal(pixel.content[0].mimeType, 'image/png', 'named by its bytes, not by what the server called it')
+      assert.match(pixel.content[1].text!, /HTML page/, 'a page sent as an image never reaches the model as one')
+      assert.match(pixel.content[2].text!, /https:\/\/example\.com\/a/)
     } finally { await chat.close() }
     const listed = await open(plain.id, 'e2', ['organize'])
     try { assert.ok(!listed.names.some((name) => name.startsWith('x_')), 'not offered without the read scope') } finally { await listed.close() }
