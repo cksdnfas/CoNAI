@@ -14,7 +14,7 @@ import {
 } from '../routeValidation';
 
 const router = Router();
-const validTaggerModels = ['vit', 'swinv2', 'convnext', 'pixai-v1'] as const;
+const validTaggerModels = ['haruka', 'pixai-v1', 'vit', 'swinv2', 'convnext'] as const;
 const GPU_ONLY_MODELS: readonly TaggerModel[] = ['pixai-v1'];
 const GPU_REQUIRED_MESSAGE = 'PixAI 태거는 CUDA GPU에서만 돌아가. AI 런타임에 GPU용(CUDA) 빌드를 설치해줘.';
 const validTaggerDevices = ['auto', 'cpu', 'cuda'] as const;

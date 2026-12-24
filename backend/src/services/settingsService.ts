@@ -51,28 +51,69 @@ import {
 } from './settingsServiceUpdates';
 
 const MODEL_REPO_MAP: Record<TaggerModel, string> = {
+  haruka: 'KaraKaraWitch/haruka-tagger',
   vit: 'SmilingWolf/wd-vit-tagger-v3',
   swinv2: 'SmilingWolf/wd-swinv2-tagger-v3',
   convnext: 'SmilingWolf/wd-convnext-tagger-v3',
   'pixai-v1': 'pixai-labs/pixai-tagger-v1.0',
 };
 
-const MODEL_INFO: Record<TaggerModel, { label: string; description: string }> = {
-  vit: {
-    label: 'ViT (Vision Transformer)',
-    description: '빠른 속도, 높은 정확도 - 일반적인 사용에 권장',
-  },
-  swinv2: {
-    label: 'SwinV2 (Swin Transformer V2)',
-    description: '보통 속도, 매우 높은 정확도 - 높은 정확도가 필요한 경우',
-  },
-  convnext: {
-    label: 'ConvNeXt',
-    description: '빠른 속도, 높은 정확도 - 빠른 처리가 필요한 경우',
+const MODEL_INFO: Record<TaggerModel, Omit<TaggerModelInfo, 'name' | 'downloaded' | 'available'>> = {
+  haruka: {
+    group: 'haruka',
+    label: 'Haruka Base',
+    description: 'CPU·GPU 지원 — 2026 최신 캐릭터·작품·작가 포함 (기본 권장)',
+    trainingCutoff: '2026-11',
+    tagCount: 98782,
+    downloadSize: '~785 MB',
+    vramEstimate: '~0.5 GB',
+    ramEstimate: '~0.5–0.9 GB',
+    recommended: true,
+    supportsThresholdSliders: true,
   },
   'pixai-v1': {
+    group: 'pixai',
     label: 'PixAI v1.0',
-    description: 'GPU 전용 - 작품명·작가·메타 태그까지, 1008px 입력',
+    description: 'CUDA GPU 전용(CPU 불가) — 1008px 고해상도·작품·작가·메타 태그, 자체 임계값 사용',
+    trainingCutoff: '2026-05',
+    tagCount: 30877,
+    downloadSize: '~1.9 GB',
+    vramEstimate: '~1.5–2.0 GB',
+    supportsThresholdSliders: false,
+    requiresGpu: true,
+  },
+  vit: {
+    group: 'wd-v3',
+    label: 'WD ViT v3',
+    description: 'CPU·GPU 지원 — 가장 가볍고 빠름 (2024 WD v3)',
+    trainingCutoff: '2024-03',
+    tagCount: 10861,
+    downloadSize: '~360 MB',
+    vramEstimate: '~0.3 GB',
+    ramEstimate: '~0.25–0.45 GB',
+    supportsThresholdSliders: true,
+  },
+  swinv2: {
+    group: 'wd-v3',
+    label: 'WD SwinV2 v3',
+    description: 'CPU·GPU 지원 — WD v3 중 높은 정확도',
+    trainingCutoff: '2024-03',
+    tagCount: 10861,
+    downloadSize: '~375 MB',
+    vramEstimate: '~0.4 GB',
+    ramEstimate: '~0.25–0.45 GB',
+    supportsThresholdSliders: true,
+  },
+  convnext: {
+    group: 'wd-v3',
+    label: 'WD ConvNeXt v3',
+    description: 'CPU·GPU 지원 — 빠른 처리 속도',
+    trainingCutoff: '2024-03',
+    tagCount: 10861,
+    downloadSize: '~375 MB',
+    vramEstimate: '~0.35 GB',
+    ramEstimate: '~0.25–0.45 GB',
+    supportsThresholdSliders: true,
   },
 };
 
@@ -387,14 +428,12 @@ class SettingsService {
    * Get list of available models with download status
    */
   getModelsList(): TaggerModelInfo[] {
-    const models: TaggerModel[] = ['vit', 'swinv2', 'convnext', 'pixai-v1'];
+    const models: TaggerModel[] = ['haruka', 'pixai-v1', 'vit', 'swinv2', 'convnext'];
 
     return models.map(model => ({
       name: model,
-      label: MODEL_INFO[model].label,
-      description: MODEL_INFO[model].description,
+      ...MODEL_INFO[model],
       downloaded: this.isModelDownloaded(model),
-      ...(model === 'pixai-v1' ? { requiresGpu: true } : {}),
     }));
   }
 

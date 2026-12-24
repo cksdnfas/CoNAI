@@ -398,7 +398,7 @@ export function getDefaultSettingsFromEnvironment(): AppSettings {
     tagger: {
       enabled: process.env.TAGGER_ENABLED === 'true',
       autoTagOnUpload: false,
-      model: (process.env.TAGGER_MODEL as TaggerModel) || 'vit',
+      model: (process.env.TAGGER_MODEL as TaggerModel) || 'haruka',
       device: (process.env.TAGGER_DEVICE as TaggerDevice) || 'auto',
       generalThreshold: parseFloat(process.env.TAGGER_GEN_THRESHOLD || '0.35'),
       characterThreshold: parseFloat(process.env.TAGGER_CHAR_THRESHOLD || '0.75'),

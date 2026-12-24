@@ -21,7 +21,7 @@ docker compose up -d --build
 - 데이터: `conai-data` 볼륨 → 컨테이너의 `/app/data/user`
 - 상태 확인: `docker compose ps`에서 `healthy`, 로그는 `docker compose logs -f conai`
 
-태그 추출(WD Tagger)과 작가 추출(Kaloscope 3)은 CPU에서도 동작합니다. 한 장씩 올리는 용도로는 충분하지만, 기존 이미지 수천 장을 처음 등록하면 자동 태깅이 끝날 때까지 몇 시간이 걸릴 수 있습니다. 8스레드 CPU 기준으로 WD는 장당 약 0.3초, Kaloscope 3은 약 0.6초입니다. PixAI 태거는 GPU 이미지에서만 고를 수 있습니다.
+태그 추출(기본 Haruka Base, WD v3)과 작가 추출(Kaloscope 3)은 CPU에서도 동작합니다. 한 장씩 올리는 용도로는 충분하지만, 기존 이미지 수천 장을 처음 등록하면 자동 태깅이 끝날 때까지 몇 시간이 걸릴 수 있습니다. 8스레드 CPU 기준으로 WD는 장당 약 0.3초, Haruka Base는 약 0.4~0.5초, Kaloscope 3은 약 0.6초입니다. PixAI v1.0은 GPU 전용이라 GPU 이미지에서만 고를 수 있습니다.
 
 이미지 안의 Python 환경(`/opt/conai-ai`)은 **설정 › 자동 › AI 런타임**에서 앱이 직접 설치하는 환경과 같은 구성(uv가 받은 Python 3.12 + PyTorch)입니다.
 

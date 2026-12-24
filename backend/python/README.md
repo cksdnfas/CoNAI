@@ -15,6 +15,7 @@ warming for the next query, while disabling embeddings invalidates earlier reque
 | `conai_worker.py` | stdin/stdout JSON-lines protocol, model registry, device choice, download events |
 | `worker_images.py` | image loading shared by every model (EXIF transpose, alpha on white, size cap) |
 | `worker_dtypes.py` | weight precision for WD / Kaloscope / embeddings: half on CUDA, BF16 on CPUs with native BF16, else FP32 |
+| `worker_haruka.py` | Haruka-Tagger Base (`KaraKaraWitch/haruka-tagger`, pinned revision): the default tagger, on GPU or CPU, 98.8k tags |
 | `worker_wd.py` | WD v3 tagger (SmilingWolf `wd-*-tagger-v3`, timm) |
 | `worker_pixai.py` | PixAI tagger v1.0 (GPU only; model classes loaded from the pinned repository file) |
 | `worker_kaloscope.py` | Kaloscope 3.0 preview: artist classifier + 256-d style vector (pinned revision) |

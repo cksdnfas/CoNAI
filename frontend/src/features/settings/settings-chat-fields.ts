@@ -73,7 +73,7 @@ function grouped(group: TranslationDictionary, specs: FieldSpec[]): FieldSpec[] 
 const FIELD_HINTS: Record<string, string> = {
   'metadata.enableSecondaryExtraction': 'Reads NovelAI prompts hidden in PNG pixels; slower scans',
   'aiRuntime.torchBackend': 'Takes effect only after settings.ai_runtime install',
-  'tagger.model': 'vit/swinv2/convnext: WD taggers; pixai-v1: more tags, CUDA GPU only',
+  'tagger.model': 'haruka: default 2026-11 tagger (CPU+GPU, 98.8k tags); pixai-v1: 2026-05, CUDA GPU only; vit/swinv2/convnext: 2024-03 WD v3',
   'kaloscope.styleVectors': 'Needed for 화풍 유사 (similar style) on the image detail',
   'embedding.lorebook': 'Lore entries fire when the topic matches, without the keyword',
   'embedding.imageSearch': 'Library 설명 search and 내용 유사; ~0.7 s per image on CPU, more RAM',
@@ -224,7 +224,7 @@ const AI_RUNTIME: FieldSpec[] = grouped({ ko: 'AI 런타임', en: 'AI runtime' }
 const TAGGER: FieldSpec[] = grouped({ ko: '태거', en: 'Tagger' }, [
   toggle('enabled', { ko: '태거 활성화', en: 'Enable tagger' }),
   toggle('autoTagOnUpload', { ko: '업로드 시 자동 태깅', en: 'Auto tag on upload' }),
-  choice('model', { ko: '모델 (pixai-v1은 GPU 전용)', en: 'Model (pixai-v1 needs a GPU)' }, ['vit', 'swinv2', 'convnext', 'pixai-v1']),
+  choice('model', { ko: '모델 (기본 haruka, pixai-v1은 GPU 전용)', en: 'Model (default haruka; pixai-v1 needs a GPU)' }, ['haruka', 'pixai-v1', 'vit', 'swinv2', 'convnext']),
   choice('device', { ko: '실행 장치', en: 'Device' }, DEVICES),
   { path: 'generalThreshold', label: { ko: '일반 태그 기준값', en: 'General tag threshold' }, type: 'number', min: 0, max: 1 },
   { path: 'characterThreshold', label: { ko: '캐릭터 기준값', en: 'Character threshold' }, type: 'number', min: 0, max: 1 },

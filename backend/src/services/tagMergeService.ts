@@ -44,6 +44,10 @@ export class TagMergeService {
         0.35 // Use same threshold for consistency, will be filtered again later
       );
 
+      // Artist and meta stay apart from the caption, as for images
+      const mergedArtist = this.mergeTagScores(successfulResults.map(r => r.artist || {}), 0.25);
+      const mergedMeta = this.mergeTagScores(successfulResults.map(r => r.meta || {}), 0.17);
+
       // 4. Generate caption and taglist from merged tags
       const { caption, taglist } = this.generateCaptionAndTaglist(mergedGeneral, mergedCharacter);
 
@@ -57,6 +61,8 @@ export class TagMergeService {
         rating: selectedRating,
         general: mergedGeneral,
         character: mergedCharacter,
+        ...(Object.keys(mergedArtist).length ? { artist: mergedArtist } : {}),
+        ...(Object.keys(mergedMeta).length ? { meta: mergedMeta } : {}),
         model: firstResult.model,
         thresholds: firstResult.thresholds
       };

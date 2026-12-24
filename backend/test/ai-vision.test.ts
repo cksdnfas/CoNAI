@@ -190,6 +190,14 @@ test('ai vision: PixAI is listed as GPU-only, refused without a usable GPU, and 
   // No AI runtime here (and not the machine's own python), so no GPU.
   settingsService.updateAiRuntimeSettings({ pythonSource: 'custom', customPythonPath: path.join(root, 'no-python.exe') })
   const models = await call('/api/settings/tagger/models')
+  const haruka = models.body.data[0]
+  assert.equal(haruka.name, 'haruka')
+  assert.equal(haruka.group, 'haruka')
+  assert.equal(haruka.trainingCutoff, '2026-11')
+  assert.equal(haruka.recommended, true)
+  assert.equal(haruka.requiresGpu, undefined)
+  assert.equal(haruka.available, undefined)
+  assert.ok(haruka.vramEstimate && haruka.ramEstimate)
   const pixai = models.body.data.find((model: { name: string }) => model.name === 'pixai-v1')
   assert.equal(pixai.requiresGpu, true)
   assert.equal(pixai.available, false)
@@ -197,7 +205,8 @@ test('ai vision: PixAI is listed as GPU-only, refused without a usable GPU, and 
 
   assert.equal((await call('/api/settings/tagger', 'PUT', { model: 'pixai-v1' })).status, 400)
   assert.equal((await call('/api/settings/tagger', 'PUT', { model: 'pixai-v1', device: 'cpu' })).status, 400)
-  assert.equal(settingsService.loadSettings().tagger.model, 'vit')
+  assert.equal(settingsService.loadSettings().tagger.model, 'haruka')
+  assert.equal((await call('/api/settings/tagger', 'PUT', { model: 'haruka', device: 'cpu' })).status, 200)
   assert.equal((await call('/api/settings/tagger', 'PUT', { model: 'swinv2' })).status, 200)
 
   const merged = JSON.parse(buildMergedAutoTags(null, {
@@ -208,6 +217,18 @@ test('ai vision: PixAI is listed as GPU-only, refused without a usable GPU, and 
   assert.deepEqual(merged.tagger.meta, { highres: 0.8 })
   const plain = JSON.parse(buildMergedAutoTags(null, { success: true, model: 'vit', general: { a: 0.9 }, character: {}, artist: {} }))
   assert.equal('artist' in plain.tagger, false)
+
+  const { TagMergeService } = await import('../src/services/tagMergeService')
+  const frame = { success: true, model: 'haruka', rating: { general: 0.9 }, general: { a: 0.9 }, character: {} }
+  const video = TagMergeService.mergeVideoTagResults([
+    { ...frame, artist: { someone: 0.75 }, meta: { highres: 0.5 } },
+    { ...frame, artist: { someone: 0.25 } },
+  ])
+  assert.deepEqual(video.artist, { someone: 0.5 })
+  assert.deepEqual(video.meta, { highres: 0.5 })
+  assert.equal(video.caption, 'a')
+  const plainVideo = TagMergeService.mergeVideoTagResults([frame, { ...frame, artist: {} }])
+  assert.equal('artist' in plainVideo || 'meta' in plainVideo, false)
 })
 
 test('AI worker queue is bounded, cancelled waits leave the queue, and deadlines include queue time', async t => {

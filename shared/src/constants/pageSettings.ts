@@ -95,7 +95,7 @@ export const PAGE_SETTINGS_SCOPES = {
   ] },
   tagger: { label: { ko: '자동 태그', en: 'Automatic tags' }, section: 'auto', fields: [
     flag('enabled', '태거 활성화', 'Enable tagger'), flag('autoTagOnUpload', '업로드 시 자동 태그', 'Tag on upload'),
-    choice('model', '태거 모델', 'Tagger model', ['vit', 'swinv2', 'convnext', 'pixai-v1']), choice('device', '연산 장치', 'Device', ['auto', 'cpu', 'cuda']),
+    choice('model', '태거 모델', 'Tagger model', ['haruka', 'pixai-v1', 'vit', 'swinv2', 'convnext']), choice('device', '연산 장치', 'Device', ['auto', 'cpu', 'cuda']),
     number('generalThreshold', '일반 태그 기준', 'General tag threshold', 0, 1, false), number('characterThreshold', '캐릭터 태그 기준', 'Character tag threshold', 0, 1, false),
     flag('keepModelLoaded', '모델 메모리 유지', 'Keep model loaded'), number('autoUnloadMinutes', '미사용 해제(분)', 'Unload after idle minutes', 1, 1440),
   ] },

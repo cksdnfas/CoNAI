@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CoNAI AI worker: a long-lived process hosting the image models (WD tagger, Kaloscope 3, LaMa) or text embeddings.
+"""CoNAI AI worker: a long-lived process hosting the image models (Haruka/PixAI/WD tagger, Kaloscope 3, LaMa) or text embeddings.
 
 Protocol (stdin/stdout, UTF-8, one JSON object per line):
   request  {"id": "...", "op": "...", "threads"?: n, ...}
@@ -86,12 +86,17 @@ def ensure_model(name, options):
     if entry and entry["key"] == key:
         return entry["instance"]
     unload(name)
-    if name == "wd" and (options.get("variant") or "").startswith("pixai"):
-        from worker_pixai import PixaiTagger
-        instance = PixaiTagger(device, fetch)
-    elif name == "wd":
-        from worker_wd import WdTagger
-        instance = WdTagger(options.get("variant") or "vit", device, fetch)
+    if name == "wd":
+        variant = options.get("variant") or "haruka"
+        if variant.startswith("haruka"):
+            from worker_haruka import HarukaTagger
+            instance = HarukaTagger(device, fetch)
+        elif variant.startswith("pixai"):
+            from worker_pixai import PixaiTagger
+            instance = PixaiTagger(device, fetch)
+        else:
+            from worker_wd import WdTagger
+            instance = WdTagger(variant, device, fetch)
     elif name == "kaloscope":
         from worker_kaloscope import Kaloscope3
         instance = Kaloscope3(device, fetch)

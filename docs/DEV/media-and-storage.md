@@ -46,7 +46,7 @@ Codex 프로젝트 홈과 Claude·Pi 프로젝트 세션은 기존 일반 채팅
 | Codex 이미지 생성 | [codexGenerationExecutor.ts](../../backend/src/services/codexGenerationExecutor.ts) | [Codex 생성](../../docs/GUIDE/CODEX_GENERATION.md) |
 | 노드 워크플로 | [graphWorkflowExecutor.ts](../../backend/src/services/graphWorkflowExecutor.ts), `frontend/src/features/module-graph/` | [워크플로 편집](../../docs/GUIDE/WORKFLOW_EDITOR.md) |
 | 파일함 | [fileStoreService.ts](../../backend/src/services/fileStoreService.ts), [storedFileMedia.ts](../../backend/src/services/storedFileMedia.ts), [fileLibraryTransfer.ts](../../backend/src/services/fileLibraryTransfer.ts), `frontend/src/features/files/` | [파일](../../docs/GUIDE/FILES.md) |
-| AI 워커 | `backend/python/`, [설명](../../backend/python/README.md). 영상 프레임은 WD·Kaloscope 최대 8장, PixAI 최대 4장씩 묶어 추론하고(`BATCH_LIMIT`), LaMa는 CUDA 추론 뒤 `torch.cuda.empty_cache()`를 부른다 | [설정](../../docs/GUIDE/SETTINGS_OVERVIEW.md) |
+| AI 워커 | `backend/python/`, [설명](../../backend/python/README.md). 영상 프레임은 Haruka·WD·Kaloscope 최대 8장, PixAI 최대 4장씩 묶어 추론하고(`BATCH_LIMIT`), LaMa는 CUDA 추론 뒤 `torch.cuda.empty_cache()`를 부른다 | [설정](../../docs/GUIDE/SETTINGS_OVERVIEW.md) |
 
 ### 통합 미디어 테이블
 

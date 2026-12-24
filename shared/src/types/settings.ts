@@ -151,8 +151,9 @@ export interface MetadataExtractionSettings {
   skipStealthForWebUI: boolean;
 }
 
-/** WD v3 variants, or the PixAI tagger (GPU only). */
-export type TaggerModel = 'vit' | 'swinv2' | 'convnext' | 'pixai-v1';
+/** Haruka (default), the PixAI tagger (GPU only), or WD v3 variants. */
+export type TaggerModel = 'haruka' | 'pixai-v1' | 'vit' | 'swinv2' | 'convnext';
+export type TaggerModelGroup = 'haruka' | 'pixai' | 'wd-v3';
 export type TaggerDevice = 'auto' | 'cpu' | 'cuda';
 export type KaloscopeDevice = 'auto' | 'cpu' | 'cuda';
 export type PromptSimilarityAlgorithm = 'simhash' | 'minhash';
@@ -679,6 +680,22 @@ export interface TaggerModelInfo {
   label: string;
   description: string;
   downloaded: boolean;
+  /** Model family used to group dropdown options. */
+  group: TaggerModelGroup;
+  /** Approximate training data cutoff (YYYY-MM). */
+  trainingCutoff: string;
+  /** Approximate tag vocabulary size. */
+  tagCount: number;
+  /** Approximate disk download size. */
+  downloadSize: string;
+  /** Approximate GPU VRAM usage when loaded. */
+  vramEstimate: string;
+  /** Approximate system RAM usage on CPU; omitted for GPU-only models. */
+  ramEstimate?: string;
+  /** True for the recommended default model. */
+  recommended?: boolean;
+  /** False when the model applies its own per-category thresholds instead of the UI sliders. */
+  supportsThresholdSliders?: boolean;
   /** Runs only on a CUDA GPU. */
   requiresGpu?: boolean;
   /** False when this runtime cannot run it (no usable GPU). */
