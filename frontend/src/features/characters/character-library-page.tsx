@@ -105,8 +105,9 @@ function CharacterViewSwitch() {
   const { t } = useI18n()
   const permissions = useFeaturePermissions()
   const [params, setParams] = useSearchParams()
-  // Four keys do not fit a 390px toolbar row: narrow screens show the short names.
-  const label = (full: string, short: string) => <><span className="sm:hidden">{short}</span><span className="hidden sm:inline">{full}</span></>
+  // The full names leave no room for the search and the actions in one row beside the sidebar until 2xl; below it the
+  // short names keep each view's toolbar on one line (and fit a 390px phone).
+  const label = (full: string, short: string) => <><span className="2xl:hidden">{short}</span><span className="hidden 2xl:inline">{full}</span></>
   const items = [
     { value: 'appearance', name: t({ ko: '외형 라이브러리', en: 'Appearance library' }), label: label(t({ ko: '외형 라이브러리', en: 'Appearance library' }), t({ ko: '외형', en: 'Looks' })) },
     ...(permissions.canRead ? [{ value: 'catalog', name: t({ ko: '캐릭터 카탈로그', en: 'Character catalog' }), label: label(t({ ko: '캐릭터 카탈로그', en: 'Character catalog' }), t({ ko: '카탈로그', en: 'Catalog' })) }] : []),
@@ -442,16 +443,7 @@ function AppearanceLibraryPage() {
   </>
   const toolbar = (
     <PageToolbar
-      start={<>
-        <CharacterViewSwitch />
-        {query ? <Heading level={3} as="h2" className="truncate">{t({ ko: '‘{query}’ 검색 결과', en: 'Results for ‘{query}’' }, { query })}</Heading> : filtering ? <Heading level={3} as="h2" className="truncate">{t({ ko: '라이브러리 전체 · 필터 결과', en: 'Whole library · filtered' })}</Heading> : path.length ? (
-          <PathBreadcrumbs
-            ariaLabel={t({ ko: '폴더 경로', en: 'Folder path' })}
-            dropTarget={pageDropTarget}
-            items={[{ key: 'root', label: t({ ko: '최상위', en: 'Top level' }), onClick: () => openFolder(null), dropId: 'root' }, ...path.map((folder) => ({ key: String(folder.id), label: folder.name, onClick: () => openFolder(folder.id), dropId: String(folder.id) }))]}
-          />
-        ) : null}
-      </>}
+      start={<CharacterViewSwitch />}
       actions={(
         <>
           <Select variant="default" controlSize="compact" className="w-auto" aria-label={t({ ko: '정렬', en: 'Sort' })} value={sort} onChange={(event) => setListView({ sort: event.target.value as CharacterSettingSort })}>
@@ -493,8 +485,17 @@ function AppearanceLibraryPage() {
       )}
       toolbar={toolbar}
     >
+      {/* Over the list, not in the toolbar: beside the view switch, search and actions a path has no room on one row. */}
+      {!query && !filtering && path.length ? (
+        <PathBreadcrumbs
+          className="-ml-3 pb-2"
+          ariaLabel={t({ ko: '폴더 경로', en: 'Folder path' })}
+          dropTarget={pageDropTarget}
+          items={[{ key: 'root', label: t({ ko: '최상위', en: 'Top level' }), onClick: () => openFolder(null), dropId: 'root' }, ...path.map((folder) => ({ key: String(folder.id), label: folder.name, onClick: () => openFolder(folder.id), dropId: String(folder.id) }))]}
+        />
+      ) : null}
       <LibraryFolderContent folderMissing={folderMissing} subfolders={filtering ? [] : subfolders} query={query} rootLabel={rootLabel} onOpen={openFolder} getMenu={folderMenu} dropTarget={pageDropTarget} {...folderDragProps}>
-          <RowGroup heading={t('characterLibraryPage.settings')} count={settingsTotal}>
+          <RowGroup heading={query ? t({ ko: '‘{query}’ 검색 결과', en: 'Results for ‘{query}’' }, { query }) : filtering ? t({ ko: '라이브러리 전체 · 필터 결과', en: 'Whole library · filtered' }) : t('characterLibraryPage.settings')} count={settingsTotal}>
             <CharacterSettingGrid
               errorTitle={t({ ko: '외형 설정을 불러오지 못했어', en: 'Could not load settings' })}
               items={loaded}

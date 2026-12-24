@@ -128,7 +128,7 @@ export function PageToolbar({ title, start, children, actions, className, sticky
           {start}
         </div>
       ) : null}
-      {children ? <div className="flex min-w-0 flex-1 basis-60 items-center gap-2">{children}</div> : <div className="flex-1" />}
+      {children ? <div className="flex min-w-0 flex-1 basis-60 items-center gap-2 xl:basis-40">{children}</div> : <div className="flex-1" />}
       {/* Wider than the row (a ~340px phone): the keys wrap instead of being cut off at the edge. */}
       {actions ? <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">{actions}</div> : null}
       {pageTitle ? <h1 className="sr-only">{pageTitle}</h1> : null}

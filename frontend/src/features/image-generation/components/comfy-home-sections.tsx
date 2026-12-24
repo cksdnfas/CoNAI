@@ -160,28 +160,33 @@ export function ComfyServerListSection({ servers, serverTests, onOpenCreateServe
         const description = server.description?.trim() && server.description.trim() !== server.name ? server.description : null
 
         return (
-          <div key={server.id} className="border-b border-line py-1 last:border-b-0">
-            <div className="flex min-h-10 min-w-0 items-center gap-2.5">
+          <div key={server.id} className="@container border-b border-line py-1 last:border-b-0">
+            {/* Below 28rem the tags, address and response time take a line of their own under the name. */}
+            <div className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-2.5 @md:flex-nowrap">
               <Tip content={state.label}>
                 <span role="img" aria-label={state.label} className={cn('size-2 shrink-0 rounded-full', SERVER_DOT_CLASS[state.tone])} />
               </Tip>
-              <Tip content={description} align="start">
-                <span className="max-w-[40%] shrink-0 truncate text-sm font-medium text-foreground">{server.name}</span>
-              </Tip>
-              {!isModalServer && server.is_default ? (
-                <Tip content={t({ ko: '대표', en: 'Default' })}>
-                  <Star role="img" aria-label={t({ ko: '대표', en: 'Default' })} className="size-3.5 shrink-0 fill-current text-warning" />
+              <div className="flex min-w-0 flex-1 items-center gap-2.5 @md:max-w-[40%] @md:flex-none">
+                <Tip content={description} align="start">
+                  <span className="min-w-0 truncate text-sm font-medium text-foreground">{server.name}</span>
                 </Tip>
-              ) : null}
-              {isModalServer ? <Chip size="sm" tone="muted">Modal</Chip> : null}
-              {(server.routing_tags ?? []).map((tag) => <Chip key={`${server.id}:${tag}`} size="sm" tone="muted">#{tag}</Chip>)}
-              <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground" title={server.endpoint}>{server.endpoint}</span>
-              {connectionStatus?.response_time !== undefined ? <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{connectionStatus.response_time}ms</span> : null}
-              {connectionStatus?.is_connected && !isModalServer && (running > 0 || pending > 0) ? (
-                <Chip size="sm" tone="warning" className="tabular-nums">
-                  {t({ ko: '실행 {running} · 대기 {pending}', en: 'Running {running} · Pending {pending}' }, { running: formatNumber(running), pending: formatNumber(pending) })}
-                </Chip>
-              ) : null}
+                {!isModalServer && server.is_default ? (
+                  <Tip content={t({ ko: '대표', en: 'Default' })}>
+                    <Star role="img" aria-label={t({ ko: '대표', en: 'Default' })} className="size-3.5 shrink-0 fill-current text-warning" />
+                  </Tip>
+                ) : null}
+              </div>
+              <div className="order-last flex min-w-0 basis-full flex-wrap items-center gap-x-2.5 gap-y-1 pb-1 pl-4.5 @md:order-none @md:flex-1 @md:p-0">
+                {isModalServer ? <Chip size="sm" tone="muted">Modal</Chip> : null}
+                {(server.routing_tags ?? []).map((tag) => <Chip key={`${server.id}:${tag}`} size="sm" tone="muted">#{tag}</Chip>)}
+                <span className="min-w-24 flex-1 truncate font-mono text-2xs text-muted-foreground" title={server.endpoint}>{server.endpoint}</span>
+                {connectionStatus?.response_time !== undefined ? <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{connectionStatus.response_time}ms</span> : null}
+                {connectionStatus?.is_connected && !isModalServer && (running > 0 || pending > 0) ? (
+                  <Chip size="sm" tone="warning" className="tabular-nums">
+                    {t({ ko: '실행 {running} · 대기 {pending}', en: 'Running {running} · Pending {pending}' }, { running: formatNumber(running), pending: formatNumber(pending) })}
+                  </Chip>
+                ) : null}
+              </div>
               <Switch
                 size="sm"
                 aria-label={t({ ko: '활성', en: 'Active' })}

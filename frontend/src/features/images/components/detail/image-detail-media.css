@@ -12,6 +12,7 @@
   height: 100%;
   width: 100%;
   --plyr-font-family: var(--font-sans);
+  container: conai-plyr / inline-size;
 }
 
 .conai-video-player .plyr__video-wrapper {
@@ -147,10 +148,6 @@
   .conai-video-player .plyr--video.plyr--hide-controls .plyr__controls {
     transform: translateY(100%);
   }
-
-  .conai-video-player .plyr__control--overlaid {
-    transform: scale(1.04);
-  }
 }
 
 @media (pointer: coarse) {
@@ -179,5 +176,46 @@
 
   .conai-video-player .plyr__menu__container .plyr__control {
     min-height: 2.8rem;
+  }
+}
+
+/*
+ * Narrow player on a phone or tablet: the bar is one row of 40px keys with nothing around it, so it stays clear of the
+ * centre play key even over a 16:9 video on a cover screen. Last in the file: it narrows the two blocks above.
+ */
+@media (max-width: 768px), (pointer: coarse) {
+  @container conai-plyr (max-width: 30rem) {
+    .conai-video-player .plyr__controls {
+      gap: 0;
+      padding: 0 0.25rem;
+    }
+
+    .conai-video-player .plyr:fullscreen .plyr__controls {
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+
+    .conai-video-player .plyr__controls .plyr__control {
+      min-width: 2.5rem;
+      min-height: 2.5rem;
+      border-color: transparent;
+      background: transparent;
+      box-shadow: none;
+    }
+
+    .conai-video-player .plyr__volume input[type='range'] {
+      width: 3rem;
+      min-width: 3rem;
+    }
+  }
+
+  /* On a cover screen the slider leaves the timeline no room: the mute key stays. */
+  @container conai-plyr (max-width: 18rem) {
+    .conai-video-player .plyr__volume {
+      min-width: 0;
+    }
+
+    .conai-video-player .plyr__volume input[type='range'] {
+      display: none;
+    }
   }
 }

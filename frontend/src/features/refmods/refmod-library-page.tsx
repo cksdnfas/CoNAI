@@ -167,7 +167,7 @@ export function RefModLibraryPage({ viewSwitch }: { viewSwitch: ReactNode }) {
             <option value="created">{t({ ko: '최근 추가순', en: 'Newest' })}</option>
             <option value="built">{t({ ko: '최근 만든 순', en: 'Recently built' })}</option>
           </Select>
-          {serverBadge ? <Tip content={serverBadge.title}><Badge variant={serverBadge.tone} size="sm" casing="sentence" className="hidden max-w-40 truncate sm:inline-flex">{serverBadge.label}</Badge></Tip> : null}
+          {serverBadge ? <Tip content={serverBadge.title}><Badge variant={serverBadge.tone} size="sm" casing="sentence" className="hidden max-w-28 truncate sm:inline-flex 2xl:max-w-40"><span className="truncate">{serverBadge.label}</span></Badge></Tip> : null}
           <IconButton variant="ghost" size="icon-sm" aria-busy={presence.isFetching} disabled={presence.isFetching} label={t({ ko: '서버 상태 새로고침', en: 'Refresh server status' })} onClick={() => void library.refreshPresence()}><RefreshCw /></IconButton>
           {canEdit ? <IconButton variant="ghost" size="icon-sm" active={selectMode} label={selectMode ? t({ ko: '선택 끝내기', en: 'Stop selecting' }) : t({ ko: '여러 개 선택', en: 'Select several' })} onClick={() => { if (selectMode) library.clearSelection(); else library.setSelectMode(true) }}><CheckSquare /></IconButton> : null}
           <ActionMenuButton

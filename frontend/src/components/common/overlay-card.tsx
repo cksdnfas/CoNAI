@@ -39,7 +39,7 @@ export function OverlayCard({ media, mediaClassName = 'aspect-[3/4]', label, tit
   badges?: ReactNode
   topStart?: ReactNode
   topEnd?: ReactNode
-  /** Unfolds under the title: chips or a short line. */
+  /** Unfolds under the title: chips or a short line. Left out on a card too narrow to read it (about 9rem). */
   details?: ReactNode
   /** Unfolds under the title: overlay buttons for the frequent actions. */
   actions?: ReactNode
@@ -79,8 +79,10 @@ export function OverlayCard({ media, mediaClassName = 'aspect-[3/4]', label, tit
           {media}
         </button>
       </Panel>
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-backdrop via-backdrop/70 to-transparent px-2.5 pt-10 pb-2.5 text-white">
-        <div className="flex items-end gap-2">
+      {/* Never taller than the card, and its top padding is the height of the corner keys: on a small card the badges give
+          way and the details line goes (container width), so the title cannot climb under a corner. */}
+      <div className="pointer-events-none @container absolute inset-x-0 bottom-0 flex max-h-full flex-col bg-linear-to-t from-backdrop via-backdrop/70 to-transparent px-2.5 pt-11 pb-2.5 text-white">
+        <div className="flex shrink-0 items-end gap-2">
           {leading}
           <div className="min-w-0 flex-1">
             <div className="line-clamp-2 text-sm leading-snug font-semibold text-shadow-sm">{title}</div>
@@ -88,11 +90,11 @@ export function OverlayCard({ media, mediaClassName = 'aspect-[3/4]', label, tit
           </div>
           {meta ? <div className="flex shrink-0 items-center gap-1 text-xs text-white/85 tabular-nums [&_svg]:size-3.5">{meta}</div> : null}
         </div>
-        {badges ? <div className="mt-1.5 flex flex-wrap gap-1">{badges}</div> : null}
+        {badges ? <div className="mt-1.5 flex min-h-0 flex-wrap gap-1 overflow-hidden">{badges}</div> : null}
         {details || actions ? (
-          <div className="invisible grid grid-rows-[0fr] transition duration-200 motion-reduce:transition-none group-focus-within/overlay-card:visible group-focus-within/overlay-card:grid-rows-[1fr] group-hover/overlay-card:visible group-hover/overlay-card:grid-rows-[1fr] pointer-coarse:visible pointer-coarse:grid-rows-[1fr]" style={{ transitionProperty: 'grid-template-rows, visibility' }}>
+          <div className="invisible grid shrink-0 grid-rows-[0fr] transition duration-200 motion-reduce:transition-none group-focus-within/overlay-card:visible group-focus-within/overlay-card:grid-rows-[1fr] group-hover/overlay-card:visible group-hover/overlay-card:grid-rows-[1fr] pointer-coarse:visible pointer-coarse:grid-rows-[1fr]" style={{ transitionProperty: 'grid-template-rows, visibility' }}>
             <div className="min-h-0 overflow-hidden">
-              {details ? <div className="flex flex-wrap gap-1 pt-2">{details}</div> : null}
+              {details ? <div className="flex flex-wrap gap-1 pt-2 @max-[8rem]:hidden">{details}</div> : null}
               {actions ? <div className="pointer-events-auto flex gap-1.5 pt-2">{actions}</div> : null}
             </div>
           </div>

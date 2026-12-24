@@ -129,7 +129,8 @@ export function WorkViewControls({ view, onChange, onSave }: {
   )
 }
 
-const columns = 'grid grid-cols-[1.5rem_minmax(0,1fr)_2rem_2.75rem_2.25rem] items-center gap-1 px-1 text-center tabular-nums @lg:gap-2 @lg:grid-cols-[1.75rem_minmax(0,1fr)_minmax(4rem,0.6fr)_2.5rem_3rem_2.5rem] @2xl:grid-cols-[1.75rem_minmax(0,1fr)_minmax(6rem,0.65fr)_2.5rem_3rem_2.5rem_5.25rem]'
+/** Below 24rem the three counts sit under the name instead of in columns of their own. */
+const columns = 'grid grid-cols-[1.5rem_minmax(0,1fr)] @sm:grid-cols-[1.5rem_minmax(0,1fr)_2rem_2.75rem_2.25rem] items-center gap-1 px-1 text-center tabular-nums @lg:gap-2 @lg:grid-cols-[1.75rem_minmax(0,1fr)_minmax(4rem,0.6fr)_2.5rem_3rem_2.5rem] @2xl:grid-cols-[1.75rem_minmax(0,1fr)_minmax(6rem,0.65fr)_2.5rem_3rem_2.5rem_5.25rem]'
 
 interface TaskListProps {
   items: AudioWorkItem[]
@@ -173,6 +174,11 @@ function WorkTitle({ item, folder, active, onOpen, onListen }: Pick<TaskListProp
                 {item.pending_comment_count > 0 ? <span className="hidden shrink-0 items-center gap-1 text-xs text-muted-foreground @md:flex"><MessageSquare className="size-3" aria-hidden />{item.pending_comment_count}</span> : null}
               </span>
               <span className="mt-0.5 block truncate text-xs text-muted-foreground">{[folder, item.label].filter(Boolean).join(' · ')}</span>
+              <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-muted-foreground tabular-nums @sm:hidden">
+                <span>{t({ ko: '후보', en: 'Takes' })} {item.candidate_count}</span>
+                {item.pending_review_count ? <span className="font-medium text-warning">{t({ ko: '미검수', en: 'Pending' })} {item.pending_review_count}</span> : null}
+                {item.selected_count ? <span className="text-success">{t({ ko: '채택', en: 'Picks' })} {item.selected_count}</span> : null}
+              </span>
             </span>
           </button>
         </ListRow>
@@ -209,9 +215,9 @@ export function AudioWorkList({ items, folders, activeId, checked, onCheck, canE
         <Checkbox className="justify-self-center" checked={all || (items.some((item) => checked.has(item.id)) && 'indeterminate')} aria-label={t({ ko: '현재 페이지 전체 선택', en: 'Select this page' })} onCheckedChange={(v) => onCheck(new Set(v === true ? items.map((item) => item.id) : []))} />
         <span className="text-left">{t({ ko: '작업명', en: 'Task' })}</span>
         <span className="hidden @lg:inline">{t({ ko: '미리듣기', en: 'Preview' })}</span>
-        <span>{t({ ko: '후보', en: 'Takes' })}</span>
-        <span>{t({ ko: '미검수', en: 'Pending' })}</span>
-        <span>{t({ ko: '채택', en: 'Picks' })}</span>
+        <span className="hidden @sm:inline">{t({ ko: '후보', en: 'Takes' })}</span>
+        <span className="hidden @sm:inline">{t({ ko: '미검수', en: 'Pending' })}</span>
+        <span className="hidden @sm:inline">{t({ ko: '채택', en: 'Picks' })}</span>
         <span className="hidden @2xl:inline">{t({ ko: '최근 변경', en: 'Updated' })}</span>
       </div>
       {items.map((item) => (
@@ -223,9 +229,9 @@ export function AudioWorkList({ items, folders, activeId, checked, onCheck, canE
           <Checkbox className="justify-self-center" aria-label={t({ ko: '{name} 선택', en: 'Select {name}' }, { name: item.name })} checked={checked.has(item.id)}
             onCheckedChange={(value) => { const next = new Set(checked); if (value === true) next.add(item.id); else next.delete(item.id); onCheck(next) }} />
           <WorkTitle item={item} folder={item.folder_id ? folders.get(item.folder_id) : undefined} active={activeId === item.id} onOpen={onOpen} onListen={onListen} />
-          <span>{item.candidate_count}</span>
-          <span className={item.pending_review_count ? 'font-medium text-warning' : 'text-muted-foreground'}>{item.pending_review_count || '–'}</span>
-          <span className={cn('flex items-center justify-center gap-0.5', item.selected_count ? 'text-success' : 'text-muted-foreground')}>{item.selected_count ? <Check className="size-3.5" aria-hidden /> : null}{item.selected_count || '–'}</span>
+          <span className="hidden @sm:inline">{item.candidate_count}</span>
+          <span className={cn('hidden @sm:inline', item.pending_review_count ? 'font-medium text-warning' : 'text-muted-foreground')}>{item.pending_review_count || '–'}</span>
+          <span className={cn('hidden items-center justify-center gap-0.5 @sm:flex', item.selected_count ? 'text-success' : 'text-muted-foreground')}>{item.selected_count ? <Check className="size-3.5" aria-hidden /> : null}{item.selected_count || '–'}</span>
           <span className="hidden text-xs text-muted-foreground @2xl:inline">{shortTime(item.activity_at)}</span>
         </div>
       ))}

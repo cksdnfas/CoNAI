@@ -712,7 +712,8 @@ export function WildcardInlinePickerField({
             }}
             rows={rows}
             {...sharedProps}
-            className={cn(textareaVariants(), 'overflow-hidden', !isPhoneWidth && 'pr-10', fieldLayerClass, className)}
+            // The room for the @ and preview keys comes last, so a caller's own padding never puts the text under them.
+            className={cn(textareaVariants(), 'overflow-hidden', fieldLayerClass, className, !isPhoneWidth && 'pr-10')}
           />
         ) : (
           <input
