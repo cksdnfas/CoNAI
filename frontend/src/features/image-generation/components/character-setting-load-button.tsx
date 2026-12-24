@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ComponentProps } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { composeCharacterAppearance } from '@conai/shared'
 import { UserRound, UserRoundPlus } from 'lucide-react'
 import { ImageChoiceGrid } from '@/components/common/image-choice-grid'
@@ -14,11 +15,13 @@ import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { CharacterSettingPickerDialog } from '@/features/characters/components/character-setting-picker-dialog'
 import { useI18n } from '@/i18n'
-import type { CharacterSetting } from '@/lib/api-character-library'
+import { characterSettingQueryKey, getCharacterSetting, type CharacterSetting } from '@/lib/api-character-library'
 import { getErrorMessage } from '@/lib/error-message'
 import { characterThumbnailUrl } from '@/features/characters/character-library-shared'
 import { characterSettingImages, loadCharacterImageDraft } from '../character-setting-load'
+import { dropGenerationItem } from '../history-settings-load-store'
 import type { SelectedImageDraft } from '../image-generation-shared'
+import { HeldItemPick } from './held-item-pick'
 
 export type CharacterSettingLoadTarget = {
   id: string
@@ -62,6 +65,8 @@ type CharacterSettingLoadButtonProps = {
   textTargets?: CharacterSettingLoadTarget[]
   /** Where the reference image can go; one is a switch (on by default), several a choice. Empty: tags only. */
   referenceTargets?: CharacterSettingLoadTarget[]
+  /** The setting sent by 생성에 쓰기, picked on arrival. */
+  heldItem?: { nonce: number; id: number } | null
   onLoad: (load: CharacterSettingLoad) => void
 }
 
@@ -82,9 +87,11 @@ export function CharacterSettingLoadButton({
   disabled = false,
   textTargets,
   referenceTargets = [],
+  heldItem = null,
   onLoad,
 }: CharacterSettingLoadButtonProps) {
   const { t } = useI18n()
+  const queryClient = useQueryClient()
   const { showSnackbar } = useSnackbar()
   const { canRead } = useFeaturePermissions()
   const { canViewImages } = useImagePermissions()
@@ -103,12 +110,18 @@ export function CharacterSettingLoadButton({
   const imagesOf = (setting: CharacterSetting) => (canViewImages ? characterSettingImages(setting) : [])
   const referenceOptionsOf = (setting: CharacterSetting) => (imagesOf(setting).length ? referenceTargets : [])
 
+  // Done or declined, the setting sent here is used up.
+  const closeStep = () => {
+    setStep(null)
+    if (heldItem) dropGenerationItem(heldItem.nonce)
+  }
+
   const finish = async ({ setting, textTargetId, referenceTarget, outfitIndex, imageHashes }: ConfirmStep) => {
     const appearance = appearanceOf(setting, outfitIndex)
     const hashes = !referenceTarget ? [] : referenceTarget.multiple ? imageHashes : imageHashes.slice(0, 1)
     if (!appearance && !hashes.length) {
       showSnackbar({ message: t({ ko: '이 외형 설정엔 넣을 외형 태그가 없어.', en: 'This setting has no appearance tags to insert.' }), tone: 'info' })
-      setStep(null)
+      closeStep()
       return
     }
     setLoading(true)
@@ -116,7 +129,7 @@ export function CharacterSettingLoadButton({
       const references = await Promise.all(hashes.map((hash) => loadCharacterImageDraft(setting.name, hash)))
       // The form may have changed while the images loaded: write through the latest render's handler.
       onLoadRef.current({ setting, appearance, textTargetId, references, referenceTarget: references.length ? referenceTarget : null })
-      setStep(null)
+      closeStep()
     } catch (error) {
       showSnackbar({ message: getErrorMessage(error, t({ ko: '레퍼런스 이미지를 불러오지 못했어.', en: 'Could not load the reference image.' })), tone: 'error' })
     } finally {
@@ -157,8 +170,16 @@ export function CharacterSettingLoadButton({
         <Icon />
       </IconButton>
       <CharacterSettingPickerDialog open={pickerOpen} onOpenChange={setPickerOpen} onPick={handlePick} title={label} />
+      {heldItem ? (
+        <HeldItemPick
+          nonce={heldItem.nonce}
+          load={() => queryClient.fetchQuery({ queryKey: characterSettingQueryKey(heldItem.id), queryFn: ({ signal }) => getCharacterSetting(heldItem.id, signal), staleTime: 0 })}
+          onPick={handlePick}
+          failMessage={t({ ko: '외형 설정을 불러오지 못했어.', en: 'Could not load the setting.' })}
+        />
+      ) : null}
       {step ? (
-        <Modal open size="md" title={t({ ko: '‘{name}’ 불러오기', en: 'Load ‘{name}’' }, { name: step.setting.name })} onClose={() => { if (!loading) setStep(null) }}>
+        <Modal open size="md" title={t({ ko: '‘{name}’ 불러오기', en: 'Load ‘{name}’' }, { name: step.setting.name })} onClose={() => { if (!loading) closeStep() }}>
           <ModalBody spacing="sm">
             {step.setting.path.length > 0 ? <Text as="p" variant="caption" className="truncate">{step.setting.path.join(' / ')}</Text> : null}
             <Text as="p" variant="muted" className="line-clamp-4 break-words">

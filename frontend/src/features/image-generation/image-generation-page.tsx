@@ -16,7 +16,7 @@ import { useGenerationHistoryFeed } from './components/use-generation-history-fe
 import { resolveAccountDraftOwner } from '@/features/auth/auth-permissions'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
 import { useChatPage } from '@/features/codex-chat/chat-page-context'
-import { useGenerationCarry, usePendingHistorySettingsLoad } from './history-settings-load-store'
+import { useGenerationCarry, useHeldGenerationItem, usePendingHistorySettingsLoad } from './history-settings-load-store'
 import { GenerationLayoutControls } from './layout/generation-layout-controls'
 import { GenerationLayoutProvider, useGenerationLayout } from './layout/generation-layout-context'
 import { GenerationLayoutListEditor } from './layout/generation-layout-list-editor'
@@ -54,6 +54,11 @@ const ImageApiGenerationPanelLazy = lazy(async () => {
 const GenerationResultAreaLazy = lazy(async () => {
   const module = await import('./components/generation-result-area')
   return { default: module.GenerationResultArea }
+})
+
+const HeldItemStripLazy = lazy(async () => {
+  const module = await import('./components/generation-carry-strip')
+  return { default: module.HeldItemStrip }
 })
 
 const WorkflowArtifactExplorerPanelLazy = lazy(async () => {
@@ -189,7 +194,8 @@ function ImageGenerationPageContent() {
       rememberGenerationTab(activeTab, selectedComfyWorkflowId)
     }
   }, [activeTab, isProviderTab, selectedComfyWorkflowId])
-  const carryNonce = useGenerationCarry(resolveAccountDraftOwner(useAuthStatusQuery().data))?.nonce
+  const accountOwner = resolveAccountDraftOwner(useAuthStatusQuery().data)
+  const carryNonce = useGenerationCarry(accountOwner)?.nonce
   useEffect(() => {
     if (carryNonce !== undefined) {
       setNarrowView('edit')
@@ -384,6 +390,9 @@ function ImageGenerationPageContent() {
     </div>
   )
 
+  // The module graph and the reservations have no form with a strip of its own: what a library sent waits here.
+  const heldItemStrip = useHeldGenerationItem(accountOwner) ? <Suspense fallback={null}><HeldItemStripLazy /></Suspense> : null
+
   // The workflows tab sits in the same frame as the other tabs (toolbar in the same place); on wide screens an open
   // workflow fills the remaining height, so its form, results and node editor scroll inside themselves.
   if (activeTab === 'workflows') {
@@ -402,6 +411,7 @@ function ImageGenerationPageContent() {
         </div>
         {isNarrowLayoutEditing ? <GenerationLayoutListEditor surface={layoutEditingSurface} /> : null}
         <div className={isNarrowLayoutEditing ? 'hidden' : 'contents'}>
+          {heldItemStrip}
           <Suspense fallback={<PanelFallback />}>
             <ModuleWorkflowWorkspaceLazy isWideLayout={isWideLayout} />
           </Suspense>
@@ -423,9 +433,12 @@ function ImageGenerationPageContent() {
       {activeTab === 'reservations' ? null : <div className="shrink-0 pb-2">{toolbar}</div>}
 
       {activeTab === 'reservations' ? (
-        <Suspense fallback={<PanelFallback />}>
-          <WorkflowReservationsPanelLazy />
-        </Suspense>
+        <>
+          {heldItemStrip}
+          <Suspense fallback={<PanelFallback />}>
+            <WorkflowReservationsPanelLazy />
+          </Suspense>
+        </>
       ) : null}
 
       {isNarrowLayoutEditing ? <GenerationLayoutListEditor surface={layoutEditingSurface} /> : null}

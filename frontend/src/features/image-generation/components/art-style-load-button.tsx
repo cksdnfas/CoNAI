@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ComponentProps } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Palette } from 'lucide-react'
 import { ImageChoiceGrid } from '@/components/common/image-choice-grid'
 import { EditorFooter } from '@/components/ui/editor-footer'
@@ -13,10 +14,12 @@ import { ArtStylePickerDialog } from '@/features/art-styles/components/art-style
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useI18n } from '@/i18n'
-import { artStyleThumbnailUrl, type ArtStyle } from '@/lib/api-art-styles'
+import { artStyleQueryKey, artStyleThumbnailUrl, getArtStyle, type ArtStyle } from '@/lib/api-art-styles'
 import { getErrorMessage } from '@/lib/error-message'
+import { dropGenerationItem } from '../history-settings-load-store'
 import type { SelectedImageDraft } from '../image-generation-shared'
 import type { CharacterSettingLoadTarget } from './character-setting-load-button'
+import { HeldItemPick } from './held-item-pick'
 import { loadArtStyleImageDraft } from './use-chat-art-style-insertion'
 
 /** What one pick copies into the form; the caller appends it with its ordinary setters. */
@@ -47,6 +50,8 @@ type ArtStyleLoadButtonProps = {
   defaultNegativeTargetId?: string | null
   /** Where the images can go; they stay out unless the person turns them on. Empty: prompts only. */
   referenceTargets?: CharacterSettingLoadTarget[]
+  /** The style sent by 생성에 쓰기, picked on arrival. */
+  heldItem?: { nonce: number; id: number } | null
   onLoad: (load: ArtStyleLoad) => void
 }
 
@@ -67,9 +72,11 @@ export function ArtStyleLoadButton({
   negativeTargets = [],
   defaultNegativeTargetId,
   referenceTargets = [],
+  heldItem = null,
   onLoad,
 }: ArtStyleLoadButtonProps) {
   const { t } = useI18n()
+  const queryClient = useQueryClient()
   const { showSnackbar } = useSnackbar()
   const { canRead } = useFeaturePermissions()
   const { canViewImages } = useImagePermissions()
@@ -87,6 +94,12 @@ export function ArtStyleLoadButton({
   const imagesOf = (style: ArtStyle) => (canViewImages ? style.images : [])
   const referenceOptionsOf = (style: ArtStyle) => (imagesOf(style).length ? referenceTargets : [])
 
+  // Done or declined, the style sent here is used up.
+  const closeStep = () => {
+    setStep(null)
+    if (heldItem) dropGenerationItem(heldItem.nonce)
+  }
+
   const finish = async ({ style, positiveTargetId, negativeTargetId, referenceTarget, imageIds }: ConfirmStep) => {
     const positive = style.positive.trim()
     const storedNegative = style.negative.trim()
@@ -94,7 +107,7 @@ export function ArtStyleLoadButton({
     const chosen = !referenceTarget ? [] : referenceTarget.multiple ? imageIds : imageIds.slice(0, 1)
     if (!positive && !negative && !chosen.length) {
       showSnackbar({ message: t({ ko: '이 스타일엔 넣을 프롬프트가 없어.', en: 'This style has no prompt to insert.' }), tone: 'info' })
-      setStep(null)
+      closeStep()
       return
     }
     setLoading(true)
@@ -103,7 +116,7 @@ export function ArtStyleLoadButton({
       // The form may have changed while the images loaded: write through the latest render's handler.
       onLoadRef.current({ style, positive, negative, positiveTargetId, negativeTargetId: negative ? negativeTargetId : null, references, referenceTarget: references.length ? referenceTarget : null })
       if (storedNegative && !negativeTargets.length) showSnackbar({ message: t({ ko: '이 입력엔 부정 프롬프트 칸이 없어서 부정은 빼고 넣었어.', en: 'This form has no negative prompt, so the negative was left out.' }), tone: 'info' })
-      setStep(null)
+      closeStep()
     } catch (error) {
       showSnackbar({ message: getErrorMessage(error, t({ ko: '스타일 이미지를 불러오지 못했어.', en: 'Could not load the style images.' })), tone: 'error' })
     } finally {
@@ -151,8 +164,16 @@ export function ArtStyleLoadButton({
         <Palette />
       </IconButton>
       <ArtStylePickerDialog open={pickerOpen} onOpenChange={setPickerOpen} onPick={handlePick} title={buttonLabel} />
+      {heldItem ? (
+        <HeldItemPick
+          nonce={heldItem.nonce}
+          load={() => queryClient.fetchQuery({ queryKey: artStyleQueryKey(heldItem.id), queryFn: ({ signal }) => getArtStyle(heldItem.id, signal), staleTime: 0 })}
+          onPick={handlePick}
+          failMessage={t({ ko: '스타일을 불러오지 못했어.', en: 'Could not load the style.' })}
+        />
+      ) : null}
       {step ? (
-        <Modal open size="md" title={t({ ko: '‘{name}’ 불러오기', en: 'Load ‘{name}’' }, { name: step.style.title })} onClose={() => { if (!loading) setStep(null) }}>
+        <Modal open size="md" title={t({ ko: '‘{name}’ 불러오기', en: 'Load ‘{name}’' }, { name: step.style.title })} onClose={() => { if (!loading) closeStep() }}>
           <ModalBody spacing="sm">
             <Text as="p" variant="muted" className="line-clamp-4 break-words">
               {step.style.positive.trim() || t({ ko: '긍정 프롬프트가 비어 있어.', en: 'No positive prompt.' })}

@@ -26,6 +26,8 @@ interface PromptListPanelProps {
   activePrompt?: { prompt: string; type: PromptCollectionItem['type'] } | null
   onAssignPrompt: (item: PromptCollectionItem) => void
   onDeletePrompt: (item: PromptCollectionItem) => void
+  /** Left out without the generation page. */
+  onUseInGeneration?: (item: PromptCollectionItem) => void
   onActivatePrompt: (item: PromptCollectionItem) => void
   isLockedPromptItem: (item: PromptCollectionItem) => boolean
   canDeletePromptItem: (item: PromptCollectionItem) => boolean
@@ -49,6 +51,7 @@ export function PromptListPanel({
   activePrompt,
   onAssignPrompt,
   onDeletePrompt,
+  onUseInGeneration,
   onActivatePrompt,
   isLockedPromptItem,
   canDeletePromptItem,
@@ -112,6 +115,7 @@ export function PromptListPanel({
                 onToggleSelect={(checked) => onTogglePromptSelection(item.id, checked)}
                 onAssignGroup={() => onAssignPrompt(item)}
                 onDelete={() => onDeletePrompt(item)}
+                onUseInGeneration={onUseInGeneration && (() => onUseInGeneration(item))}
                 onActivate={() => onActivatePrompt(item)}
               />
             )

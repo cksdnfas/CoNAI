@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ART_STYLE_LIMITS } from '@conai/shared'
-import { ArrowUpToLine, Copy, CopyPlus, Download, Star, Trash2, X } from 'lucide-react'
+import { ArrowUpToLine, Copy, CopyPlus, Download, Star, Trash2, WandSparkles, X } from 'lucide-react'
 import { addTerm, ChipListInput } from '@/components/common/chip-list-input'
 import { EditorTitleInput } from '@/components/common/editor-page'
 import { FieldTabs, FramedField } from '@/components/common/field-tabs'
@@ -19,6 +19,7 @@ import { LoadingState } from '@/components/ui/loading-state'
 import { ModalBody } from '@/components/ui/modal'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { Textarea } from '@/components/ui/textarea'
+import { useSendItemToGeneration } from '@/features/image-generation/use-generation-carry'
 import { useI18n } from '@/i18n'
 import { artStyleBadgesQueryKey, artStyleImageUrl, artStyleThumbnailUrl, listArtStyleBadges } from '@/lib/api-art-styles'
 import { storedFileThumbnailUrl, storedFileViewUrl } from '@/lib/api-files'
@@ -40,6 +41,7 @@ export function ArtStyleDialog({ library }: { library: ArtStyleLibrary }) {
   const { t } = useI18n()
   const { editor, canEdit, canDelete, loaded, total, loadMore, openStyle, closeStyle, toggleFavorite, duplicate, exportStyles, copyPositive } = library
   const { base, draft, busy } = editor
+  const sendToGeneration = useSendItemToGeneration()
   return (
     <LibraryItemDialog
       title={editor.ready
@@ -49,6 +51,7 @@ export function ArtStyleDialog({ library }: { library: ArtStyleLibrary }) {
       actions={editor.ready && base ? <>
         {canEdit ? <IconButton variant="ghost" size="icon-sm" active={base.favorite} disabled={busy || library.bulkPending} label={base.favorite ? t({ ko: '즐겨찾기 해제', en: 'Unfavorite' }) : t({ ko: '즐겨찾기', en: 'Favorite' })} onClick={() => toggleFavorite(base)}><Star className={base.favorite ? 'fill-current' : undefined} /></IconButton> : null}
         <ActionMenuButton label={t({ ko: '스타일 작업', en: 'Style actions' })} entries={[
+          sendToGeneration && { key: 'use-in-generation', label: t({ ko: '생성에 쓰기', en: 'Use in generation' }), icon: WandSparkles, disabled: busy, onSelect: () => sendToGeneration({ kind: 'style', id: base.id, name: base.title }) },
           { key: 'copy', label: t({ ko: '긍정 프롬프트 복사', en: 'Copy positive prompt' }), icon: Copy, onSelect: () => void copyPositive(base) },
           canEdit ? { key: 'duplicate', label: t({ ko: '복제', en: 'Duplicate' }), icon: CopyPlus, disabled: busy, onSelect: () => void duplicate(base) } : null,
           { key: 'export', label: t({ ko: '내보내기', en: 'Export' }), icon: Download, onSelect: () => void exportStyles({ ids: [base.id] }, base.title) },

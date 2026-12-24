@@ -31,7 +31,7 @@ type WorkflowFormShellProps = {
   writeText: (fieldId: string, value: WorkflowFormText) => void
   /** Resolves to false when nothing was placed. */
   onLoadImages: (fieldId: string, images: SelectedImageDraft[]) => void | Promise<boolean>
-  /** Names this form for the picture brought by 생성에 쓰기; without it (public pages, module graph) there is no strip. */
+  /** Names this form for what 생성에 쓰기 brings; without it (public pages, module graph) nothing lands here. */
   carrySurface?: string
   /** The picture an image field holds now, to tick it on that strip. */
   readImage?: (fieldId: string) => SelectedImageDraft | undefined
@@ -91,6 +91,7 @@ export function WorkflowFormShell({
       styleNegativeTargets={textTargets}
       defaultStyleNegativeTargetId={textTargets.find(negativeLike)?.id ?? null}
       referenceTargets={imageTargets}
+      takesHeldItem={Boolean(carrySurface)}
       onCharacterLoad={({ appearance, textTargetId, references, referenceTarget }) => {
         if (appearance && textTargetId) writeText(textTargetId, appendPromptText(readText(textTargetId), appearance))
         if (referenceTarget) onLoadImages(referenceTarget.id, references)

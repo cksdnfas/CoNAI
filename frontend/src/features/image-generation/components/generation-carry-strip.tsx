@@ -1,6 +1,6 @@
-import { useEffect, useEffectEvent, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, PenLine, RefreshCw, X } from 'lucide-react'
+import { Check, Palette, PenLine, RefreshCw, Tags, UserRound, X } from 'lucide-react'
 import { ActionMenuButton } from '@/components/ui/action-menu'
 import { Button } from '@/components/ui/button'
 import { IconButton } from '@/components/ui/icon-button'
@@ -23,11 +23,15 @@ import type { ImageRecord } from '@/types/image'
 import {
   carryIdentity,
   dropGenerationCarry,
+  dropGenerationItem,
   keepCarryDraft,
   markCarryDone,
+  markGenerationItemTaken,
   takeCarryPending,
   useGenerationCarry,
+  useHeldGenerationItem,
   type GenerationCarry,
+  type HeldGenerationItem,
 } from '../history-settings-load-store'
 import type { SelectedImageDraft } from '../image-generation-shared'
 import { generationTextFromImage } from '../image-metadata-form'
@@ -63,13 +67,82 @@ type CarryWrite = { key: string; label: string; missing: string | null; asks: bo
 
 const hasText = (value: string | string[]) => getTextSegmentSpreadsheetRows(value).some((row) => row.trim().length > 0)
 
-/** The carry already scrolled to: switching forms leaves the page where it is. */
+const writeField = (field: CarryTextField, value: string, mode: CarryMode) => {
+  field.onChange(mode === 'append' ? appendPromptText(field.value, value) : Array.isArray(field.value) ? [value] : value)
+}
+
+/** The newest arrival already scrolled to: switching forms leaves the page where it is. */
 let shownNonce = 0
 
-/** The picture brought by 생성에 쓰기, above a form. Its buttons only fill the form; nothing is ever submitted. */
+/** The picture and the library item brought by 생성에 쓰기, above a form. Their buttons only fill the form; nothing is ever submitted. */
 export function GenerationCarryStrip(props: GenerationCarryStripProps): ReactNode {
   const carry = useGenerationCarry(resolveAccountDraftOwner(useAuthStatusQuery().data))
-  return carry ? <CarryStrip key={props.surface} carry={carry} {...props} /> : null
+  return (
+    <>
+      <HeldItemStrip key={`item:${props.surface}`} text={props.text} />
+      {carry ? <CarryStrip key={props.surface} carry={carry} {...props} /> : null}
+    </>
+  )
+}
+
+/** The library item held: a character or style until a form's load dialog takes it, prompts until they are written. Without `text` there is no form to write to. */
+export function HeldItemStrip({ text }: Pick<GenerationCarryStripProps, 'text'>) {
+  const item = useHeldGenerationItem(resolveAccountDraftOwner(useAuthStatusQuery().data))
+  if (!item || (item.kind !== 'prompts' && item.taken)) return null
+  return <HeldItemRow key={item.nonce} item={item} text={text} />
+}
+
+const HELD_ITEM_ICONS = { character: UserRound, style: Palette, prompts: Tags }
+
+function HeldItemRow({ item, text }: Pick<GenerationCarryStripProps, 'text'> & { item: HeldGenerationItem }) {
+  const { t } = useI18n()
+  const { showSnackbar } = useSnackbar()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const Icon = HELD_ITEM_ICONS[item.kind]
+  const name = item.kind === 'prompts' ? item.text : item.name
+  const negative = item.kind === 'prompts' && item.negative
+  const field = item.kind !== 'prompts' ? undefined : negative ? text?.negative : text?.positive
+  const fieldLabel = negative ? t('image-generation.components.prompt.toggle.field.negative') : t('image-generation.components.prompt.toggle.field.positive')
+  const asks = field !== undefined && hasText(field.value)
+
+  const write = (mode: CarryMode) => {
+    if (item.kind !== 'prompts' || !field || !dropGenerationItem(item.nonce)) return
+    writeField(field, item.text, mode)
+    showSnackbar({ message: t({ ko: '{field}에 넣었어.', en: 'Added to {field}.' }, { field: fieldLabel }), tone: 'info' })
+  }
+  // Prompts write into an empty field, or ask when it is filled. Before paint, so a row that is not needed never flashes.
+  const arrive = useEffectEvent(() => {
+    if (item.taken) return
+    if (asks) setMenuOpen(true)
+    else write('replace')
+  })
+  const hasField = field !== undefined
+  useLayoutEffect(() => {
+    if (hasField) arrive()
+  }, [hasField])
+
+  return (
+    <div className="mb-6 flex shrink-0 items-center gap-3 border-b border-line pb-4">
+      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <Text variant="body" className="min-w-0 flex-1 truncate" title={name}>{name}</Text>
+      {item.kind === 'prompts' && text ? (
+        <CarryWriteButton
+          label={fieldLabel}
+          disabled={!field}
+          reason={field ? null : t({ ko: '이 입력엔 네거티브 칸이 없어', en: 'This form has no negative prompt' })}
+          asks={asks}
+          open={menuOpen}
+          onOpenChange={(open) => {
+            setMenuOpen(open)
+            // Waved away: the button stays, but the next form does not ask by itself.
+            if (!open) markGenerationItemTaken(item.nonce, true)
+          }}
+          onWrite={write}
+        />
+      ) : null}
+      <IconButton size="icon-sm" variant="ghost" className="-my-1.5" label={t({ ko: '치우기', en: 'Put away' })} onClick={() => dropGenerationItem(item.nonce)}><X /></IconButton>
+    </div>
+  )
 }
 
 function CarryStrip({ carry, surface, slots = [], text, settings }: GenerationCarryStripProps & { carry: GenerationCarry }) {
@@ -100,7 +173,7 @@ function CarryStrip({ carry, surface, slots = [], text, settings }: GenerationCa
   // which puts the old scroll position back, and the narrow page turn from its results to the form.
   const rowRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (shownNonce === carry.nonce) return
+    if (shownNonce >= carry.nonce) return
     const timer = window.setTimeout(() => {
       shownNonce = carry.nonce
       rowRef.current?.scrollIntoView({ block: 'nearest' })
@@ -141,9 +214,7 @@ function CarryStrip({ carry, surface, slots = [], text, settings }: GenerationCa
       label,
       missing: writes.length > 0 ? null : missing,
       asks: writes.some(({ field }) => hasText(field.value)),
-      apply: (mode) => writes.forEach(({ field, value }) => {
-        field.onChange(mode === 'append' ? appendPromptText(field.value, value) : Array.isArray(field.value) ? [value] : value)
-      }),
+      apply: (mode) => writes.forEach(({ field, value }) => writeField(field, value, mode)),
     }
   }
 
@@ -218,30 +289,51 @@ function CarryStrip({ carry, surface, slots = [], text, settings }: GenerationCa
                 </span>
               )
             })}
-            {writes.map((item) => {
-              const button = (
-                <CarryButton label={item.label} ticked={isTicked(item.key)} disabled={loadingSlot !== null || !isSettled || item.missing !== null} onClick={item.asks ? undefined : () => write(item, 'replace')} />
-              )
-              if (item.missing || !item.asks) return <WithReason key={item.key} reason={isSettled ? item.missing : null}>{button}</WithReason>
-              return (
-                <ActionMenuButton
-                  key={item.key}
-                  label={item.label}
-                  align="start"
-                  open={openMenu === item.key}
-                  onOpenChange={(open) => setOpenMenu(open ? item.key : null)}
-                  trigger={button}
-                  entries={[
-                    { key: 'replace', icon: RefreshCw, label: t({ ko: '바꾸기', en: 'Replace' }), onSelect: () => write(item, 'replace') },
-                    { key: 'append', icon: PenLine, label: t({ ko: '뒤에 붙이기', en: 'Add to the end' }), onSelect: () => write(item, 'append') },
-                  ]}
-                />
-              )
-            })}
+            {writes.map((item) => (
+              <CarryWriteButton
+                key={item.key}
+                label={item.label}
+                ticked={isTicked(item.key)}
+                disabled={loadingSlot !== null || !isSettled || item.missing !== null}
+                reason={isSettled ? item.missing : null}
+                asks={item.asks && !item.missing}
+                open={openMenu === item.key}
+                onOpenChange={(open) => setOpenMenu(open ? item.key : null)}
+                onWrite={(mode) => write(item, mode)}
+              />
+            ))}
           </div>
         ) : null}
       </div>
     </div>
+  )
+}
+
+/** Writes at once, or asks 바꾸기 / 뒤에 붙이기 first when that touches a filled field. `reason`: why it is disabled. */
+function CarryWriteButton({ label, ticked = false, disabled = false, reason, asks, open, onOpenChange, onWrite }: {
+  label: string
+  ticked?: boolean
+  disabled?: boolean
+  reason: string | null
+  asks: boolean
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onWrite: (mode: CarryMode) => void
+}) {
+  const { t } = useI18n()
+  if (!asks) return <WithReason reason={reason}><CarryButton label={label} ticked={ticked} disabled={disabled} onClick={() => onWrite('replace')} /></WithReason>
+  return (
+    <ActionMenuButton
+      label={label}
+      align="start"
+      open={open}
+      onOpenChange={onOpenChange}
+      trigger={<CarryButton label={label} ticked={ticked} disabled={disabled} />}
+      entries={[
+        { key: 'replace', icon: RefreshCw, label: t({ ko: '바꾸기', en: 'Replace' }), onSelect: () => onWrite('replace') },
+        { key: 'append', icon: PenLine, label: t({ ko: '뒤에 붙이기', en: 'Add to the end' }), onSelect: () => onWrite('append') },
+      ]}
+    />
   )
 }
 

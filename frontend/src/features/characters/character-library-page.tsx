@@ -6,7 +6,7 @@ import { Navigate, useSearchParams } from 'react-router-dom'
 import { SegmentedControl } from '@/components/common/segmented-control'
 import { registerTranslationCatalog } from '@/i18n'
 import { settingsCatalog } from '@/i18n/resources/settings'
-import { CheckCheck, CheckSquare, Copy, Download, FolderInput, FolderPlus, Pencil, Plus, SquarePen, Star, StarOff, Trash2, Upload, UserRound } from 'lucide-react'
+import { CheckCheck, CheckSquare, Copy, Download, FolderInput, FolderPlus, Pencil, Plus, SquarePen, Star, StarOff, Trash2, Upload, UserRound, WandSparkles } from 'lucide-react'
 import { NameDialog } from '@/components/common/entry-dialogs'
 import { SelectionActionBar, SelectionBarAction } from '@/components/common/selection-action-bar'
 import { Select } from '@/components/ui/select'
@@ -57,6 +57,7 @@ import { LoadMoreSentinel } from '@/features/posts/post-attach-shared'
 import { folderSubtreeIds, loadNextBatch, refreshCharacterViews, useCharacterFacets, useCharacterFolders, useCharacterSettingsPages } from './character-library-shared'
 import { CharacterCatalogPage } from './character-catalog-page'
 import { ArtStylePage } from '@/features/art-styles/art-style-page'
+import { useSendItemToGeneration } from '@/features/image-generation/use-generation-carry'
 import { RefModLibraryPage } from '@/features/refmods/refmod-library-page'
 import { CharacterFacetPanel, hasActiveFilters } from './components/character-facet-panel'
 import { CharacterFolderPickerModal, CharacterFolderSidebar } from './components/character-folder-nav'
@@ -173,6 +174,7 @@ function AppearanceLibraryPage() {
   })
   /** Settings chosen for a bulk action, kept across scopes; `selectMode` makes a card click choose instead of open. */
   const [selected, setSelected] = useState<ReadonlyMap<number, CharacterSettingSummary>>(new Map())
+  const sendToGeneration = useSendItemToGeneration()
   const [selectMode, setSelectMode] = useState(false)
   const [bulkMoving, setBulkMoving] = useState(false)
   const importInput = useRef<HTMLInputElement | null>(null)
@@ -415,6 +417,7 @@ function AppearanceLibraryPage() {
   ] : []
   const settingMenu = (setting: CharacterSettingSummary): ActionMenuEntry[] => [
     { key: 'open', label: t({ ko: '열기', en: 'Open' }), icon: SquarePen, onSelect: () => openSetting(setting.id) },
+    sendToGeneration && { key: 'use-in-generation', label: t({ ko: '생성에 쓰기', en: 'Use in generation' }), icon: WandSparkles, onSelect: () => sendToGeneration({ kind: 'character', id: setting.id, name: setting.name }) },
     canEdit ? { key: 'favorite', label: setting.favorite ? t({ ko: '즐겨찾기 해제', en: 'Unfavorite' }) : t({ ko: '즐겨찾기', en: 'Favorite' }), icon: setting.favorite ? StarOff : Star, disabled: bulkMutation.isPending, onSelect: () => toggleFavorite(setting) } : null,
     canEdit ? { key: 'move', label: t({ ko: '다른 폴더로 옮기기', en: 'Move to…' }), icon: FolderInput, onSelect: () => setMoving({ kind: 'setting', setting }) } : null,
     { key: 'copy', label: t({ ko: '태그 복사', en: 'Copy tags' }), icon: Copy, onSelect: () => void copyTags(setting) },

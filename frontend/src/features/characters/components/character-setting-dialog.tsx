@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { CHAT_PROFILE_TEXT_LIMITS, composeCharacterAppearance } from '@conai/shared'
-import { Copy, FolderInput, Image, Link2, Smile, Sparkles, Star, Tags, Trash2 } from 'lucide-react'
+import { Copy, FolderInput, Image, Link2, Smile, Sparkles, Star, Tags, Trash2, WandSparkles } from 'lucide-react'
 import { EditorTitleInput } from '@/components/common/editor-page'
 import { LibraryItemDialog } from '@/components/common/library-item-dialog'
 import { TextTabs } from '@/components/common/text-tabs'
@@ -15,6 +15,7 @@ import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { ChatProfileAvatar } from '@/features/codex-chat/chat-profile-avatar'
 import type { CharacterAppearanceTab } from '@/features/settings/components/character-appearance-editor'
+import { useSendItemToGeneration } from '@/features/image-generation/use-generation-carry'
 import { useCharacterGroups } from '@/features/settings/components/chat-profile-asset-slots'
 import { useI18n } from '@/i18n'
 import type { CharacterFolder, CharacterSettingSummary } from '@/lib/api-character-library'
@@ -56,6 +57,7 @@ type DialogProps = {
 export function CharacterSettingDialog({ editor, folders, items, total, onLoadMore, canEdit, canDelete, admin, tab, onTabChange, onOpen, onClose, onToggleFavorite }: DialogProps) {
   const { t, language } = useI18n()
   const { showSnackbar } = useSnackbar()
+  const sendToGeneration = useSendItemToGeneration()
   const [moving, setMoving] = useState(false)
   const { base, draft, busy } = editor
   const work = base?.copyright ? localizedTagName(language, base.copyright, base.copyrightTranslated) : ''
@@ -78,6 +80,7 @@ export function CharacterSettingDialog({ editor, folders, items, total, onLoadMo
       actions={editor.ready ? <>
         {canEdit && base ? <IconButton variant="ghost" size="icon-sm" active={base.favorite} disabled={busy} label={base.favorite ? t({ ko: '즐겨찾기 해제', en: 'Unfavorite' }) : t({ ko: '즐겨찾기', en: 'Favorite' })} onClick={() => onToggleFavorite(base)}><Star className={base.favorite ? 'fill-current' : undefined} /></IconButton> : null}
         <ActionMenuButton label={t({ ko: '외형 설정 작업', en: 'Setting actions' })} entries={[
+          sendToGeneration && base ? { key: 'use-in-generation', label: t({ ko: '생성에 쓰기', en: 'Use in generation' }), icon: WandSparkles, disabled: busy, onSelect: () => sendToGeneration({ kind: 'character', id: base.id, name: base.name }) } : null,
           canEdit ? { key: 'move', label: t({ ko: '다른 폴더로 옮기기', en: 'Move to…' }), icon: FolderInput, disabled: busy, onSelect: () => setMoving(true) } : null,
           { key: 'copy', label: t({ ko: '태그 복사', en: 'Copy tags' }), icon: Copy, onSelect: () => void copy() },
           canDelete && base ? '-' : null,

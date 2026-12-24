@@ -6,6 +6,7 @@ import { PageWithSidebar } from '@/components/common/page-with-sidebar'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
+import { useSendItemToGeneration } from '@/features/image-generation/use-generation-carry'
 import { exportPromptGroups } from '@/lib/api-prompts'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import type { PromptCollectionItem, PromptGroupExportData, PromptGroupRecord, PromptSortBy, PromptSortOrder, PromptTypeFilter } from '@/types/prompt'
@@ -307,6 +308,10 @@ function PromptPageContent() {
     return item.group_info?.group_name ?? promptGroupById.get(groupId)?.group_name ?? null
   }
 
+  const sendToGeneration = useSendItemToGeneration()
+  // The auto tab holds tags read from pictures, so they go to the positive field too.
+  const handleUseInGeneration = sendToGeneration && ((used: PromptCollectionItem[]) => sendToGeneration({ kind: 'prompts', negative: promptType === 'negative', text: used.map((item) => item.prompt).join(', ') }))
+
   const handleActivatePrompt = async (prompt: string, type: PromptTypeFilter = promptType) => {
     setActivePrompt({ prompt, type })
     await handleCopyPrompt(prompt)
@@ -561,6 +566,7 @@ function PromptPageContent() {
           onTogglePromptSelection={handleTogglePromptSelection}
           onAssignPrompt={(item) => setAssignModalState({ mode: 'single', item })}
           onDeletePrompt={(item) => void handleDeleteSinglePrompt(item)}
+          onUseInGeneration={handleUseInGeneration ? (item) => handleUseInGeneration([item]) : undefined}
           onActivatePrompt={(item) => {
             if (shouldSuppressClick()) {
               return
@@ -579,6 +585,7 @@ function PromptPageContent() {
         isDeleting={deletePromptMutation.isPending || deletePromptsMutation.isPending}
         onAssignGroup={selectedLockedPromptCount > 0 ? () => showSnackbar({ message: t({ ko: '보호된 자동 그룹 항목은 직접 변경할 수 없어.', en: 'Protected auto-group items cannot be changed manually.' }), tone: 'error' }) : handleOpenMultiAssignModal}
         onDeleteSelected={selectedLockedPromptCount > 0 ? () => showSnackbar({ message: t({ ko: '보호된 자동 그룹 항목은 직접 삭제할 수 없어.', en: 'Protected auto-group items cannot be deleted manually.' }), tone: 'error' }) : () => void handleDeleteSelectedPrompts()}
+        onUseInGeneration={handleUseInGeneration ? () => handleUseInGeneration(selectedPromptItems) : undefined}
         onClear={() => setSelectedPromptIds([])}
       />
 

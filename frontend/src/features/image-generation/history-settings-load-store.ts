@@ -130,3 +130,56 @@ export function useGenerationCarry(owner: string) {
   const held = useSyncExternalStore(subscribe, getCarrySnapshot, getCarrySnapshot)
   return held?.owner === owner ? held : null
 }
+
+/** What a library screen sends to the generation forms: a character setting or art style to load, or prompts to write. */
+export type GenerationItem =
+  | { kind: 'character' | 'style'; id: number; name: string }
+  | { kind: 'prompts'; negative: boolean; text: string }
+
+/** The one item held until a form uses it or it is put away; a newer one takes its place. */
+export type HeldGenerationItem = GenerationItem & {
+  /** New on every send. */
+  nonce: number
+  /** The account that sent it (resolveAccountDraftOwner). */
+  owner: string
+  /** Nothing opens for it by itself: a form's load dialog is on it, or its question about a filled prompt was closed. */
+  taken: boolean
+}
+
+let heldItem: HeldGenerationItem | null = null
+
+function getHeldItemSnapshot() {
+  return heldItem
+}
+
+export function holdGenerationItem(owner: string, item: GenerationItem) {
+  heldItem = { ...item, nonce: nextNonce, owner, taken: false }
+  nextNonce += 1
+  emit()
+}
+
+export function markGenerationItemTaken(nonce: number, taken: boolean) {
+  if (heldItem?.nonce !== nonce || heldItem.taken === taken) {
+    return
+  }
+
+  heldItem = { ...heldItem, taken }
+  emit()
+}
+
+/** Let go of the item; false when it was used or put away already, so nothing is written twice. */
+export function dropGenerationItem(nonce: number) {
+  if (heldItem?.nonce !== nonce) {
+    return false
+  }
+
+  heldItem = null
+  emit()
+  return true
+}
+
+/** Read the held item; null for another account than the one that sent it. */
+export function useHeldGenerationItem(owner: string) {
+  const held = useSyncExternalStore(subscribe, getHeldItemSnapshot, getHeldItemSnapshot)
+  return held?.owner === owner ? held : null
+}

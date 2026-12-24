@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from 'react'
-import { CheckCheck, CheckSquare, Copy, CopyPlus, Download, Palette, Plus, SquarePen, Star, StarOff, Trash2, Upload } from 'lucide-react'
+import { CheckCheck, CheckSquare, Copy, CopyPlus, Download, Palette, Plus, SquarePen, Star, StarOff, Trash2, Upload, WandSparkles } from 'lucide-react'
 import { PageToolbar } from '@/components/common/page-toolbar'
 import { PageWithSidebar } from '@/components/common/page-with-sidebar'
 import { ToolbarSearchField } from '@/components/common/search-field'
@@ -13,6 +13,7 @@ import { LoadingState } from '@/components/ui/loading-state'
 import { RowGroup } from '@/components/ui/row-group'
 import { Select } from '@/components/ui/select'
 import { CharacterSettingGrid } from '@/features/characters/components/character-setting-grid'
+import { useSendItemToGeneration } from '@/features/image-generation/use-generation-carry'
 import { LoadMoreSentinel } from '@/features/posts/post-attach-shared'
 import { useI18n } from '@/i18n'
 import type { ArtStyleSort, ArtStyleSummary } from '@/lib/api-art-styles'
@@ -33,11 +34,13 @@ export function ArtStylePage({ viewSwitch }: { viewSwitch: ReactNode }) {
   const library = useArtStyleLibrary()
   useArtStyleChatPage(library)
   const { canEdit, canDelete, editor, list, loaded, total, selected, selectMode } = library
+  const sendToGeneration = useSendItemToGeneration()
   const importInput = useRef<HTMLInputElement | null>(null)
   const filtering = Boolean(library.query) || library.favoriteOnly || library.badges.length > 0
 
   const styleMenu = (style: ArtStyleSummary): ActionMenuEntry[] => [
     { key: 'open', label: canEdit ? t({ ko: '편집', en: 'Edit' }) : t({ ko: '열기', en: 'Open' }), icon: SquarePen, onSelect: () => library.openStyle(style.id) },
+    sendToGeneration && { key: 'use-in-generation', label: t({ ko: '생성에 쓰기', en: 'Use in generation' }), icon: WandSparkles, onSelect: () => sendToGeneration({ kind: 'style', id: style.id, name: style.title }) },
     { key: 'copy', label: t({ ko: '긍정 프롬프트 복사', en: 'Copy positive prompt' }), icon: Copy, onSelect: () => void library.copyPositive(style) },
     canEdit ? { key: 'favorite', label: style.favorite ? t({ ko: '즐겨찾기 해제', en: 'Unfavorite' }) : t({ ko: '즐겨찾기', en: 'Favorite' }), icon: style.favorite ? StarOff : Star, disabled: library.bulkPending, onSelect: () => library.toggleFavorite(style) } : null,
     canEdit ? { key: 'duplicate', label: t({ ko: '복제', en: 'Duplicate' }), icon: CopyPlus, onSelect: () => void library.duplicate(style) } : null,

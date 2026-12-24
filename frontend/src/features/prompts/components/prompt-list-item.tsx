@@ -1,5 +1,5 @@
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
-import { FolderInput, Sparkles, Trash2 } from 'lucide-react'
+import { FolderInput, Sparkles, Trash2, WandSparkles } from 'lucide-react'
 import { useRef, type MouseEvent } from 'react'
 import { ActionContextMenu, ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -19,11 +19,13 @@ interface PromptListItemProps {
   onToggleSelect?: (checked: boolean) => void
   onAssignGroup?: () => void
   onDelete?: () => void
+  /** Left out without the generation page. */
+  onUseInGeneration?: () => void
   onActivate?: () => void
 }
 
 /** One prompt as a hairline row: checkbox · text · group · ⋯ menu (also on right-click / long-press) · usage count. Click copies. */
-export function PromptListItem({ item, groupName, selected = false, active = false, canAssign = true, canDelete = true, onToggleSelect, onAssignGroup, onDelete, onActivate }: PromptListItemProps) {
+export function PromptListItem({ item, groupName, selected = false, active = false, canAssign = true, canDelete = true, onToggleSelect, onAssignGroup, onDelete, onUseInGeneration, onActivate }: PromptListItemProps) {
   const permissions = useFeaturePermissions()
   const { t, formatNumber } = useI18n()
   // A long-press opens the menu; the click that may follow it should not also copy the prompt.
@@ -34,6 +36,7 @@ export function PromptListItem({ item, groupName, selected = false, active = fal
     event.stopPropagation()
   }
   const entries: ActionMenuEntry[] = [
+    onUseInGeneration ? { key: 'use-in-generation', label: t({ ko: '생성에 넣기', en: 'Add to generation' }), icon: WandSparkles, onSelect: onUseInGeneration } : null,
     { key: 'assign', label: t('prompts.components.prompt.list.item.assign.group'), icon: FolderInput, disabled: !canAssign || !permissions.canEdit, onSelect: () => onAssignGroup?.() },
     '-',
     canDelete && permissions.canDelete && { key: 'delete', label: t('prompts.components.prompt.list.item.delete'), icon: Trash2, destructive: true, onSelect: () => onDelete?.() },
