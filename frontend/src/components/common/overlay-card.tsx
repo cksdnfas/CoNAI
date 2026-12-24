@@ -22,7 +22,7 @@ export function OverlayCardHoverOnly({ shown = false, children }: { shown?: bool
  * the top corners, and `details` + `actions` unfold under the title on hover or focus (always on touch screens).
  * The picture is the open button; text layers let clicks through to it, so only real controls take their own clicks.
  */
-export function OverlayCard({ media, mediaClassName = 'aspect-[3/4]', label, title, subtitle, leading, meta, badges, topStart, topEnd, details, actions, menu, selected, current, dimmed = false, onOpen, dropAttributes, className, ...buttonProps }: {
+export function OverlayCard({ media, mediaClassName = 'aspect-[3/4]', label, title, subtitle, leading, meta, metaWraps = false, badges, topStart, topEnd, details, actions, menu, selected, current, dimmed = false, onOpen, dropAttributes, className, ...buttonProps }: {
   /** Fills the media frame (img / mosaic / fallback). */
   media: ReactNode
   /** Frame size only (aspect), e.g. `aspect-4/3`. */
@@ -35,6 +35,8 @@ export function OverlayCard({ media, mediaClassName = 'aspect-[3/4]', label, tit
   leading?: ReactNode
   /** Right of the title (count, status). */
   meta?: ReactNode
+  /** On a card too narrow for both, `meta` takes the line under the title. Tall cards only: a short one has no room for the line. */
+  metaWraps?: boolean
   /** Always-visible chips under the title and subtitle. */
   badges?: ReactNode
   topStart?: ReactNode
@@ -55,6 +57,7 @@ export function OverlayCard({ media, mediaClassName = 'aspect-[3/4]', label, tit
   className?: string
 } & Pick<ComponentProps<'button'>, 'onDoubleClick' | 'disabled' | 'draggable' | 'onDragStart' | 'onDragEnd' | 'onPointerDown'>) {
   const { t } = useI18n()
+  const wrapsMeta = metaWraps && Boolean(meta)
   const card = (
     <div
       data-slot="overlay-card"
@@ -82,9 +85,9 @@ export function OverlayCard({ media, mediaClassName = 'aspect-[3/4]', label, tit
       {/* Never taller than the card, and its top padding is the height of the corner keys: on a small card the badges give
           way and the details line goes (container width), so the title cannot climb under a corner. */}
       <div className="pointer-events-none @container absolute inset-x-0 bottom-0 flex max-h-full flex-col bg-linear-to-t from-backdrop via-backdrop/70 to-transparent px-2.5 pt-11 pb-2.5 text-white">
-        <div className="flex shrink-0 items-end gap-2">
+        <div className={cn('flex shrink-0 items-end gap-2', wrapsMeta && '@max-[8rem]:flex-wrap @max-[8rem]:gap-y-0')}>
           {leading}
-          <div className="min-w-0 flex-1">
+          <div className={cn('min-w-0 flex-1', wrapsMeta && '@max-[8rem]:basis-full')}>
             <div className="line-clamp-2 text-sm leading-snug font-semibold text-shadow-sm">{title}</div>
             {subtitle ? <div className="truncate text-xs text-white/75">{subtitle}</div> : null}
           </div>

@@ -19,5 +19,5 @@ export function CharacterCard({ name, mediaSrc, crop, ...cardProps }: {
       </svg>
     </span>
   )
-  return <OverlayCard {...cardProps} label={name} title={name} media={<ChatProfileImage src={mediaSrc} crop={crop} fallback={fallback} />} />
+  return <OverlayCard metaWraps {...cardProps} label={name} title={name} media={<ChatProfileImage src={mediaSrc} crop={crop} fallback={fallback} />} />
 }

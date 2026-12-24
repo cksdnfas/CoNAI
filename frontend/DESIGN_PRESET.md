@@ -464,8 +464,9 @@ its own address.
   bottom, `topStart` / `topEnd` float in the corners, and `details` + `actions` unfold under the title on hover or
   focus (always on touch screens). `menu` adds the context menu and a ⋯ key.
 - The title never sits under `topStart` / `topEnd`: the text layer ends below the corner keys, and on a small card (two
-  columns on a foldable's 300px cover) `badges` are cut and `details` left out by the card's own width. Put nothing in
-  `details` that is not also inside the opened item.
+  columns on a foldable's 300px cover) `badges` are cut and `details` left out by the card's own width. A portrait card
+  (`CharacterCard`) of that width also puts `meta` on its own line, so the name keeps the card's whole width. Put
+  nothing in `details` that is not also inside the opened item.
 - Controls on the image are `variant="overlay"` Buttons / IconButtons and `Badge variant="overlay"`. A control that
   shows only on hover goes in `OverlayCardHoverOnly` (`shown` keeps it up), never an opacity class on the button.
 - Selection, the open card and focus are a primary ring drawn inside the card edge, above the picture, so a scrolling
