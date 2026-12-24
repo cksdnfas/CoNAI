@@ -18,10 +18,13 @@ import {
 } from '../services/agentPcService';
 import {
   AGENT_PC_MAX_TRANSFER_BYTES,
+  createAgentPcFolder,
   deleteAgentPcFile,
   listAgentPcFiles,
+  moveAgentPcFile,
   pullAgentPcFileToConai,
   pushConaiFileToAgentPc,
+  renderAgentPcThumbnail,
   streamAgentPcFileDownload,
   uploadLocalFileToAgentPc,
 } from '../services/agentPcFiles';
@@ -104,8 +107,30 @@ router.get('/instances/:id/files', asyncHandler(async (req: Request, res: Respon
 
 router.get('/instances/:id/files/download', (req: Request, res: Response) => {
   const remotePath = typeof req.query.path === 'string' ? req.query.path : '';
-  streamAgentPcFileDownload(String(req.params.id), remotePath, res);
+  streamAgentPcFileDownload(String(req.params.id), remotePath, res, req.headers.range);
 });
+
+/** `v` is the file's size and time: with it the answer never goes stale, so the browser keeps it. */
+router.get('/instances/:id/files/thumbnail', asyncHandler(async (req: Request, res: Response) => {
+  const gone = new AbortController();
+  res.on('close', () => gone.abort());
+  const remotePath = typeof req.query.path === 'string' ? req.query.path : '';
+  const image = await renderAgentPcThumbnail(String(req.params.id), remotePath, gone.signal);
+  res.setHeader('Cache-Control', req.query.v ? 'private, max-age=604800, immutable' : 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.type('image/webp').send(image);
+}));
+
+router.post('/instances/:id/files/mkdir', asyncHandler(async (req: Request, res: Response) => {
+  const body = (req.body ?? {}) as { path?: string };
+  res.json({ success: true, data: await createAgentPcFolder(String(req.params.id), String(body.path ?? '')) });
+}));
+
+router.post('/instances/:id/files/move', asyncHandler(async (req: Request, res: Response) => {
+  const body = (req.body ?? {}) as { from?: string; to?: string; overwrite?: boolean };
+  const data = await moveAgentPcFile(String(req.params.id), String(body.from ?? ''), String(body.to ?? ''), body.overwrite === true);
+  res.json({ success: true, data });
+}));
 
 router.post('/instances/:id/files/upload', (req: Request, res: Response, next: NextFunction) => {
   agentPcFileUpload(req, res, (err) => {
@@ -124,7 +149,7 @@ router.post('/instances/:id/files/upload', (req: Request, res: Response, next: N
   try {
     const decodedName = Buffer.from(file.originalname, 'latin1').toString('utf8');
     const targetDir = typeof req.body?.dir === 'string' ? req.body.dir.trim().replace(/^\/+|\/+$/g, '') : '';
-    const customPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
+    const customPath = typeof req.body?.path === 'string' ? req.body.path : '';
     const remotePath = customPath || (targetDir ? `${targetDir}/${decodedName}` : `inbox/${decodedName}`);
     const data = await uploadLocalFileToAgentPc(String(req.params.id), remotePath, file.path, decodedName);
     res.json({ success: true, data });
@@ -160,10 +185,12 @@ router.post('/instances/:id/files/push', asyncHandler(async (req: Request, res: 
     fileId?: string;
     compositeHash?: string;
     remotePath?: string;
+    remoteDir?: string;
   };
   const data = await pushConaiFileToAgentPc({
     instanceId: String(req.params.id),
     remotePath: body.remotePath,
+    remoteDir: typeof body.remoteDir === 'string' ? body.remoteDir : undefined,
     requester: adminRequesterOf(req),
     fileId: body.fileId,
     compositeHash: body.compositeHash,
@@ -173,7 +200,7 @@ router.post('/instances/:id/files/push', asyncHandler(async (req: Request, res: 
 
 router.delete('/instances/:id/files', asyncHandler(async (req: Request, res: Response) => {
   const remotePath = typeof req.query.path === 'string' ? req.query.path : '';
-  const data = await deleteAgentPcFile(String(req.params.id), remotePath);
+  const data = await deleteAgentPcFile(String(req.params.id), remotePath, req.query.recursive === '1');
   res.json({ success: true, data });
 }));
 

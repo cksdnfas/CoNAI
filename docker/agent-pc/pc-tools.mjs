@@ -58,21 +58,68 @@ export function guessMimeType(filePath) {
   return MIME_BY_EXT.get(path.extname(filePath).toLowerCase()) || "application/octet-stream";
 }
 
-export async function deleteWorkspaceFile(workspaceRoot, relativePath) {
-  const raw = typeof relativePath === "string" ? relativePath.trim() : "";
-  if (!raw || raw === ".") {
-    throw new Error("Refusing to delete workspace root.");
+/**
+ * Resolve an entry itself: its folder is followed, the entry is not, so a symlink is moved or
+ * deleted instead of what it points to. The workspace root is never an entry.
+ */
+async function resolveWorkspaceEntry(workspaceRoot, relativePath) {
+  const raw = typeof relativePath === "string" ? relativePath.replace(/\/+$/, "") : "";
+  const name = path.basename(raw);
+  if (!name || name === "." || name === "..") {
+    throw new Error("The path of a file or folder inside the workspace is required.");
   }
-  const target = await resolveWorkspacePath(workspaceRoot, raw);
-  if (target.relativePath === ".") {
-    throw new Error("Refusing to delete workspace root.");
-  }
+  const parent = await resolveWorkspacePath(workspaceRoot, path.dirname(raw));
+  const absolutePath = path.join(parent.absolutePath, name);
+  return { absolutePath, relativePath: path.relative(parent.rootReal, absolutePath) };
+}
+
+const conflict = (stat, relativePath) =>
+  Object.assign(
+    new Error(`A ${stat.isDirectory() ? "folder" : "file"} already exists: ${relativePath}`),
+    { status: 409 },
+  );
+
+const lstatOrNull = (target) =>
+  fsp.lstat(target).catch((error) => {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  });
+
+export async function deleteWorkspaceEntry(workspaceRoot, relativePath, { recursive = false } = {}) {
+  const target = await resolveWorkspaceEntry(workspaceRoot, relativePath);
   const stat = await fsp.lstat(target.absolutePath);
   if (stat.isDirectory()) {
-    throw new Error(`Cannot delete directory through single-file endpoint: ${target.relativePath}`);
+    if (!recursive) throw new Error(`Deleting a folder needs recursive=1: ${target.relativePath}`);
+    await fsp.rm(target.absolutePath, { recursive: true });
+  } else {
+    await fsp.unlink(target.absolutePath);
   }
-  await fsp.unlink(target.absolutePath);
   return { deleted: true, path: target.relativePath };
+}
+
+export async function createWorkspaceFolder(workspaceRoot, relativePath) {
+  const target = await resolveWorkspaceEntry(workspaceRoot, relativePath);
+  const existing = await lstatOrNull(target.absolutePath);
+  if (existing) throw conflict(existing, target.relativePath);
+  await fsp.mkdir(target.absolutePath);
+  return { path: target.relativePath };
+}
+
+/** Move or rename. Only a file may replace a file, and only with `overwrite`; folders are never merged. */
+export async function moveWorkspaceEntry(workspaceRoot, from, to, { overwrite = false } = {}) {
+  const source = await resolveWorkspaceEntry(workspaceRoot, from);
+  const target = await resolveWorkspaceEntry(workspaceRoot, to);
+  const stat = await fsp.lstat(source.absolutePath);
+  if (source.absolutePath === target.absolutePath) return { path: target.relativePath };
+  if (target.absolutePath.startsWith(source.absolutePath + path.sep)) {
+    throw new Error("Cannot move a folder into itself.");
+  }
+  const existing = await lstatOrNull(target.absolutePath);
+  if (existing && (!overwrite || existing.isDirectory() || stat.isDirectory())) {
+    throw conflict(existing, target.relativePath);
+  }
+  await fsp.rename(source.absolutePath, target.absolutePath);
+  return { path: target.relativePath };
 }
 
 /** Strip auth secrets before launching browser or workspace shell children. */
@@ -89,10 +136,11 @@ export function sanitizeChildEnv(baseEnv = process.env) {
 /**
  * Resolve a relative path strictly inside `workspaceRoot`, rejecting `..` escapes
  * and symlink hops that point outside the workspace even when the leaf does not exist yet.
+ * The path is taken as it is: "a " and "a" are two different files here.
  */
 export async function resolveWorkspacePath(workspaceRoot, relativePath = "") {
   const rootReal = await fsp.realpath(workspaceRoot);
-  const raw = typeof relativePath === "string" ? relativePath.trim() : "";
+  const raw = typeof relativePath === "string" ? relativePath : "";
   if (raw.includes("\0")) {
     throw new Error("Path must not contain null bytes.");
   }

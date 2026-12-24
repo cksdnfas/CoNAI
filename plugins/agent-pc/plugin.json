@@ -2,20 +2,24 @@
   "apiVersion": 1,
   "id": "agent-pc",
   "name": "에이전트 PC",
-  "version": "1.2.0",
-  "description": "Docker에서 실행 중인 PC를 연결해 원격 화면을 보고 파일을 주고받아. PC별로 전용 에이전트와 대화하고 채팅 루틴을 관리할 수 있어.",
+  "version": "1.3.0",
+  "description": "Docker에서 실행 중인 PC를 연결해 원격 화면을 보고, 파일을 탐색기처럼 정리하고 주고받아. PC별로 전용 에이전트와 대화하고 채팅 루틴을 관리할 수 있어.",
   "capabilities": ["media.pick"],
   "skills": [
     "skills/agent-pc"
   ],
   "en": {
     "name": "Agent PC",
-    "description": "Connect a PC running in Docker: see its remote screen and exchange files. Each PC gets its own agent to chat with and its own chat routines.",
+    "description": "Connect a PC running in Docker: see its remote screen, organize its files and exchange them. Each PC gets its own agent to chat with and its own chat routines.",
     "pages": { "console": "Agent PC" },
     "actions": {
       "agent-pc.select_instance": { "label": "Select agent PC" },
       "agent-pc.check_status": { "label": "Check connection" },
-      "agent-pc.reload_screen": { "label": "Reload screen" }
+      "agent-pc.reload_screen": { "label": "Reload screen" },
+      "agent-pc.open_item": { "label": "Open folder or file" },
+      "agent-pc.make_folder": { "label": "New folder" },
+      "agent-pc.move_items": { "label": "Move or rename" },
+      "agent-pc.delete_items": { "label": "Delete files" }
     }
   },
   "pages": [
@@ -64,6 +68,60 @@
           "schema": {
             "type": "object",
             "properties": {}
+          }
+        },
+        {
+          "id": "agent-pc.open_item",
+          "label": "폴더·파일 열기",
+          "description": "선택한 PC의 파일 탭에서 폴더를 열거나 파일을 미리 본다. location은 /data/workspace 기준 상대 경로이고 빈 문자열은 최상위 폴더다. 열린 폴더의 항목은 snapshot.data.entries(최대 60개)에 있다.",
+          "effect": "draft",
+          "tier": "view",
+          "schema": {
+            "type": "object",
+            "properties": { "location": { "type": "string", "maxLength": 1000 } },
+            "required": ["location"]
+          }
+        },
+        {
+          "id": "agent-pc.make_folder",
+          "label": "새 폴더",
+          "description": "파일 탭에 열린 폴더 안에 폴더를 만든다.",
+          "effect": "save",
+          "tier": "direct",
+          "schema": {
+            "type": "object",
+            "properties": { "name": { "type": "string", "maxLength": 200 } },
+            "required": ["name"]
+          }
+        },
+        {
+          "id": "agent-pc.move_items",
+          "label": "파일 이동·이름 변경",
+          "description": "열린 폴더의 항목(entries의 location)을 destination 폴더로 옮긴다. destination은 이미 있는 폴더의 상대 경로이고 빈 문자열은 최상위 폴더다. 이름만 바꾸려면 destination을 빼고 한 항목과 name을 넣는다. 같은 이름이 있으면 덮어쓰지 않고 실패한다.",
+          "effect": "save",
+          "tier": "direct",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "items": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string", "maxLength": 1000 } },
+              "destination": { "type": "string", "maxLength": 1000 },
+              "name": { "type": "string", "maxLength": 200 }
+            },
+            "required": ["items"]
+          }
+        },
+        {
+          "id": "agent-pc.delete_items",
+          "label": "파일·폴더 삭제",
+          "description": "열린 폴더의 항목(entries의 location)을 PC에서 삭제한다. 폴더는 안의 파일까지 모두 지운다. 되돌릴 수 없다.",
+          "effect": "save",
+          "tier": "commit",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "items": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string", "maxLength": 1000 } }
+            },
+            "required": ["items"]
           }
         }
       ]

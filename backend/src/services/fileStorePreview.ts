@@ -11,7 +11,7 @@ import { runMediaProcess } from '../utils/mediaProcess'
 import { getStoredFileAudioMeta } from './fileStoreAudio'
 
 /** Never use the uploader's MIME for an inline response. Active document extensions are always inert. */
-export async function filePreviewMime(entry: StoredFileEntry, filePath: string): Promise<string | null> {
+export async function filePreviewMime(entry: Pick<StoredFileEntry, 'name' | 'mimeType'>, filePath: string): Promise<string | null> {
   const ext = path.extname(entry.name).toLowerCase()
   if (TEXT_EXTENSIONS.has(ext)) return 'text/plain; charset=utf-8'
   const handle = await fs.promises.open(filePath, 'r')

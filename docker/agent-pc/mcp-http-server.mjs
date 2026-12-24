@@ -11,11 +11,13 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
 import {
-  deleteWorkspaceFile,
+  createWorkspaceFolder,
+  deleteWorkspaceEntry,
   execWorkspaceCommand,
   guessMimeType,
   listWorkspaceFiles,
   loadAuthToken,
+  moveWorkspaceEntry,
   readImageWithinBudget,
   readWorkspaceFile,
   resolveWorkspacePath,
@@ -765,6 +767,15 @@ function contentDispositionAttachment(filename) {
   return `attachment; filename="${safeAscii}"; filename*=UTF-8''${encoded}`;
 }
 
+/** The one byte range a request asks for: null for the whole file, "invalid" when it lies outside. */
+function parseByteRange(header, size) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header || "");
+  if (!match || (!match[1] && !match[2])) return null;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  return start <= end ? { start, end } : "invalid";
+}
+
 async function handleFilesRoute(req, res, url) {
   if (!isAuthorized(req)) {
     res.setHeader("WWW-Authenticate", 'Bearer realm="conai-agent-pc"');
@@ -807,14 +818,22 @@ async function handleFilesRoute(req, res, url) {
         });
         return;
       }
+      const range = parseByteRange(req.headers.range, stat.size);
+      if (range === "invalid") {
+        res.setHeader("Content-Range", `bytes */${stat.size}`);
+        sendJson(res, 416, { error: "Requested range is outside the file" });
+        return;
+      }
       const filename = path.basename(target.absolutePath);
-      res.writeHead(200, {
+      res.writeHead(range ? 206 : 200, {
         "Content-Type": guessMimeType(target.absolutePath),
-        "Content-Length": String(stat.size),
+        "Content-Length": String(range ? range.end - range.start + 1 : stat.size),
+        "Accept-Ranges": "bytes",
+        ...(range ? { "Content-Range": `bytes ${range.start}-${range.end}/${stat.size}` } : {}),
         "Content-Disposition": contentDispositionAttachment(filename),
         "X-Agent-PC-Path": encodeURIComponent(target.relativePath),
       });
-      const stream = fs.createReadStream(target.absolutePath);
+      const stream = fs.createReadStream(target.absolutePath, range ?? {});
       stream.on("error", () => {
         if (!res.writableEnded) res.end();
       });
@@ -824,7 +843,7 @@ async function handleFilesRoute(req, res, url) {
     }
 
     if (url.pathname === "/files/upload" && (req.method === "PUT" || req.method === "POST")) {
-      const rel = (url.searchParams.get("path") || "").trim();
+      const rel = url.searchParams.get("path") || "";
       if (!rel || rel === ".") {
         sendJson(res, 400, { error: "path query parameter is required" });
         return;
@@ -898,7 +917,23 @@ async function handleFilesRoute(req, res, url) {
 
     if (url.pathname === "/files" && req.method === "DELETE") {
       const rel = url.searchParams.get("path") || "";
-      const result = await deleteWorkspaceFile(WORKSPACE_ROOT, rel);
+      const recursive = url.searchParams.get("recursive") === "1";
+      sendJson(res, 200, await deleteWorkspaceEntry(WORKSPACE_ROOT, rel, { recursive }));
+      return;
+    }
+
+    if (url.pathname === "/files/mkdir" && req.method === "POST") {
+      sendJson(res, 200, await createWorkspaceFolder(WORKSPACE_ROOT, url.searchParams.get("path")));
+      return;
+    }
+
+    if (url.pathname === "/files/move" && req.method === "POST") {
+      const result = await moveWorkspaceEntry(
+        WORKSPACE_ROOT,
+        url.searchParams.get("from"),
+        url.searchParams.get("to"),
+        { overwrite: url.searchParams.get("overwrite") === "1" },
+      );
       sendJson(res, 200, result);
       return;
     }

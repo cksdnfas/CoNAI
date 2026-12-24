@@ -73,11 +73,51 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
 #files-offline { display: flex; position: absolute; inset: 0; padding-bottom: 44px; background: var(--conai-background) }
 #view-files { position: relative }
 #files-list > li { content-visibility: auto; contain-intrinsic-height: auto 49px }
-#files-list > li:not(:last-child, .conai-empty) { border-bottom: 1px solid var(--conai-line) }
-.file-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) 72px 104px calc(4 * var(--conai-control-height)); column-gap: 12px; min-height: 49px; padding: 0 8px }
-button.file-row { min-height: 48px; border-bottom: 0 }
-.file-row > svg { color: var(--conai-muted-foreground) }
-.file-row > svg:last-child { justify-self: end; width: 16px; height: 16px; margin-right: 8px }
+#files-list:not(.grid) > li:not(:last-child, .conai-empty) { border-bottom: 1px solid var(--conai-line) }
+.file-row { display: grid; grid-template-columns: 32px minmax(0, 1fr) 72px 104px calc(4 * var(--conai-control-height)); column-gap: 12px; min-height: 49px; padding: 0 8px; user-select: none }
+.file-row.interactive { cursor: default }
+.file-row:focus-visible { outline-offset: -2px }
+.file-row.waiting > .file-main > * { opacity: .5 }
+.file-main { display: contents }
+.file-glyph { position: relative; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; color: var(--conai-muted-foreground) }
+.file-glyph > img { width: 100%; height: 100%; border-radius: var(--conai-radius-sm, 4px); object-fit: cover }
+.file-glyph > img + svg { display: none }
+/* Where a drag would land. */
+.drop { background: color-mix(in srgb, var(--conai-primary) 12%, transparent) !important; box-shadow: inset 0 0 0 2px var(--conai-primary) }
+#files-scroll:focus { outline: 0 }
+
+/* Large pictures */
+#files-list.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 4px; padding-top: 8px }
+#files-list.grid > .file-row { position: relative; display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 8px; border: 0; border-radius: var(--conai-radius-md); contain-intrinsic-height: auto 188px }
+.grid .file-main { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100% }
+.grid .file-glyph { width: 100%; height: 112px }
+.grid .file-glyph > svg { width: 40px; height: 40px; stroke-width: 1.25 }
+.grid .file-glyph > img { object-fit: contain }
+.grid .file-glyph > img + svg { position: absolute; right: 4px; bottom: 4px; display: block; width: 22px; height: 22px; padding: 4px; border-radius: 4px; background: var(--conai-scrim, rgba(0, 0, 0, .62)); color: #fff; stroke-width: 2 }
+.grid .file-name { max-width: 100%; font-size: calc(13px * var(--conai-text-scale)) }
+.grid .file-meta { display: flex }
+.grid .file-meta > span:last-child { display: none }
+.grid .file-actions { position: absolute; top: 4px; right: 4px; opacity: 0 }
+.grid .file-row:is(:hover, :focus-within, [aria-selected=true]) .file-actions { opacity: 1 }
+@media (pointer: coarse) { .grid .file-actions { opacity: 1 } }
+.grid .file-row:has(img) .file-actions > button { background: var(--conai-scrim, rgba(0, 0, 0, .62)); color: #fff }
+
+/* Preview */
+#preview { width: min(1200px, calc(100vw - 32px)); max-width: none; height: calc(100vh - 32px); padding: 0; overflow: hidden }
+#preview[open] { display: flex; flex-direction: column }
+#preview > .conai-dialog-head { gap: 4px; margin: 0; padding: 8px 8px 8px 20px; border-bottom: 1px solid var(--conai-line) }
+#preview > .conai-dialog-head > .conai-icon-button { margin: 0 }
+.preview-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.preview-count { flex: none; margin-right: 8px; font-size: var(--conai-text-xs); font-variant-numeric: tabular-nums }
+.preview-body { display: flex; flex: 1; flex-direction: column; min-height: 0 }
+#preview > .preview-body:focus-visible { outline: 0; box-shadow: none }
+.preview-body > :is(img, video) { flex: 1; width: 100%; min-height: 0; border-radius: 0; object-fit: contain; background: var(--conai-field) }
+.preview-body > audio { width: min(520px, calc(100% - 32px)); margin: auto }
+.preview-body > pre { flex: 1; min-height: 0; margin: 0; padding: 16px 20px; overflow: auto; border-radius: 0; background: transparent; font-size: var(--conai-text-sm); line-height: 1.6; white-space: pre-wrap; user-select: text }
+.preview-body > p { flex: none; padding: 8px 20px; border-top: 1px solid var(--conai-line); font-size: var(--conai-text-xs) }
+@media (max-width: 599px) { #preview { width: 100%; height: calc(100dvh - 24px) } }
+#name-input { width: 100% }
+#name-problem { margin-top: 10px }
 .file-name { display: flex; min-width: 0; font-weight: 500 }
 .file-name > span { white-space: pre }
 .file-name > :first-child { overflow: hidden; text-overflow: ellipsis }
@@ -173,13 +213,12 @@ label.check-row { display: flex; align-items: center; gap: 8px; min-height: 34px
   .pane-head > .conai-search { flex: 1; width: auto }
   #btn-files-pick-library { width: var(--conai-control-height); padding: 0 }
   #btn-files-pick-library > span { display: none }
-  #btn-files-refresh { margin-right: -8px }
+  #btn-files-view { margin-right: -8px }
   .pane-foot.conai-alert > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; white-space: normal }
   #files-list > li { contain-intrinsic-height: auto 57px }
-  .file-row { grid-template: "glyph name actions" 20px "glyph meta actions" 18px / 18px minmax(0, 1fr) var(--conai-control-height); align-content: center; row-gap: 1px; min-height: 57px }
-  button.file-row { min-height: 56px }
-  .file-row > svg { grid-area: glyph; align-self: center }
-  .file-row > svg:last-child { grid-area: actions; justify-self: center; margin: 0 }
+  .file-row { grid-template: "glyph name actions" 20px "glyph meta actions" 18px / 32px minmax(0, 1fr) var(--conai-control-height); align-content: center; row-gap: 1px; min-height: 57px }
+  .file-glyph { grid-area: glyph; align-self: center }
+  .preview-count { display: none }
   .file-name { grid-area: name }
   .file-meta { display: flex; grid-area: meta }
   .file-meta > span + span::before { content: "·"; margin-inline: 5px }

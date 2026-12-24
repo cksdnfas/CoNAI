@@ -332,7 +332,41 @@ test('agent-pc routes and HTTP/WS display proxy enforce admin access, secret iso
     assert.equal(manifest.id, 'agent-pc')
     assert.deepEqual(manifest.skills, ['skills/agent-pc'])
     assert.equal(manifest.pages.length, 1)
-    assert.equal(manifest.pages[0].actions.length, 3)
+    assert.equal(manifest.pages[0].actions.length, 7)
+    assert.equal(manifest.pages[0].actions.find((action) => action.id === 'agent-pc.delete_items')?.tier, 'commit')
+  })
+
+  await t.test('workspace move and delete never leave the workspace, follow a link, or replace a folder', async () => {
+    const { deleteWorkspaceEntry, moveWorkspaceEntry } = await import('../../docker/agent-pc/pc-tools.mjs')
+    const workspace = path.join(root, 'workspace')
+    const outside = path.join(root, 'outside')
+    for (const folder of ['a/b', ' a', 'c/a', 'real']) fs.mkdirSync(path.join(workspace, folder), { recursive: true })
+    fs.mkdirSync(outside)
+    for (const file of ['1.txt', 'c/1.txt', 'real/kept.txt']) fs.writeFileSync(path.join(workspace, file), file)
+    fs.writeFileSync(path.join(outside, 'kept.txt'), 'outside')
+    fs.symlinkSync(path.join(workspace, 'real'), path.join(workspace, 'link'), 'junction')
+    fs.symlinkSync(outside, path.join(workspace, 'escape'), 'junction')
+
+    await assert.rejects(moveWorkspaceEntry(workspace, '1.txt', 'c/1.txt'), { status: 409 })
+    await assert.rejects(moveWorkspaceEntry(workspace, 'a', 'c/a', { overwrite: true }), { status: 409 })
+    await assert.rejects(moveWorkspaceEntry(workspace, 'a', 'a/b/a'), /into itself/)
+    await assert.rejects(moveWorkspaceEntry(workspace, '1.txt', '../1.txt'), /escapes/)
+    await assert.rejects(moveWorkspaceEntry(workspace, '1.txt', 'escape/1.txt'), /escapes/)
+    await assert.rejects(deleteWorkspaceEntry(workspace, 'a'), /recursive/)
+    for (const rootPath of ['', '.', '/', 'a/..']) await assert.rejects(deleteWorkspaceEntry(workspace, rootPath, { recursive: true }))
+    assert.equal(fs.readFileSync(path.join(workspace, 'c/1.txt'), 'utf8'), 'c/1.txt')
+
+    await moveWorkspaceEntry(workspace, '1.txt', 'c/1.txt', { overwrite: true })
+    assert.equal(fs.readFileSync(path.join(workspace, 'c/1.txt'), 'utf8'), '1.txt')
+    // A name is taken as it is: " a" is not "a".
+    await deleteWorkspaceEntry(workspace, ' a', { recursive: true })
+    assert.equal(fs.existsSync(path.join(workspace, 'a/b')), true)
+    await deleteWorkspaceEntry(workspace, 'link', { recursive: true })
+    await deleteWorkspaceEntry(workspace, 'escape', { recursive: true })
+    await deleteWorkspaceEntry(workspace, 'a', { recursive: true })
+    assert.deepEqual(fs.readdirSync(workspace).sort(), ['c', 'real'])
+    assert.equal(fs.existsSync(path.join(workspace, 'real/kept.txt')), true)
+    assert.equal(fs.existsSync(path.join(outside, 'kept.txt')), true)
   })
 
   await t.test('one-click profile setup locks toolAllowlist to x_<id>_* even before MCP discovery succeeds', async () => {

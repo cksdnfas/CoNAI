@@ -150,19 +150,26 @@ export const topics = {
       {
         title: t({ ko: 'PC로 보내기', en: 'Send to the PC' }),
         text: t({
-          ko: '파일 올리기로 내 컴퓨터의 파일을 보내거나 라이브러리에서 미디어를 골라. 파일당 최대 50 MiB까지 /data/workspace/inbox/에 저장해. 같은 이름이 있으면 덮어쓰기 전에 물어봐.',
-          en: 'Upload files from your computer or choose media from the Library. Each file can be up to 50 MiB and is saved in /data/workspace/inbox/. You are asked before a file with the same name is replaced.',
+          ko: '파일 올리기나 끌어 놓기로 내 컴퓨터의 파일을 보내거나 라이브러리에서 미디어를 골라. 열려 있는 폴더에 파일당 최대 50 MiB까지 저장해. 같은 이름의 파일을 올리면 덮어쓰기 전에 물어봐.',
+          en: 'Upload or drop files from your computer, or choose media from the Library. They are saved in the open folder, up to 50 MiB per file. You are asked before an uploaded file replaces one with the same name.',
         }),
       },
       {
         title: t({ ko: '작업 폴더에서 찾기', en: 'Find files in the workspace' }),
         text: t({
-          ko: '폴더 이름을 눌러 열고 위쪽 경로로 돌아가. 검색은 현재 폴더에 불러온 항목만 찾아. 채팅에서 새로 만든 파일은 새로고침을 눌러 확인해.',
-          en: 'Press a folder name to open it and use the path at the top to go back. Search finds only the items loaded in the current folder. Press Refresh to see files that a chat has just made.',
+          ko: '폴더와 파일은 더블클릭으로 열어. 휴대폰에서는 한 번 누르면 돼. 위쪽 경로로 돌아가고, 검색은 현재 폴더에 불러온 항목만 찾아. 채팅에서 새로 만든 파일은 새로고침을 눌러 확인해.',
+          en: 'Double-click a folder or file to open it, or tap it once on a phone. Use the path at the top to go back. Search finds only the items loaded in the current folder. Press Refresh to see files that a chat has just made.',
         }),
         commands: [
           { label: t({ ko: '파일 작업 예시', en: 'File task example' }), code: t({ ko: 'inbox/sales.csv를 날짜별로 합산해. 결과를 reports/daily.csv로 저장하고 파일로 보내줘.', en: 'Add up inbox/sales.csv by date. Save the result as reports/daily.csv and send it to me as a file.' }) },
         ],
+      },
+      {
+        title: t({ ko: '정리하기', en: 'Organize' }),
+        text: t({
+          ko: '폴더나 위쪽 경로로 끌어 옮겨. 우클릭하거나 ⋯를 누르면 이름 바꾸기, 다른 폴더로 이동, 삭제가 나와. Ctrl이나 Shift를 누르고 클릭하면 여러 개를 골라. 컨테이너가 이전 버전이면 업데이트해야 정리할 수 있어.',
+          en: 'Drag items onto a folder or the path at the top. Right-click or press ⋯ to rename, move to another folder, or delete. Hold Ctrl or Shift and click to select several. An older container has to be updated first.',
+        }),
       },
       {
         title: t({ ko: '결과 가져오기', en: 'Get the results' }),

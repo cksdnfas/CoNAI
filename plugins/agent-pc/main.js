@@ -1,5 +1,6 @@
 import { connectPlugin, errorText, openMenu, patch, t } from './conai-plugin.js'
 import { environments, topics } from './guide.js'
+import { openPreview } from './preview.js'
 
 const $ = (id) => document.getElementById(id)
 const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch])
@@ -17,6 +18,9 @@ const returnToRoutines = 'conai.agent-pc.routines'
 const compact = matchMedia('(max-width: 899px)')
 /** File rows show one ⋯ instead of four icons. */
 const narrow = matchMedia('(max-width: 760px)')
+/** A finger opens with one tap and scrolls instead of dragging. */
+const coarse = matchMedia('(pointer: coarse)')
+const viewKey = 'conai.agent-pc.files-view'
 const state = {
   instances: [],
   activeId: null,
@@ -34,6 +38,15 @@ const state = {
   filesError: '',
   filesLoading: false,
   fileBusy: new Map(),
+  grid: false,
+  selected: new Set(),
+  /** Where a Shift selection starts, and the row with the keyboard focus. */
+  anchor: null,
+  cursor: null,
+  /** Paths waiting to be moved into the folder the person opens. */
+  cut: [],
+  dragging: null,
+  noPicture: new Set(),
   truncated: false,
   upload: null,
   uploadFailure: null,
@@ -61,7 +74,7 @@ const serverTexts = [
   { ko: '에이전트 PC에 연결하지 못했어.', en: 'Could not connect to the agent PC. Check that its container is running.' },
   { ko: 'MCP 토큰이 맞지 않아.', en: 'The MCP token is wrong. Check it in Connection.' },
   { ko: '이 주소는 에이전트 PC가 아니야', en: 'This is not the address of an agent PC. Check the MCP address in Connection.' },
-  { ko: '이 에이전트 PC 컨테이너는 이전 버전이라', en: 'This agent PC container is too old for file transfer. Update the container.' },
+  { ko: '이 에이전트 PC 컨테이너는 이전 버전이라', en: 'This agent PC container is too old for this. Update the container.' },
   { ko: '화면 아이디 또는 비밀번호가 맞지 않아.', en: 'The screen user name or password is wrong. Check them in Connection.' },
   { ko: '화면 주소가 응답하지 않아', en: 'The screen address does not answer. Check it in Connection.' },
   { ko: '에이전트 PC가 요청을 처리하지 못했어', en: 'The agent PC could not handle the request.' },
@@ -72,6 +85,9 @@ const serverTexts = [
   { ko: '연결이 끊겼어.', en: 'The connection was lost. The next call connects again.' },
   { ko: '연결 상태를 확인하지 못했어.', en: 'Could not check the connection.' },
   { ko: '그 파일이나 폴더가 없어.', en: 'This file or folder does not exist. It may already be deleted.' },
+  { ko: '같은 이름의 폴더가 이미 있어.', en: 'A folder with this name already exists.' },
+  { ko: '같은 이름의 파일이 이미 있어.', en: 'A file with this name already exists.' },
+  { ko: '폴더를 자기 안으로 옮길 수 없어.', en: 'A folder cannot be moved into itself.' },
   { ko: '파일은 한 개에 ', en: 'A file can be 50 MiB at most.' },
   { ko: '에이전트 PC에서 이 파일을 다룰 권한이 없어.', en: 'The agent PC has no permission for this file.' },
   { ko: '에이전트 PC의 저장 공간이 부족해.', en: 'The agent PC is out of disk space.' },
@@ -145,7 +161,13 @@ function publishSnapshot() {
         }
       }),
       ...(state.tab === 'guide' && { topic: state.topic }),
-      ...(state.tab === 'files' && { folder: state.folder, entryCount: state.files?.length ?? 0, truncated: state.truncated }),
+      ...(state.tab === 'files' && {
+        folder: state.folder,
+        entryCount: state.files?.length ?? 0,
+        truncated: state.truncated,
+        entries: (state.files ?? []).slice(0, 60).map(({ path, type, size }) => ({ location: path, type, size })),
+        selected: [...state.selected].slice(0, 60),
+      }),
       ...(state.tab === 'routines' && {
         routinePage: state.routinePages.length + 1,
         routineCount: routines.length,
@@ -282,7 +304,10 @@ const leaveDraft = async () => !state.draft?.dirty || await ask({
 
 /** Forgets everything the tabs show about one PC. */
 function clearPcViews() {
-  Object.assign(state, { folder: '', files: null, filesError: '', truncated: false, uploadFailure: null, routines: null, routinesError: '', checkError: '', frameId: null })
+  Object.assign(state, { folder: '', files: null, filesError: '', truncated: false, selected: new Set(), anchor: null, cursor: null, cut: [], uploadFailure: null, routines: null, routinesError: '', checkError: '', frameId: null })
+  state.dragging = null
+  $('preview').close()
+  $('name-dialog').close()
   $('file-search').value = ''
   $('display-frame').removeAttribute('src')
   routineNotice()
@@ -313,7 +338,7 @@ function switchTab(tab, topic, reload = false) {
     $('display-shell').hidden = !pc
     if (pc) renderDisplay(pc, reload)
   }
-  if (tab === 'files') void refreshFiles()
+  if (tab === 'files') ready = refreshFiles()
   if (tab === 'routines') {
     if (state.routinePages.length) state.routines = null
     state.routinePages = []
@@ -699,8 +724,21 @@ async function deletePc() {
 
 const imagePattern = /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i
 const videoPattern = /\.(?:mp4|webm|mov)$/i
+const audioPattern = /\.(?:mp3|wav|ogg|flac|m4a)$/i
 const basename = (path) => path.split('/').at(-1)
+const folderOf = (path) => path.split('/').slice(0, -1).join('/')
+const joinPath = (folder, name) => folder ? `${folder}/${name}` : name
+const workspaceText = t({ ko: '작업 폴더', en: 'Workspace' })
+const folderText = (folder) => folder || workspaceText
 const fileKey = (pcId, path) => `${pcId}:${path}`
+const kindOf = ({ path, type }) => type === 'dir' ? 'folder'
+  : imagePattern.test(path) ? 'image' : videoPattern.test(path) ? 'video' : audioPattern.test(path) ? 'audio' : 'file'
+const isMedia = (entry) => ['image', 'video'].includes(kindOf(entry))
+const entryOf = (path) => state.files?.find((item) => item.path === path)
+const downloadPath = (path) => `${pcPath(state.activeId)}/files/download?${new URLSearchParams({ path })}`
+/** Names the file's version, so the browser keeps the picture until the file changes. */
+const thumbnailPath = ({ path, size, modifiedAt }) =>
+  `${pcPath(state.activeId)}/files/thumbnail?${new URLSearchParams({ path, v: `${size}-${Date.parse(modifiedAt)}` })}`
 
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '—'
@@ -710,7 +748,7 @@ function formatBytes(bytes) {
 }
 
 function renderFilePath() {
-  const parts = [t({ ko: '작업 폴더', en: 'Workspace' }), ...(state.folder ? state.folder.split('/') : [])]
+  const parts = [workspaceText, ...(state.folder ? state.folder.split('/') : [])]
   const crumb = (index) => `<button type="button" class="ghost" data-folder="${esc(parts.slice(1, index + 1).join('/'))}">${esc(parts[index])}</button><span aria-hidden="true">/</span>`
   const last = parts.length - 1
   // Folders between the first and the open one wait behind … so the path stays on one line.
@@ -738,21 +776,24 @@ const fileActions = [
   ['download', t({ ko: '다운로드', en: 'Download' }), 'download'],
   ['delete', t({ ko: '삭제', en: 'Delete' }), 'trash'],
 ]
-const isMedia = (path) => imagePattern.test(path) || videoPattern.test(path)
-const actionsFor = (path) => fileActions.filter(([action]) => action !== 'library' || isMedia(path))
 
 function fileRow(entry) {
   const path = esc(entry.path)
   const name = basename(entry.path)
-  const isFolder = entry.type === 'dir'
-  const glyph = isFolder ? 'folder' : imagePattern.test(name) ? 'image' : videoPattern.test(name) ? 'video' : 'file'
-  const main = `${icon(glyph)}
-    <span class="file-name" title="${path}">${fileName(name)}</span>
-    <span class="file-meta"><span>${isFolder ? t({ ko: '폴더', en: 'Folder' }) : formatBytes(entry.size)}</span><span>${formatDate(entry.modifiedAt)}</span></span>`
-  if (isFolder) return `<li><button type="button" class="conai-list-row file-row" data-folder="${path}">${main}${icon('next')}</button></li>`
-  const button = (action, label, glyphName) => `<button type="button" class="conai-icon-button" data-file="${action}" data-path="${path}" data-tip="${label}" aria-label="${esc(name)} ${label}">${icon(glyphName)}</button>`
-  return `<li class="conai-list-row file-row">${main}
-    <span class="file-actions">${narrow.matches ? button('menu', t({ ko: '더보기', en: 'More' }), 'more') : actionsFor(name).map((item) => button(...item)).join('')}</span>
+  const kind = kindOf(entry)
+  const source = isMedia(entry) && entry.size > 0 && entry.size <= maxFileBytes ? thumbnailPath(entry) : ''
+  const glyph = icon({ folder: 'folder', image: 'image', video: 'video' }[kind] ?? 'file')
+  const picture = source && !state.noPicture.has(source)
+    ? `<img src="${esc(source)}" alt="" loading="lazy" decoding="async" draggable="false">${kind === 'video' ? glyph : ''}` : glyph
+  const button = (action, label, glyphName) => `<button type="button" class="conai-icon-button" tabindex="-1" data-file="${action}" data-path="${path}" data-tip="${label}" aria-label="${esc(name)} ${label}">${icon(glyphName)}</button>`
+  const actions = kind === 'folder' || narrow.matches || coarse.matches || state.grid
+    ? button('menu', t({ ko: '더보기', en: 'More' }), 'more')
+    : fileActions.filter(([action]) => action !== 'library' || isMedia(entry)).map((item) => button(...item)).join('')
+  return `<li class="conai-list-row interactive file-row" role="row" tabindex="-1" data-path="${path}" data-kind="${kind}" draggable="${!coarse.matches}">
+    <span class="file-main" role="gridcell"><span class="file-glyph">${picture}</span>
+      <span class="file-name" title="${path}">${fileName(name)}</span>
+      <span class="file-meta"><span>${kind === 'folder' ? t({ ko: '폴더', en: 'Folder' }) : formatBytes(entry.size)}</span><span>${formatDate(entry.modifiedAt)}</span></span></span>
+    <span class="file-actions" role="gridcell">${actions}</span>
   </li>`
 }
 
@@ -771,6 +812,12 @@ function renderFiles() {
       : unreachableHtml(pcDown(state.activeId) ? noPcText : t({ ko: '파일을 불러오지 못했어', en: 'Could not load the files' }), filesError))
   }
   renderFilePath()
+  $('files-list').classList.toggle('grid', state.grid && Boolean(files))
+  const viewText = state.grid ? t({ ko: '목록으로 보기', en: 'View as list' }) : t({ ko: '크게 보기', en: 'View as grid' })
+  $('btn-files-view').dataset.tip = viewText
+  $('btn-files-view').setAttribute('aria-label', viewText)
+  patch($('btn-files-view'), icon(state.grid ? 'list' : 'grid'))
+  $('btn-files-new').disabled = !files
   setBusyMark($('btn-files-refresh'), filesLoading)
   $('file-search').disabled = !files
   patch($('files-list'), !files && !filesError ? skeletonHtml
@@ -781,16 +828,24 @@ function renderFiles() {
   markFiles()
 }
 
+const fileQuery = () => $('file-search').value.trim().toLowerCase()
+const matchesQuery = (item, query) => basename(item.path).toLowerCase().includes(query)
+const shownFiles = () => {
+  const query = fileQuery()
+  return (state.files ?? []).filter((item) => matchesQuery(item, query))
+}
+
 /** Hides the rows that do not match instead of drawing hundreds of them on every key. */
 function filterFiles() {
   const { files } = state
-  const query = $('file-search').value.trim().toLowerCase()
+  const query = fileQuery()
   let shown = 0
   if (files?.length) {
     const rows = $('files-list').children
     files.forEach((item, index) => {
-      const match = basename(item.path).toLowerCase().includes(query)
+      const match = matchesQuery(item, query)
       rows[index].hidden = !match
+      if (!match) state.selected.delete(item.path)
       if (match) shown++
     })
     $('files-none').hidden = shown > 0
@@ -799,33 +854,78 @@ function filterFiles() {
     : state.truncated ? t({ ko: `처음 ${files.length}개만 표시`, en: `First ${files.length} only` }) : t({ ko: `${files.length}개`, en: plural(files.length, 'item') })
 }
 
-/** The pressed button of a file shows the work; its other buttons wait. */
+/** Shows the selection, the rows waiting to be moved, and the work on a file: its pressed button spins and its other buttons wait. */
 function markFiles() {
-  for (const button of $('files-list').querySelectorAll('[data-file]')) {
-    const action = state.fileBusy.get(fileKey(state.activeId, button.dataset.path))
-    const pressed = Boolean(action) && [action, 'menu'].includes(button.dataset.file)
-    setBusyMark(button, pressed)
-    button.disabled = Boolean(action) && !pressed
+  const rows = [...$('files-list').querySelectorAll('li[data-path]')]
+  const focusable = rows.find((row) => row.dataset.path === state.cursor && !row.hidden) ?? rows.find((row) => !row.hidden)
+  for (const row of rows) {
+    const { path } = row.dataset
+    const action = state.fileBusy.get(fileKey(state.activeId, path))
+    row.setAttribute('aria-selected', String(state.selected.has(path)))
+    row.tabIndex = row === focusable ? 0 : -1
+    row.classList.toggle('waiting', Boolean(action) || state.cut.includes(path))
+    for (const button of row.querySelectorAll('[data-file]')) {
+      const pressed = Boolean(action) && [action, 'menu'].includes(button.dataset.file)
+      setBusyMark(button, pressed)
+      button.disabled = Boolean(action) && !pressed
+    }
   }
+}
+
+/** Only rows in view can be selected, so a search never leaves a hidden file in the next move or delete. */
+function setSelection(paths, cursor = paths.at(-1) ?? null) {
+  const shown = new Set(shownFiles().map((item) => item.path))
+  state.selected = new Set(paths.filter((path) => shown.has(path)))
+  state.anchor = state.cursor = cursor
+  markFiles()
+  publishSnapshot()
+}
+
+/** Like a file explorer: a click selects one, Ctrl adds or takes one away, Shift selects up to it. */
+function selectFile(path, { toggle = false, extend = false } = {}) {
+  const paths = shownFiles().map((item) => item.path)
+  const from = extend ? paths.indexOf(state.anchor) : -1
+  if (from >= 0) {
+    const { anchor } = state
+    const to = paths.indexOf(path)
+    setSelection(paths.slice(Math.min(from, to), Math.max(from, to) + 1), path)
+    state.anchor = anchor
+  } else if (toggle) {
+    const next = new Set(state.selected)
+    if (!next.delete(path)) next.add(path)
+    setSelection([...next], path)
+  } else setSelection([path])
+}
+
+function focusFile(path) {
+  const row = $('files-list').querySelector(`li[data-path="${CSS.escape(path)}"]`)
+  row?.focus({ preventScroll: true })
+  row?.scrollIntoView({ block: 'nearest' })
 }
 
 const closeText = t({ ko: '닫기', en: 'Close' })
 
 function renderUpload() {
-  const { upload, uploadFailure } = state
+  const { upload, uploadFailure, cut } = state
   const foot = $('files-foot')
   foot.className = `pane-foot${uploadFailure && !upload ? ' conai-alert destructive' : ''}`
   $('btn-files-upload').disabled = $('btn-files-pick-library').disabled = Boolean(upload)
   const elsewhere = upload && upload.pc.id !== state.activeId && esc(pcLabel(upload.pc))
+  const target = upload && esc(folderText(upload.folder))
+  const place = state.folder ? `<code>${esc(state.folder)}/</code>` : workspaceText
   patch(foot, upload
-    ? `<span class="upload-name">${elsewhere ? t({ ko: `${elsewhere}의 inbox에 올리는 중`, en: `Uploading to inbox on ${elsewhere}` }) : t({ ko: 'inbox에 올리는 중', en: 'Uploading to inbox' })} · ${upload.index + 1} / ${upload.total} · ${esc(upload.name)}</span>
+    ? `<span class="upload-name">${elsewhere ? t({ ko: `${elsewhere}의 ${target}에 올리는 중`, en: `Uploading to ${target} on ${elsewhere}` }) : t({ ko: `${target}에 올리는 중`, en: `Uploading to ${target}` })} · ${upload.index + 1} / ${upload.total} · ${esc(upload.name)}</span>
       <progress aria-label="${t({ ko: '전송 진행', en: 'Upload progress' })}" max="${upload.total}" ${upload.total > 1 ? `value="${upload.index}"` : ''}></progress>
       <button type="button" data-upload="stop">${t({ ko: '중지', en: 'Stop' })}</button>`
     : uploadFailure
       ? `${icon('alert')}<span title="${esc(uploadFailure.names)}">${esc(uploadFailure.text)}</span>
         ${uploadFailure.items.length ? `<button type="button" data-upload="retry">${t({ ko: '다시 올리기', en: 'Try again' })}</button>` : ''}
         <button type="button" class="conai-icon-button" data-upload="dismiss" data-tip="${closeText}" aria-label="${closeText}">${icon('close')}</button>`
-      : `<span>${t({ ko: '업로드 위치 <code>inbox/</code> · 파일당 최대 50 MiB', en: 'Uploads go to <code>inbox/</code> · up to 50 MiB per file' })}</span>`)
+    : cut.length
+      ? `<span class="upload-name">${t({ ko: `옮길 항목 ${cut.length}개`, en: `${plural(cut.length, 'item')} to move` })} · ${esc(listNames(cut.map(basename)))}</span>
+        <button type="button" data-cut="paste" ${movable(cut, state.folder).length ? '' : 'disabled'}>${pasteText}</button>
+        <button type="button" class="ghost" data-cut="cancel">${t({ ko: '취소', en: 'Cancel' })}</button>`
+      : `<span>${t({ ko: `업로드 위치 ${place} · 파일당 최대 50 MiB`, en: `Uploads go to ${place} · up to 50 MiB per file` })}</span>`)
 }
 
 async function refreshFiles(folder = state.folder) {
@@ -834,7 +934,7 @@ async function refreshFiles(folder = state.folder) {
   const fromList = $('files-list').contains(document.activeElement)
   if (folder !== state.folder) {
     $('file-search').value = ''
-    Object.assign(state, { folder, files: null, filesError: '', truncated: false })
+    Object.assign(state, { folder, files: null, filesError: '', truncated: false, selected: new Set(), anchor: null, cursor: null })
     $('files-scroll').scrollTop = 0
   }
   state.filesLoading = true
@@ -848,6 +948,8 @@ async function refreshFiles(folder = state.folder) {
       .sort((a, b) => Number(b.type === 'dir') - Number(a.type === 'dir'))
     state.truncated = result.truncated
     state.filesError = ''
+    const listed = new Set(state.files.map((item) => item.path))
+    state.selected = new Set([...state.selected].filter((path) => listed.has(path)))
   } catch (error) {
     if (request.signal.aborted) return
     if (state.files) fail(error, { key: 'files' })
@@ -856,7 +958,7 @@ async function refreshFiles(folder = state.folder) {
   state.filesLoading = false
   renderFiles()
   if (fromList && document.activeElement === document.body) {
-    const first = $('files-list').querySelector('button') ?? $('file-path').querySelector('button')
+    const first = $('files-list').querySelector('[tabindex="0"], button') ?? $('file-path').querySelector('button')
     first?.focus({ preventScroll: true })
   }
   publishSnapshot()
@@ -864,33 +966,34 @@ async function refreshFiles(folder = state.folder) {
 
 const listNames = (names) => names.slice(0, 3).join(', ') + (names.length > 3 ? t({ ko: ` 외 ${names.length - 3}개`, en: ` and ${names.length - 3} more` }) : '')
 
-/** Sends files from this computer, or (`fromLibrary`) library media, to the PC's inbox one after another. */
-async function sendFiles(items, fromLibrary = false) {
+/** Sends files from this computer, or (`fromLibrary`) library media, to a folder of the PC one after another. */
+async function sendFiles(items, fromLibrary = false, folder = state.folder) {
   if (state.upload || !items?.length) return
   const pc = activeInstance()
   const base = `${pcPath(pc.id)}/files`
   const startFolder = state.folder
   const nameOf = (item) => item.name || item.fileName || item.compositeHash.slice(0, 12)
-  const upload = state.upload = { pc, total: items.length, index: 0, name: nameOf(items[0]), stop: new AbortController() }
+  const upload = state.upload = { pc, folder, total: items.length, index: 0, name: nameOf(items[0]), stop: new AbortController() }
   state.uploadFailure = null
   renderUpload()
   publishSnapshot()
   const failed = []
+  const sent = []
   let done = 0
   try {
     if (!fromLibrary) {
-      // An inbox or a file that does not exist yet has nothing to replace.
+      // A folder or a file that does not exist yet has nothing to replace.
       const list = (query) => call(`${base}?${new URLSearchParams(query)}`).catch((error) => {
         if (error.status !== 404) throw error
         return { entries: [] }
       })
       const same = []
       try {
-        const inbox = await list({ path: 'inbox', depth: '1', limit: String(listLimit) })
-        const listed = new Set(inbox.entries.map((entry) => basename(entry.path)))
+        const there = await list({ path: folder, depth: '1', limit: String(listLimit) })
+        const listed = new Set(there.entries.map((entry) => basename(entry.path)))
         for (const item of items) {
           // A cut list may lack the name, so the PC is asked for that file.
-          if (listed.has(item.name) || (inbox.truncated && (await list({ path: `inbox/${item.name}` })).entries.length)) same.push(item)
+          if (listed.has(item.name) || (there.truncated && (await list({ path: joinPath(folder, item.name) })).entries.length)) same.push(item)
         }
       } catch (error) {
         // Nothing is sent while it is unknown what it would replace.
@@ -898,7 +1001,7 @@ async function sendFiles(items, fromLibrary = false) {
         return
       }
       if (same.length && !await ask({
-        title: t({ ko: `inbox에 같은 이름이 ${same.length}개 있어. 덮어쓸까?`, en: `Replace ${plural(same.length, 'file')} in inbox?` }),
+        title: t({ ko: `같은 이름이 ${same.length}개 있어. 덮어쓸까?`, en: `Replace ${plural(same.length, 'file')}?` }),
         description: `${listNames(same.map(nameOf))} · ${t({ ko: 'PC에 있던 파일은 되돌릴 수 없어.', en: 'What is on the PC now cannot be recovered.' })}`,
         confirmLabel: t({ ko: '덮어쓰기', en: 'Replace' }),
       })) return
@@ -909,17 +1012,18 @@ async function sendFiles(items, fromLibrary = false) {
       renderUpload()
       try {
         if (fromLibrary) {
-          await call(`${base}/push`, { ...jsonInit('POST', { compositeHash: item.compositeHash }), signal: upload.stop.signal })
+          await call(`${base}/push`, { ...jsonInit('POST', { compositeHash: item.compositeHash, remoteDir: folder }), signal: upload.stop.signal })
         } else if (item.size > maxFileBytes) {
           failed.push({ item, tooBig: true, text: t({ ko: '파일 하나는 50 MiB까지 보낼 수 있어.', en: 'A file can be 50 MiB at most.' }) })
           continue
         } else {
           const form = new FormData()
           form.append('file', item, item.name)
-          form.append('dir', 'inbox')
+          form.append('path', joinPath(folder, item.name))
           await call(`${base}/upload`, { method: 'POST', body: form, signal: upload.stop.signal })
         }
         done++
+        if (!fromLibrary) sent.push(joinPath(folder, item.name))
       } catch (error) {
         if (upload.stop.signal.aborted) break
         failed.push({ item, text: reason(error) })
@@ -931,7 +1035,7 @@ async function sendFiles(items, fromLibrary = false) {
     if (failed.length && here) {
       const names = failed.map(({ item }) => nameOf(item))
       state.uploadFailure = {
-        fromLibrary, items: failed.filter((entry) => !entry.tooBig).map((entry) => entry.item), names: names.join('\n'),
+        fromLibrary, folder, items: failed.filter((entry) => !entry.tooBig).map((entry) => entry.item), names: names.join('\n'),
         text: t({
           ko: `${done ? `${done}개는 올렸어. ` : ''}${failed.length}개를 못 올렸어: ${listNames(names)}. ${failed[0].text}`,
           en: `${done ? `${done} uploaded. ` : ''}${failed.length} failed: ${listNames(names)}. ${failed[0].text}`,
@@ -941,12 +1045,12 @@ async function sendFiles(items, fromLibrary = false) {
     renderUpload()
     publishSnapshot()
     const inView = here && state.tab === 'files' && state.folder === startFolder
-    if (done && inView) void refreshFiles('inbox')
+    if (done && inView) void refreshFiles().then(() => { if (folder === state.folder && sent.length) setSelection(sent.filter(entryOf)) })
     const stopped = upload.stop.signal.aborted
     if (stopped || (done && !failed.length) || (failed.length && !(here && state.tab === 'files'))) {
       notify(stopped ? t({ ko: `전송을 멈췄어. ${items.length}개 중 ${done}개를 올렸어.`, en: `Upload stopped. ${done} of ${plural(items.length, 'file')} uploaded.` })
         : failed.length ? t({ ko: `${pc.name}에 ${failed.length}개를 못 올렸어. ${failed[0].text}`, en: `Could not upload ${plural(failed.length, 'file')} to ${pc.name}. ${failed[0].text}` })
-        : t({ ko: `${pc.name}의 inbox에 ${done}개를 올렸어.`, en: `Uploaded ${plural(done, 'file')} to inbox on ${pc.name}.` }), { key: 'upload', ...(failed.length && !stopped && { tone: 'error' }) })
+        : t({ ko: `${pc.name}의 ${folderText(folder)}에 ${done}개를 올렸어.`, en: `Uploaded ${plural(done, 'file')} to ${folderText(folder)} on ${pc.name}.` }), { key: 'upload', ...(failed.length && !stopped && { tone: 'error' }) })
     }
   }
 }
@@ -959,61 +1063,391 @@ async function pickFromLibrary() {
   }
 }
 
-async function handleFile(action, path) {
-  const pc = activeInstance()
-  const name = basename(path)
-  const base = `${pcPath(pc.id)}/files`
-  const key = fileKey(pc.id, path)
-  if (state.asking || state.fileBusy.has(key)) return
-  if (action === 'delete' && !await ask({
-    title: t({ ko: '파일을 삭제할까?', en: 'Delete this file?' }),
-    description: t({ ko: `${pc.name}에서 /data/workspace/${path} 파일을 삭제해. 되돌릴 수 없어.`, en: `/data/workspace/${path} will be deleted from ${pc.name}. This cannot be undone.` }),
-    confirmLabel: t({ ko: '삭제', en: 'Delete' }),
-  })) return
-  const options = { key: `file:${key}` }
-  state.fileBusy.set(key, action)
+/** Runs one request per path and shows the work on its row. Nothing starts while one of them is still busy. */
+async function runEach(action, paths, work) {
+  const pcId = state.activeId
+  const done = []
+  const failed = []
+  const waiting = paths.filter((path) => state.fileBusy.has(fileKey(pcId, path)))
+  if (waiting.length) return { done, failed: waiting.map((path) => ({ path, text: t({ ko: '앞선 작업이 아직 안 끝났어. 끝난 뒤 다시 해줘.', en: 'Still busy with this item. Try again when it is done.' }) })) }
+  for (const path of paths) state.fileBusy.set(fileKey(pcId, path), action)
   markFiles()
-  try {
-    if (action === 'download') {
-      await api.app.download(`${base}/download?path=${encodeURIComponent(path)}`, name)
-    } else if (action === 'delete') {
-      await call(`${base}?path=${encodeURIComponent(path)}`, { method: 'DELETE' })
-      if (pc.id === state.activeId) {
-        const list = $('files-list')
-        const held = list.contains(document.activeElement)
-        const at = state.files?.findIndex((item) => item.path === path) ?? -1
-        const next = at < 0 ? undefined : state.files[at + 1] ?? state.files[at - 1]
-        state.files = state.files?.filter((item) => item.path !== path) ?? null
-        renderFiles()
-        if (held && next) list.querySelector(`.file-actions > :last-child[data-path="${CSS.escape(next.path)}"]`)?.focus({ preventScroll: true })
-      }
-      publishSnapshot()
-      notify(t({ ko: `${name} 파일을 삭제했어.`, en: `Deleted ${name}.` }), options)
-    } else {
-      const importToLibrary = action === 'library'
-      const result = await call(`${base}/pull`, jsonInit('POST', { remotePath: path, importToLibrary }))
-      const openStore = { action: { label: t({ ko: '파일함 열기', en: 'Open Files' }), run: () => api.navigation.open('/files') } }
-      if (importToLibrary && !result.composite_hash) {
-        fail(t({ ko: `${name}: 파일함에는 저장했는데 라이브러리에는 못 넣었어. 이미지나 영상 파일인지 확인해줘.`, en: `${name} is saved to Files, but could not be added to the Library. Check that it is an image or a video.` }), options)
-      } else {
-        notify(importToLibrary ? t({ ko: `${result.name} 파일을 라이브러리와 파일함에 저장했어.`, en: `Saved ${result.name} to the Library and Files.` })
-          : t({ ko: `${result.name} 파일을 파일함의 에이전트 PC / ${pc.id} 폴더에 저장했어.`, en: `Saved ${result.name} to Files, in 에이전트 PC / ${pc.id}.` }), { ...options, ...openStore })
-      }
+  for (const path of paths) {
+    try {
+      done.push({ path, result: await work(path) })
+    } catch (error) {
+      failed.push({ path, text: reason(error) })
     }
-  } catch (error) {
-    notify(`${name}: ${reason(error)}`, { ...options, tone: 'error' })
-  } finally {
-    state.fileBusy.delete(key)
+    state.fileBusy.delete(fileKey(pcId, path))
     markFiles()
   }
+  return { done, failed }
 }
 
-function openFileMenu(button) {
-  const { path } = button.dataset
-  openMenu(button, [{ heading: basename(path) }, ...actionsFor(path).flatMap(([action, label, glyph]) => [
-    action === 'delete' && '-',
-    { label, icon: icon(glyph), danger: action === 'delete', run: () => handleFile(action, path) },
-  ])], { label: basename(path) })
+const failedText = (failed) => `${listNames(failed.map(({ path }) => basename(path)))}: ${failed[0].text}`
+const notifyFailed = (failed) => failed.length && notify(failedText(failed), { key: 'files-failed', tone: 'error' })
+
+/** Reloads the open folder after a change, if the person is still in it, and selects what changed. */
+async function showChanged(pcId, folder, paths) {
+  if (pcId !== state.activeId || folder !== state.folder || state.tab !== 'files') return
+  await refreshFiles()
+  if (folder !== state.folder) return
+  const listed = paths.filter(entryOf)
+  if (!listed.length) return
+  setSelection(listed)
+  focusFile(listed[0])
+}
+
+/** Copies files to this computer, to Files, or to the Library. */
+async function saveFiles(action, paths) {
+  const pc = activeInstance()
+  const base = `${pcPath(pc.id)}/files`
+  const importToLibrary = action === 'library'
+  const { done, failed } = await runEach(action, paths, (path) => action === 'download'
+    ? api.app.download(`${base}/download?path=${encodeURIComponent(path)}`, basename(path))
+    : call(`${base}/pull`, jsonInit('POST', { remotePath: path, importToLibrary })))
+  notifyFailed(failed)
+  if (action === 'download' || !done.length) return
+  const partial = importToLibrary ? done.filter(({ result }) => !result.composite_hash) : []
+  if (partial.length) {
+    const names = listNames(partial.map(({ result }) => result.name))
+    fail(t({ ko: `${names}: 파일함에는 저장했는데 라이브러리에는 못 넣었어. 이미지나 영상 파일인지 확인해줘.`, en: `${names}: saved to Files, but could not be added to the Library. Check that it is an image or a video.` }), { key: 'files-saved' })
+    return
+  }
+  const what = done.length === 1 ? t({ ko: `${done[0].result.name} 파일을`, en: done[0].result.name }) : t({ ko: `파일 ${done.length}개를`, en: plural(done.length, 'file') })
+  notify(importToLibrary ? t({ ko: `${what} 라이브러리와 파일함에 저장했어.`, en: `Saved ${what} to the Library and Files.` })
+    : t({ ko: `${what} 파일함의 에이전트 PC / ${pc.id} 폴더에 저장했어.`, en: `Saved ${what} to Files, in 에이전트 PC / ${pc.id}.` }), {
+    key: 'files-saved', action: { label: t({ ko: '파일함 열기', en: 'Open Files' }), run: () => api.navigation.open('/files') },
+  })
+}
+
+const removeEntries = (paths) => {
+  const base = `${pcPath(state.activeId)}/files`
+  const folders = new Set(paths.filter((path) => entryOf(path)?.type === 'dir'))
+  return runEach('delete', paths, (path) => call(`${base}?${new URLSearchParams({ path, ...(folders.has(path) && { recursive: '1' }) })}`, { method: 'DELETE' }))
+}
+
+async function deleteFiles(paths) {
+  if (!paths.length || state.asking) return
+  const pc = activeInstance()
+  const { folder } = state
+  const single = paths.length === 1 ? entryOf(paths[0]) : null
+  const hasFolder = paths.some((path) => entryOf(path)?.type === 'dir')
+  if (!await ask({
+    title: !single ? t({ ko: `${paths.length}개를 삭제할까?`, en: `Delete ${plural(paths.length, 'item')}?` })
+      : hasFolder ? t({ ko: '폴더를 삭제할까?', en: 'Delete this folder?' }) : t({ ko: '파일을 삭제할까?', en: 'Delete this file?' }),
+    description: `${pc.name} · ${single ? `/data/workspace/${single.path}` : listNames(paths.map(basename))} · ${hasFolder
+      ? t({ ko: '폴더 안의 파일까지 모두 지워지고 되돌릴 수 없어.', en: 'Everything in the folder is deleted too. This cannot be undone.' })
+      : t({ ko: '되돌릴 수 없어.', en: 'This cannot be undone.' })}`,
+    confirmLabel: t({ ko: '삭제', en: 'Delete' }),
+  })) return
+  if (pc.id !== state.activeId) return
+  const order = shownFiles().map((item) => item.path)
+  const { done, failed } = await removeEntries(paths)
+  notifyFailed(failed)
+  if (!done.length) return
+  const gone = new Set(done.map(({ path }) => path))
+  state.cut = state.cut.filter((path) => ![...gone].some((item) => path === item || path.startsWith(`${item}/`)))
+  if (pc.id === state.activeId && folder === state.folder) {
+    const at = order.findIndex((path) => gone.has(path))
+    const next = order.slice(at).find((path) => !gone.has(path)) ?? order.slice(0, at).findLast((path) => !gone.has(path))
+    state.files = state.files?.filter((item) => !gone.has(item.path)) ?? null
+    setSelection([], next)
+    renderFiles()
+    renderUpload()
+    if (next) focusFile(next)
+  }
+  publishSnapshot()
+  notify(done.length === 1 ? t({ ko: `${basename(done[0].path)} 삭제했어.`, en: `Deleted ${basename(done[0].path)}.` })
+    : t({ ko: `${done.length}개를 삭제했어.`, en: `Deleted ${plural(done.length, 'item')}.` }), { key: 'files-changed' })
+}
+
+const pasteText = t({ ko: '여기로 이동', en: 'Move here' })
+/** The paths that can go into `folder`: not what is in it already, nor a folder into itself. */
+const movable = (paths, folder) => paths.filter((path) => folderOf(path) !== folder && folder !== path && !folder.startsWith(`${path}/`))
+const moveEntry = (pcId, from, to, overwrite = false) => call(`${pcPath(pcId)}/files/move`, jsonInit('POST', { from, to, overwrite }))
+
+async function moveFiles(paths, folder) {
+  const items = movable(paths, folder)
+  if (!items.length || state.asking) return
+  const pc = activeInstance()
+  const from = state.folder
+  const target = (path) => joinPath(folder, basename(path))
+  const taken = []
+  const { done, failed } = await runEach('move', items, async (path) => {
+    try {
+      await moveEntry(pc.id, path, target(path))
+    } catch (error) {
+      // Only a file can replace a file; folders are never merged.
+      if (error.status !== 409 || entryOf(path)?.type === 'dir' || !error.message.startsWith('같은 이름의 파일')) throw error
+      taken.push(path)
+    }
+  })
+  const moved = done.map(({ path }) => path).filter((path) => !taken.includes(path))
+  if (taken.length && pc.id === state.activeId && await ask({
+    title: t({ ko: `같은 이름이 ${taken.length}개 있어. 덮어쓸까?`, en: `Replace ${plural(taken.length, 'file')}?` }),
+    description: `${listNames(taken.map(basename))} · ${t({ ko: `${folderText(folder)}에 있던 파일은 되돌릴 수 없어.`, en: `What is in ${folderText(folder)} now cannot be recovered.` })}`,
+    confirmLabel: t({ ko: '덮어쓰기', en: 'Replace' }),
+  })) {
+    const again = await runEach('move', taken, (path) => moveEntry(pc.id, path, target(path), true))
+    moved.push(...again.done.map(({ path }) => path))
+    failed.push(...again.failed)
+  }
+  notifyFailed(failed)
+  if (pc.id !== state.activeId) return
+  state.cut = state.cut.filter((path) => !moved.includes(path))
+  renderUpload()
+  markFiles()
+  if (!moved.length) return
+  notify(t({ ko: `${folderText(folder)}에 ${moved.length}개를 옮겼어.`, en: `Moved ${plural(moved.length, 'item')} to ${folderText(folder)}.` }), { key: 'files-changed' })
+  await showChanged(pc.id, from, moved.map(target))
+}
+
+function setCut(paths) {
+  state.cut = paths
+  renderUpload()
+  markFiles()
+}
+
+/** Which opening of the name dialog a slow request belongs to: it must not close a later one. */
+let nameTurn = 0
+
+/** Asks for a name. `run` does the work and returns what to show after closing; its failure stays in the dialog so the name can be corrected. */
+function askName({ title, value = '', confirmLabel, run }) {
+  const turn = ++nameTurn
+  const dialog = $('name-dialog')
+  const input = $('name-input')
+  const problem = $('name-problem')
+  $('name-title').textContent = title
+  $('name-confirm').textContent = confirmLabel
+  input.value = value
+  problem.hidden = true
+  setBusyMark($('name-confirm'), false)
+  dialog.onsubmit = async (event) => {
+    event.preventDefault()
+    if ($('name-confirm').getAttribute('aria-busy') === 'true') return
+    setBusyMark($('name-confirm'), true)
+    try {
+      const name = checkName(input.value)
+      const show = name === value ? null : await run(name)
+      if (turn === nameTurn) dialog.close()
+      void show?.()
+    } catch (error) {
+      if (turn !== nameTurn || !dialog.open) return fail(error)
+      problem.textContent = reason(error)
+      problem.hidden = false
+    } finally {
+      if (turn === nameTurn) setBusyMark($('name-confirm'), false)
+    }
+  }
+  dialog.showModal()
+  const dot = value.lastIndexOf('.')
+  input.setSelectionRange(0, dot > 0 ? dot : value.length)
+}
+
+function checkName(raw) {
+  const name = raw.trim()
+  if (!name || name === '.' || name === '..' || /[/\\]/.test(name)) throw new Error(t({ ko: '이름을 입력해. /와 \\는 쓸 수 없어.', en: 'Enter a name without / or \\.' }))
+  return name
+}
+
+async function createFolder(name) {
+  const { activeId, folder } = state
+  const path = joinPath(folder, checkName(name))
+  await call(`${pcPath(activeId)}/files/mkdir`, jsonInit('POST', { path }))
+  return () => showChanged(activeId, folder, [path])
+}
+
+const newFolder = () => askName({ title: t({ ko: '새 폴더', en: 'New folder' }), confirmLabel: t({ ko: '만들기', en: 'Create' }), run: createFolder })
+
+function renameFile(path) {
+  const { activeId, folder } = state
+  askName({
+    title: t({ ko: '이름 바꾸기', en: 'Rename' }), value: basename(path), confirmLabel: t({ ko: '바꾸기', en: 'Rename' }),
+    run: async (name) => {
+      const target = joinPath(folderOf(path), name)
+      await moveEntry(activeId, path, target)
+      state.cut = state.cut.filter((item) => item !== path && !item.startsWith(`${path}/`))
+      renderUpload()
+      return () => showChanged(activeId, folder, [target])
+    },
+  })
+}
+
+function openFile(path) {
+  const entry = entryOf(path)
+  if (!entry) return
+  if (entry.type === 'dir') return refreshFiles(path)
+  openPreview($('preview'), shownFiles().filter((item) => item.type === 'file'), entry, {
+    icon, kindOf, name: (item) => basename(item.path), url: (item) => downloadPath(item.path), maxBytes: maxFileBytes,
+    fetch: (item, init) => api.app.fetch(downloadPath(item.path), init),
+    meta: (item) => `${formatBytes(item.size)} · ${formatDate(item.modifiedAt)}`,
+    download: (item) => saveFiles('download', [item.path]),
+    shown: (item) => setSelection([item.path]),
+    closed: (item) => focusFile(item.path),
+  })
+}
+
+function openFileMenu(anchor, paths) {
+  const entries = paths.map(entryOf).filter(Boolean)
+  if (!entries.length) return
+  const single = entries.length === 1 ? entries[0] : null
+  const key = (text) => coarse.matches ? undefined : text
+  const heading = single ? basename(single.path) : t({ ko: `${entries.length}개 선택`, en: `${entries.length} selected` })
+  // Folders stay on the PC: only files can be copied out of it.
+  const copies = entries.some((entry) => entry.type === 'dir') ? []
+    : fileActions.filter(([action]) => action !== 'delete' && (action !== 'library' || entries.every(isMedia)))
+  openMenu(anchor, [
+    { heading },
+    single && { label: t({ ko: '열기', en: 'Open' }), icon: icon(single.type === 'dir' ? 'folder' : 'eye'), hint: key('Enter'), run: () => openFile(single.path) },
+    copies.length && '-',
+    ...copies.map(([action, label, glyph]) => ({ label, icon: icon(glyph), run: () => saveFiles(action, paths) })),
+    '-',
+    single && { label: t({ ko: '이름 바꾸기', en: 'Rename' }), icon: icon('edit'), hint: key('F2'), run: () => renameFile(single.path) },
+    { label: t({ ko: '다른 폴더로 이동', en: 'Move to another folder' }), icon: icon('cut'), hint: key('Ctrl+X'), run: () => setCut(paths) },
+    '-',
+    { label: t({ ko: '삭제', en: 'Delete' }), icon: icon('trash'), hint: key('Delete'), danger: true, run: () => deleteFiles(paths) },
+  ], { label: heading })
+}
+
+function openFolderMenu(anchor) {
+  openMenu(anchor, [
+    { label: t({ ko: '새 폴더', en: 'New folder' }), icon: icon('folder-plus'), run: newFolder },
+    { label: t({ ko: '파일 올리기', en: 'Upload files' }), icon: icon('upload'), disabled: Boolean(state.upload), run: () => $('files-input').click() },
+    state.cut.length && { label: pasteText, icon: icon('cut'), hint: coarse.matches ? undefined : 'Ctrl+V', disabled: !movable(state.cut, state.folder).length, run: () => moveFiles(state.cut, state.folder) },
+    '-',
+    { label: t({ ko: '새로고침', en: 'Refresh' }), icon: icon('refresh'), run: () => refreshFiles() },
+  ], { label: folderText(state.folder) })
+}
+
+function toggleView() {
+  state.grid = !state.grid
+  remember(viewKey, state.grid ? 'grid' : 'list')
+  renderFiles()
+}
+
+function onFileKey(event) {
+  if (!state.files || event.altKey || event.target.closest('input, dialog, .conai-menu')) return
+  const { key } = event
+  const control = event.ctrlKey || event.metaKey
+  const paths = shownFiles().map((item) => item.path)
+  const chosen = [...state.selected]
+  const at = paths.indexOf(state.cursor)
+  const run = (work) => { event.preventDefault(); work() }
+  if (control) {
+    if (key.toLowerCase() === 'a') run(() => setSelection(paths, state.cursor))
+    if (key.toLowerCase() === 'x' && chosen.length) run(() => setCut(chosen))
+    if (key.toLowerCase() === 'v' && state.cut.length) run(() => moveFiles(state.cut, state.folder))
+    return
+  }
+  if (event.target.closest('button')) return
+  if (key === 'Enter' && at >= 0) return run(() => openFile(paths[at]))
+  if (key === ' ' && at >= 0) return run(() => selectFile(paths[at], { toggle: true }))
+  if (key === 'F2' && chosen.length === 1) return run(() => renameFile(chosen[0]))
+  if (key === 'Delete' && chosen.length) return run(() => deleteFiles(chosen))
+  if (key === 'Backspace' && state.folder) return run(() => refreshFiles(folderOf(state.folder)))
+  if (key === 'Escape' && (chosen.length || state.cut.length)) return run(() => { if (chosen.length) setSelection([], state.cursor); else setCut([]) })
+  const rows = [...$('files-list').querySelectorAll('li[data-path]:not([hidden])')]
+  const columns = state.grid ? rows.filter((row) => row.offsetTop === rows[0].offsetTop).length : 1
+  const step = { ArrowDown: columns, ArrowUp: -columns, ...(state.grid && { ArrowRight: 1, ArrowLeft: -1 }) }[key]
+  const next = key === 'Home' ? 0 : key === 'End' ? paths.length - 1
+    : step === undefined ? -1 : at < 0 ? 0 : at + step < 0 || at + step >= paths.length ? at : at + step
+  if (next < 0 || !paths.length) return
+  run(() => { selectFile(paths[next], { extend: event.shiftKey }); focusFile(paths[next]) })
+}
+
+const dragType = 'application/x-conai-agent-pc'
+/** The rows being dragged. A list redrawn during a drag loses its `dragend`, so the drag itself says whether it is ours. */
+const ownDrag = (event) => event.dataTransfer.types.includes(dragType) ? state.dragging : null
+
+/** Where a drag would land: a folder row or a folder of the path, and for files of this computer also the open folder. */
+function dropTarget(event) {
+  const own = ownDrag(event)
+  if (!own && (!event.dataTransfer.types.includes('Files') || state.upload || !state.files)) return null
+  const element = event.target.closest('#file-path [data-folder], li[data-kind="folder"]') ?? (own ? null : $('files-scroll'))
+  if (!element) return null
+  const folder = element.dataset.folder ?? element.dataset.path ?? state.folder
+  return own && !movable(own, folder).length ? null : { element, folder }
+}
+
+function markDrop(element) {
+  for (const marked of document.querySelectorAll('.drop')) if (marked !== element) marked.classList.remove('drop')
+  element?.classList.add('drop')
+}
+
+function dropFiles(event) {
+  const target = dropTarget(event)
+  const own = ownDrag(event)
+  state.dragging = null
+  markDrop(null)
+  if (!target) return
+  if (own) return moveFiles(own, target.folder)
+  const items = [...event.dataTransfer.items].filter((item) => item.kind === 'file')
+  const files = items.filter((item) => !item.webkitGetAsEntry?.()?.isDirectory).map((item) => item.getAsFile()).filter(Boolean)
+  if (files.length < items.length) notify(t({ ko: '폴더는 올릴 수 없어. 안의 파일을 골라서 끌어와.', en: 'Folders cannot be uploaded. Drag the files in them instead.' }), { key: 'files-failed', tone: 'error' })
+  return sendFiles(files, false, target.folder)
+}
+
+function bindFileEvents() {
+  const view = $('view-files')
+  const area = $('files-scroll')
+  const rowAt = (event) => event.target.closest('li[data-path]')
+  area.addEventListener('click', (event) => {
+    if (event.target.closest('button')) return
+    const row = rowAt(event)
+    if (!row) return void (state.selected.size && setSelection([]))
+    if (event.pointerType === 'touch') return void openFile(row.dataset.path)
+    selectFile(row.dataset.path, { toggle: event.ctrlKey || event.metaKey, extend: event.shiftKey })
+  })
+  area.addEventListener('dblclick', (event) => {
+    const row = rowAt(event)
+    if (row && !event.target.closest('button') && !event.ctrlKey && !event.metaKey && !event.shiftKey) void openFile(row.dataset.path)
+  })
+  area.addEventListener('contextmenu', (event) => {
+    if (!state.files) return
+    event.preventDefault()
+    const row = rowAt(event)
+    const point = { x: event.clientX, y: event.clientY }
+    if (!row) { setSelection([]); openFolderMenu(point); return }
+    if (!state.selected.has(row.dataset.path)) selectFile(row.dataset.path)
+    openFileMenu(point, [...state.selected])
+  })
+  view.addEventListener('keydown', onFileKey)
+  // An image the PC sent no picture for shows its icon; error events do not bubble.
+  area.addEventListener('error', (event) => {
+    const { target } = event
+    if (target.tagName !== 'IMG') return
+    state.noPicture.add(target.getAttribute('src'))
+    const kind = rowAt(event)?.dataset.kind
+    target.parentElement.innerHTML = icon(kind)
+  }, true)
+  area.addEventListener('dragstart', (event) => {
+    const row = rowAt(event)
+    if (!row) return
+    if (!state.selected.has(row.dataset.path)) selectFile(row.dataset.path)
+    state.dragging = [...state.selected]
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData(dragType, '1')
+  })
+  area.addEventListener('dragend', () => { state.dragging = null; markDrop(null) })
+  view.addEventListener('dragover', (event) => {
+    const target = dropTarget(event)
+    markDrop(target?.element)
+    if (!target) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = ownDrag(event) ? 'move' : 'copy'
+  })
+  view.addEventListener('dragleave', (event) => { if (!view.contains(event.relatedTarget)) markDrop(null) })
+  view.addEventListener('drop', (event) => { event.preventDefault(); void dropFiles(event) })
+  // A file dropped beside the list would replace this page with that file.
+  for (const name of ['dragover', 'drop']) {
+    window.addEventListener(name, (event) => {
+      if (event.defaultPrevented || !event.dataTransfer?.types.includes('Files')) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'none'
+    })
+  }
+  $('name-cancel').addEventListener('click', () => $('name-dialog').close())
 }
 
 const routineStates = {
@@ -1240,7 +1674,7 @@ function bindEvents() {
   $('workspace').addEventListener('click', (event) => {
     const button = event.target.closest('button')
     if (!button || state.busy) return
-    const { go, topic, open, thread, folder, file, path, upload } = button.dataset
+    const { go, topic, open, thread, folder, file, path, upload, cut } = button.dataset
     if (topic) switchTab('guide', topic)
     if (go) switchTab(go)
     if (open || thread) {
@@ -1250,15 +1684,21 @@ function bindEvents() {
       void (thread ? api.navigation.openChat(Number(thread)) : api.navigation.open(open)).catch(fail)
     }
     if (folder !== undefined) void refreshFiles(folder)
-    if (file === 'menu') openFileMenu(button)
-    else if (file) void handleFile(file, path)
+    if (file) {
+      if (!state.selected.has(path)) selectFile(path)
+      if (file === 'menu') openFileMenu(button, [...state.selected])
+      else if (file === 'delete') void deleteFiles([path])
+      else void saveFiles(file, [path])
+    }
+    if (cut === 'paste') void moveFiles(state.cut, state.folder)
+    if (cut === 'cancel') setCut([])
     if (upload === 'stop') state.upload?.stop.abort()
-    if (upload === 'retry') void sendFiles(state.uploadFailure.items, state.uploadFailure.fromLibrary)
+    if (upload === 'retry') void sendFiles(state.uploadFailure.items, state.uploadFailure.fromLibrary, state.uploadFailure.folder)
     if (upload === 'dismiss') { state.uploadFailure = null; renderUpload() }
     if (button.hasAttribute('data-reconnect')) void reconnect()
     if (button.id === 'btn-path-more') openPathMenu()
     if (button.id === 'btn-files-retry') void refreshFiles()
-    if (button.id === 'btn-search-clear') { $('file-search').value = ''; filterFiles(); $('file-search').focus() }
+    if (button.id === 'btn-search-clear') { $('file-search').value = ''; filterFiles(); markFiles(); $('file-search').focus() }
     if (button.id === 'btn-routines-retry') { state.routinesError = ''; void refreshRoutines(); $('btn-routines-refresh').focus() }
     if (button.id === 'btn-guide-apply') void openCreatePc(state.topic)
     if (button.hasAttribute('data-copy')) void copyCode(button)
@@ -1274,7 +1714,10 @@ function bindEvents() {
   on('btn-check-setup', () => checkConnection(true))
   on('btn-install-help', () => switchTab('guide', state.draft.env))
   on('btn-empty-add', () => { if (creating()) switchTab('setup'); else void openCreatePc() })
-  on('btn-files-refresh', () => refreshFiles())
+  bindFileEvents()
+  on('btn-files-refresh', () => { state.noPicture.clear(); void refreshFiles() })
+  on('btn-files-new', newFolder)
+  on('btn-files-view', toggleView)
   on('btn-files-upload', () => $('files-input').click())
   on('btn-files-pick-library', pickFromLibrary)
   on('btn-routines-refresh', refreshRoutines)
@@ -1297,7 +1740,7 @@ function bindEvents() {
     publishSnapshot()
   })
   $('guide-select').addEventListener('change', (event) => switchTab('guide', event.target.value))
-  $('file-search').addEventListener('input', filterFiles)
+  $('file-search').addEventListener('input', () => { filterFiles(); markFiles(); publishSnapshot() })
   $('files-input').addEventListener('change', (event) => {
     const files = [...event.target.files]
     event.target.value = ''
@@ -1308,7 +1751,7 @@ function bindEvents() {
     event.preventDefault()
     void saveSetup(!$('btn-save-setup').hidden)
   })
-  narrow.addEventListener('change', () => { if (state.tab === 'files') renderFiles() })
+  for (const media of [narrow, coarse]) media.addEventListener('change', () => { if (state.tab === 'files') renderFiles() })
 }
 
 function renderStartup(message = '', retry = true) {
@@ -1333,6 +1776,7 @@ async function loadInstances() {
     resume = sessionStorage.getItem(returnToRoutines)
     sessionStorage.removeItem(returnToRoutines)
     last = localStorage.getItem(lastPc)
+    state.grid = localStorage.getItem(viewKey) === 'grid'
   } catch { /* Open the first PC when storage is disabled. */ }
   const find = (id) => state.instances.find((item) => item.id === id)
   const routinesPc = find(resume)
@@ -1357,6 +1801,17 @@ async function boot() {
     if (!$('startup').hidden) throw new Error(t({ ko: 'PC 목록에 접근할 수 없어.', en: 'The PC list is not available.' }))
     if (state.busy || state.asking) throw new Error(t({ ko: '진행 중인 작업을 먼저 마쳐줘.', en: 'Finish the work in progress first.' }))
   }
+  /** A chat changes only what the open folder shows. */
+  function requireItems(items) {
+    requireAccess()
+    if (state.tab !== 'files' || !state.files) throw new Error(t({ ko: '파일 탭을 먼저 열어줘.', en: 'Open the Files tab first.' }))
+    const missing = items.find((path) => !entryOf(path))
+    if (missing !== undefined) throw new Error(t({ ko: `열린 폴더에 없는 항목이야: ${missing}`, en: `Not in the open folder: ${missing}` }))
+  }
+  async function finishItems({ failed }) {
+    await refreshFiles()
+    if (failed.length) throw new Error(failedText(failed))
+  }
   api = await connectPlugin({
     'agent-pc.select_instance': async ({ id, tab, topic } = {}) => {
       requireAccess()
@@ -1377,6 +1832,34 @@ async function boot() {
       requireAccess()
       if (!activeInstance()) throw new Error(t({ ko: '다시 연결할 PC가 없어.', en: 'There is no PC to reconnect.' }))
       switchTab('display', undefined, true)
+    },
+    'agent-pc.open_item': async ({ location }) => {
+      requireAccess()
+      if (!activeInstance()) throw new Error(t({ ko: '먼저 PC를 선택해줘.', en: 'Choose a PC first.' }))
+      if (state.tab !== 'files') await switchTab('files')
+      const path = location.replace(/^\/+|\/+$/g, '')
+      $('preview').close()
+      await refreshFiles(folderOf(path))
+      if (state.filesError) throw new Error(state.filesError)
+      if (!path) return
+      if (!entryOf(path)) throw new Error(t({ ko: '그 파일이나 폴더가 없어.', en: 'This file or folder does not exist.' }))
+      await openFile(path)
+    },
+    'agent-pc.make_folder': async ({ name }) => {
+      requireItems([])
+      await (await createFolder(name))()
+    },
+    'agent-pc.move_items': async ({ items, destination, name }) => {
+      requireItems(items)
+      if (name !== undefined && items.length !== 1) throw new Error(t({ ko: '이름은 한 항목만 바꿀 수 있어.', en: 'Only one item can be renamed at a time.' }))
+      const pcId = state.activeId
+      const folder = destination?.replace(/^\/+|\/+$/g, '')
+      const target = (path) => joinPath(folder ?? folderOf(path), name === undefined ? basename(path) : checkName(name))
+      await finishItems(await runEach('move', items, (path) => moveEntry(pcId, path, target(path))))
+    },
+    'agent-pc.delete_items': async ({ items }) => {
+      requireItems(items)
+      await finishItems(await removeEntries(items))
     },
   })
   buildGuideMenu()

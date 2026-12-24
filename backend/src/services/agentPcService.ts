@@ -382,6 +382,10 @@ export function describeAgentPcRefusal(status: number, detail = ''): string {
   if (/^\s*</.test(detail)) return '이 주소는 에이전트 PC가 아니야. 연결 설정의 MCP 주소를 확인해줘.';
   // A missing file is named ("File not found: …"); this is a container without the file API.
   if (status === 404 && detail.trim() === 'Not found') return '이 에이전트 PC 컨테이너는 이전 버전이라 파일을 다룰 수 없어. 컨테이너를 업데이트해줘.';
+  // The same for one that can only list and transfer: it knows neither the new requests nor deleting a folder.
+  if (status === 405 || /Cannot delete directory through/.test(detail)) return '이 에이전트 PC 컨테이너는 이전 버전이라 이 작업을 할 수 없어. 컨테이너를 업데이트해줘.';
+  if (status === 409) return /^A folder/.test(detail) ? '같은 이름의 폴더가 이미 있어.' : '같은 이름의 파일이 이미 있어.';
+  if (/into itself/.test(detail)) return '폴더를 자기 안으로 옮길 수 없어.';
   if (status === 404 || /ENOENT|no such file/i.test(detail)) return '그 파일이나 폴더가 없어. 이미 지워졌을 수 있어.';
   return `에이전트 PC가 요청을 처리하지 못했어 (HTTP ${status}).`;
 }

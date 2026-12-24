@@ -3,6 +3,7 @@ import fsp from 'fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import path from 'path';
+import pLimit from 'p-limit';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Response } from 'express';
@@ -33,7 +34,7 @@ import {
 } from './fileStoreAccess';
 import { ensureFileStoreDirectories, fileStoreIncoming } from './fileStorePaths';
 import { FileDiscoveryService } from './folderScan/fileDiscoveryService';
-import { filePreviewMime } from './fileStorePreview';
+import { filePreviewMime, renderPreviewWebp } from './fileStorePreview';
 import { resolveMcpTargetGroup } from '../mcp/tools/mcpTargetGroup';
 import { saveStoredFileToLibrary } from './fileLibraryTransfer';
 import { findLibraryMedia } from './sprite/spriteLibrary';
@@ -127,8 +128,9 @@ function buildFilesEndpoint(instance: AgentPcInstanceConfig, pathname: string, q
   return base;
 }
 
+/** Spaces and backslashes are part of a Linux file name: changing them would reach another file. */
 function validateRemotePath(raw: string): string {
-  const normalized = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  const normalized = raw.replace(/^\/+/, '');
   if (!normalized || normalized === '.' || normalized.includes('\0')) {
     throw new AgentPcError('/data/workspace 안의 상대 경로를 적어줘.');
   }
@@ -165,13 +167,14 @@ function refusal(status: number, body: string): AgentPcError {
 }
 
 /** `fetch` to the Agent PC's file API; a refusal or an unreachable PC throws one readable sentence. */
-async function requestAgentPc(url: URL, method: 'GET' | 'DELETE', auth: string | null): Promise<globalThis.Response> {
+async function requestAgentPc(url: URL, method: 'GET' | 'POST' | 'DELETE', auth: string | null, signal?: AbortSignal): Promise<globalThis.Response> {
+  const timeout = AbortSignal.timeout(TRANSFER_TIMEOUT_MS);
   let response: globalThis.Response;
   try {
     response = await fetch(url, {
       method,
       headers: auth ? { Authorization: auth } : undefined,
-      signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
   } catch (error) {
     throw new AgentPcError(describeAgentPcNetworkError(error), 502);
@@ -186,7 +189,7 @@ export async function listAgentPcFiles(
 ): Promise<AgentPcFileListResult> {
   const instance = resolveInstance(instanceId);
   const url = buildFilesEndpoint(instance, '/files/list', {
-    path: options.path?.trim() || '',
+    path: options.path ?? '',
     depth: String(options.depth ?? 3),
     limit: String(options.limit ?? 200),
   });
@@ -206,19 +209,50 @@ export async function listAgentPcFiles(
   };
 }
 
-export async function deleteAgentPcFile(instanceId: string | undefined, remotePath: string): Promise<{ instanceId: string; path: string }> {
+/** Deletes a file, or with `recursive` a folder and everything in it. */
+export async function deleteAgentPcFile(
+  instanceId: string | undefined,
+  remotePath: string,
+  recursive = false,
+): Promise<{ instanceId: string; path: string }> {
   const instance = resolveInstance(instanceId);
   const safePath = validateRemotePath(remotePath);
-  const url = buildFilesEndpoint(instance, '/files', { path: safePath });
+  const url = buildFilesEndpoint(instance, '/files', { path: safePath, recursive: recursive ? '1' : '' });
   await requestAgentPc(url, 'DELETE', mcpAuthHeaderOf(instance));
   return { instanceId: instance.id, path: safePath };
 }
 
-/** Stream a file from the Agent PC container straight to an authenticated admin HTTP response. */
+export async function createAgentPcFolder(instanceId: string, remotePath: string): Promise<{ instanceId: string; path: string }> {
+  const instance = resolveInstance(instanceId);
+  const safePath = validateRemotePath(remotePath);
+  await requestAgentPc(buildFilesEndpoint(instance, '/files/mkdir', { path: safePath }), 'POST', mcpAuthHeaderOf(instance));
+  return { instanceId: instance.id, path: safePath };
+}
+
+/** Moves or renames a file or folder. A taken name is a 409; `overwrite` replaces a file with a file, never a folder. */
+export async function moveAgentPcFile(
+  instanceId: string,
+  from: string,
+  to: string,
+  overwrite = false,
+): Promise<{ instanceId: string; path: string }> {
+  const instance = resolveInstance(instanceId);
+  const target = validateRemotePath(to);
+  const url = buildFilesEndpoint(instance, '/files/move', {
+    from: validateRemotePath(from),
+    to: target,
+    overwrite: overwrite ? '1' : '',
+  });
+  await requestAgentPc(url, 'POST', mcpAuthHeaderOf(instance));
+  return { instanceId: instance.id, path: target };
+}
+
+/** Stream a file from the Agent PC container straight to an authenticated admin HTTP response. `range` lets a player seek. */
 export function streamAgentPcFileDownload(
   instanceId: string,
   remotePath: string,
   res: Response,
+  range?: string,
 ): void {
   const instance = resolveInstance(instanceId);
   const safePath = validateRemotePath(remotePath);
@@ -233,12 +267,13 @@ export function streamAgentPcFileDownload(
       headers: {
         host: url.host,
         ...(auth ? { authorization: auth } : {}),
+        ...(range ? { range } : {}),
       },
       timeout: TRANSFER_TIMEOUT_MS,
     },
     (upstreamRes) => {
       const status = upstreamRes.statusCode ?? 502;
-      if (status !== 200) {
+      if (status !== 200 && status !== 206) {
         const chunks: Buffer[] = [];
         upstreamRes.on('data', (c: Buffer) => chunks.push(c));
         upstreamRes.on('end', () => {
@@ -260,7 +295,9 @@ export function streamAgentPcFileDownload(
       if (upstreamRes.headers['content-disposition']) {
         headers['Content-Disposition'] = String(upstreamRes.headers['content-disposition']);
       }
-      res.writeHead(200, headers);
+      if (upstreamRes.headers['accept-ranges']) headers['Accept-Ranges'] = String(upstreamRes.headers['accept-ranges']);
+      if (upstreamRes.headers['content-range']) headers['Content-Range'] = String(upstreamRes.headers['content-range']);
+      res.writeHead(status, headers);
       upstreamRes.pipe(res);
     },
   );
@@ -368,6 +405,63 @@ function ensureSharedAgentPcFolder(owner: string, instanceId: string): string {
   return sub.kind === 'folder' ? sub.id : rootFolder.id;
 }
 
+/** Downloads a file of the Agent PC into a new staging folder. The caller removes `staging`; a failed download removes it here. */
+async function stageAgentPcFile(
+  instance: AgentPcInstanceConfig,
+  safePath: string,
+  signal?: AbortSignal,
+): Promise<{ staging: string; stagedPath: string; totalBytes: number }> {
+  const url = buildFilesEndpoint(instance, '/files/download', { path: safePath });
+  const response = await requestAgentPc(url, 'GET', mcpAuthHeaderOf(instance), signal);
+  if (!response.body) throw refusal(502, '');
+  const declaredLen = Number(response.headers.get('content-length') || 0);
+  if (Number.isFinite(declaredLen) && declaredLen > AGENT_PC_MAX_TRANSFER_BYTES) {
+    throw new AgentPcError(TOO_LARGE, 413);
+  }
+
+  ensureFileStoreDirectories();
+  const staging = await fsp.mkdtemp(path.join(fileStoreIncoming, 'agentpc-'));
+  const stagedPath = path.join(staging, 'download.part');
+  try {
+    let totalBytes = 0;
+    const nodeStream = Readable.fromWeb(response.body as import('node:stream/web').ReadableStream);
+    const out = fs.createWriteStream(stagedPath);
+    nodeStream.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > AGENT_PC_MAX_TRANSFER_BYTES) {
+        nodeStream.destroy(new AgentPcError(TOO_LARGE, 413));
+      }
+    });
+    await pipeline(nodeStream, out);
+    return { staging, stagedPath, totalBytes };
+  } catch (error) {
+    await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+/** Opening a folder asks for a picture per row; each one copies its original here first. */
+const thumbnailSlots = pLimit(4);
+
+/** A small WebP picture of an image or video on the Agent PC. Nothing is kept: the browser caches it by the file's version. */
+export function renderAgentPcThumbnail(instanceId: string, remotePath: string, signal: AbortSignal): Promise<Buffer> {
+  const instance = resolveInstance(instanceId);
+  const safePath = validateRemotePath(remotePath);
+  return thumbnailSlots(async () => {
+    signal.throwIfAborted();
+    const { staging, stagedPath } = await stageAgentPcFile(instance, safePath, signal);
+    try {
+      const mime = await filePreviewMime({ name: path.basename(safePath), mimeType: null }, stagedPath);
+      if (!mime || !/^(image|video)\//.test(mime)) throw new AgentPcError('썸네일을 만들 수 없는 파일이야.', 415);
+      const output = path.join(staging, 'thumbnail.webp');
+      await renderPreviewWebp(stagedPath, mime, output);
+      return await fsp.readFile(output);
+    } finally {
+      await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+}
+
 /**
  * Pull a binary/text file from an Agent PC's `/data/workspace` straight into CoNAI's shared file store,
  * and optionally import images/videos into CoNAI's library so they display inline in chat.
@@ -390,30 +484,8 @@ export async function pullAgentPcFileToConai(options: {
   const desiredName = sanitizeFileName(options.fileName?.trim() || path.basename(safePath));
   assertFileTypeAllowed(desiredName, canStoreAnyFileType(options.requester));
 
-  const url = buildFilesEndpoint(instance, '/files/download', { path: safePath });
-  const response = await requestAgentPc(url, 'GET', mcpAuthHeaderOf(instance));
-  if (!response.body) throw refusal(502, '');
-  const declaredLen = Number(response.headers.get('content-length') || 0);
-  if (Number.isFinite(declaredLen) && declaredLen > AGENT_PC_MAX_TRANSFER_BYTES) {
-    throw new AgentPcError(TOO_LARGE, 413);
-  }
-
-  ensureFileStoreDirectories();
-  const staging = await fsp.mkdtemp(path.join(fileStoreIncoming, 'agentpc-'));
-  const stagedPath = path.join(staging, 'download.part');
-
+  const { staging, stagedPath, totalBytes } = await stageAgentPcFile(instance, safePath);
   try {
-    let totalBytes = 0;
-    const nodeStream = Readable.fromWeb(response.body as import('node:stream/web').ReadableStream);
-    const out = fs.createWriteStream(stagedPath);
-    nodeStream.on('data', (chunk: Buffer) => {
-      totalBytes += chunk.length;
-      if (totalBytes > AGENT_PC_MAX_TRANSFER_BYTES) {
-        nodeStream.destroy(new AgentPcError(TOO_LARGE, 413));
-      }
-    });
-    await pipeline(nodeStream, out);
-
     const parentId =
       options.folderId !== undefined
         ? options.folderId
@@ -487,6 +559,8 @@ export async function pushConaiFileToAgentPc(options: {
   instanceId?: string;
   profileId?: number;
   remotePath?: string;
+  /** The folder for a file that keeps its own name ('' is /data/workspace); `inbox` when both are left out. */
+  remoteDir?: string;
   requester: McpRequester | undefined;
   threadId?: number;
   contentLimit?: number | null;
@@ -579,7 +653,7 @@ export async function pushConaiFileToAgentPc(options: {
 
   const targetRemotePath = options.remotePath?.trim()
     ? validateRemotePath(options.remotePath)
-    : `inbox/${sanitizeFileName(sourceName)}`;
+    : validateRemotePath(`${options.remoteDir ?? 'inbox'}/${sanitizeFileName(sourceName)}`);
 
   return uploadLocalFileToAgentPc(resolveInstance(options.instanceId, options.profileId).id, targetRemotePath, localPath, sourceName);
 }
