@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useLocation, useNavigationType } from 'react-router-dom'
 import { createRandomUuid } from '@/lib/random-uuid'
 
 interface UseOverlayBackCloseOptions {
@@ -10,11 +11,26 @@ interface UseOverlayBackCloseOptions {
    * the entry it left there instead of stacking another. Without it every opening gets an entry of its own.
    */
   entryName?: string
+  /** With `entryName`: browser forward came back to the entry after back closed the screen, so it shows again. */
+  onReopen?: () => void
+}
+
+/** Starts the id of an entry without an `entryName`: nothing shows it again once its overlay is gone. */
+const UNNAMED_ENTRY = 'opening:'
+/** The entry of every open overlay, the top one last, and where the page stood when it was added. */
+const heldEntries = new Map<string, { index: number | undefined; href: string }>()
+/** Entries left behind below a page opened from their overlay. */
+const entriesBelowPage = new Set<string>()
+/** The router's index of the page on screen (see `useOverlayHistory`); the overlays opened on it share it. */
+let pageIndex: number | undefined
+
+function readHistoryState() {
+  return (window.history.state ?? {}) as { idx?: number; __conaiOverlayBackClose?: string }
 }
 
 /** Whether the page stands on the history entry of the overlay with this `entryName`. */
 export function isOnOverlayEntry(entryName: string) {
-  return (window.history.state as { __conaiOverlayBackClose?: string } | null)?.__conaiOverlayBackClose === entryName
+  return readHistoryState().__conaiOverlayBackClose === entryName
 }
 
 const overlayRewinds = new WeakSet<PopStateEvent>()
@@ -25,9 +41,13 @@ let isRewinding = false
 // Chromium calls the popstate listeners of window in the order they were added, capture or not.
 if (typeof window !== 'undefined') {
   window.addEventListener('popstate', (event) => {
-    if (!isRewinding) return
-    isRewinding = false
-    overlayRewinds.add(event)
+    const isRewind = isRewinding
+    if (isRewind) {
+      isRewinding = false
+      overlayRewinds.add(event)
+    }
+    // Same address, so the router reports no move.
+    if (readHistoryState().idx === pageIndex) stepOverGoneEntry(isRewind)
   }, true)
 }
 
@@ -40,17 +60,57 @@ function rewindOverlayEntry() {
 let pendingOverlayHandoff: string | null = null
 
 /**
+ * On the entry of an overlay that is gone nothing shows, and back would do nothing: go on to the page opened from the
+ * overlay, or back to the page below it.
+ */
+function stepOverGoneEntry(cameBack: boolean) {
+  const entryId = readHistoryState().__conaiOverlayBackClose
+  if (!entryId?.startsWith(UNNAMED_ENTRY) || heldEntries.has(entryId) || entryId === pendingOverlayHandoff) return
+  if (cameBack) entriesBelowPage.add(entryId)
+  if (!cameBack && entriesBelowPage.has(entryId)) window.history.forward()
+  else rewindOverlayEntry()
+}
+
+/**
+ * Keep the overlays' history entries right as the router moves between pages. Used once, in the app shell. It runs after
+ * the router took the step, so a step held back by an unsaved-changes question is left alone.
+ */
+export function useOverlayHistory() {
+  const location = useLocation()
+  const navigationType = useNavigationType()
+
+  useEffect(() => {
+    const state = readHistoryState()
+    const cameBack = pageIndex !== undefined && state.idx !== undefined && state.idx < pageIndex
+    pageIndex = state.idx
+    if (isRewinding) return
+    if (state.__conaiOverlayBackClose) {
+      stepOverGoneEntry(cameBack)
+      return
+    }
+
+    // A link to the page that is open already replaces the entry's state, id and all. After a back press the overlay
+    // still holds its entry here: the router hears of the step first.
+    const [topId, top] = [...heldEntries].at(-1) ?? []
+    if (navigationType === 'REPLACE' && top && top.index === state.idx && top.href === window.location.href) {
+      window.history.replaceState({ ...state, __conaiOverlayBackClose: topId }, '', window.location.href)
+    }
+  }, [location, navigationType])
+}
+
+/**
  * Close one open overlay before browser back navigates away from the current page.
  * `handOff()` before closing lets an overlay opened in the same update take over this one's history entry,
  * so the switch neither rewinds nor stacks one: back then closes the new overlay straight to the page.
  */
-export function useOverlayBackClose({ open, onClose, enabled = true, entryName }: UseOverlayBackCloseOptions) {
+export function useOverlayBackClose({ open, onClose, enabled = true, entryName, onReopen }: UseOverlayBackCloseOptions) {
   // The history entry of this opening, null without one. Each opening gets its own id: a page opened from the overlay
   // leaves that entry behind, and back to it must close a later opening.
   const entryRef = useRef<string | null>(null)
   const handOffRef = useRef(false)
   const openRef = useRef(open)
   const onCloseRef = useRef(onClose)
+  const onReopenRef = useRef(onReopen)
   // Bumped after a browser-back close attempt so a declined close (e.g. discard confirm cancelled) re-pushes the entry.
   const [backCloseAttempt, setBackCloseAttempt] = useState(0)
 
@@ -60,7 +120,8 @@ export function useOverlayBackClose({ open, onClose, enabled = true, entryName }
 
   useEffect(() => {
     onCloseRef.current = onClose
-  }, [onClose])
+    onReopenRef.current = onReopen
+  }, [onClose, onReopen])
 
   useEffect(() => {
     if (typeof window === 'undefined' || !enabled) {
@@ -82,7 +143,7 @@ export function useOverlayBackClose({ open, onClose, enabled = true, entryName }
           : {}
         const takeOver = pendingOverlayHandoff !== null && baseState.__conaiOverlayBackClose === pendingOverlayHandoff
         pendingOverlayHandoff = null
-        const entryId = entryName ?? createRandomUuid()
+        const entryId = entryName ?? `${UNNAMED_ENTRY}${createRandomUuid()}`
 
         if (!isOnOverlayEntry(entryId)) {
           window.history[takeOver ? 'replaceState' : 'pushState']({
@@ -91,6 +152,7 @@ export function useOverlayBackClose({ open, onClose, enabled = true, entryName }
           }, '', window.location.href)
         }
         entryRef.current = entryId
+        heldEntries.set(entryId, { index: readHistoryState().idx, href: window.location.href })
       }
       queueMicrotask(addEntry)
       return () => { cancelled = true }
@@ -101,6 +163,7 @@ export function useOverlayBackClose({ open, onClose, enabled = true, entryName }
       const handingOff = handOffRef.current
       handOffRef.current = false
       entryRef.current = null
+      heldEntries.delete(entryId)
       if (window.history.state?.__conaiOverlayBackClose !== entryId) return
 
       if (handingOff) {
@@ -125,14 +188,16 @@ export function useOverlayBackClose({ open, onClose, enabled = true, entryName }
     }
 
     const handlePopState = (event: PopStateEvent) => {
-      // A dialog above that closes after this overlay rewinds onto the entry this one could not take back: step over it.
-      if (entryName && !openRef.current && overlayRewinds.has(event) && isOnOverlayEntry(entryName)) {
-        rewindOverlayEntry()
+      if (entryName && !openRef.current && isOnOverlayEntry(entryName)) {
+        // A dialog above that closes after this overlay rewinds onto the entry this one could not take back: step over it.
+        if (overlayRewinds.has(event)) rewindOverlayEntry()
+        else onReopenRef.current?.()
         return
       }
       if (entryRef.current === null || overlayRewinds.has(event)) return
       if (window.history.state?.__conaiOverlayBackClose === entryRef.current) return
 
+      heldEntries.delete(entryRef.current)
       entryRef.current = null
       if (openRef.current) {
         onCloseRef.current()
@@ -149,6 +214,7 @@ export function useOverlayBackClose({ open, onClose, enabled = true, entryName }
       }
 
       entryRef.current = null
+      heldEntries.delete(entryId)
       if (window.history.state?.__conaiOverlayBackClose === entryId) rewindOverlayEntry()
     }
   }, [enabled, entryName])

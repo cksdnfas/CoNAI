@@ -83,6 +83,8 @@ function CommandPaletteBody({ itemEntries, onClose }: { itemEntries: ActionMenuE
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const listId = useId()
+  // Like a link: going to the page that is open already adds no history entry, which back would step through unseen.
+  const goTo = (to: string) => navigate(to, { replace: to === location.pathname + location.search })
 
   // Pages list their operations only while someone (a connected chat or this palette) needs them.
   useEffect(() => watchCommandActions?.(), [watchCommandActions])
@@ -119,7 +121,7 @@ function CommandPaletteBody({ itemEntries, onClose }: { itemEntries: ActionMenuE
         terms: [labels.ko ?? '', labels.en ?? '', item.path],
         icon: item.icon,
         current: isAppNavLinkActive(item.path, location.pathname),
-        run: () => run(() => navigate(item.path)),
+        run: () => run(() => goTo(item.path)),
       }
     }),
     ...pluginPages.map((pluginPage) => ({
@@ -128,7 +130,7 @@ function CommandPaletteBody({ itemEntries, onClose }: { itemEntries: ActionMenuE
       terms: [pluginPage.title, pluginPage.to, pluginPage.id],
       icon: pluginPage.icon,
       current: isAppNavLinkActive(pluginPage.to, location.pathname),
-      run: () => run(() => navigate(pluginPage.to)),
+      run: () => run(() => goTo(pluginPage.to)),
     })),
   ]
   const normalizedQuery = query.trim().toLowerCase()
@@ -136,7 +138,7 @@ function CommandPaletteBody({ itemEntries, onClose }: { itemEntries: ActionMenuE
     { id: 'item', heading: t({ ko: '이 항목', en: 'This item' }), items: filterItems(openItemItems, normalizedQuery) },
     { id: 'actions', heading: t({ ko: '이 화면', en: 'This screen' }), items: filterItems(actionItems, normalizedQuery) },
     { id: 'settings', heading: t({ ko: '설정', en: 'Settings' }), items: normalizedQuery ? searchSettingsRows(normalizedQuery, auth ?? {}).map((row) => ({
-      id: `setting:${row.id}`, label: `${t(row.label)} · ${t(SETTINGS_SECTION_LABELS[row.section])}`, terms: [], icon: Settings2, run: () => run(() => navigate(settingRowHref(row))),
+      id: `setting:${row.id}`, label: `${t(row.label)} · ${t(SETTINGS_SECTION_LABELS[row.section])}`, terms: [], icon: Settings2, run: () => run(() => goTo(settingRowHref(row))),
     })) : [] },
     { id: 'pages', heading: t({ ko: '페이지 이동', en: 'Go to page' }), items: filterItems(pageItems, normalizedQuery) },
   ].filter((group) => group.items.length > 0)

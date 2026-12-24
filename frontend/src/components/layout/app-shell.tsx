@@ -23,6 +23,7 @@ import { APP_BRAND_TOOLTIP, APP_ICON_SRC, APP_NAME } from '@/lib/app-metadata'
 import { cn } from '@/lib/utils'
 import { useGlobalAppearanceSettingsQuery } from '@/lib/use-global-appearance-settings'
 import { Tip } from '@/components/ui/tooltip'
+import { useOverlayHistory } from '@/components/ui/use-overlay-back-close'
 import { AppBottomNav } from './app-bottom-nav'
 import { AppNavGroupMenu } from './app-nav-menu'
 import { isNavLinkCurrent, useAppNavigation, useHeaderKeys } from './app-navigation'
@@ -122,6 +123,7 @@ export function AppShell() {
  */
 function AppShellLayout() {
   useChatGenerationNotifications()
+  useOverlayHistory()
   const location = useLocation()
   const { t } = useI18n()
   const authStatusQuery = useAuthStatusQuery()

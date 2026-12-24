@@ -435,6 +435,7 @@ function CodexChatViewContent({ chat, layout, onClose, onExpand, onCollapse }: C
       else if (activeView !== 'chat') setView('chat')
       else setListOpen(true)
     },
+    onReopen: () => setListOpen(false),
   })
   // Off while the list covers the chat: coming back remounts the transcript, which scrolls down again.
   const isTranscript = !showList
