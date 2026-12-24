@@ -278,10 +278,9 @@ buttons up one tone.
   `BottomDrawerSheet`. No floating frame, no pin.
 - `/chat` keeps its own full-height layout (list screen on phones, column from 768px) but uses SidebarColumn,
   `.page-bleed` and the gutter: header row, transcript and composer sit on `--page-gutter`.
-  `ChatWorkspaceLayout` owns the top TextTabs row (each with its icon): 대화 · 프로필 · 자원 · AI 연결 · 루틴 · 판단 기록 ·
-  내 설정. Only 대화 uses the
-  full-height conversation layout; the other routes are ordinary pages below that row. Non-admin accounts see 대화 and
-  내 설정 only. Settings › 채팅 edits the same profiles/resources in place, with editors staying under `/settings`.
+  `ChatWorkspaceLayout` owns the top TextTabs row (each with its icon): 대화 · 프로필 · 자원 · 루틴 · 내 설정. Only 대화
+  uses the full-height conversation layout; the other routes are ordinary pages below that row. Non-admin accounts see
+  대화 and 내 설정 only. AI 연결 and 판단 기록 live in Settings; the old `/chat/llm` and `/chat/judge` addresses go there.
 - `TwoPane` / `TwoPaneToolbar` (`components/common/sidebar-layout`): the in-panel split (pickers inside a Modal,
   catalog mocks). `sidebar?`, `sidebarLabel?`, `sidebarFooter?`, `bleed` (default true: cancels the Modal body padding,
   hairline above and below; `false` inside a framed block). Column from 640px; the content pane carries `--page-gutter`
@@ -297,16 +296,22 @@ buttons up one tone.
   menu name (`t('pageAccessCatalog.<page>')`) followed by the count; views of the whole page are a SegmentedControl in
   `start` after the title (prompts, wildcards, sprite); a sidebar page names the open item after the title as a muted
   path with the current step in the foreground (audio: project / folder / effect); folder pages lead with a breadcrumb
-  whose first step is the page (files, groups, posts, character library). Tabs over a list inside the page sit in a
+  whose first step is the page (files, groups, posts). Tabs over a list inside the page sit in a
   TextTabs row right under the toolbar (posts). Chat's 자원 screen switches 프리셋 / 표시 블록 / 로어북 with a
   SegmentedControl below the workspace row. The generation and 캐릭터 pages lead with their view switch instead,
-  since it names the page; 캐릭터 switches only 외형 라이브러리 / 캐릭터 카탈로그 (catalog needs `content.read`).
+  since it names the page; 캐릭터 switches 외형 라이브러리 / 캐릭터 카탈로그 (needs `content.read`) / 그림 스타일 / RefMod.
+  The toolbar stays one row on a desktop (1280px and up): a long view switch uses short names below `2xl` (외형 · 카탈로그 ·
+  스타일), a folder path beside one sits over the list, and what the list shows now (search or filter results) is the
+  list's own group heading, not a second title in the toolbar. A page that is one screen of a workspace row still opens with its
+  own PageToolbar: 예약 작업 and 채팅 › 루틴 show their name, the count and one worded create key.
   A page root takes the full content width (no
   `mx-auto max-w-*`); a form inside may narrow itself.
 - Empty states: a page, list, menu or picker with nothing in it shows `EmptyState`, never a hand-written muted line.
   The title says what is missing (아직 효과음이 없어) and the action is one Button that does it; no description line
   (see Helper text). `default` for a page or its main pane; `compact` in sidebars, lists inside editors, menus and
-  pickers. A no-results state keeps the search icon and has no action.
+  pickers. A no-results state keeps the search icon and has no action. When a sidebar and its main pane are empty for the
+  same reason, only the main pane has the icon and the action; the sidebar keeps the `compact` title alone. The action
+  goes away with the right to create.
 - Header → content gap: the shell's main starts right under the app header (no extra top padding). The page's first
   row is its PageToolbar (or a 56px row like a tab strip), and that row's height is the gap. Don't add `pt-*` / `-mt-*`
   at a page root, and don't subtract a top gap in `calc(100dvh - header …)` heights.
@@ -335,7 +340,9 @@ buttons up one tone.
   is semibold body-size foreground text (`text-sm font-semibold`) over a hairline (`border-foreground/15`), never smaller or
   lighter than the rows' names, so a long page reads by group; `count` adds the item count, `headingClassName` gives
   the label a kind colour that the rows' icons share. `Section variant="settings"` and `EditorGroup` have the same
-  heading. A settings tab with one group shows no group title or contents list: the toolbar title already names it.
+  heading. A settings tab with one group shows no group title or contents list: the toolbar title already names it. A
+  settings group's first RowGroup never repeats the group title: leave its heading out and put its marks or keys in the
+  settings group's `actions`.
 - Rows must be direct siblings: never put `space-y-*` / `gap-*` between them.
 
 ### Form pieces (inside editors / panels)
@@ -409,6 +416,9 @@ its own address.
   shortcut while a section is unsaved.
 - `FloatingSaveBar` (`components/ui/floating-save-bar`): shown only while something is unsaved or saving — what is
   unsaved on the left, 되돌리기 and 저장 in words on the right. `SettingsSaveBar` is the settings page's use of it.
+  A new item keeps the bar before its first edit, because 저장 lives only there: pass `unsaved={false}` (no orange mark)
+  and a `label` that names the item (새 글, 새 월페이퍼); 저장 안 한 변경 only once something changed. `onCancel` adds 취소
+  (ghost, before 저장) for an editor that is left without saving; never a loose 취소 above the bar.
 - Leaving with unsaved changes asks first (`useEditorPageGuard` with the page's own address check; the editor's own
   move after a save or delete goes through `allowNavigation`, so a new item moving to its id does not ask). The page
   keeps the assistant field and action IDs of the dialog it replaced.
@@ -453,6 +463,9 @@ its own address.
   fills the card and is the open button; `title` / `subtitle` / `leading` / `meta` sit on a `backdrop` gradient at the
   bottom, `topStart` / `topEnd` float in the corners, and `details` + `actions` unfold under the title on hover or
   focus (always on touch screens). `menu` adds the context menu and a ⋯ key.
+- The title never sits under `topStart` / `topEnd`: the text layer ends below the corner keys, and on a small card (two
+  columns on a foldable's 300px cover) `badges` are cut and `details` left out by the card's own width. Put nothing in
+  `details` that is not also inside the opened item.
 - Controls on the image are `variant="overlay"` Buttons / IconButtons and `Badge variant="overlay"`. A control that
   shows only on hover goes in `OverlayCardHoverOnly` (`shown` keeps it up), never an opacity class on the button.
 - Selection, the open card and focus are a primary ring drawn inside the card edge, above the picture, so a scrolling

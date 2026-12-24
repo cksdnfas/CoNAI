@@ -172,14 +172,14 @@ preset and delete in one 40px strip under the text area below sm.
 
 ### Generation area
 
-`features/image-generation/generation-area.ts` is the one source of the six screens (생성 · 워크플로 · 예약 작업 · 캐릭터 · 프롬프트 · 와일드카드)
-and of `resolveGenerationScreen(pathname, searchParams)`: `/generation` with `tab` nai/codex/api or comfyui + `workflow` id is
-생성; `tab=comfyui` without an id and `tab=workflows` (the module graph) is 워크플로; `tab=reservations` is 예약 작업.
+`features/image-generation/generation-area.ts` is the one source of the five screens (생성 · 예약 작업 · 캐릭터 · 프롬프트 · 와일드카드)
+and of `resolveGenerationScreen(pathname, searchParams)`: `/generation` is 생성 with any engine tab, the module graph
+(`tab=workflows`) included; `tab=reservations` is 예약 작업.
 `generation-area-layout.tsx` is the layout route around `/generation`, `/characters`, `/prompts` and `/wildcards`; it renders the shared
 `AreaTabLayout` (`components/common/area-tab-layout.tsx`, also the chat workspace's row) for the screens the account may open (hidden
 below two). The row's height is `--page-top-offset`: sticky on the three pages (PageWithSidebar and PageToolbar stick below it), scrolling
-with the page on `/generation`, whose fixed-height layouts subtract it. The generation page's toolbar tabs follow the screen: engines
-(NAI · Codex · API · ComfyUI), ComfyUI | 모듈 그래프, or none. `image-generation-tabs.ts` remembers the last engine
+with the page on `/generation`, whose fixed-height layouts subtract it. The generation page's toolbar on 생성 is one row of engine icons with the
+name in the tooltip (NAI · Codex · API · ComfyUI · 모듈 그래프); 예약 작업 has its own PageToolbar instead. `image-generation-tabs.ts` remembers the last engine
 tab and its ComfyUI workflow in this browser (`rememberGenerationTab`, `lastGenerationPath`; NAI when none); 생성에 쓰기 opens it. The header's 생성 link also lights on an area page that is not pinned (`alsoActiveOn`,
 `isNavLinkCurrent`). Tests: `npm run test:generation-area`.
 
