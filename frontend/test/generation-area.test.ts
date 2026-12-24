@@ -18,6 +18,8 @@ test('every engine and the module graph are 생성; only reservations are a scre
 
 test('the other area pages are their own screens; anything else is outside the area', () => {
   assert.equal(screenOf('/characters'), 'characters')
+  for (const query of ['view=appearance', 'view=catalog', 'view=bogus', 'folder=3&q=ann', 'setting=12']) assert.equal(screenOf(`/characters?${query}`), 'characters')
+  for (const query of ['view=styles', 'view=refmods', 'view=styles&style=3', 'view=refmods&entry=7']) assert.equal(screenOf(`/characters?${query}`), 'styles')
   assert.equal(screenOf('/prompts'), 'prompts')
   assert.equal(screenOf('/wildcards'), 'wildcards')
   assert.equal(screenOf('/chat'), null)
@@ -27,12 +29,13 @@ test('the other area pages are their own screens; anything else is outside the a
 
 test('the row lists only what the account may open, in order', () => {
   const screens = (keys: string[]) => listGenerationAreaLinks(keys).map((link) => link.screen)
-  assert.deepEqual(screens(['page.generation.view', 'page.characters.view', 'page.prompts.view', 'page.wildcards.view']), ['generate', 'reservations', 'characters', 'prompts', 'wildcards'])
+  assert.deepEqual(screens(['page.generation.view', 'page.characters.view', 'page.prompts.view', 'page.wildcards.view']), ['generate', 'reservations', 'characters', 'styles', 'prompts', 'wildcards'])
   assert.deepEqual(screens(['page.generation.view']), ['generate', 'reservations'])
   assert.deepEqual(screens(['page.prompts.view', 'page.wildcards.view']), ['prompts', 'wildcards'])
-  assert.deepEqual(screens(['page.characters.view']), ['characters'])
+  assert.deepEqual(screens(['page.characters.view']), ['characters', 'styles'])
   assert.deepEqual(screens([]), [])
-  assert.deepEqual(GENERATION_AREA_LINKS.map((link) => link.to), ['/generation', '/generation?tab=reservations', '/characters', '/prompts', '/wildcards'])
+  assert.deepEqual(GENERATION_AREA_LINKS.map((link) => link.to), ['/generation', '/generation?tab=reservations', '/characters', '/characters?view=styles', '/prompts', '/wildcards'])
+  for (const link of GENERATION_AREA_LINKS) assert.equal(screenOf(link.to), link.screen, link.to)
 })
 
 test('characters, prompts and wildcards left the library menu but stay pinnable; generation stays in 만들기', () => {

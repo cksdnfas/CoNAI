@@ -1,4 +1,4 @@
-import { CalendarClock, type LucideIcon } from 'lucide-react'
+import { CalendarClock, Palette, type LucideIcon } from 'lucide-react'
 import type { TranslationInput } from '@/i18n'
 import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import { PAGE_ACCESS_CATALOG } from '@/features/auth/page-access-catalog'
@@ -6,9 +6,10 @@ import { parseImageGenerationTab } from './image-generation-tabs'
 
 /**
  * The generation area: every generation-related screen as one row (AreaTabLayout) around /generation, /characters,
- * /prompts and /wildcards. 생성 and 예약 작업 both live on /generation and are told apart by its query.
+ * /prompts and /wildcards. 생성 and 예약 작업 both live on /generation, 캐릭터 and 스타일 on /characters; the query tells
+ * them apart.
  */
-export type GenerationScreen = 'generate' | 'reservations' | 'characters' | 'prompts' | 'wildcards'
+export type GenerationScreen = 'generate' | 'reservations' | 'characters' | 'styles' | 'prompts' | 'wildcards'
 
 export interface GenerationAreaLink {
   screen: GenerationScreen
@@ -32,9 +33,13 @@ export const GENERATION_AREA_LINKS: GenerationAreaLink[] = [
   { screen: 'generate', to: '/generation', pagePath: '/generation', ...catalog('/generation') },
   { screen: 'reservations', to: '/generation?tab=reservations', pagePath: null, label: { ko: '예약 작업', en: 'Reservations' }, icon: CalendarClock, permissionKey: catalog('/generation').permissionKey },
   { screen: 'characters', to: '/characters', pagePath: '/characters', ...catalog('/characters') },
+  { screen: 'styles', to: '/characters?view=styles', pagePath: null, label: { ko: '스타일', en: 'Styles' }, icon: Palette, permissionKey: catalog('/characters').permissionKey },
   { screen: 'prompts', to: '/prompts', pagePath: '/prompts', ...catalog('/prompts') },
   { screen: 'wildcards', to: '/wildcards', pagePath: '/wildcards', ...catalog('/wildcards') },
 ]
+
+/** The views of /characters on the 스타일 screen; its other views are 캐릭터. */
+const STYLE_VIEWS = ['styles', 'refmods']
 
 /** The pages that are only reached through the area (never in a header menu); they can still be pinned. */
 export const GENERATION_AREA_PAGE_PATHS = ['/characters', '/prompts', '/wildcards']
@@ -43,7 +48,8 @@ export const GENERATION_AREA_PAGE_PATHS = ['/characters', '/prompts', '/wildcard
 export function resolveGenerationScreen(pathname: string, params: URLSearchParams): GenerationScreen | null {
   const page = GENERATION_AREA_LINKS.find((link) => link.pagePath !== null && (pathname === link.pagePath || pathname.startsWith(`${link.pagePath}/`)))
   if (!page) return null
-  if (page.pagePath !== '/generation') return page.screen
+  if (page.screen === 'characters') return STYLE_VIEWS.includes(params.get('view') ?? '') ? 'styles' : 'characters'
+  if (page.screen !== 'generate') return page.screen
   return parseImageGenerationTab(params.get('tab')) === 'reservations' ? 'reservations' : 'generate'
 }
 

@@ -57,6 +57,7 @@ import { LoadMoreSentinel } from '@/features/posts/post-attach-shared'
 import { folderSubtreeIds, loadNextBatch, refreshCharacterViews, useCharacterFacets, useCharacterFolders, useCharacterSettingsPages } from './character-library-shared'
 import { CharacterCatalogPage } from './character-catalog-page'
 import { ArtStylePage } from '@/features/art-styles/art-style-page'
+import { resolveGenerationScreen } from '@/features/image-generation/generation-area'
 import { useSendItemToGeneration } from '@/features/image-generation/use-generation-carry'
 import { RefModLibraryPage } from '@/features/refmods/refmod-library-page'
 import { CharacterFacetPanel, hasActiveFilters } from './components/character-facet-panel'
@@ -77,9 +78,9 @@ const CHARACTER_SETTING_DRAG_TYPE = 'application/x-conai-character-setting-ids'
 const CHARACTER_FOLDER_DRAG_TYPE = 'application/x-conai-character-folder-ids'
 
 /**
- * 캐릭터: the appearance library and the Danbooru character catalog. The library's URL holds the open folder
- * (`folder`), the name search across the library (`q`), the setting open in its dialog (`setting`) and a new setting's
- * draft (`new`: its folder id or `root`); the list loads in batches as it scrolls.
+ * 캐릭터: the appearance library and the Danbooru character catalog; 스타일: art styles and RefMods. The library's URL holds
+ * the open folder (`folder`), the name search across the library (`q`), the setting open in its dialog (`setting`) and a
+ * new setting's draft (`new`: its folder id or `root`); the list loads in batches as it scrolls.
  * Chat profiles are separate (they live in the chat workspace and only borrow a look from here).
  */
 registerTranslationCatalog(settingsCatalog)
@@ -101,36 +102,38 @@ export function CharacterLibraryPage() {
   return <AppearanceLibraryPage />
 }
 
-/** The page's views: the appearance library, the Danbooru character catalog (with the read right), art styles and RefMods; the switch leads each view's toolbar. */
+/**
+ * The views of the open tab of the generation row, leading each view's toolbar: on 캐릭터 the appearance library and the
+ * Danbooru character catalog (with the read right), on 스타일 art styles and RefMods.
+ */
 function CharacterViewSwitch() {
   const { t } = useI18n()
   const permissions = useFeaturePermissions()
   const [params, setParams] = useSearchParams()
-  // The full names leave no room for the search and the actions in one row beside the sidebar until 2xl; below it the
-  // short names keep each view's toolbar on one line (and fit a 390px phone).
-  const label = (full: string, short: string) => <><span className="2xl:hidden">{short}</span><span className="hidden 2xl:inline">{full}</span></>
-  const items = [
-    { value: 'appearance', name: t({ ko: '외형 라이브러리', en: 'Appearance library' }), label: label(t({ ko: '외형 라이브러리', en: 'Appearance library' }), t({ ko: '외형', en: 'Looks' })) },
-    ...(permissions.canRead ? [{ value: 'catalog', name: t({ ko: '캐릭터 카탈로그', en: 'Character catalog' }), label: label(t({ ko: '캐릭터 카탈로그', en: 'Character catalog' }), t({ ko: '카탈로그', en: 'Catalog' })) }] : []),
-    { value: 'styles', name: t({ ko: '그림 스타일', en: 'Art styles' }), label: label(t({ ko: '그림 스타일', en: 'Art styles' }), t({ ko: '스타일', en: 'Styles' })) },
-    { value: 'refmods', name: 'RefMod', label: 'RefMod' },
+  const onStyles = resolveGenerationScreen('/characters', params) === 'styles'
+  const items = onStyles ? [
+    { value: 'styles', label: t({ ko: '그림 스타일', en: 'Art styles' }) },
+    { value: 'refmods', label: 'RefMod' },
+  ] : [
+    { value: 'appearance', label: t({ ko: '외형 라이브러리', en: 'Appearance library' }) },
+    ...(permissions.canRead ? [{ value: 'catalog', label: t({ ko: '캐릭터 카탈로그', en: 'Character catalog' }) }] : []),
   ]
   // Without the catalog there is nothing to switch to: the page's name leads the toolbar instead.
-  if (items.length < 2) return <Heading level={3} as="h1" className="truncate">{items[0].name}</Heading>
+  if (items.length < 2) return <Heading level={3} as="h1" className="truncate">{items[0].label}</Heading>
   const view = params.get('view')
   return (
     <>
     <SegmentedControl
-      value={items.some((item) => item.value === view) ? view! : 'appearance'}
+      value={items.some((item) => item.value === view) ? view! : items[0].value}
       onChange={(value) => setParams(value === 'appearance' ? {} : { view: value })}
       size="sm"
       semantics="tabs"
-      ariaLabel={t({ ko: '캐릭터 보기', en: 'Character views' })}
+      ariaLabel={onStyles ? t({ ko: '스타일 보기', en: 'Style views' }) : t({ ko: '캐릭터 보기', en: 'Character views' })}
       items={items}
-      // Four keys on a ~340px phone: one line, tighter keys.
+      // Beside the sidebar key on a ~320px phone: one line, tighter keys.
       className="max-sm:flex-nowrap max-sm:[&>button]:px-1.5"
     />
-    <h1 className="sr-only">{t('pageAccessCatalog.characters')}</h1>
+    <h1 className="sr-only">{onStyles ? t({ ko: '스타일', en: 'Styles' }) : t('pageAccessCatalog.characters')}</h1>
     </>
   )
 }
