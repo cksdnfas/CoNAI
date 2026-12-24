@@ -31,6 +31,7 @@ import {
   wasSplitRuntimeRoleDemoted,
 } from './startup/runtimeRole';
 import { logger } from './utils/logger';
+import { startMemoryTelemetry } from './config/memoryTelemetry';
 
 // Crash safety: the scheduler layer fires floating promises, and a single rejection
 // must not take down the whole process (Node >= 15 exits by default).
@@ -393,6 +394,10 @@ ${tips.join('\n')}
     });
     registerGracefulShutdownSignalHandlers(shutdown);
 
+    if (!isSafeSmokeMode) {
+      if (server) server.once('listening', () => startMemoryTelemetry());
+      else startMemoryTelemetry();
+    }
   } catch (error) {
     console.error('❌ Failed to start server:', error);
     process.exit(1);

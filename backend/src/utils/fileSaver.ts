@@ -7,6 +7,7 @@ import { fitImageToPixelLimit, type ServiceType } from '@conai/shared';
 import { runtimePaths } from '../config/runtimePaths';
 import { getDateFolder, normalizeRelativePath } from './mediaStoragePaths';
 import { exclusiveWrites, writeMediaFileWithUniqueName } from './mediaFileNames';
+import { toWindowsLongPathIfNeeded } from './pathResolver';
 import { moveFileWithoutReplacing } from './recycleBin';
 
 export type GeneratedImageSaveOptions = {
@@ -100,13 +101,21 @@ export class FileSaver {
     serviceType: ServiceType,
     options?: GeneratedImageSaveOptions,
   ): Promise<SavedGeneratedMedia> {
+    return this.saveStaticImage(imageBuffer, serviceType, options);
+  }
+
+  private static async saveStaticImage(
+    input: Buffer | string,
+    serviceType: ServiceType,
+    options?: GeneratedImageSaveOptions,
+  ): Promise<SavedGeneratedMedia> {
     try {
       const dateFolder = getDateFolder();
       const dateFolderPath = path.join(runtimePaths.uploadsDir, 'API', 'images', dateFolder);
 
       await fs.promises.mkdir(dateFolderPath, { recursive: true });
 
-      const source = await sharp(imageBuffer).metadata();
+      const source = await sharp(typeof input === 'string' ? toWindowsLongPathIfNeeded(input) : input).metadata();
       const sourceFormat = this.toOutputFormat(source.format);
       const requestedFormat = this.toOutputFormat(options?.format);
       const resizes = options?.resizeEnabled === true
@@ -129,11 +138,12 @@ export class FileSaver {
       const keepsSourceEncoding = outputFormat === sourceFormat && (requestedFormat === null || requestedFormat === 'png');
       const needsTransform = !keepsSourceEncoding || resizes || options?.metadataPatch !== undefined;
 
-      let outputBuffer = imageBuffer;
+      let output = input;
       let width = source.width || 0;
       let height = source.height || 0;
 
       if (needsTransform) {
+        const imageBuffer = typeof input === 'string' ? await fs.promises.readFile(input) : input;
         const rewritten = await ImageMetadataWriteService.writeBufferAsFormatBuffer(imageBuffer, {
           format: outputFormat,
           quality: options?.quality,
@@ -146,7 +156,7 @@ export class FileSaver {
           maxPixels: options?.resizeEnabled ? options.maxPixels : undefined,
         });
 
-        outputBuffer = rewritten.buffer;
+        output = rewritten.buffer;
         width = rewritten.info.width || 0;
         height = rewritten.info.height || 0;
       }
@@ -161,7 +171,8 @@ export class FileSaver {
         const stagingDirectory = await fs.promises.mkdtemp(path.join(runtimePaths.tempDir, 'verified-image-'));
         try {
           const stagedPath = path.join(stagingDirectory, `output.${outputExtension}`);
-          await fs.promises.writeFile(stagedPath, outputBuffer);
+          if (typeof output === 'string') await fs.promises.copyFile(output, stagedPath);
+          else await fs.promises.writeFile(stagedPath, output);
           await options.verifySavedFile(stagedPath);
           // The name is chosen only now, and the move never replaces a file that took it meanwhile. Temp and uploads
           // can sit on different volumes (configured data paths, Docker mounts): the move copies when it can't link.
@@ -170,7 +181,8 @@ export class FileSaver {
           await fs.promises.rm(stagingDirectory, { recursive: true, force: true });
         }
       } else {
-        fullPath = await writeMediaFileWithUniqueName(naming, exclusiveWrites.bytes(outputBuffer));
+        fullPath = await writeMediaFileWithUniqueName(naming,
+          typeof output === 'string' ? exclusiveWrites.copy(output) : exclusiveWrites.bytes(output));
       }
 
       const stats = await fs.promises.stat(fullPath);
@@ -201,8 +213,7 @@ export class FileSaver {
     const sourceMimeType = (options?.sourceMimeType || this.resolveMimeTypeFromPath(sourceFilePath)).toLowerCase();
 
     if (this.isStaticImageMimeType(sourceMimeType)) {
-      const imageBuffer = await fs.promises.readFile(sourceFilePath);
-      return this.saveGeneratedImage(imageBuffer, serviceType, {
+      return this.saveStaticImage(sourceFilePath, serviceType, {
         ...options,
         sourcePathForMetadata: options?.sourcePathForMetadata || sourceFilePath,
         sourceMimeType,

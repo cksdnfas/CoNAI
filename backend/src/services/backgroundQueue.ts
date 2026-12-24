@@ -89,6 +89,69 @@ interface TaskBucket {
   head: number;
 }
 
+/** Process-local overflow. Only keys live in SQLite, in the order they were first submitted. */
+class DeferredTasks {
+  private count = 0;
+
+  constructor(private readonly table: 'deferred_reextractions' | 'deferred_prompt_collections') {}
+
+  private hasOpenDatabase(): boolean {
+    if (db.open) return true;
+    if (this.count) logger.warn(`Database closed before draining ${this.count} tasks from ${this.table}`);
+    this.count = 0;
+    return false;
+  }
+
+  private resetIfTableMissing(error: unknown): boolean {
+    if (!(error instanceof Error) || !error.message.includes(`no such table: temp.${this.table}`)) return false;
+    this.count = 0;
+    return true;
+  }
+
+  add(filePath: string, compositeHash: string): void {
+    try {
+      this.insert(filePath, compositeHash);
+    } catch (error) {
+      // A replacement connection has lost its TEMP tables, even if our count is still positive.
+      if (!this.resetIfTableMissing(error)) throw error;
+      this.insert(filePath, compositeHash);
+    }
+  }
+
+  private insert(filePath: string, compositeHash: string): void {
+    if (!this.hasOpenDatabase()) return;
+    if (!this.count) {
+      db.exec(`CREATE TEMP TABLE IF NOT EXISTS ${this.table} (
+        composite_hash TEXT, file_path TEXT, UNIQUE(composite_hash, file_path)
+      )`);
+    }
+    this.count += db.prepare(`INSERT OR IGNORE INTO temp.${this.table} VALUES (?, ?)`)
+      .run(compositeHash, path.resolve(resolveUploadsPath(filePath))).changes;
+  }
+
+  remove(filePath: string, compositeHash: string): void {
+    if (!this.count || !this.hasOpenDatabase()) return;
+    try {
+      this.count -= db.prepare(`DELETE FROM temp.${this.table} WHERE composite_hash = ? AND file_path = ?`)
+        .run(compositeHash, path.resolve(resolveUploadsPath(filePath))).changes;
+    } catch (error) {
+      if (!this.resetIfTableMissing(error)) throw error;
+    }
+  }
+
+  refill(available: number, enqueue: (filePath: string, compositeHash: string) => void): void {
+    if (!this.count || !this.hasOpenDatabase() || available <= 0) return;
+    try {
+      const rows = db.prepare(`SELECT composite_hash, file_path FROM temp.${this.table} ORDER BY rowid LIMIT ?`)
+        .all(available) as Array<{ composite_hash: string; file_path: string }>;
+      if (rows.length === 0) this.count = 0;
+      for (const row of rows) enqueue(row.file_path, row.composite_hash);
+    } catch (error) {
+      if (!this.resetIfTableMissing(error)) logger.error(`Failed to refill ${this.table}`, error);
+    }
+  }
+}
+
 /**
  * 백그라운드 작업 큐 서비스
  * - 메타데이터 추출, 프롬프트 수집 등의 비동기 작업 처리
@@ -99,11 +162,14 @@ interface TaskBucket {
  */
 export class BackgroundQueueService {
   private static recoveryTimer: ReturnType<typeof setInterval> | undefined;
+  private static readonly deferredReextractions = new DeferredTasks('deferred_reextractions');
+  private static readonly deferredPrompts = new DeferredTasks('deferred_prompt_collections');
   private static readonly metadataQueue: TaskBucket = { tasks: [], head: 0 };
   private static readonly promptQueue: TaskBucket = { tasks: [], head: 0 };
   private static queueLength = 0;
   private static activeTasks: BackgroundTask[] = [];
   private static readonly metadataTasks = new Map<string, BackgroundTask>();
+  private static readonly promptTasks = new Set<string>();
   private static readonly queueChangeListeners = new Set<() => void>();
   private static processing = false;
   private static stopping = false;
@@ -113,12 +179,15 @@ export class BackgroundQueueService {
   private static lockRetry: NodeJS.Timeout | undefined;
   private static readonly extractions = new Map<string, Promise<boolean>>();
   private static readonly MAX_RETRIES = 3;
+  private static readonly MAX_QUEUED_METADATA_TASKS = 2000;
+  private static readonly MAX_QUEUED_PROMPT_TASKS = 2000;
   private static readonly BATCH_SIZE = resolveBackgroundQueueBatchSize(); // 동시 처리 작업 수
 
   /** Pending metadata survives a restart; failed extraction stays private instead of becoming public. */
   static startMetadataRecovery(): void {
     if (this.stopping || this.recoveryTimer) return;
     const recover = () => {
+      if (this.metadataTasks.size >= this.MAX_QUEUED_METADATA_TASKS) return;
       try {
         const rows = db.prepare(`SELECT mm.composite_hash, f.original_file_path AS file_path
           FROM media_metadata mm JOIN image_files f ON f.id = (
@@ -127,6 +196,7 @@ export class BackgroundQueueService {
               ORDER BY candidate.last_verified_date DESC, candidate.id DESC LIMIT 1
           ) WHERE mm.metadata_extraction_status = 'pending' LIMIT 50`).all() as Array<{ composite_hash: string; file_path: string }>;
         for (const row of rows) {
+          if (this.metadataTasks.size >= this.MAX_QUEUED_METADATA_TASKS) break;
           this.addMetadataExtractionTask(row.file_path, row.composite_hash);
         }
       } catch (error) {
@@ -138,7 +208,7 @@ export class BackgroundQueueService {
     recover();
   }
 
-  private static getMetadataExtractionTaskKey(filePath: string, compositeHash: string): string {
+  private static taskKey(filePath: string, compositeHash: string): string {
     return `${compositeHash}\u0000${path.resolve(resolveUploadsPath(filePath))}`;
   }
 
@@ -169,14 +239,23 @@ export class BackgroundQueueService {
    */
   static addMetadataExtractionTask(filePath: string, compositeHash: string): void {
     if (this.stopping) throw new Error('Metadata queue is shutting down');
-    if (this.extractions.has(this.getMetadataExtractionTaskKey(filePath, compositeHash))) return;
+    const key = this.taskKey(filePath, compositeHash);
+    if (this.extractions.has(key) || this.metadataTasks.has(key)) return;
+    // Pending rows are picked up by recovery. Count active tasks too so retries retain their slot.
+    if (this.metadataTasks.size >= this.MAX_QUEUED_METADATA_TASKS) {
+      // Rematch and duplicate backfill can target completed rows. Marking them pending would
+      // change the first-import metadata protection in extract(). Keep only those keys in SQLite.
+      if (!db.open || !db.prepare("SELECT 1 FROM media_metadata WHERE composite_hash = ? AND metadata_extraction_status <> 'pending'").get(compositeHash)) return;
+      this.deferredReextractions.add(filePath, compositeHash);
+      return;
+    }
     this.getOrAddMetadataExtractionTask(filePath, compositeHash);
   }
 
   /** Share the existing queued or active extraction and observe its final outcome, including retries. */
   static trackMetadataExtractionTask(filePath: string, compositeHash: string): Promise<boolean> {
     if (this.stopping) return Promise.resolve(false);
-    const key = this.getMetadataExtractionTaskKey(filePath, compositeHash);
+    const key = this.taskKey(filePath, compositeHash);
     const inline = this.extractions.get(key);
     if (inline && !this.metadataTasks.has(key)) return inline;
     const task = this.getOrAddMetadataExtractionTask(filePath, compositeHash);
@@ -196,7 +275,7 @@ export class BackgroundQueueService {
 
   private static getOrAddMetadataExtractionTask(filePath: string, compositeHash: string): BackgroundTask {
     const resolvedFilePath = path.resolve(resolveUploadsPath(filePath));
-    const key = this.getMetadataExtractionTaskKey(resolvedFilePath, compositeHash);
+    const key = this.taskKey(resolvedFilePath, compositeHash);
     const existing = this.metadataTasks.get(key);
     if (existing) {
       logger.debug(`  ⏭️  백그라운드 메타데이터 작업 이미 대기 중: ${path.basename(resolvedFilePath)}`);
@@ -214,6 +293,7 @@ export class BackgroundQueueService {
       createdAt: new Date()
     };
 
+    this.deferredReextractions.remove(resolvedFilePath, compositeHash);
     this.metadataTasks.set(key, task);
     this.enqueue(task);
     logger.debug(`  📋 백그라운드 작업 추가: 메타데이터 추출 - ${path.basename(filePath)}`);
@@ -238,6 +318,12 @@ export class BackgroundQueueService {
   }
 
   private static enqueuePrompt(filePath: string, compositeHash: string): void {
+    const key = this.taskKey(filePath, compositeHash);
+    if (this.promptTasks.has(key)) return;
+    if (this.promptTasks.size >= this.MAX_QUEUED_PROMPT_TASKS) {
+      this.deferredPrompts.add(filePath, compositeHash);
+      return;
+    }
     const task: BackgroundTask = {
       id: `${compositeHash}_prompt_${Date.now()}`,
       type: TaskType.PROMPT_COLLECTION,
@@ -249,13 +335,20 @@ export class BackgroundQueueService {
       createdAt: new Date()
     };
 
+    this.deferredPrompts.remove(filePath, compositeHash);
+    this.promptTasks.add(key);
     this.enqueue(task);
     logger.debug(`  📋 백그라운드 작업 추가: 프롬프트 수집 - ${path.basename(filePath)}`);
 
     // 큐 처리 시작
-    if (!this.processing) {
+    if (!this.processing && !this.stopping) {
       this.processQueue();
     }
+  }
+
+  private static refillDeferredPrompts(): void {
+    this.deferredPrompts.refill(this.MAX_QUEUED_PROMPT_TASKS - this.promptTasks.size,
+      (filePath, hash) => this.enqueuePrompt(filePath, hash));
   }
 
   /**
@@ -318,12 +411,21 @@ export class BackgroundQueueService {
           }
         }
         const task = batch[index];
+        const key = this.taskKey(task.filePath, task.compositeHash);
         if (task.type === TaskType.METADATA_EXTRACTION) {
-          this.metadataTasks.delete(this.getMetadataExtractionTaskKey(task.filePath, task.compositeHash));
+          this.metadataTasks.delete(key);
           task.completion?.resolve(result.status === 'fulfilled' && result.value);
+        } else {
+          this.promptTasks.delete(key);
         }
       });
       this.activeTasks = this.activeTasks.filter((task) => !batch.includes(task));
+      // Refill before advertising capacity or deciding that the last batch emptied the queue.
+      if (!this.stopping) {
+        this.deferredReextractions.refill(this.MAX_QUEUED_METADATA_TASKS - this.metadataTasks.size,
+          (filePath, hash) => this.addMetadataExtractionTask(filePath, hash));
+        this.refillDeferredPrompts();
+      }
       this.notifyQueueChange();
 
       // 짧은 대기 (CPU 부하 방지)
@@ -356,7 +458,7 @@ export class BackgroundQueueService {
     }
   }
 
-  /** Pending extraction has a durable restart path. Finish active writes and their in-memory prompt work before DB close. */
+  /** Pending extraction has a durable restart path. Finish active writes and all prompt work before DB close. */
   static stopAndDrain(): Promise<void> {
     if (this.drain) return this.drain;
     this.stopping = true;
@@ -366,7 +468,7 @@ export class BackgroundQueueService {
     const bucket = this.metadataQueue;
     for (let i = bucket.head; i < bucket.tasks.length; i++) {
       const task = bucket.tasks[i]!;
-      this.metadataTasks.delete(this.getMetadataExtractionTaskKey(task.filePath, task.compositeHash));
+      this.metadataTasks.delete(this.taskKey(task.filePath, task.compositeHash));
       task.completion?.resolve(false);
       this.queueLength--;
     }
@@ -375,10 +477,21 @@ export class BackgroundQueueService {
     this.notifyQueueChange();
     this.drain = (async () => {
       await Promise.allSettled([this.runner, ...this.extractions.values()]);
-      while (this.queueLength > 0) {
+      for (;;) {
+        this.refillDeferredPrompts();
+        if (!this.queueLength) break;
+        if (!db.open) {
+          logger.warn(`Database closed before draining ${this.queueLength} prompt tasks`);
+          this.promptTasks.clear();
+          this.promptQueue.tasks = [];
+          this.promptQueue.head = 0;
+          this.queueLength = 0;
+          break;
+        }
         await SystemMaintenanceLockService.waitUntilUnlocked();
         for (const task of this.takeBatch()) {
           try { await this.processPromptCollection(task); } catch (error) { logger.error('Prompt collection failed at shutdown', error); }
+          finally { this.promptTasks.delete(this.taskKey(task.filePath, task.compositeHash)); }
         }
       }
     })();
@@ -429,10 +542,13 @@ export class BackgroundQueueService {
    */
   static extractAndPersistMetadata(filePath: string, compositeHash: string): Promise<boolean> {
     if (this.stopping) return Promise.resolve(false);
-    const key = this.getMetadataExtractionTaskKey(filePath, compositeHash);
+    const key = this.taskKey(filePath, compositeHash);
     const running = this.extractions.get(key);
     if (running) return running;
-    const work = this.extract(path.resolve(resolveUploadsPath(filePath)), compositeHash).finally(() => this.extractions.delete(key));
+    const resolvedFilePath = path.resolve(resolveUploadsPath(filePath));
+    if (!this.metadataTasks.has(key)) this.deferredReextractions.remove(resolvedFilePath, compositeHash);
+    if (!db.open) return Promise.resolve(false);
+    const work = this.extract(resolvedFilePath, compositeHash).finally(() => this.extractions.delete(key));
     this.extractions.set(key, work);
     return work;
   }

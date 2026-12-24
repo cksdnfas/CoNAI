@@ -12,6 +12,7 @@ export interface ShutdownTimerHandle {
 }
 
 export interface GracefulShutdownDependencies {
+  stopMemoryTelemetry?(): void | Promise<void>;
   shutdownRuntimeEventStreams(): number | Promise<number>;
   stopGenerationQueue(): void | Promise<void>;
   stopGraphWorkflowExecutionQueue(): void | Promise<void>;
@@ -55,6 +56,10 @@ export interface ShutdownSignalRegistrar {
 /** Build the production adapters separately so the coordinator can be exercised without process or DB effects. */
 export function createProductionGracefulShutdownDependencies(): GracefulShutdownDependencies {
   return {
+    stopMemoryTelemetry: async () => {
+      const { stopMemoryTelemetry } = await import('../config/memoryTelemetry');
+      stopMemoryTelemetry();
+    },
     shutdownRuntimeEventStreams: async () => {
       const { closeAgentPcDisplayTunnels } = await import('../services/agentPcProxy');
       closeAgentPcDisplayTunnels();
@@ -253,6 +258,14 @@ export function createGracefulShutdownCoordinator(options: GracefulShutdownOptio
     }
 
     if (!isSafeSmokeMode) {
+      if (dependencies.stopMemoryTelemetry) {
+        await runCleanupStep(
+          dependencies.stopMemoryTelemetry,
+          () => undefined,
+          '⚠️  Error stopping memory telemetry:',
+          logger,
+        );
+      }
       await runCleanupStep(
         dependencies.stopGraphWorkflowScheduleService,
         () => logger.log('✅ Graph workflow schedule service stopped'),

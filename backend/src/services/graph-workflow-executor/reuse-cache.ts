@@ -14,8 +14,8 @@ type ReuseEntry = {
   executionIds: number[]
 }
 
-// shortcut: node outputs (data URLs included) stay in memory for this many workflows; lower it if memory becomes a problem.
 const KEPT_WORKFLOWS = 5
+const BINARY_TYPES = new Set(['image', 'mask', 'video', 'audio', 'file'])
 /** Insertion order is recency: the first key is the workflow that ran longest ago. */
 const entries = new Map<number, ReuseEntry>()
 const activeRunCounts = new Map<number, number>()
@@ -62,6 +62,16 @@ function retireUnreferencedFolders(workflowId: number, entry: ReuseEntry) {
   retire(workflowId, dropped)
 }
 
+function cacheArtifacts(artifacts: NodeArtifacts): NodeArtifacts {
+  const cached = { ...artifacts }
+  for (const [port, artifact] of Object.entries(artifacts)) {
+    if (artifact.storagePath && BINARY_TYPES.has(artifact.type)) {
+      cached[port] = { ...artifact, value: null }
+    }
+  }
+  return cached
+}
+
 /** The outputs earlier runs left for these nodes, when they ran this graph version with these inputs. */
 export function findReusableGraphNodeOutputs(workflowId: number, graphVersion: number, inputSignature: string, nodeIds: string[]) {
   const reusable = new Map<string, NodeArtifacts>()
@@ -69,10 +79,15 @@ export function findReusableGraphNodeOutputs(workflowId: number, graphVersion: n
   if (!entry || entry.graphVersion !== graphVersion || entry.inputSignature !== inputSignature) return reusable
 
   for (const nodeId of nodeIds) {
-    const artifacts = Object.values(entry.artifactsByNode.get(nodeId) ?? {})
+    const artifacts = Object.entries(entry.artifactsByNode.get(nodeId) ?? {})
     // A node that left nothing (a final-result node, an inactive branch) runs again, and so does one whose file is gone.
-    if (artifacts.length === 0 || artifacts.some((artifact) => artifact.storagePath && !fs.existsSync(artifact.storagePath))) continue
-    reusable.set(nodeId, entry.artifactsByNode.get(nodeId) as NodeArtifacts)
+    if (artifacts.length === 0 || artifacts.some(([, artifact]) => artifact.storagePath && !fs.existsSync(artifact.storagePath))) continue
+    // IF and coalesce need a present value even when they pass the file through without reading it.
+    reusable.set(nodeId, Object.fromEntries(artifacts.map(([port, artifact]) => [
+      port, artifact.value === null && artifact.storagePath && BINARY_TYPES.has(artifact.type)
+        ? { ...artifact, value: { fileName: path.basename(artifact.storagePath) } }
+        : artifact,
+    ])))
   }
   return reusable
 }
@@ -96,20 +111,18 @@ export function endGraphRun(run: {
   } else {
     const previous = entries.get(workflowId)
     entries.delete(workflowId)
-    if (previous && previous.graphVersion === run.graphVersion && previous.inputSignature === run.inputSignature) {
-      for (const [nodeId, artifacts] of run.outputs) previous.artifactsByNode.set(nodeId, artifacts)
-      previous.executionIds.push(executionId)
-      retireUnreferencedFolders(workflowId, previous)
-      entries.set(workflowId, previous)
-    } else {
-      if (previous) retire(workflowId, previous.executionIds)
-      entries.set(workflowId, {
-        graphVersion: run.graphVersion,
-        inputSignature: run.inputSignature,
-        artifactsByNode: new Map(run.outputs),
-        executionIds: [executionId],
-      })
+    const matching = previous && previous.graphVersion === run.graphVersion && previous.inputSignature === run.inputSignature
+    if (previous && !matching) retire(workflowId, previous.executionIds)
+    const entry: ReuseEntry = matching ? previous : {
+      graphVersion: run.graphVersion,
+      inputSignature: run.inputSignature,
+      artifactsByNode: new Map(),
+      executionIds: [],
     }
+    for (const [nodeId, artifacts] of run.outputs) entry.artifactsByNode.set(nodeId, cacheArtifacts(artifacts))
+    entry.executionIds.push(executionId)
+    if (matching) retireUnreferencedFolders(workflowId, entry)
+    entries.set(workflowId, entry)
 
     while (entries.size > KEPT_WORKFLOWS) {
       const [oldestWorkflowId, oldest] = entries.entries().next().value as [number, ReuseEntry]

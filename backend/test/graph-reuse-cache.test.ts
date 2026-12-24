@@ -4,6 +4,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { test } from 'node:test'
+import { getIncomingArtifacts } from '../src/services/graph-workflow-executor/artifacts'
+import type { ExecutionContext, RuntimeArtifact } from '../src/services/graph-workflow-executor/shared'
+import { getTrustedGraphMedia } from '../src/services/graph-workflow-executor/trustedGraphMedia'
 import {
   beginGraphRun,
   endGraphRun,
@@ -40,6 +43,49 @@ test('a completed run is reusable only for the same graph version and inputs, an
 
   fs.rmSync(image)
   assert.deepEqual([...findReusableGraphNodeOutputs(10, 1, 'in-1', ['a', 'b']).keys()], ['b'])
+})
+
+test('new and merged runs drop inline file bytes and resolve them only for the consuming port', async () => {
+  const types = ['image', 'mask', 'audio', 'video', 'file'] as const
+  for (const executionId of [11, 12]) {
+    const outputs: Record<string, RuntimeArtifact> = {
+      text: { type: 'text', value: 'data:text/plain;base64,YQ==' },
+      number: { type: 'number', value: 0 },
+      json: { type: 'json', value: { id: 42 } },
+      inline: { type: 'image', value: 'data:image/png;base64,YQ==' },
+    }
+    for (const type of types) {
+      const name = `${executionId}-${type}.bin`
+      const mimeType = { image: 'image/png', mask: 'image/png', audio: 'audio/wav', video: 'video/mp4', file: 'application/octet-stream' }[type]
+      outputs[type] = Object.freeze({
+        type, storagePath: writeOutput(executionId, name), metadata: { mimeType },
+        value: `data:${mimeType};base64,${Buffer.from(name).toString('base64')}`,
+      })
+    }
+    run(12, executionId, 'same', new Map([['source', Object.freeze(outputs)]]))
+    const artifactsByNode = findReusableGraphNodeOutputs(12, 1, 'same', ['source'])
+    const cached = artifactsByNode.get('source')!
+    for (const port of ['text', 'number', 'json', 'inline']) assert.deepEqual(cached[port], outputs[port])
+    const context = {
+      workflow: { graph: {
+        nodes: [{ id: 'target', module_id: 1 }],
+        edges: types.map(port => ({ source_node_id: 'source', source_port_key: port, target_node_id: 'target', target_port_key: port })),
+      } },
+      modulesById: new Map(), artifactsByNode,
+    } as ExecutionContext
+    const incoming = await getIncomingArtifacts(context, 'target')
+    for (const type of types) {
+      assert.notEqual(cached[type], outputs[type])
+      assert.notEqual(typeof cached[type].value, 'string')
+      assert.match(outputs[type].value, /^data:/)
+      assert.deepEqual(incoming[type], outputs[type])
+    }
+    context.modulesById.set(1, { engine_type: 'comfyui', exposed_inputs: [{ key: 'image', data_type: 'image' }] } as any)
+    const image = (await getIncomingArtifacts(context, 'target')).image as RuntimeArtifact
+    assert.equal(getTrustedGraphMedia(image.value)?.filePath, outputs.image.storagePath)
+    context.modulesById.set(1, { internal_fixed_values: { operation_key: 'system.coalesce' }, exposed_inputs: [] } as any)
+    assert.ok(((await getIncomingArtifacts(context, 'target')).image as RuntimeArtifact).value)
+  }
 })
 
 test('temp folders go once nothing reusable points into them, but not under a run that is still going', async () => {

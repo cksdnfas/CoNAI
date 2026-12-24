@@ -3,6 +3,16 @@ import { ComfyUIServerModel } from '../../models/ComfyUIServer';
 import type { ComfyUIServerRecord } from '../../types/comfyuiServer';
 import { COMFY_FIXED_SEEDS_META_KEY, COMFY_SEED_INPUT_NAMES } from './seedControl';
 
+// The project uses the v11 API through require because its ambient declaration is for an older version.
+const { LRUCache } = require('lru-cache') as {
+  LRUCache: new <K, V>(options: Record<string, unknown>) => {
+    readonly size: number;
+    get(key: K): V | undefined;
+    set(key: K, value: V): void;
+    clear(): void;
+  };
+};
+
 /**
  * Convert a ComfyUI "Save" (UI/litegraph) workflow into the API prompt format `/prompt` accepts.
  *
@@ -555,20 +565,35 @@ export async function convertComfyUiWorkflowToApi(
 
 const OBJECT_INFO_TIMEOUT_MS = 15_000;
 const OBJECT_INFO_TTL_MS = 5 * 60_000;
+export const MAX_OBJECT_INFO_CACHE_ENTRIES = 500;
 const MAX_CONVERSION_SERVERS = 3;
-const objectInfoCache = new Map<string, { at: number; value: ComfyObjectInfoNode | null }>();
+const objectInfoCache = new LRUCache<string, { value: ComfyObjectInfoNode | null }>({
+  max: MAX_OBJECT_INFO_CACHE_ENTRIES,
+  ttl: OBJECT_INFO_TTL_MS,
+  ttlAutopurge: true,
+});
 
 /** One node's /object_info entry from one server, cached for a few minutes (null = the server has no such node). */
 export async function fetchComfyNodeInfo(endpoint: string, classType: string, options: { force?: boolean } = {}): Promise<ComfyObjectInfoNode | null> {
   const base = endpoint.replace(/\/+$/, '');
   const key = `${base}|${classType}`;
-  const cached = objectInfoCache.get(key);
-  if (!options.force && cached && Date.now() - cached.at < OBJECT_INFO_TTL_MS) return cached.value;
+  if (!options.force) {
+    const cached = objectInfoCache.get(key);
+    if (cached !== undefined) return cached.value;
+  }
   const response = await axios.get(`${base}/object_info/${encodeURIComponent(classType)}`, { timeout: OBJECT_INFO_TIMEOUT_MS });
   const info = isRecord(response.data) ? response.data[classType] : undefined;
   const value = isRecord(info) ? info as ComfyObjectInfoNode : null;
-  objectInfoCache.set(key, { at: Date.now(), value });
+  objectInfoCache.set(key, { value });
   return value;
+}
+
+export function clearComfyNodeInfoCacheForTest(): void {
+  objectInfoCache.clear();
+}
+
+export function getComfyNodeInfoCacheSizeForTest(): number {
+  return objectInfoCache.size;
 }
 
 function createObjectInfoLookup(server: ComfyUIServerRecord) {

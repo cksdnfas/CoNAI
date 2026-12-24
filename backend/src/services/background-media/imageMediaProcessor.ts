@@ -1,4 +1,5 @@
 import path from 'path';
+import type { Sharp } from 'sharp';
 import { recordPixelHash, resolveImageIdentity } from '../imageIdentityService';
 import { db } from '../../database/init';
 import { ThumbnailGenerator } from '../../utils/thumbnailGenerator';
@@ -28,25 +29,8 @@ import {
 
 /** File-level image hash, dedupe, metadata-row, thumbnail, and postprocess pipeline. */
 export class ImageMediaProcessor {
-  static async process(
-    file: UnhashedMediaFile,
-    options: ProcessFileOptions = {},
-    fileSize?: number,
-  ): Promise<MediaFileProcessingResult> {
-    const fileName = path.basename(file.original_file_path);
-    const stages: MediaProcessingStageResult[] = [];
-
+  private static async decodeImage(file: UnhashedMediaFile, sourceImage: Sharp, stages: MediaProcessingStageResult[]) {
     let generated: Awaited<ReturnType<typeof ImageSimilarityService.generateImageHashes>>;
-    let sourceImage: Awaited<ReturnType<typeof ImageSimilarityService.createSharedSourceImage>>;
-    try {
-      sourceImage = await ImageSimilarityService.createSharedSourceImage(
-        file.original_file_path,
-        fileSize,
-      );
-    } catch (error) {
-      return stoppedFileProcessing(failedStage('image-hash', error, true), stages, { cause: error });
-    }
-
     try {
       // The colour histogram is only needed for a new row; a duplicate stops before it is decoded.
       generated = await ImageSimilarityService.generateImageHashes(
@@ -90,14 +74,11 @@ export class ImageMediaProcessor {
       });
     }
 
-    if (existing) {
-      return this.linkToExistingMedia(file, hashes.compositeHash, identity.pixelHash, existing, stages, options);
-    }
+    if (existing) return { hashes, identity, existing };
 
-    let thumbnailPath: string;
-    let colorHistogram: Awaited<ReturnType<typeof ImageSimilarityService.generateColorHistogram>>;
     try {
-      [thumbnailPath, colorHistogram] = await Promise.all([
+      // Thumbnail creation may still need to clone the source after the histogram fails.
+      const [thumbnail, histogram] = await Promise.allSettled([
         ThumbnailGenerator.generateThumbnail(
           file.original_file_path,
           hashes.compositeHash,
@@ -105,14 +86,45 @@ export class ImageMediaProcessor {
         ),
         ImageSimilarityService.generateColorHistogram(file.original_file_path, sourceImage),
       ]);
+      if (thumbnail.status === 'rejected') throw thumbnail.reason;
+      if (histogram.status === 'rejected') throw histogram.reason;
       stages.push(completedStage('thumbnail'));
+      return { hashes, identity, imageInfo, thumbnailPath: thumbnail.value, colorHistogram: histogram.value };
     } catch (error) {
       return stoppedFileProcessing(failedStage('thumbnail', error, true), stages, {
         compositeHash: hashes.compositeHash,
         cause: error,
       });
     }
+  }
 
+  static async process(
+    file: UnhashedMediaFile,
+    options: ProcessFileOptions = {},
+    fileSize?: number,
+  ): Promise<MediaFileProcessingResult> {
+    const fileName = path.basename(file.original_file_path);
+    const stages: MediaProcessingStageResult[] = [];
+    let sourceImage: Sharp;
+    try {
+      sourceImage = await ImageSimilarityService.createSharedSourceImage(file.original_file_path, fileSize);
+    } catch (error) {
+      return stoppedFileProcessing(failedStage('image-hash', error, true), stages, { cause: error });
+    }
+
+    let decoded;
+    try {
+      decoded = await this.decodeImage(file, sourceImage, stages);
+    } finally {
+      sourceImage.destroy();
+    }
+    if ('status' in decoded) return decoded;
+    const { hashes, identity, existing } = decoded;
+    if (existing) {
+      return this.linkToExistingMedia(file, hashes.compositeHash, identity.pixelHash, existing, stages, options);
+    }
+
+    const { imageInfo, thumbnailPath, colorHistogram } = decoded;
     let conflicting: ExistingMediaMetadataSummary | undefined;
     try {
       conflicting = db.transaction(() => {

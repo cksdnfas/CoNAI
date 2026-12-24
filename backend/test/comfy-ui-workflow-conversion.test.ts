@@ -1,9 +1,14 @@
 import './support/testTemp'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import axios from 'axios'
 import {
   ComfyUiWorkflowConversionError,
+  MAX_OBJECT_INFO_CACHE_ENTRIES,
+  clearComfyNodeInfoCacheForTest,
   convertComfyUiWorkflowToApi,
+  fetchComfyNodeInfo,
+  getComfyNodeInfoCacheSizeForTest,
   isComfyUiWorkflowFormat,
   resolveApiWorkflowJson,
   type ComfyObjectInfoNode,
@@ -316,4 +321,37 @@ test('comfy module ports: audio and video fields take media links, and a json re
   validateGraphTypes(graph('video_ref', 'clip'), modules)
   validateGraphTypes(graph('video_ref', 'voice'), modules)
   assert.throws(() => validateGraphTypes(graph('text', 'clip'), modules), /port type mismatch/)
+})
+
+test('fetchComfyNodeInfo caches null responses, respects force, and bounds cache size', async (t) => {
+  clearComfyNodeInfoCacheForTest()
+  t.after(() => clearComfyNodeInfoCacheForTest())
+
+  const endpoint = 'http://comfy-cache-test.local'
+  const calls: string[] = []
+  let missingNodePayload: Record<string, unknown> = {}
+
+  t.mock.method(axios, 'get', async (url: string) => {
+    const classType = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1))
+    calls.push(classType)
+    if (classType === 'MissingNode') return { data: missingNodePayload }
+    return { data: { [classType]: { display_name: classType } } }
+  })
+
+  assert.equal(await fetchComfyNodeInfo(endpoint, 'MissingNode'), null)
+  assert.equal(await fetchComfyNodeInfo(endpoint, 'MissingNode'), null)
+  assert.equal(calls.filter((name) => name === 'MissingNode').length, 1, 'null entry should be served from cache')
+
+  missingNodePayload = { MissingNode: { display_name: 'MissingNode Loaded' } }
+  assert.deepEqual(await fetchComfyNodeInfo(endpoint, 'MissingNode', { force: true }), { display_name: 'MissingNode Loaded' })
+  assert.equal(calls.filter((name) => name === 'MissingNode').length, 2, 'force should bypass cached null entry')
+
+  for (let i = 0; i < MAX_OBJECT_INFO_CACHE_ENTRIES + 5; i += 1) {
+    await fetchComfyNodeInfo(endpoint, `Node_${i}`)
+  }
+  assert.equal(getComfyNodeInfoCacheSizeForTest(), MAX_OBJECT_INFO_CACHE_ENTRIES)
+
+  const beforeEvictedRefetch = calls.filter((name) => name === 'MissingNode').length
+  await fetchComfyNodeInfo(endpoint, 'MissingNode')
+  assert.equal(calls.filter((name) => name === 'MissingNode').length, beforeEvictedRefetch + 1, 'evicted entry should be refetched')
 })

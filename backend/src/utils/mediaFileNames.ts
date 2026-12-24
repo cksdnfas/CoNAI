@@ -43,15 +43,61 @@ export interface MediaFileNameDependencies {
 const writing = new Map<string, Set<string>>();
 /** Names this process wrote recently, per folder, for listings that were read before the write finished. */
 const written = new Map<string, Map<string, number>>();
-const WRITTEN_TTL_MS = 60_000;
+export const WRITTEN_TTL_MS = 60_000;
+export const MAX_WRITTEN_DIRECTORIES = 256;
+const WRITTEN_SWEEP_DIR_THRESHOLD = 16;
+let lastWrittenSweepAt = 0;
 const MAX_ATTEMPTS = 100_000;
 const ACCESS_ERROR_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
-function recentNames(directory: string, now: number): Map<string, number> {
-  const names = written.get(directory) ?? new Map<string, number>();
+function pruneExpiredWritten(now: number, force = false): void {
+  if (!force && now >= lastWrittenSweepAt && now - lastWrittenSweepAt < WRITTEN_TTL_MS && written.size <= WRITTEN_SWEEP_DIR_THRESHOLD) return;
+  lastWrittenSweepAt = now;
+  for (const [dir, names] of written) {
+    for (const [name, until] of names) if (until <= now) names.delete(name);
+    if (!names.size) written.delete(dir);
+  }
+}
+
+function recentNames(directory: string, now: number): Map<string, number> | undefined {
+  const names = written.get(directory);
+  if (!names) return undefined;
   for (const [name, until] of names) if (until <= now) names.delete(name);
-  written.set(directory, names);
+  if (!names.size) {
+    written.delete(directory);
+    return undefined;
+  }
   return names;
+}
+
+function recordRecentName(directory: string, key: string, now: number): void {
+  pruneExpiredWritten(now);
+  let names = written.get(directory);
+  if (names) {
+    for (const [name, until] of names) if (until <= now) names.delete(name);
+    written.delete(directory);
+  } else {
+    names = new Map<string, number>();
+  }
+  names.set(key, now + WRITTEN_TTL_MS);
+  written.set(directory, names);
+  if (written.size > MAX_WRITTEN_DIRECTORIES) {
+    pruneExpiredWritten(now, true);
+    while (written.size > MAX_WRITTEN_DIRECTORIES) {
+      const oldest = written.keys().next().value;
+      if (oldest === undefined) break;
+      written.delete(oldest);
+    }
+  }
+}
+
+export function getWrittenDirectoriesForTest(): string[] {
+  return [...written.keys()];
+}
+
+export function clearWrittenForTest(): void {
+  written.clear();
+  lastWrittenSweepAt = 0;
 }
 
 async function defaultSettings(): Promise<FileNamingSettings> {
@@ -105,15 +151,16 @@ export async function writeMediaFileWithUniqueName(
     date: dependencies.date,
   });
   try {
+    pruneExpiredWritten(Date.now());
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       const name = candidates.next().value;
       const key = name.toLowerCase();
-      if (taken.has(key) || reserved.has(key) || recentNames(directory, Date.now()).has(key)) continue;
+      if (taken.has(key) || reserved.has(key) || recentNames(directory, Date.now())?.has(key)) continue;
       reserved.add(key);
       const target = path.join(directory, name);
       try {
         await writeExclusive(target);
-        recentNames(directory, Date.now()).set(key, Date.now() + WRITTEN_TTL_MS);
+        recordRecentName(directory, key, Date.now());
         return target;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -131,7 +178,7 @@ export async function writeMediaFileWithUniqueName(
     throw new Error(`No free file name in ${directory}`);
   } finally {
     if (!reserved.size) writing.delete(directory);
-    if (!recentNames(directory, Date.now()).size) written.delete(directory);
+    recentNames(directory, Date.now());
   }
 }
 

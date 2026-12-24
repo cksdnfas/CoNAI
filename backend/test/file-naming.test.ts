@@ -17,7 +17,14 @@ import {
   type FileNamePatternRole,
   type FileNamingSettings,
 } from '@conai/shared'
-import { exclusiveWrites, writeMediaFileWithUniqueName } from '../src/utils/mediaFileNames'
+import {
+  MAX_WRITTEN_DIRECTORIES,
+  WRITTEN_TTL_MS,
+  clearWrittenForTest,
+  exclusiveWrites,
+  getWrittenDirectoriesForTest,
+  writeMediaFileWithUniqueName,
+} from '../src/utils/mediaFileNames'
 import { archiveCaptionName, createArchiveEntryNamer } from '../src/utils/archiveEntryNames'
 
 const date = new Date(2026, 10, 23, 14, 30, 25)
@@ -178,4 +185,63 @@ test('archive entry names add (n) case-insensitively and keep captions apart', (
   assert.deepEqual(names, ['a.png', 'a (1).jpg', 'A (2).png'], 'a.png and a.jpg never share a.txt')
   assert.equal(new Set(names.map((name) => archiveCaptionName(name).toLowerCase())).size, 3)
   assert.equal(archiveCaptionName('a (1).jpg'), 'a (1).txt')
+})
+
+test('written directory cache sweeps expired entries across inactive folders and caps directory count', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'conai-written-cache-'))
+  clearWrittenForTest()
+  t.after(() => {
+    clearWrittenForTest()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  const settings: FileNamingSettings = { ...DEFAULT_FILE_NAMING_SETTINGS }
+  const writeNoop = (directory: string, originalName = 'a.png') => writeMediaFileWithUniqueName(
+    { directory, extension: 'png', kind: 'upload', originalName },
+    async () => undefined,
+    { settings, date, registeredNames: () => [] },
+  )
+
+  let now = 1_000_000
+  t.mock.method(Date, 'now', () => now)
+
+  await t.test('stale entries in an inactive directory are pruned once TTL expires on a write elsewhere', async () => {
+    clearWrittenForTest()
+    const inactiveDir = path.join(root, '2026-12-23')
+    const activeDir1 = path.join(root, '2026-12-24')
+    const activeDir2 = path.join(root, '2026-12-25')
+
+    await writeNoop(inactiveDir)
+    assert.ok(getWrittenDirectoriesForTest().includes(path.resolve(inactiveDir)))
+
+    now += WRITTEN_TTL_MS - 1
+    await writeNoop(activeDir1)
+    assert.ok(getWrittenDirectoriesForTest().includes(path.resolve(inactiveDir)))
+    assert.ok(getWrittenDirectoriesForTest().includes(path.resolve(activeDir1)))
+
+    now += 2
+    await writeNoop(activeDir2)
+    const dirs = getWrittenDirectoriesForTest()
+    assert.equal(dirs.includes(path.resolve(inactiveDir)), false)
+    assert.ok(dirs.includes(path.resolve(activeDir1)))
+    assert.ok(dirs.includes(path.resolve(activeDir2)))
+  })
+
+  await t.test('directory count stays capped and evicts the least recently written directory', async () => {
+    clearWrittenForTest()
+    const dir0 = path.join(root, 'cap-0')
+    const dir1 = path.join(root, 'cap-1')
+    await writeNoop(dir0)
+    await writeNoop(dir1)
+    await writeNoop(dir0, 'b.png')
+
+    for (let i = 2; i <= MAX_WRITTEN_DIRECTORIES; i += 1) {
+      await writeNoop(path.join(root, `cap-${i}`))
+    }
+    const dirs = getWrittenDirectoriesForTest()
+    assert.equal(dirs.length, MAX_WRITTEN_DIRECTORIES)
+    assert.equal(dirs.includes(path.resolve(dir1)), false)
+    assert.ok(dirs.includes(path.resolve(dir0)))
+    assert.ok(dirs.includes(path.resolve(path.join(root, `cap-${MAX_WRITTEN_DIRECTORIES}`))))
+  })
 })

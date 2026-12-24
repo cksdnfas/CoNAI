@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import pLimit from 'p-limit';
 import sharp, { type Sharp } from 'sharp';
 import { db } from '../database/init';
 import { resolveUploadsPath } from '../config/runtimePaths';
@@ -9,21 +10,29 @@ import { toWindowsLongPathIfNeeded } from '../utils/pathResolver';
 const IDENTITY_LENGTH = 48;
 /** Raw RGBA buffers run to hundreds of MB; hashing them in slices lets other requests run in between. */
 const PIXEL_HASH_CHUNK_BYTES = 4 * 1024 * 1024;
+const MAX_CONCURRENT_PIXEL_HASHES = 2;
+const limitPixelHashes = pLimit(MAX_CONCURRENT_PIXEL_HASHES);
 
 /**
  * Pixel-exact fingerprint of a still image: SHA-256 over the size and the decoded RGBA pixels (EXIF orientation
  * applied). Re-encoding losslessly or editing metadata keeps it; any pixel change (a recolour) changes it.
  */
 export async function computePixelHash(input: string | Sharp): Promise<string> {
-  const image = typeof input === 'string' ? sharp(toWindowsLongPathIfNeeded(input)) : input.clone();
-  const { data, info } = await image.rotate().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  const hash = crypto.createHash('sha256').update(`${info.width}x${info.height}x${info.channels}:`);
-  // Streaming the same bytes in slices yields the same digest as one update(data).
-  for (let offset = 0; offset < data.length; offset += PIXEL_HASH_CHUNK_BYTES) {
-    if (offset > 0) await new Promise<void>((resolve) => setImmediate(resolve));
-    hash.update(data.subarray(offset, offset + PIXEL_HASH_CHUNK_BYTES));
-  }
-  return hash.digest('hex');
+  return limitPixelHashes(async () => {
+    const image = typeof input === 'string' ? sharp(toWindowsLongPathIfNeeded(input)) : input.clone();
+    try {
+      const { data, info } = await image.rotate().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      const hash = crypto.createHash('sha256').update(`${info.width}x${info.height}x${info.channels}:`);
+      // Streaming the same bytes in slices yields the same digest as one update(data).
+      for (let offset = 0; offset < data.length; offset += PIXEL_HASH_CHUNK_BYTES) {
+        if (offset > 0) await new Promise<void>((resolve) => setImmediate(resolve));
+        hash.update(data.subarray(offset, offset + PIXEL_HASH_CHUNK_BYTES));
+      }
+      return hash.digest('hex');
+    } finally {
+      image.destroy();
+    }
+  });
 }
 
 type IdentityRow = { composite_hash: string; pixel_hash: string | null };

@@ -41,6 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     fonts-noto-cjk \
     fonts-noto-color-emoji \
+    libjemalloc2 \
     python3-pip \
     python3 \
     tini \
@@ -90,7 +91,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=5 \
 
 # tini reaps processes orphaned by plugin child processes (a stopped Chromium's helpers); Node as PID 1 would not.
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["node", "dist/backend/src/index.js"]
+CMD ["env", "LD_PRELOAD=libjemalloc.so.2", "node", "--require", "/app/backend/docker-node-preload.cjs", "dist/backend/src/index.js"]
 
 # CPU is the default and keeps the normal image free of CUDA libraries.
 # The AI worker runs in a uv-managed CPython 3.12 venv (Debian's 3.11 is too old for the pinned libraries), the same
