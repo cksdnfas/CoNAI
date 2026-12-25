@@ -85,6 +85,13 @@ const clip = (value: unknown, max: number) => String(value ?? '').replace(/\s+/g
 
 type RoutinePatch = Partial<Pick<RoutineRow, 'name' | 'account_id' | 'target' | 'profile_id' | 'thread_id' | 'message' | 'schedule_type' | 'run_at' | 'interval_minutes' | 'daily_time' | 'timezone' | 'chain_limit' | 'max_run_count' | 'run_count' | 'status' | 'stop_reason' | 'next_run_at' | 'last_run_at' | 'last_result' | 'last_error' | 'fail_streak'>>
 
+function patchRoutine(id: number, patch: RoutinePatch) {
+  const keys = (Object.keys(patch) as Array<keyof RoutinePatch>).filter((key) => patch[key] !== undefined)
+  if (!keys.length) return
+  table().prepare(`UPDATE chat_routines SET ${keys.map((key) => `${key} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...keys.map((key) => patch[key] ?? null), id)
+  announceRoutine(id, patch.thread_id !== undefined || patch.status === 'completed' || patch.status === 'active')
+}
+
 export const ChatRoutineStore = {
   /** One account's routines; `'all'` lists everyone's (administrators). */
   list(accountId: number | null | 'all', threadId?: number) {
@@ -104,7 +111,12 @@ export const ChatRoutineStore = {
     return row ? toRoutine(row) : null
   },
   due(nowIso: string) {
-    return (table().prepare("SELECT * FROM chat_routines WHERE status = 'active' AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at, id").all(nowIso) as RoutineRow[]).map(toRoutine)
+    // Snapshot timings before the poll advances them. Only fire() needs the instruction and target.
+    return table().prepare(`
+      SELECT id, schedule_type AS scheduleType, interval_minutes AS intervalMinutes, daily_time AS dailyTime,
+        timezone, next_run_at AS nextRunAt
+      FROM chat_routines WHERE status = 'active' AND next_run_at <= ? ORDER BY next_run_at, id
+    `).all(nowIso) as Array<Pick<ChatRoutine, 'id' | 'scheduleType' | 'intervalMinutes' | 'dailyTime' | 'timezone' | 'nextRunAt'>>
   },
   /** Only the marker for rooms on the administrator's current chat page. */
   markedThreads(threadIds: number[]) {
@@ -147,11 +159,7 @@ export const ChatRoutineStore = {
     return ChatRoutineStore.find(id) as ChatRoutine
   },
   update(id: number, patch: RoutinePatch) {
-    const keys = (Object.keys(patch) as Array<keyof RoutinePatch>).filter((key) => patch[key] !== undefined)
-    if (keys.length) {
-      table().prepare(`UPDATE chat_routines SET ${keys.map((key) => `${key} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...keys.map((key) => patch[key] ?? null), id)
-      announceRoutine(id, patch.thread_id !== undefined || patch.status === 'completed' || patch.status === 'active')
-    }
+    patchRoutine(id, patch)
     return ChatRoutineStore.find(id)
   },
   delete(id: number) {
@@ -353,7 +361,7 @@ export const ChatRoutineRunner = {
         if (running.has(routine.id)) continue
         // The next due time is taken before the wake starts, so a slow answer cannot make the routine fire again.
         const next = followingRunAt(routine, routine.nextRunAt, now)
-        ChatRoutineStore.update(routine.id, { next_run_at: next })
+        patchRoutine(routine.id, { next_run_at: next })
         void ChatRoutineRunner.fire(routine.id)?.catch((error: unknown) => {
           console.warn(`[chat-routine] routine ${routine.id} failed:`, error instanceof Error ? error.message : error)
         })

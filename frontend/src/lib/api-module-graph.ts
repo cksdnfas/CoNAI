@@ -1,3 +1,4 @@
+import type { GraphWorkflowSchedulePreviewPage } from '@conai/shared'
 import { requestApiData, requestJson } from '@/lib/api-request'
 import { buildApiUrl } from '@/lib/api-url'
 import type { LibraryAudioRef, LibraryImageRef } from '@/lib/library-image-ref'
@@ -14,7 +15,6 @@ import type {
   GraphWorkflowExportPayload,
   GraphWorkflowFolderRecord,
   GraphWorkflowImportResult,
-  GraphWorkflowNameRecord,
   GraphWorkflowPublicPage,
   GraphWorkflowRecord,
   GraphWorkflowReservationContentRecord,
@@ -104,16 +104,6 @@ export async function getGraphWorkflows(activeOnly = true) {
 /** Load one saved graph workflow with its full graph document. */
 export async function getGraphWorkflow(workflowId: number) {
   return requestApiData<GraphWorkflowRecord>(`/api/graph-workflows/${workflowId}`)
-}
-
-/** List `{ id, name }` label entries for surfaces that only need workflow names (WF-1). */
-export async function getGraphWorkflowNames(activeOnly = true) {
-  const searchParams = new URLSearchParams()
-  if (activeOnly) {
-    searchParams.set('active', 'true')
-  }
-
-  return requestApiData<GraphWorkflowNameRecord[]>(`/api/graph-workflows/names${searchParams.size > 0 ? `?${searchParams.toString()}` : ''}`)
 }
 
 /** List workflow explorer folders for the graph editor. */
@@ -310,6 +300,14 @@ export async function cancelGraphExecution(executionId: number) {
   }>(`/api/graph-workflows/executions/${executionId}/cancel`, {
     method: 'POST',
   })
+}
+
+export function getActiveGraphWorkflowScheduleCount(signal?: AbortSignal) {
+  return requestApiData<number>('/api/graph-workflows/schedules/active-count', { signal })
+}
+
+export function getGraphWorkflowSchedulePreview(page: number, signal?: AbortSignal) {
+  return requestApiData<GraphWorkflowSchedulePreviewPage>(`/api/graph-workflows/schedules/preview?page=${page}`, { signal })
 }
 
 /** List saved workflow autorun schedules. */

@@ -11,6 +11,7 @@ import type {
   GenerationQueueJobUpdateData,
   GenerationQueueProviderSubmitState,
   GenerationQueueReconcileCandidate,
+  GenerationQueueRoutingJobRecord,
 } from '../types/generationQueue'
 import { buildUpdateQuery, filterDefined, sqlLiteral } from '../utils/dynamicUpdate'
 import { collectDetachedQueueInputs, collectQueueInputRefs, detachQueueInputRefs, registerQueueInputRefs } from '../services/generation-queue/queueInputStore'
@@ -105,8 +106,7 @@ type GenerationQueueFilters = {
 }
 
 type GenerationQueueFindAllInput = GenerationQueueJobStatus[] | GenerationQueueFilters
-type GenerationQueueStatusCountFilters = Pick<GenerationQueueFilters, 'serviceType' | 'workflowId'>
-type GenerationQueueRecentCompletedFilters = GenerationQueueStatusCountFilters & { limit?: number }
+type GenerationQueueRecentCompletedFilters = Pick<GenerationQueueFilters, 'serviceType' | 'workflowId' | 'limit'>
 type GenerationQueueCountFilters = Pick<GenerationQueueFilters, 'statuses' | 'serviceType' | 'workflowId' | 'requesterAccountId' | 'excludeGraphOrigin'>
 type GenerationQueueServerDispatchCandidateFilters = {
   serverId: number
@@ -584,6 +584,16 @@ export class GenerationQueueModel {
     `).get(...values) as { total: number; latest_id: number }
   }
 
+  /** Jobs with the same routing constraints contribute the same way to a tagged server's backlog. */
+  static waitingComfyRoutes() {
+    return getUserSettingsDb().prepare(`
+      SELECT service_type, cancel_requested, workflow_id, requested_server_id, requested_server_tag, COUNT(*) AS total
+      FROM generation_queue_jobs
+      WHERE status IN ('queued', 'dispatching') AND service_type = 'comfyui' AND cancel_requested = 0
+      GROUP BY workflow_id, requested_server_id, requested_server_tag
+    `).iterate() as Iterable<GenerationQueueRoutingJobRecord & { total: number }>
+  }
+
   /** Check whether a queued ComfyUI job exists without hydrating queue rows. */
   static hasQueuedComfyJob() {
     const db = getUserSettingsDb()
@@ -931,7 +941,7 @@ export class GenerationQueueModel {
   }
 
   /** Summarize queue totals by status. */
-  static getStatusCounts(filters: GenerationQueueStatusCountFilters = {}) {
+  static getStatusCounts(filters: GenerationQueueCountFilters = {}) {
     const db = getUserSettingsDb()
     const { whereSql, values } = buildQueueWhereClause(filters)
     const rows = db.prepare(`

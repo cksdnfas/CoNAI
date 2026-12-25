@@ -9,7 +9,7 @@ import { decorateGraphWorkflowScheduleRecords, visibleSchedules } from '../../se
 import { GraphRunInputError } from '../../services/graph-workflow-executor/graphRunRules'
 import { ComfyInputValidationError } from '../../services/prepareComfyPromptData'
 import { asyncHandler } from '../../middleware/asyncHandler'
-import { sendRouteBadRequest } from '../routeValidation'
+import { parsePositiveIntegerQuery, sendRouteBadRequest } from '../routeValidation'
 import type { ModuleGraphResponse } from '../../types/moduleGraph'
 import { getRequester, getRequesterAccountId, isAdminRequest } from '../requester-session-helpers'
 import { createGraphWorkflowSchedule, resumeGraphWorkflowSchedule, updateGraphWorkflowSchedule } from '../../services/graphWorkflowScheduleMutations'
@@ -40,6 +40,18 @@ function readExpectedScheduleVersions(req: Request, res: Response) {
 export function createGraphWorkflowScheduleRoutes() {
   const router = Router()
 
+  router.get('/schedules/active-count', (req: Request, res: Response) => {
+    res.json({ success: true, data: GraphWorkflowScheduleModel.countActive(graphViewScope(req).schedules) })
+  })
+
+  router.get('/schedules/preview', (req: Request, res: Response) => {
+    const page = parsePositiveIntegerQuery(req.query.page, 1, {
+      max: Math.floor(Number.MAX_SAFE_INTEGER / GraphWorkflowScheduleModel.previewPageSize), error: 'Invalid schedule page',
+    })
+    if (!page.ok) return sendRouteBadRequest(res, page.error)
+    return res.json({ success: true, data: GraphWorkflowScheduleModel.previewPage(graphViewScope(req).schedules, page.value) })
+  })
+
   router.get('/schedules', asyncHandler(async (req: Request, res: Response) => {
     const workflowIdParam = typeof req.query.workflow_id === 'string' ? Number(req.query.workflow_id) : null
     const folderIdResult = parseOptionalGraphFolderId(req.query.folder_id)
@@ -60,7 +72,7 @@ export function createGraphWorkflowScheduleRoutes() {
           return
         }
 
-        const workflowIds = GraphWorkflowModel.findByFolderIds(GraphWorkflowFolderModel.getSubtreeFolderIds(folder.id), true).map((workflow) => workflow.id)
+        const workflowIds = GraphWorkflowModel.findNameEntries(true, GraphWorkflowFolderModel.getSubtreeFolderIds(folder.id)).map((workflow) => workflow.id)
         return res.json({ success: true, data: decorateGraphWorkflowScheduleRecords(visibleSchedules(GraphWorkflowScheduleModel.findByWorkflowIds(workflowIds), graphViewScope(req))) } as ModuleGraphResponse)
       }
 

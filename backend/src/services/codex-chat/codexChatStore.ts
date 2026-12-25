@@ -409,13 +409,15 @@ export const CodexChatStore = {
   listPreviews(threadIds: number[]) {
     const previews = new Map<number, ChatThreadPreview>()
     if (threadIds.length === 0) return previews
+    // Seek to the end of each room's (thread_id, id) index without grouping its whole history.
     const rows = getUserSettingsDb().prepare(`
       SELECT m.thread_id, m.role, COALESCE(NULLIF(m.display_content, ''), m.content) AS content,
         (m.media_attachments IS NOT NULL AND m.media_attachments NOT IN ('', '[]')) AS media,
         EXISTS (SELECT 1 FROM chat_file_attachments f WHERE f.message_id = m.id) AS files
-      FROM codex_chat_messages m
-      WHERE m.id IN (SELECT MAX(id) FROM codex_chat_messages WHERE thread_id IN (${threadIds.map(() => '?').join(', ')}) GROUP BY thread_id)
-    `).all(...threadIds) as Array<{ thread_id: number; role: 'user' | 'assistant'; content: string; media: number; files: number }>
+      FROM json_each(?) ids JOIN codex_chat_messages m ON m.id = (
+        SELECT id FROM codex_chat_messages WHERE thread_id = ids.value ORDER BY id DESC LIMIT 1
+      )
+    `).iterate(JSON.stringify(threadIds)) as Iterable<{ thread_id: number; role: 'user' | 'assistant'; content: string; media: number; files: number }>
     for (const row of rows) previews.set(row.thread_id, { text: previewText(row.content), role: row.role, media: row.media === 1, files: row.files === 1 })
     return previews
   },

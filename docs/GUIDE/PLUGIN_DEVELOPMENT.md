@@ -290,6 +290,8 @@ CoNAI Docker 이미지는 헤드리스 렌더링용으로 `/usr/bin/chromium`과
 
 ### 현재 공용 연결 목록
 
+입력값을 받지 않고 예약을 표시하려면 [예약 조회](../../backend/src/routes/graph-workflows/schedule-routes.ts)의 `GET /api/graph-workflows/schedules/active-count`에서 활성 건수(`data`)를, `GET /api/graph-workflows/schedules/preview?page=1`에서 활성 우선 20건(`data.items`)과 다음 쪽 유무(`data.hasMore`)를 읽는다. 쪽 번호는 1부터 시작하고 생략하면 첫 쪽이다. 기존 워크플로 접근 검사와 목록의 열람 범위를 적용하므로 콘텐츠 읽기 권한이 없으면 본인 실행 계정의 예약만 보인다. 조회는 취소·재요청할 수 있고 승인이나 리비전이 필요 없다. 미리보기로 편집하지 않는다. 실행·재시도·취소와 편집 충돌 검사는 그대로다. 구버전 호스트에는 두 경로가 없고 SDK 변경은 없다. 검증 시 전체·본인 범위별로 빈 목록, 활성 건수, 쪽 경계와 입력값 제외를 확인한다.
+
 헤더는 [생성 큐 요약](../../backend/src/routes/generation-queue/queue-read-routes.ts) `GET /api/generation-queue/active-summary`에서 로그인 세션으로 활성 작업의 `total`과 `latest_id`(없으면 0)만 읽는다. 기존 목록과 같은 전체 큐 범위이며 행·예상 시간은 목록을 열 때 요청한다. [채팅 목록](../../backend/src/routes/codex-chat.routes.ts)은 관리자 본인의 방에 완료되지 않은 루틴이 있으면 `has_routine: true`를 돌려준다. [루틴 목록](../../backend/src/routes/chat-routines.routes.ts)과 MCP `list_chat_routines`의 기존 응답과 검토 리비전은 유지한다. 목록의 선택적 `threadId`에 유효한 양의 정수가 아닌 값을 전달하면 400으로 거절한다.
 
 [확인 필요](../../frontend/src/features/image-generation/components/generation-queue-attention-tab.tsx)는 채팅이 켜져 있고 채팅 페이지를 열 수 있는 계정의 `GET /api/codex-chat/tasks/attention`과 관리자 전용 `GET /api/chat-routines/failures`를 사용한다. 각각 방별 최신 작업의 승인 대기·실패와 실행 실패·오류 중지 루틴을 ID 역순 20건씩 반환한다. 다음 쪽은 `data.nextBefore`를 `before`로 전달한다. 다른 계정의 채팅은 제외하며 루틴 행에는 방 ID와 지시문을 싣지 않는다. 필드는 [SDK 계약](../../plugins/README.md#native-app-bridge-and-headless-actions)을 따른다. 조회는 취소·재조회할 수 있고, 조회·이동에 리비전이나 승인이 없으며 저장·실행·재시도는 기존 편집기와 검토 규칙을 따른다. 구버전 호스트에는 새 조회가 없고 SDK 변경은 없다. 검증할 때 비로그인 거절, 타 계정·이전 작업 제외, 페이지 경계, 빈 큐와 첫 쪽 밖의 최신 작업, 대화·루틴 열기를 확인한다.

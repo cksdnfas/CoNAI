@@ -1,6 +1,6 @@
 import { getUserSettingsDb } from '../database/userSettingsDb'
 import { GraphExecutionModel } from '../models/GraphExecution'
-import { GraphWorkflowScheduleModel } from '../models/GraphWorkflowSchedule'
+import { GraphWorkflowScheduleModel, type DueGraphWorkflowSchedule } from '../models/GraphWorkflowSchedule'
 import { GraphWorkflowModel } from '../models/GraphWorkflow'
 import type {
   GraphWorkflowScheduleRecord,
@@ -199,13 +199,10 @@ export class GraphWorkflowScheduleService {
   }
 
   /** Validate one due schedule and enqueue the configured number of next executions when allowed. */
-  private static async handleDueSchedule(schedule: GraphWorkflowScheduleRecord, now: Date) {
-    const current = GraphWorkflowScheduleModel.findById(schedule.id)
-    if (!current || current.revision !== schedule.revision || current.status !== 'active' || current.next_run_at !== schedule.next_run_at) return
-    // Run bookkeeping no longer changes the editor revision, so consume its latest values separately.
-    schedule = current
-    const workflow = GraphWorkflowModel.findById(schedule.graph_workflow_id)
-    if (!workflow) {
+  private static async handleDueSchedule(due: DueGraphWorkflowSchedule, now: Date) {
+    const schedule = GraphWorkflowScheduleModel.findCurrentDue(due)
+    if (!schedule) return
+    if (schedule.workflow_version == null) {
       GraphWorkflowScheduleModel.update(schedule.id, {
         status: 'paused',
         stop_reason_code: 'workflow_missing',
@@ -215,7 +212,7 @@ export class GraphWorkflowScheduleService {
       return
     }
 
-    if (schedule.confirmed_graph_version !== null && schedule.confirmed_graph_version !== undefined && workflow.version !== schedule.confirmed_graph_version) {
+    if (schedule.confirmed_graph_version != null && schedule.workflow_version !== schedule.confirmed_graph_version) {
       GraphWorkflowScheduleModel.update(schedule.id, {
         status: 'paused',
         stop_reason_code: 'workflow_changed',
@@ -234,15 +231,13 @@ export class GraphWorkflowScheduleService {
     }
     const activeOverlapCount = executionSummary.queued + executionSummary.running
     const reservedRunCount = executionSummary.completed + executionSummary.queued + executionSummary.running
-    const lastExecution = schedule.last_execution_id ? GraphExecutionModel.findById(schedule.last_execution_id) : null
-
     // A run cut off by a server restart is not the workflow failing; the schedule goes on.
-    const lastRunFailed = lastExecution?.status === 'failed' && lastExecution.error_message !== RUNNING_EXECUTION_RESTART_MESSAGE
+    const lastRunFailed = schedule.last_status === 'failed' && schedule.last_error !== RUNNING_EXECUTION_RESTART_MESSAGE
     if (lastRunFailed && (schedule.failure_policy ?? 'stop') !== 'continue') {
       GraphWorkflowScheduleModel.update(schedule.id, {
         status: 'error_stopped',
         stop_reason_code: 'execution_failed',
-        stop_reason_message: lastExecution?.error_message || '예약 실행에 실패했어.',
+        stop_reason_message: schedule.last_error || '예약 실행에 실패했어.',
         next_run_at: null,
       }, schedule.revision)
       return

@@ -24,13 +24,17 @@ export async function executeReadRuntimeStatusNode(
   const servers = activeServers
     .filter((server) => !tag || (server.routing_tags ?? []).some((entry: string) => normalizeGenerationQueueRoutingTag(entry) === tag))
   const statuses = await getComfyUIServerRuntimeStatuses(servers)
-  const routing = createGenerationQueueRoutingContext(activeServers)
-  const taggedIds = new Set(servers.map((server) => server.id))
-  // With a tag, only jobs that can run on the tagged servers hold them up.
-  const queueWaiting = tag
-    ? GenerationQueueModel.findAllListRecords({ statuses: ['queued', 'dispatching'], serviceType: 'comfyui' })
-      .filter((job) => getGenerationQueueEligibleServerIds(job, routing).some((id) => taggedIds.has(id))).length
-    : (({ queued, dispatching }) => queued + dispatching)(GenerationQueueModel.getStatusCounts({ serviceType: 'comfyui' }))
+  let queueWaiting = 0
+  if (!tag) {
+    const counts = GenerationQueueModel.getStatusCounts({ statuses: ['queued', 'dispatching'], serviceType: 'comfyui' })
+    queueWaiting = counts.queued + counts.dispatching
+  } else if (servers.length) {
+    const routing = createGenerationQueueRoutingContext(activeServers)
+    const taggedIds = new Set(servers.map((server) => server.id))
+    for (const route of GenerationQueueModel.waitingComfyRoutes()) {
+      if (getGenerationQueueEligibleServerIds(route, routing).some((id) => taggedIds.has(id))) queueWaiting += route.total
+    }
+  }
   const list = statuses.map((status) => ({
     id: status.server_id,
     name: status.server_name,

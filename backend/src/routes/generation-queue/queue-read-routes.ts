@@ -57,7 +57,7 @@ export function createGenerationQueueReadRoutes() {
 
     res.json({
       success: true,
-      global: GenerationQueueModel.getStatusCounts(),
+      global: serviceType === undefined && workflowId === undefined ? visibleStatusCounts : GenerationQueueModel.getStatusCounts(),
       visible: visibleStatusCounts,
       total_visible: totalVisible,
       active_visible: activeVisible,

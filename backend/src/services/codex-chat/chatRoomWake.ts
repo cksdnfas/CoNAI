@@ -196,9 +196,31 @@ export function automationRooms(accountId: number | null) {
     .all(accountKey(accountId)) as Array<{ room_key: string; thread_id: number }>
 }
 
+/** Directory sections and the default room are account-wide, even on a filtered page. */
+export function chatDirectoryInfo(accountId: number | null, options: { paged: boolean; bootstrap?: boolean }) {
+  const db = roomsTable()
+  const owner = { accountId, key: accountKey(accountId) }
+  const automated = `EXISTS (SELECT 1 FROM chat_automation_rooms a WHERE a.thread_id = t.id AND a.account_key = @key)`
+  const directory = options.paged ? db.prepare(`
+    SELECT EXISTS(SELECT 1 FROM chat_automation_rooms a JOIN codex_chat_threads t ON t.id = a.thread_id
+      WHERE a.account_key = @key AND t.account_id IS @accountId) AS hasAutomation,
+      EXISTS(SELECT 1 FROM codex_chat_threads t WHERE t.account_id IS @accountId AND t.archived = 1 AND NOT ${automated}) AS hasArchivedChats,
+      EXISTS(SELECT 1 FROM codex_chat_threads t WHERE t.account_id IS @accountId AND t.archived = 1 AND ${automated}) AS hasArchivedAutomation
+  `).get(owner) as { hasAutomation: number; hasArchivedChats: number; hasArchivedAutomation: number } : undefined
+  const defaultId = options.bootstrap ? db.prepare(`
+    SELECT t.id FROM codex_chat_threads t WHERE t.account_id IS @accountId AND t.archived = 0 AND NOT ${automated}
+    ORDER BY t.updated_date DESC, t.id DESC LIMIT 1
+  `).pluck().get(owner) as number | undefined : undefined
+  return { directory, defaultId }
+}
+
 /** The account's rooms an automation made for itself, by thread, with what made them (the chat list files them apart). */
-export function automationRoomKinds(accountId: number | null): Map<number, ChatAutomationRoomKind> {
-  const rows = roomsTable().prepare('SELECT room_key, thread_id FROM chat_automation_rooms WHERE account_key = ?').all(accountKey(accountId)) as Array<{ room_key: string; thread_id: number }>
+export function automationRoomKinds(accountId: number | null, threadIds?: number[]): Map<number, ChatAutomationRoomKind> {
+  // Keep the short page on the outside of the join so SQLite looks up links by thread.
+  const rows = threadIds ? roomsTable().prepare(`
+    SELECT a.room_key, a.thread_id FROM json_each(?) ids CROSS JOIN chat_automation_rooms a
+    WHERE a.thread_id = ids.value AND a.account_key = ?
+  `).iterate(JSON.stringify(threadIds), accountKey(accountId)) as Iterable<{ room_key: string; thread_id: number }> : automationRooms(accountId)
   const kinds = new Map<number, ChatAutomationRoomKind>()
   for (const row of rows) kinds.set(row.thread_id, row.room_key.startsWith('agent:') ? 'agent' : row.room_key.startsWith('posts:board:') ? 'board' : row.room_key.startsWith('workflow:') ? 'workflow' : row.room_key.startsWith('plugin:') ? 'plugin' : 'routine')
   return kinds

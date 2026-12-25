@@ -1,5 +1,7 @@
+import type { GraphWorkflowSchedulePreviewPage } from '@conai/shared'
 import { getUserSettingsDb } from '../database/userSettingsDb'
 import {
+  GraphExecutionStatus,
   GraphWorkflowScheduleCreateData,
   GraphWorkflowScheduleRecord,
   GraphWorkflowScheduleUpdateData,
@@ -60,6 +62,8 @@ function stringifyInputValues(value: Record<string, unknown> | null | undefined)
   return value === null ? null : JSON.stringify(value)
 }
 
+export type DueGraphWorkflowSchedule = Pick<GraphWorkflowScheduleRecord, 'id' | 'revision' | 'next_run_at'>
+
 export type GraphWorkflowScheduleRuntimePolicySummary = {
   schedule_count: number
   active_schedule_count: number
@@ -71,6 +75,33 @@ export type GraphWorkflowScheduleRuntimePolicySummary = {
 }
 
 export class GraphWorkflowScheduleModel {
+  static readonly previewPageSize = 20
+
+  /** The same run-as scope as the schedules list, without inputs or execution history. */
+  static countActive(accountId?: number) {
+    return getUserSettingsDb().prepare(`
+      SELECT COUNT(*) FROM graph_workflow_schedules
+      WHERE status = 'active'${accountId === undefined ? '' : ' AND run_as_account_id = ?'}
+    `).pluck().get(...(accountId === undefined ? [] : [accountId])) as number
+  }
+
+  /** Match the reservation panel's active-first order, retaining the list's tie-breaks. */
+  static previewPage(accountId: number | undefined, page: number): GraphWorkflowSchedulePreviewPage {
+    const size = this.previewPageSize
+    const rows = getUserSettingsDb().prepare(`
+      SELECT s.id, s.revision, s.graph_workflow_id, s.name, s.schedule_type, s.status,
+        s.run_at, s.interval_minutes, s.daily_time, s.run_enqueue_count, s.next_run_at,
+        s.stop_reason_code, s.stop_reason_message, s.created_date, s.updated_date,
+        w.version AS workflow_version, CASE WHEN w.is_active = 1 THEN w.name END AS workflow_name
+      FROM graph_workflow_schedules s LEFT JOIN graph_workflows w ON w.id = s.graph_workflow_id
+      ${accountId === undefined ? '' : 'WHERE s.run_as_account_id = ?'}
+      ORDER BY (s.status = 'active') DESC, COALESCE(s.next_run_at, s.updated_date) DESC,
+        COALESCE(s.next_run_at, s.created_date), s.id
+      LIMIT ? OFFSET ?
+    `).all(...(accountId === undefined ? [] : [accountId]), size + 1, (page - 1) * size) as GraphWorkflowSchedulePreviewPage['items']
+    return { items: rows.slice(0, size), hasMore: rows.length > size }
+  }
+
   /** List all schedules, newest next-run first. */
   static findAll() {
     const db = getUserSettingsDb()
@@ -139,16 +170,29 @@ export class GraphWorkflowScheduleModel {
     return row ?? null
   }
 
-  /** List active schedules whose next run time is due. */
+  /** Only hold the fields used to recheck a due schedule after earlier schedules have run. */
   static findDueSchedules(nowIso: string) {
     const db = getUserSettingsDb()
     return db.prepare(`
-      SELECT * FROM graph_workflow_schedules
+      SELECT id, revision, next_run_at FROM graph_workflow_schedules
       WHERE status = 'active'
         AND next_run_at IS NOT NULL
         AND next_run_at <= ?
       ORDER BY next_run_at ASC, id ASC
-    `).all(nowIso) as GraphWorkflowScheduleRecord[]
+    `).all(nowIso) as DueGraphWorkflowSchedule[]
+  }
+
+  /** Recheck the editor revision and due time while reading the latest run bookkeeping. */
+  static findCurrentDue(due: DueGraphWorkflowSchedule) {
+    return getUserSettingsDb().prepare(`
+      SELECT s.*, w.version AS workflow_version, e.status AS last_status, e.error_message AS last_error
+      FROM graph_workflow_schedules s
+      LEFT JOIN graph_workflows w ON w.id = s.graph_workflow_id
+      LEFT JOIN graph_executions e ON e.id = s.last_execution_id
+      WHERE s.id = ? AND s.status = 'active' AND s.revision = ? AND s.next_run_at = ?
+    `).get(due.id, due.revision, due.next_run_at) as (GraphWorkflowScheduleRecord & {
+      last_status: GraphExecutionStatus | null; last_error: string | null
+    }) | undefined
   }
 
   /** Create one persisted workflow schedule. */

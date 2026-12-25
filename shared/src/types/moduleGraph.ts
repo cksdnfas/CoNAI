@@ -66,6 +66,12 @@ export interface GraphWorkflowScheduleRecord {
   updated_date: string
 }
 
+/** Read-only schedule rows for the queue popup. Stored inputs and execution outputs stay on the server. */
+export interface GraphWorkflowSchedulePreviewPage {
+  items: Array<GraphWorkflowScheduleRecord & { workflow_name: string | null }>
+  hasMore: boolean
+}
+
 export interface ModulePortDefinition {
   key: string
   label: string

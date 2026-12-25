@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { claimChatPageCommand, resolveChatPageCommand } from '../services/codex-chat/chatPageBridge'
 import { ChatTaskRunner, ChatTaskStore } from '../services/codex-chat/chatTasks'
 import { ChatRoutineStore } from '../services/codex-chat/chatRoutines'
-import { automationRoomKinds, chatNotifyDefault, chatUnreadCount } from '../services/codex-chat/chatRoomWake'
+import { automationRoomKinds, chatDirectoryInfo, chatNotifyDefault, chatUnreadCount } from '../services/codex-chat/chatRoomWake'
 import { getCodexModelSuggestions } from '../services/codexGenerationOptions'
 import { asyncHandler } from '../middleware/asyncHandler'
 import { requireAdmin, requirePermission, requireRead } from '../middleware/authMiddleware'
@@ -342,36 +342,27 @@ router.get('/threads', requireChatAccess, (req: Request, res: Response) => {
   if (!parsed.success) { sendRouteBadRequest(res, 'Invalid thread directory query'); return }
   const { ids, bootstrap, pinned_first: pinnedFirst, ...filters } = parsed.data
   if (ids && (filters.limit !== undefined || filters.cursor !== undefined)) { sendRouteBadRequest(res, 'Use either ids or a thread page'); return }
+  const accountId = getRequesterAccountId(req)
   const options = { ...filters, pinnedFirst }
   let page: ReturnType<typeof CodexChatStore.listThreadPage> | undefined
   let threads: ReturnType<typeof CodexChatStore.listThreads>
   try {
     if (ids) {
-      threads = threadDirectoryByIds([...new Set(ids)], getRequesterAccountId(req))
+      threads = threadDirectoryByIds([...new Set(ids)], accountId)
     } else {
-      if (options.limit !== undefined || options.cursor !== undefined) page = CodexChatStore.listThreadPage(getRequesterAccountId(req), options)
-      threads = page?.threads ?? CodexChatStore.listThreads(getRequesterAccountId(req), options)
+      if (options.limit !== undefined || options.cursor !== undefined) page = CodexChatStore.listThreadPage(accountId, options)
+      threads = page?.threads ?? CodexChatStore.listThreads(accountId, options)
     }
   } catch (error) {
     if (error instanceof TypeError) { sendRouteBadRequest(res, error.message); return }
     throw error
   }
-  const automation = automationRoomKinds(getRequesterAccountId(req))
-  const automatedIds = JSON.stringify([...automation.keys()])
-  const directory = page ? getUserSettingsDb().prepare(`
-    SELECT EXISTS(SELECT 1 FROM codex_chat_threads WHERE account_id IS ? AND id IN (SELECT value FROM json_each(?))) AS hasAutomation,
-      EXISTS(SELECT 1 FROM codex_chat_threads WHERE account_id IS ? AND archived = 1 AND id NOT IN (SELECT value FROM json_each(?))) AS hasArchivedChats,
-      EXISTS(SELECT 1 FROM codex_chat_threads WHERE account_id IS ? AND archived = 1 AND id IN (SELECT value FROM json_each(?))) AS hasArchivedAutomation
-  `).get(getRequesterAccountId(req), automatedIds, getRequesterAccountId(req), automatedIds, getRequesterAccountId(req), automatedIds) as { hasAutomation: number; hasArchivedChats: number; hasArchivedAutomation: number } : undefined
-  // Selecting a default room must not depend on how many newer automation rooms fit on the first page.
-  const defaultId = bootstrap ? (getUserSettingsDb().prepare(`
-    SELECT id FROM codex_chat_threads WHERE account_id IS ? AND archived = 0 AND id NOT IN (SELECT value FROM json_each(?))
-    ORDER BY updated_date DESC, id DESC LIMIT 1
-  `).get(getRequesterAccountId(req), automatedIds) as { id: number } | undefined)?.id : undefined
-  const defaultThread = defaultId === undefined ? undefined : threads.find((thread) => thread.id === defaultId) ?? threadDirectoryByIds([defaultId], getRequesterAccountId(req))[0]
+  const { directory, defaultId } = chatDirectoryInfo(accountId, { paged: !!page, bootstrap })
+  const defaultThread = defaultId === undefined ? undefined : threads.find((thread) => thread.id === defaultId) ?? threadDirectoryByIds([defaultId], accountId)[0]
   const enrichedThreads = defaultThread && !threads.some((thread) => thread.id === defaultId) ? [...threads, defaultThread] : threads
   const members = ChatGroupStore.memberIdsByThread(enrichedThreads.filter((thread) => thread.kind === 'group').map((thread) => thread.id))
   const threadIds = enrichedThreads.map(thread => thread.id)
+  const automation = automationRoomKinds(accountId, threadIds)
   const previews = CodexChatStore.listPreviews(threadIds)
   const unread = CodexChatStore.countUnread(threadIds)
   const tasks = ChatTaskStore.summaries(threadIds)

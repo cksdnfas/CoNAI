@@ -62,17 +62,17 @@ export type GenerationQueueJobListRecord = Omit<GenerationQueueJobRecord, 'reque
 
 export type GenerationQueueRoutingJobRecord = Pick<
   GenerationQueueJobRecord,
-  | 'id'
   | 'service_type'
   | 'workflow_id'
   | 'requested_server_id'
   | 'requested_server_tag'
-  | 'assigned_server_id'
   | 'cancel_requested'
 >
 
 export type GenerationQueueDispatchCandidateRecord = GenerationQueueRoutingJobRecord & Pick<
   GenerationQueueJobRecord,
+  | 'id'
+  | 'assigned_server_id'
   | 'status'
   | 'priority'
   | 'queued_at'

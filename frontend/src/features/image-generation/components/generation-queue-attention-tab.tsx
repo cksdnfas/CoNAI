@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { useLocation } from 'react-router-dom'
 import type { ChatAttentionItem } from '@conai/shared'
@@ -16,12 +16,18 @@ import { useI18n } from '@/i18n'
 function AttentionList({ source, onOpen }: { source: 'tasks' | 'routines'; onOpen: (item: ChatAttentionItem) => void }) {
   const { t } = useI18n()
   const [cursors, setCursors] = useState<number[]>([])
+  const heading = useRef<HTMLHeadingElement>(null)
+  const changePage = (values: number[]) => {
+    heading.current?.focus()
+    heading.current?.scrollIntoView({ block: 'start' })
+    setCursors(values)
+  }
   const query = useChatAttention(source, true, cursors.at(-1))
   const next = query.isSuccess ? query.data.nextBefore : null
   const tasks = source === 'tasks'
   return (
     <section>
-      <h3 className="mb-1 text-sm font-semibold">{tasks ? t({ ko: '내 채팅 작업', en: 'My chat tasks' }) : t({ ko: '루틴', en: 'Routines' })}</h3>
+      <h3 ref={heading} tabIndex={-1} className="mb-1 text-sm font-semibold">{tasks ? t({ ko: '내 채팅 작업', en: 'My chat tasks' }) : t({ ko: '루틴', en: 'Routines' })}</h3>
       {query.isPending && <LoadingState variant="inline" />}
       {query.isError && <ErrorState size="compact" title={t({ ko: '목록을 불러오지 못했어.', en: 'Could not load the list.' })} onRetry={() => void query.refetch()} isRetrying={query.isFetching} />}
       {query.isSuccess && !query.data.items.length && (
@@ -40,8 +46,8 @@ function AttentionList({ source, onOpen }: { source: 'tasks' | 'routines'; onOpe
           </button>
         </ListRow>
       ))}
-      <ListPager hasPrevious={cursors.length > 0} hasNext={next != null}
-        onPrevious={() => setCursors(cursors.slice(0, -1))} onNext={() => { if (next != null) setCursors([...cursors, next]) }} />
+      <ListPager className="max-sm:[&_button]:min-h-11" hasPrevious={cursors.length > 0} hasNext={next != null}
+        onPrevious={() => changePage(cursors.slice(0, -1))} onNext={() => { if (next != null) changePage([...cursors, next]) }} />
     </section>
   )
 }

@@ -17,7 +17,7 @@ import { CHAT_TASK_ATTENTION_KEY, ROUTINE_FAILURES_KEY } from '@/lib/api-chat-ro
 import { getGenerationWorkflows } from '@/lib/api-image-generation-workflows'
 import { cancelGenerationQueueJob, getActiveQueueSummary } from '@/lib/api-image-generation-queue'
 import type { GenerationQueueJobRecord } from '@/lib/api-image-generation-types'
-import { getGraphWorkflowNames, getGraphWorkflowSchedules } from '@/lib/api-module-graph'
+import { getActiveGraphWorkflowScheduleCount } from '@/lib/api-module-graph'
 import { runGenerationQueueMutation } from './generation-queue-actions'
 import {
   canRetryGenerationQueueCancellation,
@@ -27,7 +27,6 @@ import { useActiveGenerationQueue } from './use-generation-stage-queue'
 import { GenerationQueueJobsTab, type QueueFilterValue } from './generation-queue-jobs-tab'
 import { GenerationQueueAttentionTab } from './generation-queue-attention-tab'
 import { GenerationQueueReservationsTab } from './generation-queue-reservations-tab'
-import { getActiveWorkflowReservationScheduleCount, sortWorkflowReservationSchedules } from './workflow-reservations-ui'
 
 const POPUP_LIST_CLASS_NAME = 'max-h-[min(24rem,calc(100dvh-var(--theme-shell-header-height)-var(--shell-bottom-inset)-5rem))] space-y-3 overflow-y-auto px-3 py-3 sm:max-h-[min(28rem,calc(100dvh-var(--theme-shell-header-height)-var(--shell-bottom-inset)-2rem))] sm:px-4'
 const ACTIVE_QUEUE_REFETCH_INTERVAL_MS = 3_000
@@ -125,7 +124,19 @@ export function GenerationQueueHeaderWidget() {
   const [lastSeenQueueJobId, setLastSeenQueueJobId] = useState<number | null>(initialLastSeenQueueJobId)
   const [isNotificationBaselineReady, setIsNotificationBaselineReady] = useState(initialLastSeenQueueJobId !== null)
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const tabsRef = useRef<HTMLDivElement>(null)
   const closePopup = useCallback(() => setIsOpen(false), [])
+
+  // The popup is portalled beyond the header's tab order and hidden until it is positioned.
+  useEffect(() => {
+    if (!isOpen) return
+    const frame = requestAnimationFrame(() => {
+      if (containerRef.current?.contains(document.activeElement) && document.activeElement?.matches(':focus-visible')) {
+        tabsRef.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [isOpen])
 
   const canRunWorkflows = (authStatusQuery.data?.permissionKeys ?? []).some((key) => key === CONTENT_PERMISSIONS.read || key === 'page.generation.view')
   const isAdmin = authStatusQuery.data?.isAdmin === true
@@ -154,36 +165,18 @@ export function GenerationQueueHeaderWidget() {
   })
   const activeQueueQuery = useActiveGenerationQueue(canViewQueue && isOpen && effectiveTab === 'jobs', filterParams)
 
-  // WF-1: 헤더 위젯은 예약 라벨만 필요하므로 이름 전용 소스를 쓴다(그래프 문서를 받지 않는다).
-  const reservationWorkflowQuery = useQuery({
-    queryKey: ['graph-workflows', 'header-widget', 'names'],
-    queryFn: () => getGraphWorkflowNames(true),
-    enabled: isOpen && effectiveTab === 'reservations',
-    staleTime: 60_000,
-  })
-
-  const reservationSchedulesQuery = useQuery({
-    queryKey: ['graph-workflow-schedules', 'header-widget'],
-    queryFn: () => getGraphWorkflowSchedules(),
+  const reservationCountQuery = useQuery({
+    queryKey: ['graph-workflow-schedules', 'active-count', authStatusQuery.data?.accountId],
+    queryFn: ({ signal }) => getActiveGraphWorkflowScheduleCount(signal),
     enabled: isOpen && canRunWorkflows,
-    staleTime: 30_000,
-    refetchInterval: (query) => {
-      const activeCount = query.state.data?.filter((schedule) => schedule.status === 'active').length ?? 0
-      return resolveStreamFallbackInterval(runtimeStreamStatus, activeCount > 0 || isOpen ? 4000 : false)
-    },
+    refetchInterval: resolveStreamFallbackInterval(runtimeStreamStatus, 4000),
   })
 
   const records = activeQueueQuery.data?.records ?? []
   const globalActiveCount = summaryQuery.data?.total ?? 0
   const filteredActiveCount = activeQueueQuery.data?.total ?? records.length
   const latestQueueJobId = summaryQuery.data?.latest_id ?? 0
-  const reservationWorkflowNameById = useMemo(
-    () => new Map((reservationWorkflowQuery.data ?? []).map((workflow) => [workflow.id, workflow.name] as const)),
-    [reservationWorkflowQuery.data],
-  )
-
-  const reservationSchedules = useMemo(() => sortWorkflowReservationSchedules(reservationSchedulesQuery.data ?? []), [reservationSchedulesQuery.data])
-  const activeReservationCount = getActiveWorkflowReservationScheduleCount(reservationSchedules)
+  const activeReservationCount = reservationCountQuery.data ?? 0
 
   useEffect(() => {
     if (summaryQuery.isPending || summaryQuery.isError || isNotificationBaselineReady) {
@@ -212,7 +205,7 @@ export function GenerationQueueHeaderWidget() {
     }
     await Promise.all([
       summaryQuery.refetch(),
-      ...(effectiveTab === 'jobs' ? [activeQueueQuery.refetch()] : [reservationSchedulesQuery.refetch(), reservationWorkflowQuery.refetch()]),
+      effectiveTab === 'jobs' ? activeQueueQuery.refetch() : queryClient.refetchQueries({ queryKey: ['graph-workflow-schedules'], type: 'active' }),
     ])
   }
 
@@ -269,6 +262,7 @@ export function GenerationQueueHeaderWidget() {
     <div ref={containerRef} className="relative">
       <IconButton
         variant="shell"
+        size="icon-touch"
         onClick={() => setIsOpen((current) => !current)}
         data-state={isOpen ? 'open' : globalActiveCount > 0 ? 'active' : 'closed'}
         className="relative"
@@ -285,12 +279,18 @@ export function GenerationQueueHeaderWidget() {
         {hasUnreadQueueUpdate ? <CountBadge tone="destructive" corner="top-right" ring /> : null}
       </IconButton>
 
-      <AnchoredPopup open={isOpen} anchorRef={containerRef} onClose={closePopup} align="end" side="bottom" layer="floating" closeOnBack className="w-[min(33rem,calc(100vw-1rem))]">
-        <div className="px-3 py-3 sm:px-4">
+      <AnchoredPopup open={isOpen} anchorRef={containerRef} onClose={closePopup} align="end" side="bottom" layer="floating" closeOnBack className="w-[min(33rem,calc(100vw-1rem))]"
+        surfaceProps={{ onKeyDown: event => {
+          if (event.key === 'Escape' && !event.defaultPrevented && event.currentTarget.contains(event.target as Node)) {
+            containerRef.current?.querySelector('button')?.focus({ preventScroll: true })
+          }
+        } }}
+      >
+        <div ref={tabsRef} className="px-3 py-3 sm:px-4">
           <SegmentedTabBar
             value={effectiveTab}
             ariaLabel={t({ ko: '작업 목록', en: 'Work lists' })}
-            controlClassName="max-md:[&>button]:min-h-11"
+            controlClassName="max-md:[&>button]:min-h-11 max-sm:[&>button]:px-1.5"
             items={[
               { value: 'jobs', label: t('image-generation.components.generation.queue.header.widget.job.queue') },
               ...(canReview ? [{ value: 'attention', label: t({ ko: '확인 필요', en: 'Review' }) }] : []),
@@ -308,9 +308,9 @@ export function GenerationQueueHeaderWidget() {
             onChange={(nextTab) => setActiveTab(nextTab as HeaderPopupTab)}
             size="sm"
             fullWidth
-            className="border-b-0 pb-0"
+            className="border-b-0 pb-0 max-sm:gap-1.5"
             actions={(
-              <IconButton size="icon-xs" variant="ghost" onClick={() => void handleRefresh()} label={t('image-generation.components.generation.queue.header.widget.refresh.popup')}>
+              <IconButton size="icon-touch" variant="ghost" onClick={() => void handleRefresh()} label={t('image-generation.components.generation.queue.header.widget.refresh.popup')}>
                 <RefreshCw />
               </IconButton>
             )}
@@ -336,14 +336,7 @@ export function GenerationQueueHeaderWidget() {
         ) : effectiveTab === 'attention' ? (
           <GenerationQueueAttentionTab isAdmin={isAdmin} onClose={closePopup} listClassName={POPUP_LIST_CLASS_NAME} />
         ) : (
-          <GenerationQueueReservationsTab
-            schedules={reservationSchedules}
-            workflowNameById={reservationWorkflowNameById}
-            isPending={reservationSchedulesQuery.isPending}
-            isError={reservationSchedulesQuery.isError}
-            error={reservationSchedulesQuery.error}
-            listClassName={POPUP_LIST_CLASS_NAME}
-          />
+          <GenerationQueueReservationsTab listClassName={POPUP_LIST_CLASS_NAME} />
         )}
       </AnchoredPopup>
     </div>

@@ -46,7 +46,3 @@ export function sortWorkflowReservationSchedules(schedules: readonly GraphWorkfl
     return rightTime.localeCompare(leftTime)
   })
 }
-
-export function getActiveWorkflowReservationScheduleCount(schedules: readonly GraphWorkflowScheduleRecord[]) {
-  return schedules.filter((schedule) => schedule.status === 'active').length
-}

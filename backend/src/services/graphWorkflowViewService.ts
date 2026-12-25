@@ -152,12 +152,8 @@ export function decorateGraphWorkflowScheduleRecords(schedules: GraphWorkflowSch
     : []
   const versionById = new Map(versions.map((workflow) => [workflow.id, workflow.version]))
   const countsByScheduleId = GraphExecutionModel.countStatusesByScheduleIds(scheduleIds)
-  const accountNames = new Map<number, string | null>()
-  const accountName = (id: number | null | undefined) => {
-    if (id === null || id === undefined) return null
-    if (!accountNames.has(id)) accountNames.set(id, AuthAccount.findById(id)?.username ?? null)
-    return accountNames.get(id) ?? null
-  }
+  const accounts = AuthAccount.findByIds(schedules.flatMap(schedule => schedule.run_as_account_id == null ? [] : [schedule.run_as_account_id]))
+  const accountNames = new Map(accounts.map(account => [account.id, account.username]))
 
   return schedules.map((schedule) => {
     const summary = countsByScheduleId.get(schedule.id) ?? {
@@ -181,7 +177,7 @@ export function decorateGraphWorkflowScheduleRecords(schedules: GraphWorkflowSch
       failed_run_count: summary.failed,
       reserved_run_count: reservedRunCount,
       remaining_run_count: remainingRunCount,
-      run_as_account_name: accountName(schedule.run_as_account_id),
+      run_as_account_name: schedule.run_as_account_id == null ? null : accountNames.get(schedule.run_as_account_id) ?? null,
     }
   })
 }

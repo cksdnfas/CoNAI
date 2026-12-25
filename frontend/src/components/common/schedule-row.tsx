@@ -12,11 +12,11 @@ function ScheduleStatusDot({ status, label }: { status: ScheduleRowStatus; label
   return <span role="img" aria-label={label} className={cn('size-1.5 shrink-0 rounded-full', tone)} />
 }
 
-/** The end column: "다음" over the next run time while it runs, else the status label (red when stopped). Hidden on phones. */
+/** The next run or status sits below the details on narrow screens. */
 function ScheduleNextRun({ nextRunAt, statusLabel, stopped }: { nextRunAt: string | null | undefined; statusLabel: string; stopped: boolean }) {
   const { t, formatDate } = useI18n()
   return (
-    <div className="hidden shrink-0 flex-col items-end pt-0.5 text-2xs tabular-nums text-muted-foreground sm:flex">
+    <div className="flex shrink-0 flex-wrap items-baseline gap-x-1.5 pt-0.5 text-xs tabular-nums text-muted-foreground sm:flex-col sm:items-end sm:text-2xs">
       {nextRunAt ? <>
         <span>{t({ ko: '다음', en: 'Next' })}</span>
         <span className="text-xs font-semibold text-foreground">{shortRunLabel(nextRunAt, t, formatDate)}</span>

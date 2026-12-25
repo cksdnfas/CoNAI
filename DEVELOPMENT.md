@@ -20,6 +20,10 @@
 
 ## 공용 실행 수명
 
+[채팅 목록](backend/src/routes/codex-chat.routes.ts)은 각 방의 `(thread_id, id)` 인덱스 끝에서 미리보기 한 건을 읽는다. 자동화 종류는 응답할 방만 조회하고 기본 방과 보관함 유무는 계정 전체에서 확인한다. [루틴](backend/src/services/codex-chat/chatRoutines.ts)은 일정만 먼저 읽고 실행할 때 지시문을 가져온다. [예약 실행](backend/src/services/graphWorkflowScheduleService.ts)은 ID·리비전·예정 시각만 모으고 실행 직전에 활성 상태와 세 값을 다시 대조하면서 워크플로 버전과 직전 실행 상태를 읽는다.
+
+작업 큐의 예약 건수와 [예약 미리보기](backend/src/models/GraphWorkflowSchedule.ts)는 [예약 목록과 같은 열람 범위](backend/src/routes/graph-workflows/schedule-routes.ts)를 쓴다. 미리보기는 활성 우선으로 정렬하고 한 쪽에 필요한 일정과 워크플로 이름·버전만 20개씩 반환한다. [서버 상태 노드](backend/src/services/graph-workflow-executor/system-runtime-operations.ts)는 태그가 없으면 대기·배정 건수만 센다. 태그가 있으면 취소 요청을 제외하고 워크플로·요청 서버·태그가 같은 작업을 묶어 기존 서버 배정 규칙을 적용한다.
+
 헤더의 [작업 큐](frontend/src/features/image-generation/components/generation-queue-header-widget.tsx)는 `GET /api/generation-queue/active-summary`로 활성 건수와 가장 큰 활성 ID를 읽는다. [목록 조회](frontend/src/features/image-generation/components/use-generation-stage-queue.ts)는 열린 큐 탭·생성 화면·진행 중인 RefMod가 공유하며 마지막 구독이 끝나면 해제한다. [확인 필요](frontend/src/features/image-generation/components/generation-queue-attention-tab.tsx)는 [계정별 최신 작업](backend/src/services/codex-chat/chatTasks.ts)과 [관리자용 실패 루틴](backend/src/services/codex-chat/chatRoutines.ts)을 각각 20건씩 읽는다. 상세 계약은 [공용 연결 목록](docs/GUIDE/PLUGIN_DEVELOPMENT.md#현재-공용-연결-목록)에 있다.
 
 채팅 작업 테이블의 진행·대기·확인 필요 부분 인덱스는 처음 접근할 때 기존 DB에도 생성된다. 완료 이벤트는 대기 행의 숫자·문자열 작업 ID를 구분하며, 누락된 이벤트의 1분 주기 확인과 재시작 복구도 같은 대기 인덱스를 사용한다. 루틴 화면과 MCP의 대상 이름은 목록에서 함께 읽고 HTTP는 실행 계정 이름을 일괄 조회한다. 채팅 목록은 관리자에게만 현재 방들의 `has_routine` 표시를 더한다.

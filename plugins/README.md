@@ -794,6 +794,8 @@ The host adds authoritative `extensionHost.pendingReviews` and `extensionHost.jo
 
 ## Native app bridge and headless actions
 
+`GET /api/graph-workflows/schedules/active-count` returns the number of active schedules in `data`, including zero. `GET /api/graph-workflows/schedules/preview?page=1` returns up to 20 display rows in `data.items`, active first, and `data.hasMore`. Pages start at 1. Both use the same visibility as `GET /api/graph-workflows/schedules`. Callers without content read access see only schedules running as their own account. Use the existing full list for editing or on older hosts. Previews omit saved inputs.
+
 The authenticated host exposes `GET /api/generation-queue/active-summary` with `total` and `latest_id` (zero when idle). `GET /api/codex-chat/tasks/attention` requires chat access and returns only the caller's latest pending or failed task per room. `GET /api/chat-routines/failures` requires an administrator and excludes room IDs and instructions. Both lists return `data.items` and `data.nextBefore`. Pass the latter as `?before=<id>` until null. A row has `id`, `title`, `detail`, and `kind` (`approval`, `task_failure`, or `routine_failure`). Only task rows include `threadId`. These reads need a current host, keep the SDK unchanged and never approve or retry work.
 
 Every enabled plugin can use native app tools through the same validation, account permissions and storage/queue services as the app. `appTools` is optional legacy metadata and does not restrict discovery or execution. Server modules are not required. Tools requiring an active chat/page context are excluded. A native feature with no MCP tool can be used through its existing HTTP API without adding a shared adapter.
