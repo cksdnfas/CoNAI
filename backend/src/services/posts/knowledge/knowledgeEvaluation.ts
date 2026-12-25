@@ -350,6 +350,8 @@ const POST_TITLE_CAP=200;
 
 /** Recover request leases independently of the short-lived runtime job log. */
 export function recoverKnowledgeEvaluationRequests():number {
+  // An UPDATE takes the write lock even when it matches nothing, so the idle scan reads first.
+  if(!db().prepare("SELECT 1 FROM post_evaluation_requests WHERE status='running' AND (lease_until IS NULL OR datetime(lease_until)<=datetime('now')) LIMIT 1").get()) return 0;
   const settings=loadPostsSettings().knowledge;
   const recovered=db().prepare(`UPDATE post_evaluation_requests SET status=CASE WHEN attempts-retry_base_attempt<=? THEN 'queued' ELSE 'failed' END,
     reason_code=CASE WHEN attempts-retry_base_attempt<=? THEN 'lease_recovered' ELSE 'retry_exhausted' END,lease_token=NULL,lease_until=NULL,runtime_job_id=NULL,
@@ -365,6 +367,7 @@ export function recoverKnowledgeEvaluationRequests():number {
   return recovered.length;
 }
 
+/** Erase expired private evidence. CleanupService runs it; readers check expiry themselves, so the queue scan does not. */
 export function pruneKnowledgeEvaluationEvidence():void {
   db().transaction(()=>{
     db().prepare("DELETE FROM post_knowledge_search_receipts WHERE datetime(expires_at)<=datetime('now')").run();
@@ -386,7 +389,7 @@ export function kickKnowledgeEvaluationQueue():void {
   if(!maintenance||draining) return;
   draining=true;
   try {
-    recoverKnowledgeEvaluationRequests();pruneKnowledgeEvaluationEvidence();
+    recoverKnowledgeEvaluationRequests();
     // One lease per request; more than one process can scan without making duplicate calls.
     const ids=db().prepare("SELECT id FROM post_evaluation_requests WHERE status='queued' AND (retry_after IS NULL OR datetime(retry_after)<=datetime('now')) ORDER BY created_at,id LIMIT 2").all() as Array<{id:string}>;
     for(const {id} of ids) {
@@ -438,14 +441,15 @@ export function initializeKnowledgeEvaluationRuntime():void {
   });
   unsubscribeEvents=subscribeToRuntimeEvents(event=>{
     if(event.name!=='queue.job.status') return;
-    const payload=event.payload as {id?:unknown;status?:unknown};
-    if(!payload||!Number.isSafeInteger(payload.id)||!['completed','failed','cancelled'].includes(String(payload.status))) return;
+    const payload=event.payload as {job_id?:unknown;id?:unknown;status?:unknown}|null|undefined;
+    const rawId=payload?.job_id??payload?.id;
+    if(!payload||!Number.isSafeInteger(rawId)||!['completed','failed','cancelled'].includes(String(payload.status))) return;
     try {
       // Events are wake-up hints only. The persisted queue row and receipt links establish the actual facts.
       const changed=db().prepare(`UPDATE post_evaluation_requests SET retry_after=NULL WHERE status='queued' AND reason_code='awaiting_operation'
         AND id IN (SELECT r.request_id FROM post_evaluation_request_uses r JOIN post_knowledge_uses u ON u.id=r.use_id
           JOIN post_knowledge_task_jobs b ON b.execution_id=u.execution_id JOIN generation_queue_jobs j ON j.id=b.job_id
-          WHERE j.id=? AND j.status IN ('completed','failed','cancelled'))`).run(payload.id as number).changes;
+          WHERE j.id=? AND j.status IN ('completed','failed','cancelled'))`).run(rawId as number).changes;
       if(changed) kickKnowledgeEvaluationQueue();
     } catch(error) {console.warn('지식 평가 작업 완료 알림을 처리하지 못했어:',error instanceof Error?error.message:String(error));}
   });

@@ -11,6 +11,7 @@ import { normalizeWorkflowNumericPromptValues } from '../workflowNumericFieldPol
 import { GenerationQueueService } from '../generationQueueService';
 import { enqueueGenerationJobs } from '../generation-queue/queueEnqueue';
 import { linkChatGeneration } from '../codex-chat/chatReplyRegistry';
+import { publishAudioChanged } from './audioEvents';
 import { ingestGeneratedAudioOutputs } from './audioGenerationOutputs';
 import { AudioServiceError, audioCandidateFile, audioListBounds, getAudioGroupInfo, getAudioProjectInfo, type AudioListOptions } from './audioService';
 import { PROJECT_ORDER_STATES, readWithAudioQueue } from './audioOrderStatus';
@@ -38,7 +39,7 @@ import type { ComfyCollectedOutputFile } from '../comfyGenerationExecutor';
  *
  * Durability: the order and all its rows are written to audio.db before anything is queued; each row then gets its
  * queue job through an idempotency key `audio:<order>:<idx>:<attempt>`. A crash in between leaves rows without a
- * job id that `reconcileAudioOrder` (startup, every order read) queues again — the key makes that safe to repeat.
+ * job id that `reconcileAllAudioOrders` (startup) queues again — the key makes that safe to repeat.
  */
 
 export const AUDIO_ORDER_QUEUE_SCOPE = 'audio-orders';
@@ -358,20 +359,41 @@ function orderPromptData(order: OrderRow): { workflowName: string; promptFor: (s
   };
 }
 
+/** Mark one still unqueued row (or, without `idx`, all of them) as failed. */
+function failPendingRows(orderId: string, error: unknown, idx: number | null = null): void {
+  const message = (error as Error).message;
+  db().prepare("UPDATE audio_order_jobs SET status_cache = 'failed', error = ?, updated_at = ? WHERE order_id = ? AND idx = COALESCE(?, idx) AND job_id IS NULL AND status_cache = 'pending'")
+    .run(message, now(), orderId, idx);
+  console.warn(`⚠️ Audio order ${orderId}${idx === null ? '' : ` #${idx + 1}`} could not be queued:`, message);
+}
+
+const orderJobKey = (orderId: string, idx: number, attempt: number) => `audio:${orderId}:${idx}:${attempt}`;
+
 /**
- * Queue every row of an order that has no job yet. Safe to repeat: the idempotency key returns the same job. Any error
- * marks the rows still unqueued as failed (with the message), so an order never stays active without jobs.
+ * Queue every row of an order that has no job yet. Safe to repeat: the idempotency key returns the same job. A row that
+ * cannot be queued is marked failed (with the message), so an order never stays active without jobs; a row whose job
+ * exists but could not be linked stays pending until `findAudioOrderJobByQueueJob` or the startup pass links it.
  */
 function queuePendingRows(orderId: string, options: { chat?: AudioOrderActor['chat'] } = {}): number {
   const order = findOrderRow(orderId);
   const rows = orderJobRows(orderId).filter((row) => row.job_id === null && row.status_cache === 'pending');
   if (rows.length === 0) return 0;
-  let queued = 0;
+  let plan: ReturnType<typeof orderPromptData>;
+  let group: ReturnType<typeof getAudioGroupInfo>;
   try {
-    const plan = orderPromptData(order);
-    const group = getAudioGroupInfo(order.group_id);
-    const usesImages = Object.values(parseSnapshot(order)?.custom ?? {}).some(isLibraryAudioRef);
-    for (const row of rows) {
+    plan = orderPromptData(order);
+    group = getAudioGroupInfo(order.group_id);
+  } catch (error) {
+    failPendingRows(orderId, error);
+    return 0;
+  }
+  const usesImages = Object.values(parseSnapshot(order)?.custom ?? {}).some(isLibraryAudioRef);
+  let queued = 0;
+  for (const row of rows) {
+    const key = orderJobKey(orderId, row.idx, row.attempt);
+    let jobId: number;
+    let reused = false;
+    try {
       const payload: Record<string, unknown> = {
         prompt_data: plan.promptFor(row.seed),
         __conaiAudioOrder: { order_id: orderId, idx: row.idx, attempt: row.attempt },
@@ -379,8 +401,6 @@ function queuePendingRows(orderId: string, options: { chat?: AudioOrderActor['ch
       // A reference sound is library content: the queue checks the chat's read right again when it runs.
       if (options.chat) payload.__conaiChatGrant = { toolName: options.chat.toolName, context: options.chat.context, usesImages };
       const routing = resolveMcpGenerationRoutingInput({ serviceType: 'comfyui', workflowId: order.workflow_id, serverId: order.server_id, serverTag: order.server_tag });
-      const key = `audio:${orderId}:${row.idx}:${row.attempt}`;
-      // The row points at its job before the job is announced, so the created event already carries its audio scope.
       const created = enqueueGenerationJobs({
         service_type: 'comfyui',
         priority: 100,
@@ -395,26 +415,39 @@ function queuePendingRows(orderId: string, options: { chat?: AudioOrderActor['ch
         requested_by_account_type: (order.created_by_account_type ?? null) as GenerationQueueJobRecord['requested_by_account_type'],
       }, {
         idempotency: { scope: AUDIO_ORDER_QUEUE_SCOPE, key, requestHash: orderRequestHash({ order: orderId, idx: row.idx, attempt: row.attempt, seed: row.seed }) },
-        withinTransaction: ({ jobIds }) => {
-          db().prepare("UPDATE audio_order_jobs SET job_id = ?, status_cache = 'queued', error = NULL, updated_at = ? WHERE order_id = ? AND idx = ?")
-            .run(jobIds[0], now(), orderId, row.idx);
-        },
       });
-      if (!created.reused) {
-        if (options.chat) linkChatGeneration(options.chat.context.chatContext, created.jobIds[0]);
-        queued += 1;
+      jobId = created.jobIds[0];
+      reused = created.reused;
+    } catch (error) {
+      // Announcing the job can fail after it was committed; that job runs, so its row must not be failed.
+      const committed = GenerationQueueModel.findIdempotentJob(AUDIO_ORDER_QUEUE_SCOPE, key);
+      if (!committed) {
+        failPendingRows(orderId, error, row.idx);
+        continue;
       }
+      jobId = committed.job_id;
     }
-  } catch (error) {
-    const message = (error as Error).message;
-    db().prepare("UPDATE audio_order_jobs SET status_cache = 'failed', error = ?, updated_at = ? WHERE order_id = ? AND job_id IS NULL AND status_cache = 'pending'")
-      .run(message, now(), orderId);
-    console.warn(`⚠️ Audio order ${orderId} could not be queued:`, message);
+    // Only after user.db committed: a rolled-back enqueue must not leave its job id here, where a later job could reuse it.
+    try {
+      db().prepare("UPDATE audio_order_jobs SET job_id = ?, status_cache = 'queued', error = NULL, updated_at = ? WHERE order_id = ? AND idx = ?")
+        .run(jobId, now(), orderId, row.idx);
+    } catch (error) {
+      console.warn(`⚠️ Audio order ${orderId} #${row.idx + 1} is not linked to queue job ${jobId} yet:`, (error as Error).message);
+    }
+    if (reused) continue;
+    queued += 1;
+    try {
+      if (options.chat) linkChatGeneration(options.chat.context.chatContext, jobId);
+    } catch (error) {
+      console.warn(`⚠️ Audio queue job ${jobId} could not be linked to its chat reply:`, (error as Error).message);
+    }
   }
+  // The created events went out before the rows were linked, so they carry no audio scope: refresh open pages here.
+  if (queued > 0) publishAudioChanged([order.group_id]);
   return queued;
 }
 
-/** Re-queue rows a crash left without a job. Called on order reads and at startup. */
+/** Re-queue rows a crash left without a job. Called at startup, never by a read. */
 export function reconcileAudioOrder(orderId: string): number {
   return queuePendingRows(orderId);
 }
@@ -464,12 +497,6 @@ function readOrderBatch(orderIds: string[]) {
     candidates.set(row.order_id, byJob);
   }
   const queue = readQueueJobs(jobRows.flatMap(row => row.job_id === null ? [] : [row.job_id]));
-  const changed = jobRows.flatMap(row => {
-    const status = row.job_id === null ? undefined : queue.get(row.job_id)?.status;
-    return status && status !== row.status_cache ? [[row.job_id, status]] : [];
-  });
-  if (changed.length) db().prepare(`UPDATE audio_order_jobs SET status_cache = json_extract(c.value, '$[1]'), updated_at = ?
-    FROM json_each(?) c WHERE job_id = json_extract(c.value, '$[0]')`).run(now(), JSON.stringify(changed));
   return { jobs, candidates, queue };
 }
 
@@ -511,8 +538,6 @@ function buildOrder(row: OrderRow, batch = readOrderBatch([row.id])): AudioOrder
 }
 
 export function getAudioOrder(id: string): AudioOrder {
-  findOrderRow(id);
-  try { reconcileAudioOrder(id); } catch (error) { console.warn(`⚠️ Audio order ${id} reconcile failed:`, (error as Error).message); }
   return buildOrder(findOrderRow(id));
 }
 
@@ -617,12 +642,27 @@ export interface AudioOrderJobBinding {
   row: OrderJobRow;
 }
 
-/** The order row a queue job belongs to, or null (the audio.db row is authoritative, not the payload marker). */
+/** The order row a queue job belongs to, or null. Links the row first when the job was queued but not linked yet. */
 export function findAudioOrderJobByQueueJob(jobId: number): AudioOrderJobBinding | null {
   if (!hasAudioDb()) return null;
-  const row = db().prepare('SELECT * FROM audio_order_jobs WHERE job_id = ?').get(jobId) as OrderJobRow | undefined;
+  const linkedRow = () => db().prepare('SELECT * FROM audio_order_jobs WHERE job_id = ?').get(jobId) as OrderJobRow | undefined;
+  const row = linkedRow() ?? (linkUnlinkedOrderJob(jobId) ? linkedRow() : undefined);
   if (!row) return null;
   return { order: findOrderRow(row.order_id), row };
+}
+
+/** A job can run before audio.db recorded its id (crash or failed write in between): link it from its payload marker. */
+function linkUnlinkedOrderJob(jobId: number): boolean {
+  const job = getUserSettingsDb().prepare('SELECT request_payload FROM generation_queue_jobs WHERE id = ?').get(jobId) as { request_payload: string } | undefined;
+  let marker: { order_id?: unknown; idx?: unknown; attempt?: unknown } | undefined;
+  try { marker = JSON.parse(job?.request_payload ?? 'null')?.__conaiAudioOrder; } catch { return false; }
+  if (typeof marker?.order_id !== 'string' || !Number.isInteger(marker.idx) || !Number.isInteger(marker.attempt)) return false;
+  const { order_id: orderId, idx, attempt } = marker as { order_id: string; idx: number; attempt: number };
+  // The marker is only a pointer; the idempotency claim, which callers cannot write, proves the order queued this job.
+  if (GenerationQueueModel.findIdempotentJob(AUDIO_ORDER_QUEUE_SCOPE, orderJobKey(orderId, idx, attempt))?.job_id !== jobId) return false;
+  db().prepare(`UPDATE audio_order_jobs SET job_id = ?, status_cache = CASE WHEN status_cache = 'pending' THEN 'queued' ELSE status_cache END, updated_at = ?
+    WHERE order_id = ? AND idx = ? AND attempt = ? AND job_id IS NULL`).run(jobId, now(), orderId, idx, attempt);
+  return true;
 }
 
 export interface AudioOrderSinkContext {

@@ -1,3 +1,4 @@
+import { SqliteError } from 'better-sqlite3'
 import { PromptSearchIndexService } from '../../promptSearchIndexService'
 import { RuntimeJobRunner, type RuntimeJobContext } from '../runtimeJobRunner'
 import { RuntimeJobConflictError } from '../runtimeJobStore'
@@ -12,7 +13,7 @@ export interface PromptSearchIndexJobResult {
 /**
  * Prompt search index backfill (HEAVY-1).
  *
- * Migration 031 creates the FTS5 index empty on purpose — indexing a 200k-row
+ * Migration 051 creates the FTS5 index empty on purpose — indexing a 200k-row
  * table takes seconds to minutes and cannot be allowed to hold up the first boot.
  * This job walks the table in bounded rowid ranges and flips the index live when
  * it reaches the end. Until then `PromptSearchIndexService.isReady()` stays false
@@ -86,6 +87,7 @@ async function runPromptSearchIndexBackfill(
   let maxRowid = PromptSearchIndexService.readMaxRowid()
   let batchRows = INITIAL_BATCH_ROWS
   let indexed = 0
+  let rebuilding = false
 
   ctx.flush({ phase: 'index', total: maxRowid, processed: Math.min(cursor, maxRowid), currentLabel: null })
 
@@ -95,11 +97,22 @@ async function runPromptSearchIndexBackfill(
     const target = Math.min(cursor + batchRows, maxRowid)
     const startedAt = Date.now()
     try {
+      if (rebuilding && cursor === 0) PromptSearchIndexService.resetForRebuild()
       indexed += PromptSearchIndexService.indexRowidRange(cursor, target)
     } catch (error) {
-      // A broken index is worse than no index: stop and leave search on LIKE.
-      PromptSearchIndexService.markDisabled(error instanceof Error ? error.message : String(error))
-      ctx.recordError(`rowid<=${target}`, error)
+      // Keep the watermark on lock, I/O and other failures unrelated to the index.
+      if (!(error instanceof SqliteError) || !(error.code === 'SQLITE_ERROR' || error.code.startsWith('SQLITE_CORRUPT'))) {
+        throw error
+      }
+      if (!rebuilding) {
+        ctx.recordWarning(`Prompt index failed at media_id<=${target}, rebuilding once: ${error.message}`)
+        rebuilding = true
+        cursor = 0
+        indexed = 0
+        continue
+      }
+      PromptSearchIndexService.markDisabled(error.message)
+      ctx.recordError(`media_id<=${target}`, error)
       return { indexed, completed: false }
     }
     const elapsed = Date.now() - startedAt
@@ -113,7 +126,7 @@ async function runPromptSearchIndexBackfill(
       batchRows = Math.min(MAX_BATCH_ROWS, Math.ceil(batchRows * 1.5))
     }
 
-    ctx.report({ total: maxRowid, processed: cursor, succeeded: indexed, currentLabel: `rowid ${cursor}` })
+    ctx.report({ total: maxRowid, processed: cursor, succeeded: indexed, currentLabel: `media_id ${cursor}` })
     await ctx.yield()
 
     if (cursor >= maxRowid) {

@@ -72,7 +72,7 @@ export function registerArtStyleTools(server: McpServer, context: McpRequestCont
     inputSchema: artStyleProposalSchema,
   }, async (input) => {
     try {
-      requireContextRight(context, 'edit')
+      requireContextRight(context, input.action === 'delete_style' ? 'delete' : 'edit')
       if (!context.chatContext) throw new Error('This proposal needs an active chat reply.')
       const proposal = proposeArtStyle(context.chatContext, input, mcpCanViewImages(context))
       return textResult({ proposalId: proposal.id, note: 'Review and save the card to apply this change.' }, { structuredContent: { proposal } })

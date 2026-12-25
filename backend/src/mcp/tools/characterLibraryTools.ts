@@ -78,7 +78,7 @@ export function registerCharacterLibraryTools(server: McpServer, context: McpReq
     inputSchema: characterLibraryProposalSchema,
   }, async (input) => {
     try {
-      requireContextRight(context, 'edit')
+      requireContextRight(context, input.action === 'save_setting' ? 'edit' : 'delete')
       if (!context.chatContext) throw new Error('This proposal needs an active chat reply.')
       const proposal = proposeCharacterLibrary(context.chatContext, input, canViewImages())
       return textResult({ proposalId: proposal.id, note: 'Review and save the card to apply this change.' }, { structuredContent: { proposal } })

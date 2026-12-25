@@ -1597,6 +1597,45 @@ test('trusted plugins run a server module with their own data, hooks and tools',
     await registry.removePlugin('lab')
   })
 
+  await t.test('shutdown during an async activate drains it before data.db closes and never opens it late', async () => {
+    const Database = (await import('better-sqlite3')).default
+    for (const early of [true, false]) {
+      const id = early ? 'drain-open' : 'drain-late'
+      const source = path.join(root, id)
+      fs.mkdirSync(source)
+      fs.writeFileSync(path.join(source, 'plugin.json'), JSON.stringify({ apiVersion: 1, id, name: id, version: '1.0.0', description: '', server: { entry: 'server.mjs' }, pages: [{ id: 'main', title: id, entry: 'index.html', accepts: [], actions: [] }] }))
+      fs.writeFileSync(path.join(source, 'index.html'), '<!doctype html><title>drain</title>')
+      // The module's own listener runs after the bootstrap's, so activate resumes once shutdown has begun.
+      fs.writeFileSync(path.join(source, 'server.mjs'), `import fs from 'node:fs'; import path from 'node:path'; import { parentPort } from 'node:worker_threads';
+        export async function activate(conai) {
+          const stopping = new Promise((resolve) => parentPort.on('message', (message) => { if (message.type === 'shutdown') resolve(); }));
+          if (${early}) conai.db.exec("CREATE TABLE steps(name TEXT); INSERT INTO steps VALUES ('before')");
+          fs.writeFileSync(path.join(conai.dataDir, 'activating'), '');
+          await stopping;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          let result = 'ok';
+          try { conai.db.exec("INSERT INTO steps VALUES ('after')"); } catch (error) { result = error.message; }
+          fs.writeFileSync(path.join(conai.dataDir, 'result'), result);
+        }`)
+      await registry.installPlugin(packageOf(source))
+      await registry.setPluginEnabled(id, true, adminId)
+      const data = path.join(process.env.RUNTIME_BASE_PATH!, 'plugins', 'data', id)
+      await until(() => fs.existsSync(path.join(data, 'activating')), 'module activating')
+      await registry.setPluginEnabled(id, false)
+      await until(() => runtime.pluginServerStatus(id).state === 'off', 'activating module stopped')
+      assert.equal(runtime.pluginServerStatus(id).error, null)
+      assert.equal(fs.readFileSync(path.join(data, 'result'), 'utf8'), early ? 'ok' : 'Plugin stopped')
+      const file = path.join(data, 'data.db')
+      assert.equal(fs.existsSync(file), early)
+      if (early) {
+        assert.ok(!fs.existsSync(`${file}-wal`), 'the database closed cleanly')
+        const saved = new Database(file, { readonly: true })
+        try { assert.deepEqual(saved.prepare('SELECT name FROM steps').pluck().all(), ['before', 'after']) } finally { saved.close() }
+      }
+      await registry.removePlugin(id)
+    }
+  })
+
   await t.test('generation layout blocks, Generate-bar buttons and generation hooks', async () => {
     const helper = path.resolve(__dirname, '../../plugins/generation-helper')
     const manifest = JSON.parse(fs.readFileSync(path.join(helper, 'plugin.json'), 'utf8'))

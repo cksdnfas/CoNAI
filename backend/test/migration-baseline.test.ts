@@ -30,6 +30,7 @@ const KEPT_MIGRATIONS = [
   '048_unify_media_items',
   '049_drop_unused_tables',
   '050_analyze_media_items',
+  '051_repair_media_prompt_fts',
 ]
 
 let dbCounter = 0
@@ -96,6 +97,73 @@ test('a fresh database runs the baseline, records the squashed history and the k
   assert.equal(schemaSnapshot(db), before, 'a second run changes nothing')
   assert.deepEqual(appliedVersions(db), expected)
   db.close()
+})
+
+test('051 keeps prompt FTS in sync across the library boundary, rebuilds and recovers after disable', async (t) => {
+  process.env.RUNTIME_DATABASE_DIR = path.join(scratchDir, 'database')
+  const { db, migrationManager, closeDatabase } = await import('../src/database/init')
+  t.after(closeDatabase)
+  await migrationManager.migrate({ requireBaseline: true })
+  const { PromptSearchIndexService: index, POSITIVE_TEXT_SQL, NEGATIVE_TEXT_SQL } = await import('../src/services/promptSearchIndexService')
+  const hits = (query: string) => db.prepare('SELECT rowid FROM media_prompt_fts WHERE media_prompt_fts MATCH ? ORDER BY rowid').pluck().all(query)
+  const checkContent = () => db.exec("INSERT INTO media_prompt_fts(media_prompt_fts, rank) VALUES('integrity-check', 1)")
+  const pending = { status: 'pending', lastRowid: 0, indexedRows: 0 }
+
+  db.exec(`
+    INSERT INTO media_items (media_id, composite_hash, in_library, prompt, negative_prompt, character_prompt_text, raw_nai_parameters)
+    VALUES (2, 'library', 1, 'sunrise', 'fog', 'raven', 'not json'),
+           (7, 'outside', 0, 'sunrise', 'blur', NULL, '{"v4_prompt":{"caption":{"char_captions":[{"char_caption":"forest"},{},{"char_caption":"lake"}]}}}');
+  `)
+  assert.deepEqual(index.readState(), pending)
+  assert.deepEqual(hits('sunrise'), [])
+  assert.equal(index.readMaxRowid(), 7)
+  assert.equal(index.indexRowidRange(0, 2), 1)
+  db.exec("UPDATE media_items SET prompt = 'moonlight'")
+  assert.deepEqual(hits('sunrise'), [])
+  assert.deepEqual(hits('moonlight'), [2], 'only rows through the watermark are synced')
+  assert.equal(index.indexRowidRange(2, index.readMaxRowid()), 1)
+  index.markReady()
+  assert.deepEqual(index.readState(), { status: 'ready', lastRowid: 7, indexedRows: 2 })
+  assert.deepEqual(hits('moonlight'), [2, 7])
+  const filter = index.buildPrefilter('positive_text', 'moonlight', 'im')
+  assert.ok(filter)
+  assert.deepEqual(db.prepare(`SELECT media_id FROM media_metadata im WHERE ${filter.sql}`).pluck().all(...filter.params), [2])
+  assert.deepEqual(
+    db.prepare('SELECT rowid, positive_text, negative_text FROM media_prompt_fts ORDER BY rowid').all(),
+    db.prepare(`SELECT media_id AS rowid, ${POSITIVE_TEXT_SQL} AS positive_text, ${NEGATIVE_TEXT_SQL} AS negative_text FROM media_items im ORDER BY media_id`).all(),
+  )
+  assert.equal(db.prepare('SELECT positive_text FROM media_prompt_fts WHERE rowid = 7').pluck().get(), 'moonlight\n\nforest\n\nlake')
+  checkContent()
+  db.exec("INSERT INTO media_prompt_fts(media_prompt_fts) VALUES('integrity-check')")
+  db.exec("INSERT INTO media_prompt_fts(media_prompt_fts) VALUES('rebuild')")
+  assert.deepEqual(hits('positive_text:forest'), [7])
+  assert.deepEqual(hits('positive_text:raven'), [2])
+  assert.deepEqual(hits('negative_text:blur'), [7])
+
+  db.exec(`
+    INSERT INTO media_items (composite_hash, in_library, prompt) VALUES ('third', 0, 'sunset');
+    UPDATE media_items SET negative_prompt = 'noise' WHERE media_id = 7;
+    DELETE FROM media_items WHERE media_id = 2;
+  `)
+  assert.deepEqual(hits('sunset'), [8])
+  assert.deepEqual(hits('blur'), [])
+  assert.deepEqual(hits('noise'), [7])
+  assert.deepEqual(hits('raven'), [])
+  checkContent()
+
+  index.markDisabled('simulate a failed backfill')
+  assert.equal(index.readState().status, 'disabled')
+  assert.equal(index.needsBackfill(), false)
+  db.exec("UPDATE media_items SET prompt = 'daylight' WHERE media_id = 7")
+  assert.deepEqual(hits('moonlight'), [7])
+  index.resetForRebuild()
+  assert.deepEqual(index.readState(), pending)
+  assert.equal(index.needsBackfill(), true)
+  assert.deepEqual(hits('moonlight'), [])
+  assert.equal(index.indexRowidRange(0, index.readMaxRowid()), 2)
+  index.markReady()
+  assert.deepEqual(hits('daylight'), [7])
+  checkContent()
 })
 
 test('a database missing a squashed migration is refused before anything changes', async () => {

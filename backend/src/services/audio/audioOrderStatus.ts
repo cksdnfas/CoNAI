@@ -1,15 +1,12 @@
-import { getAudioDb } from '../../database/audioDb';
+import { withAudioQueueReadDb } from '../../database/audioDb';
 import { getUserSettingsDb } from '../../database/userSettingsDb';
 
-/** Read the live queue for counts and filtering before pagination, without attaching user.db during audio writes. */
+/**
+ * Read the live queue (schema `audio_queue`) for counts and filtering before pagination. `read` must be synchronous and
+ * get its connection from `getAudioDb()`; it sees committed data only, also when called inside an audio transaction.
+ */
 export function readWithAudioQueue<T>(read: () => T): T {
-  const db = getAudioDb();
-  db.prepare('ATTACH DATABASE ? AS audio_queue').run(getUserSettingsDb().name);
-  try {
-    return read();
-  } finally {
-    db.exec('DETACH DATABASE audio_queue');
-  }
+  return withAudioQueueReadDb(getUserSettingsDb().name, read);
 }
 
 // A partial order needs attention under failed or cancelled. The order itself retains its native status.

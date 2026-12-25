@@ -6,6 +6,8 @@ import { fileStoreJournalPath, fileStoreThumbnailPath, storedFilePath, storedRev
 
 // Only these names are replayable. No path from a journal is used as a destination.
 const NAME = /^([0-9a-f]{32})\.([0-9a-f]{32})\.([1-9]\d*)\.([0-9a-f]{32})\.(old|new|revision|retired|partial)$/;
+// Files an OS drops into any folder it shows. They are left in place and never replayed.
+const OS_METADATA = /^(\.DS_Store|Thumbs\.db|desktop\.ini|\._.*)$/i;
 type Kind = 'old' | 'new' | 'revision' | 'retired' | 'partial';
 type Entry = { marker: string; id: string; kind: Kind };
 type State = { store: string; committed: string | null };
@@ -36,6 +38,7 @@ export function recoverFileStoreJournal(db: Database.Database): void {
   let files: fs.Dirent[];
   try { files = fs.readdirSync(dir, { withFileTypes: true }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+  files = files.filter(file => !(file.isFile() && OS_METADATA.test(file.name)));
   if (!files.length) return;
   const state = readState(db);
   let transaction: string | undefined;

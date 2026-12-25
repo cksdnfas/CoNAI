@@ -69,9 +69,17 @@ const controllers = new Map();
 let seq = 0;
 let onRequest = null;
 let onJob = null;
+let activating = true;
 let shuttingDown = false;
+let stoppedSent = false;
 let db = null;
 const send = (message) => parentPort.postMessage(message);
+const finishShutdown = () => {
+  if (stoppedSent) return;
+  stoppedSent = true;
+  try { if (db && db.open) db.close(); } catch {}
+  send({ type: 'stopped' });
+};
 const text = (value) => {
   if (value instanceof Error) return value.stack || value.message;
   if (typeof value === 'string') return value;
@@ -89,10 +97,14 @@ const conai = Object.freeze({
   version: workerData.version,
   dataDir: workerData.dataDir,
   get db() {
+    // Draining code may finish on the open database, but nothing opens or reopens it once shutdown began.
+    if (shuttingDown && !(db && db.open)) throw new Error('Plugin stopped');
     if (!db) {
       const Database = require(workerData.sqlite);
       db = new Database(path.join(workerData.dataDir, 'data.db'));
+      db.pragma('busy_timeout = 60000');
       db.pragma('journal_mode = WAL');
+      db.pragma('synchronous = NORMAL');
       db.pragma('foreign_keys = ON');
     }
     return db;
@@ -173,7 +185,7 @@ parentPort.on('message', async (message) => {
   if (message.type === 'shutdown') {
     shuttingDown = true;
     for (const controller of controllers.values()) controller.abort(new Error('Plugin stopped'));
-    if (!controllers.size) send({ type: 'stopped' });
+    if (!activating && !controllers.size) finishShutdown();
     return;
   }
   if (message.type === 'cancel') { controllers.get(message.invocation)?.abort(new Error('Plugin request cancelled')); return; }
@@ -186,6 +198,7 @@ parentPort.on('message', async (message) => {
     return;
   }
   if (message.type !== 'invoke') return;
+  if (shuttingDown) { send({ type: 'reply', id: message.id, error: 'Plugin stopped' }); return; }
   const controller = new AbortController();
   controllers.set(message.invocation, controller);
   const tool = message.kind === 'tool' ? tools.get(message.name) : null;
@@ -196,14 +209,15 @@ parentPort.on('message', async (message) => {
     send({ type: 'reply', id: message.id, value: value === undefined ? null : value });
   } catch (error) {
     send({ type: 'reply', id: message.id, error: text(error) });
-  } finally { controllers.delete(message.invocation); if (shuttingDown && !controllers.size) send({ type: 'stopped' }); }
+  } finally { controllers.delete(message.invocation); if (shuttingDown && !activating && !controllers.size) finishShutdown(); }
 });
 (async () => {
   const loaded = await import(pathToFileURL(workerData.entry).href);
   const activate = loaded.activate || loaded.default;
   if (typeof activate === 'function') await activate(conai);
-  send({ type: 'ready' });
-})().catch((error) => send({ type: 'fatal', error: text(error) }));
+  if (!shuttingDown) send({ type: 'ready' });
+})().catch((error) => { if (!shuttingDown) send({ type: 'fatal', error: text(error) }); })
+  .finally(() => { activating = false; if (shuttingDown && !controllers.size) finishShutdown(); });
 `
 
 let sqlitePath: string | null = null

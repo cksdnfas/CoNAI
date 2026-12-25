@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
+import Database from 'better-sqlite3'
 
 /**
  * Audio workspace, phase 1: audio.db, the content-hash store, its lifecycle (soft delete, retention purge to the
@@ -423,6 +424,88 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
     const { readDatabaseStats } = await import('../src/services/maintenance/databaseStatsService')
     assert.ok((await resolveDefaultBackupSources()).some((source) => source.fileName === 'audio.db'))
     assert.ok((await readDatabaseStats()).databases.some((entry) => entry.fileName === 'audio.db' && entry.pageCount > 0))
+  })
+
+  await t.test('order reads join the live queue without writing, also nested and inside a transaction', async () => {
+    const orders = await import('../src/services/audio/audioOrders')
+    const { readWithAudioQueue } = await import('../src/services/audio/audioOrderStatus')
+    const { GenerationQueueModel } = await import('../src/models/GenerationQueue')
+    const userDb = user.getUserSettingsDb()
+    const queueCount = () => (userDb.prepare('SELECT count(*) AS n FROM generation_queue_jobs').get() as { n: number }).n
+    const readsProject = service.createAudioProject({ name: '읽기 전용' }, null)
+    const group = service.createAudioGroup(readsProject.id, { name: '읽기', label: 'reads' })
+    const jobId = GenerationQueueModel.create({ service_type: 'comfyui', request_payload: { prompt_data: {} }, request_summary: 'read test' })
+    const at = new Date().toISOString()
+    audioDb.prepare(`INSERT INTO audio_orders (id, request_scope, request_key, request_hash, group_id, workflow_id, text, seconds, count, base_seed, created_at)
+      VALUES ('reads-order', 'test', 'reads-key-0001', 'h', ?, 1, 'wind', 1, 2, 1, ?)`).run(group.id, at)
+    audioDb.prepare(`INSERT INTO audio_order_jobs (order_id, idx, seed, attempt, job_id, status_cache, updated_at)
+      VALUES ('reads-order', 0, 1, 1, ?, 'queued', ?), ('reads-order', 1, 2, 1, NULL, 'pending', ?)`).run(jobId, at, at)
+    const rows = () => audioDb.prepare("SELECT * FROM audio_order_jobs WHERE order_id = 'reads-order' ORDER BY idx").all()
+    const before = { rows: rows(), queued: queueCount() }
+
+    for (const status of ['queued', 'running', 'completed']) {
+      userDb.prepare('UPDATE generation_queue_jobs SET status = ? WHERE id = ?').run(status, jobId)
+      assert.deepEqual(orders.getAudioOrder('reads-order').jobs.map((job) => job.status), [status, 'pending'])
+      assert.deepEqual(orders.listAudioOrders({ groupId: group.id }).items[0].jobs.map((job) => job.status), [status, 'pending'])
+      assert.equal(orders.listAudioHistory(readsProject.id).counts.active, 1)
+      assert.deepEqual({ rows: rows(), queued: queueCount() }, before, 'a read neither queues a pending row nor rewrites the order')
+    }
+
+    const liveStatus = () => readWithAudioQueue(() => audioDbModule.getAudioDb().prepare('SELECT status FROM audio_queue.generation_queue_jobs WHERE id = ?').pluck().get(jobId))
+    assert.equal(readWithAudioQueue(() => liveStatus()), 'completed')
+    audioDb.transaction(() => {
+      assert.equal(liveStatus(), 'completed')
+      assert.equal(readWithAudioQueue(() => liveStatus()), 'completed')
+      assert.equal(service.listAudioWork(readsProject.id).summary.active_orders, 1)
+    })()
+    assert.equal(liveStatus(), 'completed')
+
+    // The writer never has user.db attached, so another user.db writer cannot hold up an audio write.
+    assert.equal(audioDbModule.getAudioDb(), audioDb)
+    assert.ok(!(audioDb.pragma('database_list') as Array<{ name: string }>).some((entry) => entry.name === 'audio_queue'))
+    assert.throws(() => readWithAudioQueue(() => audioDbModule.getAudioDb().prepare('DELETE FROM audio_orders').run()), /readonly/)
+    assert.equal(audioDbModule.getAudioDb(), audioDb, 'a failed read hands the writer back')
+    const locker = new Database(userDb.name)
+    audioDb.pragma('busy_timeout = 0')
+    try {
+      locker.exec('BEGIN IMMEDIATE')
+      audioDb.transaction(() => {
+        audioDb.prepare("UPDATE audio_orders SET text = 'rain' WHERE id = 'reads-order'").run()
+        assert.equal(orders.listAudioHistory(readsProject.id).items[0].text, 'wind', 'a read inside a write sees committed data')
+      }).immediate()
+      assert.equal(orders.listAudioHistory(readsProject.id).items[0].text, 'rain')
+    } finally {
+      locker.close()
+      audioDb.pragma('busy_timeout = 60000')
+    }
+
+    audioDb.prepare('DELETE FROM audio_projects WHERE id = ?').run(readsProject.id)
+    userDb.prepare('DELETE FROM generation_queue_jobs WHERE id = ?').run(jobId)
+  })
+
+  await t.test('a queue job that runs before its order row was linked is still bound to the order', async () => {
+    const orders = await import('../src/services/audio/audioOrders')
+    const { enqueueGenerationJobs } = await import('../src/services/generation-queue/queueEnqueue')
+    const bindProject = service.createAudioProject({ name: '연결 복구' }, null)
+    const group = service.createAudioGroup(bindProject.id, { name: '연결', label: 'bind' })
+    const at = new Date().toISOString()
+    audioDb.prepare(`INSERT INTO audio_orders (id, request_scope, request_key, request_hash, group_id, workflow_id, text, seconds, count, base_seed, created_at)
+      VALUES ('bind-order', 'test', 'bind-key-0001', 'h', ?, 1, 'wind', 1, 1, 1, ?)`).run(group.id, at)
+    audioDb.prepare("INSERT INTO audio_order_jobs (order_id, idx, seed, attempt, status_cache, updated_at) VALUES ('bind-order', 0, 1, 2, 'pending', ?)").run(at)
+    const enqueue = (attempt: number, scope: string) => enqueueGenerationJobs({
+      service_type: 'comfyui', request_summary: 'bind test',
+      request_payload: { prompt_data: {}, __conaiAudioOrder: { order_id: 'bind-order', idx: 0, attempt } },
+    }, { idempotency: { scope, key: `audio:bind-order:0:${attempt}`, requestHash: 'h' } }).jobIds[0]
+    const jobIds = { forged: enqueue(2, 'someone-else'), stale: enqueue(1, orders.AUDIO_ORDER_QUEUE_SCOPE), real: enqueue(2, orders.AUDIO_ORDER_QUEUE_SCOPE) }
+
+    assert.equal(orders.findAudioOrderJobByQueueJob(jobIds.forged), null, 'a payload marker alone does not claim an order')
+    assert.equal(orders.findAudioOrderJobByQueueJob(jobIds.stale), null, 'an earlier attempt does not take the row')
+    const bound = orders.findAudioOrderJobByQueueJob(jobIds.real)
+    assert.deepEqual([bound?.order.id, bound?.row.job_id, bound?.row.status_cache], ['bind-order', jobIds.real, 'queued'])
+    assert.deepEqual(orders.getAudioOrder('bind-order').job_ids, [jobIds.real])
+
+    audioDb.prepare('DELETE FROM audio_projects WHERE id = ?').run(bindProject.id)
+    for (const id of Object.values(jobIds)) user.getUserSettingsDb().prepare('DELETE FROM generation_queue_jobs WHERE id = ?').run(id)
   })
 
   // ---------------------------------------------------------------- HTTP routes and permissions

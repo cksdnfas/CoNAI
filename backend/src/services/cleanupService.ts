@@ -7,6 +7,7 @@ import { getUserSettingsDb } from '../database/userSettingsDb';
 import { externalizeStoredQueuePayloads } from './generation-queue/queueInputStore';
 import { requestGenerationResultRetentionPrune } from './generationResultRetentionService';
 import { pruneDeletedWorkflowInputAssets } from './workflowInputAssetStore';
+import { pruneKnowledgeEvaluationEvidence } from './posts/knowledge/knowledgeEvaluation';
 
 /** Reclaim the file space only when the backfill freed enough to be worth a full rewrite of user.db. */
 const QUEUE_PAYLOAD_VACUUM_THRESHOLD_BYTES = 256 * 1024 * 1024;
@@ -293,6 +294,7 @@ export class CleanupService {
   static async runStartupCleanup(): Promise<void> {
     console.log('🚀 Running startup cleanup for generation history...');
 
+    this.pruneKnowledgeEvidence();
     const report = await this.executeCleanup({ dryRun: false });
 
     if (report.deleted > 0 || report.updated > 0) {
@@ -349,6 +351,7 @@ export class CleanupService {
   static async runPeriodicCleanup(): Promise<void> {
     console.log('⏰ Running periodic cleanup for generation history...');
 
+    this.pruneKnowledgeEvidence();
     await this.runWorkflowInputCleanup();
     const report = await this.executeCleanup({ dryRun: false });
 
@@ -381,6 +384,15 @@ export class CleanupService {
 
     clearInterval(this.periodicCleanupTimer);
     this.periodicCleanupTimer = null;
+  }
+
+  /** Its failure must not stop the generation history cleanup. */
+  private static pruneKnowledgeEvidence(): void {
+    try {
+      pruneKnowledgeEvaluationEvidence();
+    } catch (error) {
+      console.warn('⚠️ Knowledge evidence cleanup failed:', error instanceof Error ? error.message : error);
+    }
   }
 
   private static async runWorkflowInputCleanup(): Promise<void> {

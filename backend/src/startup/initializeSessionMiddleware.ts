@@ -4,7 +4,7 @@ import session, { type Store as SessionStore } from 'express-session';
 import { initializeAuthDb, getAuthDb } from '../database/authDb';
 import { getUserSettingsDb, initializeUserSettingsDb } from '../database/userSettingsDb';
 import { migrateChatPermissionsV3 } from '../database/chatPermissionsV3Migration';
-import { initializeAudioDb } from '../database/audioDb';
+import { hasAudioDb, initializeAudioDb } from '../database/audioDb';
 import { recoverInterruptedRefModRecords } from '../services/comfyui/refmodRecords';
 import { FileStoreService } from '../services/fileStoreService';
 import { reconcileLorebookFolders } from '../services/codex-chat/chatLorebookFiles';
@@ -56,7 +56,7 @@ export async function initializeSessionMiddleware(
   initializeUserSettingsDb();
   migrateChatPermissionsV3(getUserSettingsDb(), getAuthDb());
   await recoverInterruptedRefModRecords();
-  initializeAudioDb();
+  if (hasAudioDb()) initializeAudioDb();
   const { moved } = FileStoreService.migrateLayout();
   if (moved) console.log(`[file-store] Moved ${moved} legacy item(s) into shared storage.`);
   // Lorebook folders may have been edited while the app was down: the files win over the cached entries.

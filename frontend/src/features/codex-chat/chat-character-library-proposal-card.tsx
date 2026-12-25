@@ -39,6 +39,9 @@ export function ChatCharacterLibraryProposalCard({ proposal, threadId }: { propo
   const permissions = useFeaturePermissions()
   const canView = permissions.canRead
   const canEdit = permissions.canEdit
+  const canDelete = permissions.canDelete
+  const deleting = proposal.action !== 'save_setting'
+  const canApply = deleting ? canDelete : canEdit
   const [state, setState] = useState<'saved' | 'dismissed' | null>(null)
   const [savedId, setSavedId] = useState<number | null>(proposal.savedId ?? null)
   const saved = state === 'saved' || proposal.saved === true || proposal.savedId != null
@@ -50,7 +53,7 @@ export function ChatCharacterLibraryProposalCard({ proposal, threadId }: { propo
   const previewQuery = useQuery({
     queryKey: ['character-library-delete-preview', proposal.action, proposal.action === 'delete_folder' ? proposal.folderId : proposal.action === 'delete_setting' ? proposal.settingId : 0],
     queryFn: () => proposal.action === 'delete_folder' ? getCharacterFolderDeletePreview(proposal.folderId) : getCharacterSettingDeletePreview((proposal as Extract<LibraryProposal, { action: 'delete_setting' }>).settingId),
-    enabled: canEdit && proposal.action !== 'save_setting' && !saved && !dismissed,
+    enabled: canApply && deleting && !saved && !dismissed,
     retry: false,
   })
   const refreshThread = () => threadId === undefined ? Promise.resolve() : queryClient.invalidateQueries({ queryKey: codexChatThreadQueryKey(threadId) })
@@ -88,7 +91,6 @@ export function ChatCharacterLibraryProposalCard({ proposal, threadId }: { propo
   })
   const dismiss = useMutation({ mutationFn: () => dismissChatProposal(proposal.id), onSuccess: async () => { setState('dismissed'); await refreshThread() }, onError })
   const busy = apply.isPending || dismiss.isPending
-  const deleting = proposal.action !== 'save_setting'
   // Auto-approve: the sending tab saves the card as it arrives (chat-auto-approve); deletions wait for a click.
   useAutoApproveCard(proposal, canEdit && !deleting, saved || dismissed || busy, () => apply.mutateAsync())
 
@@ -148,16 +150,18 @@ export function ChatCharacterLibraryProposalCard({ proposal, threadId }: { propo
           <span>{dismissed ? t({ ko: '거절됨', en: 'Dismissed' }) : deleting ? t({ ko: '삭제됨', en: 'Deleted' }) : t({ ko: '저장됨', en: 'Saved' })}</span>
           {openLink && canView ? <Link to={openLink} className="text-primary-text hover:underline">{t({ ko: '라이브러리에서 열기', en: 'Open in library' })}</Link> : null}
         </ProposalFooter>
-      ) : canEdit ? (
+      ) : (
         <ProposalFooter>
           <span className="flex-1" />
           <Button size="xs" variant="ghost" disabled={busy} onClick={() => dismiss.mutate()}>{t({ ko: '거절', en: 'Dismiss' })}</Button>
-          <Button size="xs" variant={deleting ? 'destructive' : 'default'} disabled={busy || (deleting && !preview)} onClick={() => apply.mutate()}>
-            {apply.isPending ? <Spinner className="size-3" /> : null}
-            {deleting ? t({ ko: '삭제', en: 'Delete' }) : t({ ko: '저장', en: 'Save' })}
-          </Button>
+          {canApply ? (
+            <Button size="xs" variant={deleting ? 'destructive' : 'default'} disabled={busy || (deleting && !preview)} onClick={() => apply.mutate()}>
+              {apply.isPending ? <Spinner className="size-3" /> : null}
+              {deleting ? t({ ko: '삭제', en: 'Delete' }) : t({ ko: '저장', en: 'Save' })}
+            </Button>
+          ) : null}
         </ProposalFooter>
-      ) : null}
+      )}
     </ProposalFrame>
   )
 }

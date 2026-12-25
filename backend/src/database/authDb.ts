@@ -150,6 +150,7 @@ function migrateFromLegacyUserDbs(): void {
       const userSettingsDb = new Database(candidatePath);
 
       try {
+        userSettingsDb.pragma('busy_timeout = 5000');
         const tables = userSettingsDb.prepare(`
           SELECT name FROM sqlite_master
           WHERE type='table' AND name='auth_credentials'
@@ -222,6 +223,13 @@ export function getAuthDb(): Database.Database {
     throw new Error('Authentication database not initialized');
   }
   return authDb;
+}
+
+/**
+ * Close the authentication database; safe before initialization and when already closed.
+ */
+export function closeAuthDb(): void {
+  if (authDb?.open) authDb.close();
 }
 
 /**

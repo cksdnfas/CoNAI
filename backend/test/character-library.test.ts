@@ -61,12 +61,12 @@ test('character library: hierarchy, revisions, owner assets and lossless migrati
   const chatRouter = (await import('../src/routes/codex-chat.routes')).default
   const { chatProfileExpressionsRouter } = await import('../src/routes/chat-asset-batches.routes')
   const { AuthAccessControlService } = await import('../src/services/authAccessControlService')
-  async function call(router: any, routePath: string, method: string, params: Record<string, string>, body?: unknown) {
+  async function call(router: any, routePath: string, method: string, params: Record<string, string>, body?: unknown, session: object = {}) {
     const route = router.stack.find((layer: any) => layer.route?.path === routePath && layer.route.methods[method])?.route
     assert.ok(route, routePath)
     return new Promise<{ status: number; body: any }>((resolve, reject) => {
       let status = 200, index = 0
-      const req = { params, body, query: {}, method: method.toUpperCase(), session: {}, socket: { remoteAddress: '127.0.0.1' }, headers: {} }
+      const req = { params, body, query: {}, method: method.toUpperCase(), session, sessionID: 'character-library-test', socket: { remoteAddress: '127.0.0.1' }, headers: {} }
       const res = { status(code: number) { status = code; return this }, json(body: unknown) { resolve({ status, body }); return this } }
       const next = (error?: unknown) => {
         if (error) { reject(error); return }
@@ -310,6 +310,51 @@ test('character library: hierarchy, revisions, owner assets and lossless migrati
         assert.equal(clear.isError, true)
         assert.match(JSON.stringify(clear), /content\.read/)
       }
+    } finally { close(); await bridge.close() }
+  })
+
+  await t.test('delete proposals need the delete right to be made and to be marked saved', async (sub) => {
+    const { ChatProfileStore } = await import('../src/services/codex-chat/chatProfiles')
+    const { CodexChatStore } = await import('../src/services/codex-chat/codexChatStore')
+    const { ChatProposalStore } = await import('../src/services/codex-chat/chatProposals')
+    const { registerChatReply } = await import('../src/services/codex-chat/chatReplyRegistry')
+    const { openChatMcpBridge } = await import('../src/services/codex-chat/chatMcpBridge')
+    const proposalsRouter = (await import('../src/routes/chat-proposals.routes')).default
+    const profile = ChatProfileStore.create({ name: 'Delete rights', engine: 'llm', providerName: 'library-test', mcpEnabled: true, mcpScopes: ['read', 'organize'] })
+    const context = { threadId: CodexChatStore.createThread(null, 'delete rights', 'llm', profile.id), profileId: profile.id, kind: 'direct' as const, replyId: 'delete-rights' }
+    const close = registerChatReply(context, new AbortController().signal, () => ({ replyTo: null, recipients: ['user'] }))
+    const bridge = await openChatMcpBridge(requester, ['read', 'organize'], null, { chatContext: context })
+    const revision = library.getCharacterSetting(setting.id).revision
+    const save = { action: 'save_setting', setting_id: setting.id, revision, input: { appearance: 'edit only' } }
+    const deletions = [{ action: 'delete_setting', setting_id: setting.id, revision }, { action: 'delete_folder', folder_id: work.id }]
+    const propose = async (input: Record<string, unknown>) => {
+      const result = await bridge.call('propose_character_library', input)
+      assert.notEqual(result.isError, true, JSON.stringify(result))
+      return JSON.parse(String((result.content?.[0] as { text?: string }).text)).proposalId as number
+    }
+    const markSaved = (proposalId: number | string, savedId: number) => call(proposalsRouter, '/:proposalId/saved', 'post', { proposalId: String(proposalId) }, { savedId })
+    const isSaved = (proposalId: number) => (ChatProposalStore.find(proposalId) as { saved?: boolean } | null)?.saved === true
+    try {
+      const cards: number[] = []
+      for (const input of deletions) cards.push(await propose(input))
+      const access = AuthAccessControlService.resolveBootstrapAccess()
+      const limited = sub.mock.method(AuthAccessControlService, 'resolveBootstrapAccess', () => ({ ...access, permissionKeys: access.permissionKeys.filter((key) => key !== 'content.delete') }))
+      const saveCard = await propose(save)
+      assert.equal((await markSaved(saveCard, setting.id)).status, 200)
+      assert.equal(isSaved(saveCard), true)
+      for (const input of deletions) {
+        const denied = await bridge.call('propose_character_library', input)
+        assert.equal(denied.isError, true, input.action)
+        assert.match(JSON.stringify(denied), /content\.delete/)
+      }
+      assert.equal(ChatProposalStore.listForThread(context.threadId).length, 3, 'refused deletions leave no card')
+      for (const card of cards) {
+        assert.equal((await markSaved(card, 1)).status, 403)
+        assert.equal(isSaved(card), false)
+      }
+      for (const missing of ['invalid', 999999]) assert.equal((await markSaved(missing, 1)).status, 404)
+      limited.mock.restore()
+      for (const card of cards) assert.equal((await markSaved(card, 1)).status, 200)
     } finally { close(); await bridge.close() }
   })
 
@@ -609,5 +654,37 @@ test('character library: hierarchy, revisions, owner assets and lossless migrati
       assert.throws(() => old.prepare('INSERT INTO chat_asset_batches(profile_id, preset_id, snapshot) VALUES (7, 3, ?)').run('{"requestKey":"old"}'), /UNIQUE/)
       assert.throws(() => old.prepare('INSERT INTO chat_asset_batches(preset_id, snapshot) VALUES (3, ?)').run('{}'), /CHECK/)
     } finally { old.close() }
+  })
+
+  // Last: accounts end the bootstrap owner's access.
+  await t.test('someone else\'s proposals answer /saved like missing ones, whatever their kind', async () => {
+    const { ChatProfileStore } = await import('../src/services/codex-chat/chatProfiles')
+    const { CodexChatStore } = await import('../src/services/codex-chat/codexChatStore')
+    const { ChatProposalStore } = await import('../src/services/codex-chat/chatProposals')
+    const proposalsRouter = (await import('../src/routes/chat-proposals.routes')).default
+    const { AuthPermissionGroup } = await import('../src/models/AuthPermissionGroup')
+    const { invalidateConfiguredAuthCache } = await import('../src/services/auth/sessionAccess')
+    const account = (name: string, type: 'admin' | 'guest', permissionKeys: string[] = []) => {
+      const id = Number(auth.getAuthDb().prepare("INSERT INTO auth_accounts (username, password_hash, account_type) VALUES (?, 'unused', ?)").run(name, type).lastInsertRowid)
+      if (permissionKeys.length) AuthPermissionGroup.addAccountMembership(AuthPermissionGroup.createCustomGroup({ name, permissionKeys }).id, id)
+      return { authenticated: true, accountId: id, accountType: type }
+    }
+    const owner = account('card-owner', 'guest', ['content.delete'])
+    const other = account('card-other', 'guest', ['content.read', 'content.edit', 'content.delete'])
+    const admin = account('card-admin', 'admin')
+    invalidateConfiguredAuthCache()
+    const profile = ChatProfileStore.create({ name: 'Foreign cards', engine: 'codex' })
+    const chat = { threadId: CodexChatStore.createThread(owner.accountId, 'cards', 'codex', profile.id), profileId: profile.id, kind: 'direct' as const, replyId: 'cards' }
+    const save = ChatProposalStore.add(chat, { kind: 'character_library', action: 'save_setting', settingId: 1, settingName: 'A', revision: 1, input: { appearance: 'x' } }).id
+    const remove = ChatProposalStore.add(chat, { kind: 'character_library', action: 'delete_setting', settingId: 1, settingName: 'A', revision: 1 }).id
+    const folder = ChatProposalStore.add(chat, { kind: 'character_library', action: 'delete_folder', folderId: 1, folderName: 'F' }).id
+    const markSaved = (proposalId: number | string, session: object) => call(proposalsRouter, '/:proposalId/saved', 'post', { proposalId: String(proposalId) }, { savedId: 1 }, session)
+    const missing = await markSaved(999999, other)
+    assert.equal(missing.status, 403)
+    for (const id of [save, remove, folder, 'invalid']) {
+      assert.deepEqual(await markSaved(id, other), missing)
+      assert.equal((await markSaved(id, admin)).status, 404)
+    }
+    assert.deepEqual([(await markSaved(save, owner)).status, (await markSaved(remove, owner)).status, (await markSaved(folder, owner)).status], [403, 200, 200])
   })
 })

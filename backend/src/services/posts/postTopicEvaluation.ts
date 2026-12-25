@@ -237,6 +237,8 @@ let draining = false;
 const activeJobs = new Map<number,string>();
 
 export function recoverPostTopicEvaluationRequests(): number {
+  // An UPDATE takes the write lock even when it matches nothing, so the idle scan reads first.
+  if (!db().prepare("SELECT 1 FROM post_topic_evaluation_requests WHERE status='running' AND (lease_until IS NULL OR julianday(lease_until)<=julianday('now')) LIMIT 1").get()) return 0;
   const settings = loadPostsSettings().topicEvaluation;
   return db().prepare("UPDATE post_topic_evaluation_requests SET status=CASE WHEN attempts<=? THEN 'queued' ELSE 'failed' END,reason_code='lease_recovered',lease_token=NULL,lease_until=NULL,runtime_job_id=NULL,retry_after=NULL WHERE status='running' AND (lease_until IS NULL OR julianday(lease_until)<=julianday('now'))")
     .run(settings.maxRetries).changes;
@@ -255,6 +257,7 @@ export function kickPostTopicEvaluationQueue(): void {
       }
     }
     recoverPostTopicEvaluationRequests();
+    if (!db().prepare("SELECT 1 FROM post_topic_evaluation_requests WHERE status='queued' AND (retry_after IS NULL OR julianday(retry_after)<=julianday('now')) LIMIT 1").get()) return;
     const claimed = db().transaction(() => {
       if (db().prepare("SELECT 1 FROM post_topic_evaluation_requests WHERE status='running' LIMIT 1").get()) return null;
       const row = db().prepare("SELECT * FROM post_topic_evaluation_requests WHERE status='queued' AND (retry_after IS NULL OR julianday(retry_after)<=julianday('now')) ORDER BY id LIMIT 1").get() as RequestRow | undefined;

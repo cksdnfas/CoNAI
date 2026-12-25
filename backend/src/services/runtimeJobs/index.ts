@@ -69,6 +69,9 @@ export function registerRuntimeJobHandlers(): void {
 export function bootstrapRuntimeJobs(): void {
   registerRuntimeJobHandlers()
   RuntimeJobRunner.bootstrap()
-  initializeKnowledgeEvaluationRuntime()
-  initializePostTopicEvaluationRuntime()
+  // Smoke runs must not claim evaluations or call judge models.
+  if (process.env.SAFE_SMOKE_MODE !== 'true') {
+    initializeKnowledgeEvaluationRuntime()
+    initializePostTopicEvaluationRuntime()
+  }
 }

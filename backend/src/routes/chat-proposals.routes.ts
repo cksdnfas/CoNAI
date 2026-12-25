@@ -1,6 +1,6 @@
 import express, { type Request, type Response } from 'express'
 import { asyncHandler } from '../middleware/asyncHandler'
-import { requireAdmin, requireEdit } from '../middleware/authMiddleware'
+import { requireAdmin, requireDelete, requireEdit } from '../middleware/authMiddleware'
 import { requesterHasRight, requireRequesterRight } from '../middleware/featureAccess'
 import { requireCharacterImageAccess } from '../services/characterLibrary'
 import { requireArtStyleImageAccess } from '../services/artStyles'
@@ -88,11 +88,17 @@ function parseId(value: unknown) {
   return Number.isSafeInteger(id) && id > 0 ? id : null
 }
 
-/** The proposal id when it belongs to a chat the requester can see; otherwise 404 (someone else's looks missing). */
-function visibleProposalId(req: Request, res: Response) {
+/** The proposal id when it belongs to a chat the requester can see, or null. */
+function ownProposalId(req: Request) {
   const proposalId = parseId(req.params.proposalId)
   const threadId = proposalId === null ? null : ChatProposalStore.threadIdOf(proposalId)
-  if (proposalId === null || threadId === null || !CodexChatStore.findThread(threadId, getRequesterAccountId(req))) {
+  return threadId !== null && CodexChatStore.findThread(threadId, getRequesterAccountId(req)) ? proposalId : null
+}
+
+/** ownProposalId, answering 404 without one (someone else's looks missing). */
+function visibleProposalId(req: Request, res: Response) {
+  const proposalId = ownProposalId(req)
+  if (proposalId === null) {
     res.status(404).json({ success: false, error: '제안을 찾을 수 없어.' })
     return null
   }
@@ -100,21 +106,25 @@ function visibleProposalId(req: Request, res: Response) {
 }
 
 /**
+ * Recording a save takes the same right as the change itself: library deletions content.delete, library saves content.edit,
+ * the rest admin. Someone else's proposal is guarded like a missing one, so the answer never tells its kind.
+ */
+function savedGuard(req: Request) {
+  const proposalId = ownProposalId(req)
+  const proposal = proposalId === null ? null : ChatProposalStore.find(proposalId)
+  if (proposal?.kind === 'character_library') return proposal.action === 'save_setting' ? requireEdit : requireDelete
+  if (proposal?.kind === 'art_style') return proposal.action === 'save_style' ? requireEdit : requireDelete
+  return requireAdmin
+}
+
+/**
  * POST /:proposalId/saved — a person saved a proposal from the card (through the admin REST with their own session);
  * this records it so the card shows as saved after a reload. Display block and profile proposals carry the id of
  * what was created; profile updates need none.
  */
-router.post('/:proposalId/saved', (req, res, next) => {
-  const proposal = ChatProposalStore.find(Number(req.params.proposalId))
-  return (proposal?.kind === 'character_library' || proposal?.kind === 'art_style' ? requireEdit : requireAdmin)(req, res, next)
-}, asyncHandler(async (req: Request, res: Response) => {
-  const proposalId = parseId(req.params.proposalId)
-  const threadId = proposalId === null ? null : ChatProposalStore.threadIdOf(proposalId)
-  // A proposal in someone else's chat is indistinguishable from a missing one.
-  if (proposalId === null || threadId === null || !CodexChatStore.findThread(threadId, getRequesterAccountId(req))) {
-    res.status(404).json({ success: false, error: '제안을 찾을 수 없어.' })
-    return
-  }
+router.post('/:proposalId/saved', (req, res, next) => savedGuard(req)(req, res, next), asyncHandler(async (req: Request, res: Response) => {
+  const proposalId = visibleProposalId(req, res)
+  if (proposalId === null) return
   const proposal = ChatProposalStore.find(proposalId)
   const rawSavedId = (req.body as { savedId?: unknown } | undefined)?.savedId
   if (proposal?.kind === 'character_library' && proposal.action === 'save_setting') {
@@ -153,57 +163,52 @@ router.post('/:proposalId/saved', (req, res, next) => {
 router.post('/:proposalId/apply', asyncHandler(async (req: Request, res: Response) => {
   const proposalId = visibleProposalId(req, res)
   if (proposalId === null) return
-  const kind = ChatProposalStore.find(proposalId)?.kind
-  // Saved prompts and automation: the screen's own services, under the live permission of the action the card stands for.
-  if (kind === 'prompt_resource' || kind === 'automation') {
-    try { res.json({ success: true, data: (kind === 'prompt_resource' ? applyPromptResourceProposal : applyAutomationProposal)(getRequester(req), proposalId) }) }
-    catch (error) {
-      if (error instanceof ChatProposalApplyError) { res.status(error.status).json({ success: false, error: error.message }); return }
-      throw error
-    }
-    return
-  }
-  if (kind === 'profile_folder') {
-    try { res.json({ success: true, data: applyProfileFolderProposal(getRequester(req), proposalId) }) }
-    catch (error) {
-      if (error instanceof ChatProfileError) { res.status(error instanceof ProfileFolderProposalError ? error.status : 400).json({ success: false, error: error.message }); return }
-      throw error
-    }
-    return
-  }
-  if (ChatProposalStore.find(proposalId)?.kind !== 'lore') {
+  const proposal = ChatProposalStore.find(proposalId)
+  switch (proposal?.kind) {
+    // Saved prompts and automation: the screen's own services, under the live permission of the action the card stands for.
+    case 'prompt_resource':
+    case 'automation':
+      try { res.json({ success: true, data: (proposal.kind === 'prompt_resource' ? applyPromptResourceProposal : applyAutomationProposal)(getRequester(req), proposalId) }) }
+      catch (error) {
+        if (error instanceof ChatProposalApplyError) { res.status(error.status).json({ success: false, error: error.message }); return }
+        throw error
+      }
+      return
+    case 'profile_folder':
+      try { res.json({ success: true, data: applyProfileFolderProposal(getRequester(req), proposalId) }) }
+      catch (error) {
+        if (error instanceof ChatProfileError) { res.status(error instanceof ProfileFolderProposalError ? error.status : 400).json({ success: false, error: error.message }); return }
+        throw error
+      }
+      return
     // The chat's own settings: saved by its owner (the visibility check above) with the context tab's rules.
-    if (ChatProposalStore.find(proposalId)?.kind === 'chat_settings') {
-      try {
-        res.json({ success: true, data: applyChatSettingsProposal(getRequester(req), proposalId) })
-      } catch (error) {
+    case 'chat_settings':
+      try { res.json({ success: true, data: applyChatSettingsProposal(getRequester(req), proposalId) }) }
+      catch (error) {
         if (error instanceof ChatSettingsError || error instanceof FileStoreError) { res.status(error.status).json({ success: false, error: error.message }); return }
         throw error
       }
       return
-    }
-    if (['profile_assets', 'character_assets'].includes(ChatProposalStore.find(proposalId)?.kind ?? '')) {
+    case 'profile_assets':
+    case 'character_assets':
       if (!hasAdminAccess(req)) { res.status(403).json({ success: false, error: '자산을 승인할 관리자 권한이 없어.' }); return }
-      try {
-        res.json({ success: true, data: await applyProfileAssetsProposal({ accountId: getRequesterAccountId(req), accountType: getRequesterAccountType(req) }, proposalId) })
-      } catch (error) {
+      try { res.json({ success: true, data: await applyProfileAssetsProposal({ accountId: getRequesterAccountId(req), accountType: getRequesterAccountType(req) }, proposalId) }) }
+      catch (error) {
         if (error instanceof ChatAssetError) { res.status(error.status).json({ success: false, error: error.message, ...error.details }); return }
         throw error
       }
       return
-    }
-    res.status(400).json({ success: false, error: '이 제안은 카드에서 저장해줘.' })
-    return
-  }
-  try {
-    const { proposal, book } = applyLoreProposal(proposalId)
-    res.json({ success: true, data: { proposal, book } })
-  } catch (error) {
-    if (error instanceof LoreProposalError || error instanceof LorebookError || error instanceof FileStoreError) {
-      res.status(error.status).json({ success: false, error: error.message })
+    case 'lore':
+      try {
+        const applied = applyLoreProposal(proposalId)
+        res.json({ success: true, data: { proposal: applied.proposal, book: applied.book } })
+      } catch (error) {
+        if (error instanceof LoreProposalError || error instanceof LorebookError || error instanceof FileStoreError) { res.status(error.status).json({ success: false, error: error.message }); return }
+        throw error
+      }
       return
-    }
-    throw error
+    default:
+      res.status(400).json({ success: false, error: '이 제안은 카드에서 저장해줘.' })
   }
 }))
 

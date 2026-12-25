@@ -29,6 +29,7 @@ export function ChatArtStyleProposalCard({ proposal, threadId }: { proposal: Sty
   const queryClient = useQueryClient()
   const permissions = useFeaturePermissions()
   const canEdit = permissions.canEdit
+  const canDelete = permissions.canDelete
   const { canViewImages } = useImagePermissions()
   const [state, setState] = useState<'saved' | 'dismissed' | null>(null)
   const [savedId, setSavedId] = useState<number | null>(proposal.savedId ?? null)
@@ -36,6 +37,7 @@ export function ChatArtStyleProposalCard({ proposal, threadId }: { proposal: Sty
   const saved = state === 'saved' || proposal.saved === true || proposal.savedId != null
   const dismissed = !saved && (state === 'dismissed' || proposal.dismissed === true)
   const deleting = proposal.action === 'delete_style'
+  const canApply = deleting ? canDelete : canEdit
   const input = proposal.action === 'save_style' ? proposal.input : null
   const refreshThread = () => threadId === undefined ? Promise.resolve() : queryClient.invalidateQueries({ queryKey: codexChatThreadQueryKey(threadId) })
 
@@ -116,16 +118,18 @@ export function ChatArtStyleProposalCard({ proposal, threadId }: { proposal: Sty
           <span>{dismissed ? t({ ko: '거절됨', en: 'Dismissed' }) : deleting ? t({ ko: '삭제됨', en: 'Deleted' }) : t({ ko: '저장됨', en: 'Saved' })}</span>
           {openLink && permissions.canRead ? <Link to={openLink} className="text-primary-text hover:underline">{t({ ko: '스타일 열기', en: 'Open style' })}</Link> : null}
         </ProposalFooter>
-      ) : canEdit ? (
+      ) : (
         <ProposalFooter>
           <span className="flex-1" />
           <Button size="xs" variant="ghost" disabled={busy} onClick={() => dismiss.mutate()}>{t({ ko: '거절', en: 'Dismiss' })}</Button>
-          <Button size="xs" variant={deleting ? 'destructive' : 'default'} disabled={busy} onClick={() => apply.mutate()}>
-            {apply.isPending ? <Spinner className="size-3" /> : null}
-            {deleting ? t({ ko: '삭제', en: 'Delete' }) : t({ ko: '저장', en: 'Save' })}
-          </Button>
+          {canApply ? (
+            <Button size="xs" variant={deleting ? 'destructive' : 'default'} disabled={busy} onClick={() => apply.mutate()}>
+              {apply.isPending ? <Spinner className="size-3" /> : null}
+              {deleting ? t({ ko: '삭제', en: 'Delete' }) : t({ ko: '저장', en: 'Save' })}
+            </Button>
+          ) : null}
         </ProposalFooter>
-      ) : null}
+      )}
     </ProposalFrame>
   )
 }

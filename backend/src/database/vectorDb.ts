@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
 import { runtimePaths } from '../config/runtimePaths';
+import { isSqliteFileCorruption } from './searchDb';
 import { configureAttachedSqliteDatabase } from './sqlitePragmas';
 
 /**
@@ -58,8 +59,9 @@ export function attachVectorDatabase(db: Database.Database): void {
   try {
     attach();
   } catch (error) {
-    console.warn('⚠️ vectors.db unusable, recreating it:', error instanceof Error ? error.message : error);
     try { db.exec('DETACH DATABASE vector_db'); } catch { /* not attached */ }
+    if (!isSqliteFileCorruption(error)) throw error;
+    console.warn('⚠️ vectors.db corrupt, recreating it:', error instanceof Error ? error.message : error);
     for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${VECTOR_DB_PATH}${suffix}`, { force: true });
     attach();
   }

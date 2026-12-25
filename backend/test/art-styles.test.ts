@@ -356,11 +356,11 @@ test('art styles: own file-store copies, CRUD, conflicts, search and badges, bun
     const refused = async (bridge: Awaited<ReturnType<typeof open>>, tool: string, input: unknown) => {
       try { return (await bridge.call(tool, input as Record<string, unknown>)).isError === true } catch { return true }
     }
-    const markSaved = (proposalId: number, savedId: number) => {
+    const markSaved = (proposalId: number | string, savedId: number, session: object = {}) => {
       const route = (proposalsRouter as any).stack.find((layer: any) => layer.route?.path === '/:proposalId/saved')?.route
       return new Promise<{ status: number; body: any }>((resolve, reject) => {
         let status = 200, index = 0
-        const req = { params: { proposalId: String(proposalId) }, body: { savedId }, query: {}, method: 'POST', session: {}, socket: { remoteAddress: '127.0.0.1' }, headers: {} }
+        const req = { params: { proposalId: String(proposalId) }, body: { savedId }, query: {}, method: 'POST', session, sessionID: 'art-style-test', socket: { remoteAddress: '127.0.0.1' }, headers: {} }
         const res = { status(code: number) { status = code; return this }, json(body: unknown) { resolve({ status, body }); return this } }
         const next = (error?: unknown) => {
           if (error) { reject(error); return }
@@ -455,6 +455,27 @@ test('art styles: own file-store copies, CRUD, conflicts, search and badges, bun
         assert.equal(await refused(gated, 'propose_art_style', { action: 'save_style', input: { title: 'Not allowed' } }), true)
       } finally { await gated.close() }
     })
+    await sub.test('without the delete right: saves are proposed, deletions refused', async (inner) => {
+      const { revision } = styles.getArtStyle(ocean.id)
+      withoutPermission(inner, 'content.delete')
+      const gated = await open()
+      try {
+        assert.ok(data(await gated.call('propose_art_style', { action: 'save_style', style_id: ocean.id, revision, input: { positive: 'edit only' } })).proposalId)
+        const denied = await gated.call('propose_art_style', { action: 'delete_style', style_id: ocean.id, revision })
+        assert.equal(denied.isError, true)
+        assert.match(JSON.stringify(denied), /content\.delete/)
+      } finally { await gated.close() }
+    })
+    await sub.test('the tool itself asks only the delete right for a deletion', async (inner) => {
+      const { registerArtStyleTools } = await import('../src/mcp/tools/artStyleTools')
+      const handlers = new Map<string, (input: unknown) => Promise<{ isError?: boolean; content?: unknown[] }>>()
+      registerArtStyleTools({ registerTool: (name: string, _definition: unknown, handler: never) => { handlers.set(name, handler) } } as never, { requester, chatContext: context } as never)
+      const { revision } = styles.getArtStyle(ocean.id)
+      withoutPermission(inner, 'content.edit')
+      const proposeStyle = handlers.get('propose_art_style')!
+      assert.ok(data(await proposeStyle({ action: 'delete_style', style_id: ocean.id, revision })).proposalId)
+      assert.match(JSON.stringify(await proposeStyle({ action: 'save_style', style_id: ocean.id, revision, input: { positive: 'no' } })), /content\.edit/)
+    })
     await sub.test('without the read right: nothing to read', async (inner) => {
       withoutPermission(inner, 'content.read')
       const gated = await open()
@@ -464,5 +485,34 @@ test('art styles: own file-store copies, CRUD, conflicts, search and badges, bun
       } finally { await gated.close() }
     })
     closeReply()
+    // Last: accounts end the bootstrap owner's access.
+    await sub.test('marking saved: own cards by the right of their action, foreign and missing ones alike', async () => {
+      const { AuthPermissionGroup } = await import('../src/models/AuthPermissionGroup')
+      const { invalidateConfiguredAuthCache } = await import('../src/services/auth/sessionAccess')
+      const account = (name: string, type: 'admin' | 'guest', permissionKeys: string[] = []) => {
+        const id = Number(auth.getAuthDb().prepare("INSERT INTO auth_accounts (username, password_hash, account_type) VALUES (?, 'unused', ?)").run(name, type).lastInsertRowid)
+        if (permissionKeys.length) AuthPermissionGroup.addAccountMembership(AuthPermissionGroup.createCustomGroup({ name, permissionKeys }).id, id)
+        return { authenticated: true, accountId: id, accountType: type }
+      }
+      const editor = account('style-editor', 'guest', ['content.read', 'content.edit'])
+      const deleter = account('style-deleter', 'guest', ['content.delete'])
+      const admin = account('style-admin', 'admin')
+      invalidateConfiguredAuthCache()
+      const cards = (accountId: number) => {
+        const chat = { threadId: CodexChatStore.createThread(accountId, 'cards', 'llm', profile.id), profileId: profile.id, kind: 'direct' as const, replyId: 'cards' }
+        return {
+          save: ChatProposalStore.add(chat, { kind: 'art_style', action: 'save_style', styleId: ocean.id, revision: 1, title: 'Ocean Glow', input: { positive: 'x' } }).id,
+          remove: ChatProposalStore.add(chat, { kind: 'art_style', action: 'delete_style', styleId: ocean.id, revision: 1, title: 'Ocean Glow' }).id,
+        }
+      }
+      const [edits, deletes] = [cards(editor.accountId), cards(deleter.accountId)]
+      assert.deepEqual([(await markSaved(edits.save, ocean.id, editor)).status, (await markSaved(edits.remove, ocean.id, editor)).status], [200, 403])
+      assert.deepEqual([(await markSaved(deletes.save, ocean.id, deleter)).status, (await markSaved(deletes.remove, ocean.id, deleter)).status], [403, 200])
+      const missing = await markSaved(999999, 1, editor)
+      assert.equal(missing.status, 403)
+      for (const id of [deletes.save, deletes.remove, 'invalid']) assert.deepEqual(await markSaved(id, 1, editor), missing)
+      for (const id of [edits.save, edits.remove]) assert.deepEqual(await markSaved(id, 1, deleter), missing)
+      for (const id of [deletes.save, deletes.remove, 999999]) assert.equal((await markSaved(id, 1, admin)).status, 404)
+    })
   })
 })

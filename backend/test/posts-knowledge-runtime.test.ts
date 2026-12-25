@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import Database from 'better-sqlite3';
 
 test('knowledge runtime: authenticated evidence, observed outcomes, atomic proposals and durable evaluation recovery', {timeout:60000}, async(t)=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'conai-knowledge-runtime-'));
@@ -24,6 +25,7 @@ test('knowledge runtime: authenticated evidence, observed outcomes, atomic propo
   const {AuthAccount}=await import('../src/models/AuthAccount');
   const {AuthAccessControlService}=await import('../src/services/authAccessControlService');
   const {RuntimeJobRunner}=await import('../src/services/runtimeJobs/runtimeJobRunner');
+  const {publishRuntimeEvent}=await import('../src/services/runtime-events/runtimeEventBus');
   type Actor=import('../src/services/posts/postActor').PostActor;
   const permissions=['content.read', 'content.edit'];
   t.mock.method(AuthAccount,'findById',(id:number)=>({id,username:`account-${id}`,account_type:id===1?'admin':'guest',status:'active'}));
@@ -196,6 +198,51 @@ test('knowledge runtime: authenticated evidence, observed outcomes, atomic propo
     assert.equal(evaluation.KnowledgeEvaluationStore.list(human,post.id)[0].status,'queued');
     assert.equal(evaluation.KnowledgeEvaluationStore.cancel(human,post.id,request.id).status,'cancelled');
     assert.equal(getKnowledgeQuality(human,post.id).down,0);
+  });
+
+  await t.test('a finished queue job wakes the evaluation that awaits it without waiting for the next scan',(s)=>{
+    const {context}=execution('awaiting-operation'),use=read(document('Awaiting operation'),context),review=document('Awaiting review');
+    const request=evaluation.KnowledgeEvaluationStore.request(human,review.id,{contentVersion:1,idempotencyKey:'awaiting'});
+    const jobId=Number(db.prepare("INSERT INTO generation_queue_jobs(service_type,status,request_payload) VALUES('novelai','completed','{}')").run().lastInsertRowid);
+    db.prepare("INSERT INTO post_knowledge_task_jobs(execution_id,job_id,thread_id,reply_id) VALUES(?,?,1,'awaiting-operation')").run(context.executionId,jobId);
+    db.prepare('INSERT INTO post_evaluation_request_uses(request_id,use_id) VALUES(?,?)').run(request.id,use.useId);
+    db.prepare("UPDATE post_evaluation_requests SET status='queued',reason_code='awaiting_operation',retry_after=datetime('now','+1 hour'),finished_at=NULL WHERE id=?").run(request.id);
+    const state=()=>db.prepare('SELECT status,retry_after IS NULL AS due FROM post_evaluation_requests WHERE id=?').get(request.id);
+    const start=s.mock.method(RuntimeJobRunner,'start',()=>({jobId:'woken'}) as ReturnType<typeof RuntimeJobRunner.start>);
+    const finished=(id:number,status:string)=>publishRuntimeEvent({name:'queue.job.status',topic:'generation-queue',payload:{job_id:id,status}});
+    evaluation.initializeKnowledgeEvaluationRuntime();
+    try {
+      finished(jobId,'running');finished(jobId+1,'completed');
+      assert.deepEqual(state(),{status:'queued',due:0});
+      finished(jobId,'completed');
+      assert.deepEqual(state(),{status:'running',due:1});assert.equal(start.mock.callCount(),1);
+    } finally {evaluation.shutdownKnowledgeEvaluationRuntime();}
+    evaluation.KnowledgeEvaluationStore.cancel(human,review.id,request.id);
+  });
+
+  await t.test('idle evaluation scans take no write lock and leave expired evidence to the periodic cleanup',async(s)=>{
+    const {CleanupService}=await import('../src/services/cleanupService');
+    const topics=await import('../src/services/posts/postTopicEvaluation');
+    const use=read(document('Idle scan'),execution('idle-scan').context);
+    db.prepare("UPDATE post_knowledge_uses SET expires_at='2000-01-01T00:00:00.000Z' WHERE id=?").run(use.useId);
+    const expired=()=>(db.prepare('SELECT evidence_expired FROM post_knowledge_uses WHERE id=?').get(use.useId) as {evidence_expired:number}).evidence_expired;
+    const warn=s.mock.method(console,'warn',()=>{}),timeout=db.pragma('busy_timeout',{simple:true});
+    s.mock.timers.enable({apis:['setInterval']});
+    const writer=new Database(db.name);
+    try {
+      db.pragma('busy_timeout = 0');writer.exec('BEGIN IMMEDIATE');
+      evaluation.initializeKnowledgeEvaluationRuntime();topics.initializePostTopicEvaluationRuntime();
+      s.mock.timers.tick(60_000);
+      assert.deepEqual(warn.mock.calls.map(call=>call.arguments),[],'an idle scan must not need the write lock');
+    } finally {
+      writer.close();db.pragma(`busy_timeout = ${timeout}`);
+      evaluation.shutdownKnowledgeEvaluationRuntime();topics.shutdownPostTopicEvaluationRuntime();
+    }
+    evaluation.initializeKnowledgeEvaluationRuntime();s.mock.timers.tick(60_000);evaluation.shutdownKnowledgeEvaluationRuntime();
+    assert.equal(expired(),0,'the queue scan does not prune');
+    s.mock.method(CleanupService,'executeCleanup',async()=>({deleted:0,updated:0,details:[],summary:{failed_deleted:0,orphaned_deleted:0,no_hash_deleted:0,stale_updated:0}}));
+    await CleanupService.runPeriodicCleanup();
+    assert.equal(expired(),1);
   });
 
   await t.test('the selected judge records actual tokens and old versions, excludes private tasks, and obeys daily call limits',async(s)=>{

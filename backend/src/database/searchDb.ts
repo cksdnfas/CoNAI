@@ -37,6 +37,13 @@ function ensureSearchSchema(db: Database.Database): void {
   }
 }
 
+/** Only a file SQLite itself calls corrupt may be deleted; a lock or an I/O or schema error says nothing about its data. */
+export function isSqliteFileCorruption(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /^SQLITE_(CORRUPT|NOTADB)/.test(String((error as { code?: unknown }).code))
+    || /database disk image is malformed|file is not a database/i.test(error.message);
+}
+
 export function attachSearchDatabase(db: Database.Database): void {
   if ((db.prepare('PRAGMA database_list').all() as Array<{ name: string }>).some((entry) => entry.name === 'search_db')) return;
   const attach = () => {
@@ -47,8 +54,9 @@ export function attachSearchDatabase(db: Database.Database): void {
   try {
     attach();
   } catch (error) {
-    console.warn('⚠️ search.db unusable, recreating it:', error instanceof Error ? error.message : error);
     try { db.exec('DETACH DATABASE search_db'); } catch { /* not attached */ }
+    if (!isSqliteFileCorruption(error)) throw error;
+    console.warn('⚠️ search.db corrupt, recreating it:', error instanceof Error ? error.message : error);
     for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${SEARCH_DB_PATH}${suffix}`, { force: true });
     attach();
   }
