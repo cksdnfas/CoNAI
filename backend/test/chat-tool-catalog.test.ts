@@ -351,6 +351,20 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
     assert.ok(!names.includes('create_audio_folder') && !names.includes('search_images'), 'app tools sit behind the catalog')
     const catalogued = catalogToolNames(server)
     assert.ok(catalogued.includes('create_audio_folder') && catalogued.includes('move_audio_candidates') && catalogued.includes('search_images'))
+    await t.test('direct dispatch matches the SDK tool list and nested validation errors', async () => {
+      const { slimToolSchema } = await import('../src/mcp/toolSchemaSlim')
+      const bridge = await openChatMcpBridge(admin, [...CHAT_SCOPES], null, { chatContext })
+      try {
+        assert.deepEqual(bridge.tools, listed.map(({ name, description, inputSchema }) => ({
+          type: 'function', function: { name, description, parameters: slimToolSchema(inputSchema) },
+        })))
+        assert.deepEqual([...bridge.catalogTools], catalogued)
+        const args = { question: '', options: [{ label: 42 }] }
+        const invalid = await client.callTool({ name: 'offer_choices', arguments: args })
+        assert.match(text(invalid), /Input validation error: .*options\.0\.label/)
+        assert.deepEqual(await bridge.call('offer_choices', args), invalid)
+      } finally { await bridge.close() }
+    })
     const contents = listed.find((tool) => tool.name === CATALOG_OPEN_TOOL)!.description ?? ''
     assert.match(contents, /- audio: .*\n\s+.*order_audio.*\+\d+ more/)
     assert.match(contents, /- workflows: .*\n\s+.*list_graph_workflows.*get_graph_workflow_details.*execute_graph_workflow/)
@@ -874,15 +888,98 @@ test('chat tool catalog: contents, open, run, validation and routing', { timeout
     } finally { clearPluginServerTools(tool.pluginId); await bridge.close() }
   })
 
+  await t.test('Claude turns share a loopback port, isolate tools and expire tokens independently', async s => {
+    const { streamClaudeChatCompletion, closeClaudeChatMcpServer } = await import('../src/services/codex-chat/claudeChatCompletion')
+    const childProcess = (await import('node:child_process')).default
+    const { EventEmitter } = await import('node:events')
+    const { PassThrough } = await import('node:stream')
+    const { request } = await import('node:http')
+    const previous = process.env.CLAUDE_CODE_OAUTH_TOKEN
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = 'test-not-a-credential'
+    s.after(async () => {
+      if (previous === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN
+      else process.env.CLAUDE_CODE_OAUTH_TOKEN = previous
+      await closeClaudeChatMcpServer()
+    })
+    const turns = new Map<string, { url: string; headers: { Authorization: string }; finish(): void }>()
+    let ready!: () => void
+    const started = new Promise<void>(resolve => { ready = resolve })
+    s.mock.method(childProcess, 'spawn', (_command: string, args: string[]) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough() })
+      if (args.includes('auth')) {
+        setImmediate(() => { child.stdout.end('{"loggedIn":true}'); child.emit('close', 0) })
+      } else {
+        const config = JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.conai
+        turns.set(args[args.indexOf('--model') + 1], { ...config, finish() {
+          child.stdout.end('{"type":"system","subtype":"init","tools":[]}\n{"type":"result","subtype":"success","result":"ok"}\n')
+          child.emit('close', 0)
+        } })
+        if (turns.size === 2) ready()
+      }
+      return child
+    })
+    const start = (model: string) => {
+      let required = false
+      const tools = () => [{ type: 'function' as const, function: { name: model, parameters: { type: 'object', required: required ? ['id'] : [] } } }]
+      return streamClaudeChatCompletion({
+        target: { providerName: 'test', displayName: 'test', endpoint: '', apiKey: null, model, generation: {}, promptCacheMarks: false },
+        messages: [{ role: 'user', content: 'test' }], signal: new AbortController().signal, tools: tools(),
+        refreshTools: async () => tools(),
+        callTool: async () => { required = true; return { content: [{ type: 'text', text: model }] } },
+      })
+    }
+    const first = start('first_tool')
+    const second = start('second_tool')
+    await Promise.race([started, first, second])
+    const a = turns.get('first_tool')!
+    const b = turns.get('second_tool')!
+    assert.equal(a.url, b.url)
+    assert.notEqual(a.headers.Authorization, b.headers.Authorization)
+    const post = (headers: typeof a.headers, name?: string) => fetch(a.url, {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: name ? 'tools/call' : 'tools/list', params: name ? { name, arguments: {} } : {} }),
+    })
+    const listed = await (await post(a.headers)).text()
+    assert.match(listed, /first_tool/)
+    assert.doesNotMatch(listed, /second_tool/)
+    const called = await (await post(a.headers, 'first_tool')).text()
+    assert.equal(called.match(/notifications\/tools\/list_changed/g)?.length, 1)
+    assert.match(called, /first_tool/)
+    assert.equal(await new Promise<number | undefined>((resolve, reject) => {
+      request(a.url, { method: 'POST', headers: { ...a.headers, 'Content-Length': 16 * 1024 * 1024 + 1 } },
+        res => { res.resume(); resolve(res.statusCode) }).on('error', reject).end()
+    }), 413)
+    a.finish()
+    await first
+    assert.equal((await post(a.headers)).status, 401)
+    assert.match(await (await post(b.headers)).text(), /second_tool/)
+    b.finish()
+    await second
+    assert.equal((await post(b.headers)).status, 401)
+  })
+
   // The admin tool picker lists every tool by name, not the catalog's two entries.
   const picker = await openChatMcpBridge(admin, [...CHAT_SCOPES], null, { toolCatalog: false })
+  const flat = createMcpServer({ requester: admin, source: 'llm-chat', scopes: [...CHAT_SCOPES], toolCatalog: false })
+  const flatClient = new Client({ name: 'picker', version: '1' })
   try {
+    const [a, b] = InMemoryTransport.createLinkedPair()
+    await flat.connect(b)
+    await flatClient.connect(a)
+    const { slimToolSchema } = await import('../src/mcp/toolSchemaSlim')
+    const expected = (await flatClient.listTools()).tools
+    assert.equal(picker.tools.length, expected.length)
+    for (const [i, tool] of expected.entries()) {
+      assert.deepEqual(picker.tools[i].function.parameters, slimToolSchema(tool.inputSchema), tool.name)
+    }
     const names = picker.tools.map((tool) => tool.function.name)
     assert.ok(names.includes('list_audio_projects'))
     assert.ok(names.includes('submit_generation_job'))
     assert.ok(!names.includes(CATALOG_OPEN_TOOL) && !names.includes(CATALOG_RUN_TOOL))
     assert.equal(picker.catalogTools.size, 0)
   } finally {
+    await flatClient.close()
+    await flat.close()
     await picker.close()
   }
 

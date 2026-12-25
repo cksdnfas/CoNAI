@@ -4,6 +4,7 @@ import { ensureRecycleBinSchema } from './recycleBinSchema';
 const migrations = [
   { version: 1, name: '001_consolidate_lazy_service_schemas', apply: consolidateLazyServiceSchemas },
   { version: 2, name: '002_chat_message_media_and_alternatives', apply: normalizeChatMessages },
+  { version: 3, name: '003_chat_engine_sessions', apply: normalizeChatEngineSessions },
 ].sort((a, b) => a.version - b.version);
 
 export function runUserSettingsMigrations(db: Database.Database): void {
@@ -30,6 +31,27 @@ export function runUserSettingsMigrations(db: Database.Database): void {
     // The background pass may finish on a later boot, after all versions have been applied.
     dropEmptyLegacyMedia(db);
   }).immediate();
+}
+
+function normalizeChatEngineSessions(db: Database.Database): void {
+  for (const table of ['codex_chat_threads', 'chat_group_members']) {
+    db.exec(`
+      ALTER TABLE ${table} ADD COLUMN session_runtime TEXT CHECK(session_runtime IN ('claude', 'pi'));
+      ALTER TABLE ${table} ADD COLUMN session_id TEXT;
+      ALTER TABLE ${table} ADD COLUMN session_system_hash TEXT;
+
+      WITH legacy AS (
+        SELECT rowid AS source_id, substr(codex_thread_id, 1, instr(codex_thread_id, ':') - 1) AS runtime,
+          substr(codex_thread_id, instr(codex_thread_id, ':') + 1) AS payload
+        FROM ${table} WHERE codex_thread_id GLOB 'claude:?*:?*' OR codex_thread_id GLOB 'pi:?*:?*'
+      )
+      UPDATE ${table} SET session_runtime = legacy.runtime,
+        session_id = substr(payload, 1, instr(payload, ':') - 1),
+        session_system_hash = substr(payload, instr(payload, ':') + 1),
+        codex_thread_id = NULL
+      FROM legacy WHERE ${table}.rowid = legacy.source_id;
+    `);
+  }
 }
 
 function normalizeChatMessages(db: Database.Database): void {

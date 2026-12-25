@@ -27,7 +27,7 @@ import { registerWallpaperRuntimeActionRoutes } from './wallpaperRuntimeActions.
 const router = Router();
 
 /** Topics a wallpaper may follow live; each still needs its own feature permission. */
-const WALLPAPER_EVENT_TOPICS: RuntimeEventTopic[] = ['generation-queue', 'generation-history', 'graph-execution', 'posts'];
+const WALLPAPER_EVENT_TOPICS: RuntimeEventTopic[] = ['chat', 'generation-queue', 'generation-history', 'graph-execution', 'posts'];
 
 function toTokenView(record: WallpaperRuntimeTokenRecord) {
   return {

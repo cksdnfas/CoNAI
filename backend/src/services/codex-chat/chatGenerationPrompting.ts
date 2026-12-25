@@ -224,7 +224,7 @@ function announce(row: Pick<DeferredGenerationRow, 'thread_id' | 'reply_id'>) {
   const thread = CodexChatStore.findThreadById(row.thread_id)
   if (!thread) return
   const message = CodexChatStore.findMessageByReplyId(row.thread_id, row.reply_id)
-  publishRuntimeEvent({ name: 'chat.message.updated', topic: 'generation-queue', visibility: 'owner', accountId: thread.account_id,
+  publishRuntimeEvent({ name: 'chat.message.updated', topic: 'chat', visibility: 'owner', accountId: thread.account_id,
     payload: { threadId: row.thread_id, messageId: message?.id ?? 0, requestedByAccountId: thread.account_id } })
 }
 

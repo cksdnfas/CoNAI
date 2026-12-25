@@ -1535,4 +1535,152 @@ test('chat proposals: configure scope, setup tools, storage, read-time attachmen
     ChatProfileStore.update(pageProfile.id, { pageAssist: false })
     assert.equal((await post(proposed.id, { ...binding, undo: true }, 'page-check')).status, 403)
   })
+
+  await t.test('native deletes bind the stored record a card was reviewed against', async () => {
+    const { chatPageNativeActionRevision } = await import('../src/services/codex-chat/chatPageNativeActions')
+    const { nativeEditRevision } = await import('../src/services/nativeEditRevision')
+    const { PromptPresetModel } = await import('../src/models/PromptPreset')
+    const { WildcardModel } = await import('../src/models/Wildcard')
+    const { PromptCollectionModel } = await import('../src/models/PromptCollection')
+    const { createPromptItem, promptAuthorInput } = await import('../src/services/promptCollectionMutationService')
+    const preset = PromptPresetModel.create({ name: 'Delete fixture', items: [{ description: 'Style', value: 'old' }] })
+    const wildcard = WildcardModel.create({ name: 'delete_fixture', items: { general: [{ content: 'a', weight: 1 }] } } as never)
+    const target = { kind: 'presets' as const, resourceId: null }
+    const presetRevision = chatPageNativeActionRevision(target, 'preset.delete', { id: preset.id, cascade: false })
+    assert.equal(presetRevision, nativeEditRevision(PromptPresetModel.findByIdWithItems(preset.id)))
+    assert.equal(chatPageNativeActionRevision(target, 'wildcard.delete', { id: wildcard.id, cascade: false }), nativeEditRevision(WildcardModel.findByIdWithItems(wildcard.id)))
+    PromptPresetModel.update(preset.id, { items: [{ description: 'Style', value: 'new' }] })
+    assert.notEqual(chatPageNativeActionRevision(target, 'preset.delete', { id: preset.id, cascade: false }), presetRevision)
+    assert.throws(() => chatPageNativeActionRevision({ ...target, data: { selected: { id: preset.id, revision: presetRevision! } } }, 'preset.delete', { id: preset.id, cascade: false }), /최신 내용/)
+    // The id repeats across prompt collections: the live selection, then the stored card's, says which one.
+    const promptId = createPromptItem(promptAuthorInput({ type: 'negative', prompt: 'delete fixture prompt', synonyms: [], group_id: 0 }))!
+    const promptRevision = nativeEditRevision(PromptCollectionModel.findById(promptId, 'negative'))
+    assert.equal(chatPageNativeActionRevision({ ...target, data: { selected: { id: promptId, type: 'negative', revision: promptRevision } } }, 'prompt.delete', { id: promptId }), promptRevision)
+    assert.equal(chatPageNativeActionRevision(target, 'prompt.delete', { id: promptId }, { selected: { id: promptId, type: 'negative' } }), promptRevision)
+    assert.equal(chatPageNativeActionRevision(target, 'prompt.delete', { id: promptId }), undefined)
+    assert.equal(chatPageNativeActionRevision(target, 'other.delete', { id: 1 }), undefined, 'unknown actions stay unchecked')
+    assert.throws(() => chatPageNativeActionRevision(target, 'preset.delete', { id: 999999, cascade: false }), /찾을 수 없어/)
+  })
+
+  // Last: accounts end the bootstrap owner's access.
+  await t.test('apply route: each card saves with its mark or not at all, under the right and revision of the change', async (sub) => {
+    const express = (await import('express')).default
+    const router = (await import('../src/routes/chat-proposals.routes')).default
+    const { ChatSkillStore } = await import('../src/services/codex-chat/chatSkills')
+    const library = await import('../src/services/characterLibrary')
+    const styles = await import('../src/services/artStyles')
+    const { AuthPermissionGroup } = await import('../src/models/AuthPermissionGroup')
+    const { invalidateConfiguredAuthCache } = await import('../src/services/auth/sessionAccess')
+    const { onProposalResolved } = await import('../src/services/codex-chat/chatProposals')
+    type Session = { authenticated?: boolean; accountId?: number; accountType?: string }
+    let session: Session = {}
+    const app = express()
+    app.use(express.json())
+    app.use((req, _res, next) => { (req as unknown as { session: object }).session = { ...session }; next() })
+    app.use('/api/chat-proposals', router)
+    const server = http.createServer(app)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    sub.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections() }))
+    const port = (server.address() as { port: number }).port
+    const apply = async (id: number, body: unknown = {}, as: Session = {}) => {
+      session = as
+      const response = await fetch(`http://127.0.0.1:${port}/api/chat-proposals/${id}/apply`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      return { status: response.status, json: await response.json() as { code?: string; error?: string; data?: { savedId: number; proposal: { id: number; saved?: boolean; savedId?: number } } } }
+    }
+    const target = ChatProfileStore.create({ name: 'Apply target', engine: 'llm', providerName: 'conn', tagline: 'first' })
+    const context = (thread = threadId): ChatExecutionContext => ({ threadId: thread, profileId: profile.id, kind: 'direct', replyId: 'r-apply' })
+    const add = (proposal: Parameters<typeof ChatProposalStore.add>[1], thread?: number) => ChatProposalStore.add(context(thread), proposal).id
+    const open = (id: number) => { const card = ChatProposalStore.find(id) as { saved?: boolean; savedId?: number | null }; return card.saved === undefined && card.savedId === undefined }
+    const resolvedIds: number[] = []
+    const stop = onProposalResolved((_thread, proposal) => { resolvedIds.push(proposal.id) })
+    sub.after(() => { stop() })
+    const block = (key: string) => ({ kind: 'display_block' as const, name: key, block: { ...BLOCK, key }, linkProfileId: target.id })
+
+    // Block: created, linked and marked in one step; a second linked block of the same key is saved without the link.
+    const blockCard = add(block('applyblock'))
+    const blockDone = await apply(blockCard)
+    assert.equal(blockDone.status, 200, JSON.stringify(blockDone.json))
+    assert.equal(blockDone.json.data?.proposal.savedId, blockDone.json.data?.savedId)
+    assert.deepEqual(ChatProfileStore.find(target.id)!.blockIds, [blockDone.json.data!.savedId])
+    assert.deepEqual(resolvedIds, [blockCard], 'waiters hear of it once, after the commit')
+    assert.equal((await apply(blockCard)).status, 409, 'a saved card never writes again')
+    assert.equal((await apply(add(block('applyblock')))).status, 200)
+    assert.equal((await apply(add(block('unlinked')), { linkProfile: false })).status, 200)
+    assert.equal(ChatProfileStore.find(target.id)!.blockIds.length, 1)
+    assert.equal((await apply(add(block('badbody')), { linkProfile: 'no' })).status, 400)
+
+    // A failed link takes the created record back and leaves the card open.
+    const failing = add(block('rolledback'))
+    const update = sub.mock.method(ChatProfileStore, 'update', () => { throw new Error('link failed') })
+    try { assert.equal((await apply(failing)).status, 500) } finally { update.mock.restore() }
+    assert.equal(ChatSharedBlockStore.list().some((shared) => shared.block.key === 'rolledback'), false)
+    assert.equal(open(failing), true)
+    ChatProposalStore.markDismissed(failing)
+    assert.equal((await apply(failing)).status, 409, 'a dismissed card is not applied')
+
+    // Skill: a new one links to the profile; a change is refused once the reviewed text moved on.
+    const skillFields = { name: 'Apply skill', description: 'Use when applying.', category: '', instructions: 'Do it.' }
+    const skillId = (await apply(add({ kind: 'skill', skillId: null, ...skillFields, sectionChanges: [{ action: 'add', path: 'one', title: 'One', summary: '', content: 'First' }], linkProfileId: target.id }))).json.data!.savedId
+    assert.deepEqual([ChatSkillStore.find(skillId)?.sections.length, ChatProfileStore.find(target.id)!.skillIds], [1, [skillId]])
+    const change = { kind: 'skill' as const, skillId, ...skillFields, instructions: 'Do it twice.', before: skillFields, linkProfileId: null }
+    const skillCard = add(change), staleSkill = add({ ...change, instructions: 'Do it thrice.' })
+    const staleSection = add({ ...change, before: { ...skillFields, instructions: 'Do it twice.' }, sectionChanges: [{ action: 'remove', path: 'one', before: { title: 'One', summary: '', content: 'Other' } }] })
+    assert.equal((await apply(skillCard)).status, 200)
+    for (const id of [staleSkill, staleSection]) {
+      const conflict = await apply(id)
+      assert.deepEqual([conflict.status, conflict.json.code, open(id)], [409, 'revision_conflict', true])
+    }
+    assert.equal(ChatSkillStore.find(skillId)?.instructions, 'Do it twice.')
+
+    // Profile: safe defaults where the card names none.
+    const createdProfile = ChatProfileStore.find((await apply(add({ kind: 'profile', input: { name: 'Applied profile', systemPrompt: 'hi', modelSlotId: slot.id } }))).json.data!.savedId)!
+    assert.deepEqual([createdProfile.name, createdProfile.engine, createdProfile.mcpEnabled, createdProfile.isEnabled], ['Applied profile', 'llm', false, true])
+
+    // Profile update: another field may change meanwhile, a reviewed one may not.
+    const tagline = (before: string, after: string) => add({ kind: 'profile_update', profileId: target.id, profileName: target.name, patch: { tagline: after }, before: { tagline: before } })
+    const staleUpdate = tagline('first', 'stale')
+    ChatProfileStore.update(target.id, { systemPrompt: 'changed elsewhere' })
+    const updateDone = await apply(tagline('first', 'second'))
+    assert.deepEqual([updateDone.status, updateDone.json.data?.proposal.saved, ChatProfileStore.find(target.id)!.tagline], [200, true, 'second'])
+    const conflict = await apply(staleUpdate)
+    assert.deepEqual([conflict.status, conflict.json.code, open(staleUpdate), ChatProfileStore.find(target.id)!.tagline], [409, 'revision_conflict', true, 'second'])
+
+    // Libraries: create, change against the revision, delete.
+    const setting = (await apply(add({ kind: 'character_library', action: 'save_setting', settingId: null, settingName: 'Applied look', revision: null, input: { appearance: 'blue hair' } }))).json.data!.savedId
+    const settingChange = (appearance: string) => add({ kind: 'character_library', action: 'save_setting', settingId: setting, settingName: 'Applied look', revision: 1, input: { appearance } })
+    const [freshLook, staleLook] = [settingChange('red hair'), settingChange('green hair')]
+    assert.equal((await apply(freshLook)).status, 200)
+    assert.deepEqual([(await apply(staleLook)).json.code, library.getCharacterSetting(setting).appearance], ['revision_conflict', 'red hair'])
+    const style = (await apply(add({ kind: 'art_style', action: 'save_style', styleId: null, title: 'Applied style', revision: null, input: { title: 'Applied style', positive: 'ink' } }))).json.data!.savedId
+    const styleChange = (positive: string) => add({ kind: 'art_style', action: 'save_style', styleId: style, title: 'Applied style', revision: 1, input: { positive } })
+    const [freshStyle, staleStyle] = [styleChange('wash'), styleChange('stale')]
+    assert.equal((await apply(freshStyle)).status, 200)
+    assert.deepEqual([(await apply(staleStyle)).json.code, open(staleStyle), styles.getArtStyle(style).positive], ['revision_conflict', true, 'wash'])
+
+    const account = (name: string, type: 'admin' | 'guest', permissionKeys: string[] = []): Required<Session> => {
+      const id = Number(authModule.getAuthDb().prepare("INSERT INTO auth_accounts (username, password_hash, account_type) VALUES (?, 'unused', ?)").run(name, type).lastInsertRowid)
+      if (permissionKeys.length) AuthPermissionGroup.addAccountMembership(AuthPermissionGroup.createCustomGroup({ name, permissionKeys }).id, id)
+      return { authenticated: true, accountId: id, accountType: type }
+    }
+    const editor = account('apply-editor', 'guest', ['content.read', 'content.edit'])
+    const remover = account('apply-remover', 'guest', ['content.read', 'content.delete'])
+    account('apply-admin', 'admin')
+    invalidateConfiguredAuthCache()
+    const editorThread = CodexChatStore.createThread(editor.accountId, 'editor chat', 'llm', profile.id)
+    const removerThread = CodexChatStore.createThread(remover.accountId, 'remover chat', 'llm', profile.id)
+    const adminOnly = [block('denied'), { ...change, before: undefined }, { kind: 'profile' as const, input: { name: 'Denied' } }, { kind: 'profile_update' as const, profileId: target.id, profileName: target.name, patch: { tagline: 'denied' }, before: { tagline: 'second' } }]
+    const deletions = [
+      { kind: 'character_library' as const, action: 'delete_setting' as const, settingId: setting, settingName: 'Applied look', revision: 2 },
+      { kind: 'art_style' as const, action: 'delete_style' as const, styleId: style, title: 'Applied style', revision: 2 },
+    ]
+    for (const proposal of [...adminOnly, ...deletions]) {
+      const id = add(proposal, editorThread)
+      assert.deepEqual([(await apply(id, {}, editor)).status, open(id)], [403, true], `${proposal.kind} without its right`)
+    }
+    assert.equal((await apply(add({ kind: 'art_style', action: 'save_style', styleId: style, title: 'Applied style', revision: 2, input: { positive: 'denied' } }, removerThread), {}, remover)).status, 403)
+    assert.equal((await apply(add(deletions[0], editorThread), {}, remover)).status, 404, 'someone else\'s card looks missing')
+    for (const proposal of deletions) assert.equal((await apply(add(proposal, removerThread), {}, remover)).status, 200)
+    assert.throws(() => library.getCharacterSetting(setting), /찾을 수 없어/)
+    assert.throws(() => styles.getArtStyle(style), /찾을 수 없어/)
+  })
 })

@@ -133,9 +133,11 @@ export type LlmChatContextConfig = {
   summaryPrompt: string
 }
 
-/** The chat's own overrides (turn count, reply cap, summary on/off), else the profile's settings. */
-export function resolveContextConfig(thread: CodexChatThreadRecord, profile: ChatProfile): LlmChatContextConfig {
-  const maxTokens = thread.max_tokens ?? profile.maxTokens
+/** A run override bypasses the room cap. Null inherits the profile, a number can only lower its cap. */
+export function resolveContextConfig(thread: CodexChatThreadRecord, profile: ChatProfile, maxTokensOverride?: number | null): LlmChatContextConfig {
+  let maxTokens = profile.maxTokens
+  if (maxTokensOverride === undefined) maxTokens = thread.max_tokens ?? profile.maxTokens
+  else if (maxTokensOverride !== null) maxTokens = Math.min(maxTokensOverride, profile.maxTokens ?? maxTokensOverride)
   return {
     contextTurns: thread.context_turns ?? profile.contextTurns,
     contextTokens: profile.contextTokens,
@@ -1128,7 +1130,7 @@ type FoldMode = 'ahead' | 'overflow' | 'all'
  * What the request adds beyond the conversation that planning must count too (see buildChatMessages). `catalogued`:
  * the tools behind run_tool, which decide the tool guidance with the listed ones.
  */
-type RequestExtras = { attachmentTexts?: ReadonlyMap<string, string>; attachedImages?: AttachedImages; extraTokens?: number; historySource?: ChatHistorySource; catalogued?: Iterable<string> }
+type RequestExtras = { attachmentTexts?: ReadonlyMap<string, string>; attachedImages?: AttachedImages; extraTokens?: number; historySource?: ChatHistorySource; catalogued?: Iterable<string>; maxTokensOverride?: number | null }
 
 function planFold(profile: ChatProfile, thread: CodexChatThreadRecord, config: LlmChatContextConfig, messages: CodexChatMessageRecord[], turns: CodexChatMessageRecord[][], mode: FoldMode, tools: ChatCompletionTool[], segments: ChatSummarySegment[], extras: RequestExtras = {}, pending = turns.length) {
   if (mode === 'all' || turns.length === 0) {
@@ -1314,7 +1316,7 @@ async function summaryContextConfig(profile: ChatProfile, config: LlmChatContext
 function directPlanner(profile: ChatProfile, mode: FoldMode, options: { messages?: CodexChatMessageRecord[]; tools?: ChatCompletionTool[]; extras?: RequestExtras }): FoldPlanner {
   return async (thread, segments) => {
     if (profile.engine === 'claude' && !resolveChatAccess(thread.account_id).claude) throw new Error('Claude Code 요약 모델을 사용할 권한이 없어.')
-    const config = resolveContextConfig(thread, profile)
+    const config = resolveContextConfig(thread, profile, options.extras?.maxTokensOverride)
     if (mode !== 'all' && !config.summaryEnabled) return null
     const { source: historySource, messages, turns, pending } = directFoldHistory(thread, profile, config, options, mode !== 'all')
     const count = withChatTokenModel(profile, () => planFold(profile, thread, config, messages, turns, mode, options.tools ?? [], segments, { ...options.extras, historySource }, pending))
@@ -1494,11 +1496,11 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal) {
  * budget), fold the oldest `summaryTriggerTurns` of them in the background — before they would fall out of the window.
  * `catalogued`: the tools behind run_tool (see RequestExtras).
  */
-export function summarizeAhead(threadId: number, profile: ChatProfile, tools: ChatCompletionTool[], catalogued?: Iterable<string>) {
+export function summarizeAhead(threadId: number, profile: ChatProfile, tools: ChatCompletionTool[], catalogued?: Iterable<string>, maxTokensOverride?: number | null) {
   if (summaryRuns.has(threadId)) {
     return Promise.resolve(null)
   }
-  return inBackground(() => startFold(threadId, directPlanner(profile, 'ahead', { tools, extras: { catalogued } }), 'ahead'))
+  return inBackground(() => startFold(threadId, directPlanner(profile, 'ahead', { tools, extras: { catalogued, maxTokensOverride } }), 'ahead'))
 }
 
 /**
@@ -1543,7 +1545,7 @@ export async function fitThreadSummary(threadId: number, profile: ChatProfile, m
   if (running) {
     const thread = CodexChatStore.findThreadById(threadId)
     if (!thread) return
-    const config = resolveContextConfig(thread, profile)
+    const config = resolveContextConfig(thread, profile, extras.maxTokensOverride)
     if (!config.summaryEnabled) return
     const { turns, pending, source } = directFoldHistory(thread, profile, config, { messages, extras })
     // An ahead fold is optional when the current request still fits. Do not make the next reply wait for it.

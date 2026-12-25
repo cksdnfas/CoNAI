@@ -414,7 +414,7 @@ export async function executePostToChatRoomNode(
   })
   // Replies already tell the owner's open chats; a note is written as the owner's own message, which does not.
   if (asNote) {
-    publishRuntimeEvent({ name: 'chat.message.created', topic: 'generation-queue', visibility: 'owner', accountId: thread.account_id,
+    publishRuntimeEvent({ name: 'chat.message.created', topic: 'chat', visibility: 'owner', accountId: thread.account_id,
       payload: { threadId: thread.id, messageId, requestedByAccountId: thread.account_id } })
   }
 

@@ -36,7 +36,7 @@ function toRoutine(row: RoutineRow): ChatRoutine {
 const roomKey = (id: number) => `routine:${id}`
 function announceRoutine(routineId: number, threadsChanged: boolean) {
   // A null account on an account-scoped event reaches administrators only.
-  publishRuntimeEvent({ name: 'chat.routine.changed', topic: 'generation-queue', visibility: 'account', accountId: null, payload: { routineId, threadsChanged } })
+  publishRuntimeEvent({ name: 'chat.routine.changed', topic: 'chat', visibility: 'account', accountId: null, payload: { routineId, threadsChanged } })
 }
 const clip = (value: unknown, max: number) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 

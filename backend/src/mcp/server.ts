@@ -50,7 +50,7 @@ import { registerPluginServerTools } from './tools/pluginServerTools';
 import { findPluginServerTool } from '../services/plugins/pluginServerTools';
 import { isContextToolAllowed, requireMcpToolAccess } from './toolAccess';
 import { ChatGenerationPresetStore } from '../services/codex-chat/chatGenerationPresets';
-import { createToolCatalog, DIRECT_ALLOWLIST_MAX, isDirectChatTool, type ToolCategoryId } from './toolCatalog';
+import { CATALOG_RUN_TOOL, catalogToolNames, createToolCatalog, DIRECT_ALLOWLIST_MAX, isDirectChatTool, ToolRegistry, type ToolCategoryId } from './toolCatalog';
 import { registerAppGuideTools } from './tools/appGuideTools';
 import { chatResultMediaRecorder } from '../services/codex-chat/chatResultMediaGrants';
 import { refuseSkillLoop } from '../services/codex-chat/chatSkillLoop';
@@ -64,19 +64,31 @@ const NATIVE_IMAGE_LOOKUP_RESULTS = new Set([
 // Only names and registrar functions are shared; handlers and their account/workspace context are never cached.
 const pluginToolRegistrars = new Map<string, ToolRegistrar>();
 
-
-
-/**
- * MCP 서버 팩토리
- * 모든 Tool을 등록한 McpServer 인스턴스를 생성한다.
- * Stateless 방식에서는 요청마다 새 인스턴스를 생성한다.
- */
 export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_HTTP_SCOPES }): McpServer {
+  const server = new McpServer({ name: 'conai', version: '2.1.0' });
+  registerTools(server, context);
+  return server;
+}
+
+/** A reply owns its handlers, including the catalog's seen definitions and the current permission context. */
+export function createInProcessToolRegistry(context: McpRequestContext) {
+  const registry = new ToolRegistry();
+  registerTools(registry, context);
+  const catalogTools = new Set(catalogToolNames(registry));
+  return {
+    tools: Array.from(registry.names, name => registry.definition(name)),
+    names: registry.names,
+    catalogTools,
+    call(name: string, args: Record<string, unknown>, signal = new AbortController().signal) {
+      return catalogTools.has(name)
+        ? registry.invoke(CATALOG_RUN_TOOL, { tool: name, arguments: args }, signal)
+        : registry.invoke(name, args, signal);
+    },
+  };
+}
+
+function registerTools(server: McpServer | ToolRegistry, context: McpRequestContext) {
   context = { ...context, workspace: context.source === 'plugin' ? context.workspace : undefined, workspaces: isChatMcpSource(context.source) ? context.workspaces ?? chatWorkspaces(context.requester, context.chatContext?.threadId, context.chatContext?.profileId) : undefined };
-  const server = new McpServer({
-    name: 'conai',
-    version: '2.1.0',
-  });
 
   const originalRegister = server.registerTool.bind(server) as (...toolArgs: unknown[]) => unknown;
   const registerDirect = (args: unknown[]) => { originalRegister(...args); };
@@ -90,7 +102,8 @@ export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_H
   const registerSelected = (registrar: ToolRegistrar) => {
     if (selectedRegistrar && selectedRegistrar !== registrar) return;
     currentRegistrar = registrar;
-    try { registrar(server, context); } finally { currentRegistrar = undefined; }
+    // Existing registrars are typed against McpServer but only consume registerTool.
+    try { registrar(server as McpServer, context); } finally { currentRegistrar = undefined; }
   };
   // Chat agents get the app tools as a table of contents (toolCatalog.ts); other clients list every tool. With a page
   // assistant the catalog is kept even for few tools, so page tools coming and going never flip the direct list.
@@ -204,6 +217,4 @@ export function createMcpServer(context: McpRequestContext = { scopes: ALL_MCP_H
   inCategory('plugins', () => registerSelected(registerPluginServerTools));
   inCategory('guide', () => registerSelected(registerAppGuideTools));
   catalog?.install();
-
-  return server;
 }

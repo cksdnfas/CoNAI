@@ -209,24 +209,29 @@ test('composer selections stay inside the chat grant and apply only to their use
   await t.test('rewrite holds the thread while a directive is revalidated so a later send cannot overtake it', async st => {
     const sent = await events(await send({ tool: 'list_files' }))
     const replyId = sent.find(event => event.type === 'done').message.id
-    const { Client } = require('@modelcontextprotocol/client') as typeof import('@modelcontextprotocol/client')
-    const originalList = Client.prototype.listTools
+    const { ToolRegistry, CATALOG_OPEN_TOOL } = await import('../src/mcp/toolCatalog')
+    const definition = ToolRegistry.prototype.definition
     let entered!: () => void
-    let release!: () => void
     const waiting = new Promise<void>(resolve => { entered = resolve })
-    const gate = new Promise<void>(resolve => { release = resolve })
-    let hold = true
-    st.mock.method(Client.prototype, 'listTools', async function(this: InstanceType<typeof Client>, ...args: Parameters<typeof originalList>) {
-      if (hold) { hold = false; entered(); await gate }
-      return originalList.apply(this, args)
+    let competing: ReturnType<typeof CodexChatService.sendMessage> | undefined
+    let reserved = false
+    st.mock.method(ToolRegistry.prototype, 'definition', function(this: InstanceType<typeof ToolRegistry>, name: string) {
+      // Discovery is synchronous. Start the competing send inside the flat composer lookup, before the reply catalog.
+      if (!competing && name === 'list_files' && !this.names.has(CATALOG_OPEN_TOOL)) {
+        reserved = CodexChatService.isRunning(threadId)
+        competing = CodexChatService.sendMessage(requester, threadId, 'Must not overtake retry', () => {})
+        entered()
+      }
+      return definition.call(this, name)
     })
     const rewriting = CodexChatService.rewriteMessage(requester, threadId, replyId, undefined, () => {})
     try {
       await Promise.race([waiting, rewriting.then(() => { throw new Error('Retry finished without reaching tool discovery') })])
-      await assert.rejects(CodexChatService.sendMessage(requester, threadId, 'Must not overtake retry', () => {}), (error: unknown) => (error as { status?: number }).status === 409)
+      assert.ok(competing)
+      await assert.rejects(competing, (error: unknown) => (error as { status?: number }).status === 409)
+      assert.ok(reserved, 'the thread was already reserved at directive lookup')
       assert.equal(CodexChatStore.latestMessageId(threadId), replyId)
     } finally {
-      release()
       await rewriting
     }
   })

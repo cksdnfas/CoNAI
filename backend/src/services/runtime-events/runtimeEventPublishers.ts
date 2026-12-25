@@ -129,7 +129,7 @@ function publishChatGenerationFinished(job: Parameters<typeof buildQueueJobPaylo
     const audioCandidateCount = audioCandidatesByQueueJob([job.id]).get(job.id)?.length ?? 0
     publishRuntimeEvent({
       name: 'chat.generation.finished',
-      topic: 'generation-queue',
+      topic: 'chat',
       visibility: 'owner',
       accountId: job.requested_by_account_id ?? null,
       payload: { jobId: job.id, requestedByAccountId: accountId, status: job.status, chat, imageCount: images.imageCount, thumbnailHistoryId: images.thumbnailHistoryId, failureCode: job.status === 'completed' && images.jobImageCount === 0 && audioCandidateCount === 0 ? 'no_image' : job.failure_code ?? null, ...(audioCandidateCount > 0 ? { audioCandidateCount } : {}) } satisfies ChatGenerationFinishedEventPayload,
@@ -190,7 +190,7 @@ export function publishHistoryRecordEvent(
     if (!chat) return
     publishRuntimeEvent({
       name: 'chat.generation.updated',
-      topic: 'generation-history',
+      topic: 'chat',
       visibility: 'owner',
       accountId: payload.requested_by_account_id,
       payload: {

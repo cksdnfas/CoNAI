@@ -1,6 +1,7 @@
 import { getUserSettingsDb } from '../../database/userSettingsDb'
-import { CodexChatStore, withEngineChange, type ChatEngineChange } from './codexChatStore'
+import { CodexChatStore, RESET_CODEX_STATE, RESET_CODEX_USAGE, withEngineChange, type ChatEngineChange, type StoredEngineSession } from './codexChatStore'
 import type { ChatModelPatch } from './chatModelOverride'
+import type { SessionRuntime } from './claudeChatSessions'
 
 export const GROUP_MEMBER_MAX = 6
 export const GROUP_LIMITS = {
@@ -10,11 +11,11 @@ export const GROUP_LIMITS = {
   window: { default: 30, min: 5, max: 200 },
 } as const
 
-export type ChatGroupMember = {
+export type ChatGroupMember = StoredEngineSession & {
   thread_id: number
   profile_id: number
   member_order: number
-  /** The last message a Codex member has in its memory (its own last reply). */
+  /** The last message in the member's session. */
   last_seen_message_id: number | null
   codex_thread_id: string | null
   codex_context_tokens: number | null
@@ -32,8 +33,8 @@ export type ChatGroupMember = {
   joined_date: string
 }
 
-const RESET_MEMBER_CODEX = `codex_thread_id = NULL, codex_instructions_fingerprint = NULL, last_seen_message_id = NULL, codex_context_tokens = NULL, codex_context_window = NULL,
-  codex_input_tokens = NULL, codex_cached_input_tokens = NULL, codex_output_tokens = NULL, codex_lore_sent = NULL`
+// Read the shared SQL after both chat stores have loaded.
+const resetMemberCodex = () => `codex_thread_id = NULL, codex_instructions_fingerprint = NULL, last_seen_message_id = NULL, ${RESET_CODEX_STATE}`
 
 export function groupLimitsOf(thread: { group_chain_limit: number | null; group_window_limit: number | null }) {
   return {
@@ -126,8 +127,9 @@ export const ChatGroupStore = {
 
   /** A new Codex thread starts with no memory: no usage, no lore, nothing seen; it keeps the fingerprint of its instructions. */
   setMemberCodexThread(threadId: number, profileId: number, codexThreadId: string, instructionsFingerprint: string) {
-    getUserSettingsDb().prepare(`UPDATE chat_group_members SET ${RESET_MEMBER_CODEX} WHERE thread_id = ? AND profile_id = ?`).run(threadId, profileId)
-    getUserSettingsDb().prepare('UPDATE chat_group_members SET codex_thread_id = ?, codex_instructions_fingerprint = ? WHERE thread_id = ? AND profile_id = ?').run(codexThreadId, instructionsFingerprint, threadId, profileId)
+    getUserSettingsDb().prepare(`UPDATE chat_group_members SET codex_thread_id = ?, codex_instructions_fingerprint = ?,
+      last_seen_message_id = NULL, ${RESET_CODEX_STATE} WHERE thread_id = ? AND profile_id = ?`)
+      .run(codexThreadId, instructionsFingerprint, threadId, profileId)
   },
 
   /** A member's Codex thread kept from before fingerprints goes on under the current one (never reset for lacking one). */
@@ -156,13 +158,12 @@ export const ChatGroupStore = {
     getUserSettingsDb().prepare('UPDATE chat_group_members SET codex_lore_sent = ? WHERE thread_id = ? AND profile_id = ?').run(keys.length > 0 ? JSON.stringify(keys) : null, threadId, profileId)
   },
 
-  /**
-   * A Claude member's session moved on (each turn is a new session id): what it was given, and the latest message it
-   * has seen. `loreSent` null after the session folded its memory.
-   */
-  setMemberClaudeSession(threadId: number, profileId: number, value: string, loreSent: string[] | null, lastSeenMessageId: number) {
-    getUserSettingsDb().prepare('UPDATE chat_group_members SET codex_thread_id = ?, codex_instructions_fingerprint = NULL, codex_lore_sent = ?, last_seen_message_id = ? WHERE thread_id = ? AND profile_id = ?')
-      .run(value, loreSent?.length ? JSON.stringify(loreSent) : null, lastSeenMessageId, threadId, profileId)
+  /** Advance the member's session, sent lore and message cursor together. */
+  setMemberEngineSession(threadId: number, profileId: number, runtime: SessionRuntime, sessionId: string, systemHash: string, loreSent: string[] | null, lastSeenMessageId: number) {
+    getUserSettingsDb().prepare(`UPDATE chat_group_members SET session_runtime = ?, session_id = ?, session_system_hash = ?,
+      codex_thread_id = NULL, codex_instructions_fingerprint = NULL, ${RESET_CODEX_USAGE}, codex_lore_sent = ?, last_seen_message_id = ?
+      WHERE thread_id = ? AND profile_id = ?`)
+      .run(runtime, sessionId, systemHash, loreSent?.length ? JSON.stringify(loreSent) : null, lastSeenMessageId, threadId, profileId)
   },
 
   /** The rooms the profile is a member of, for checking none is answering before its engine changes. */
@@ -180,7 +181,7 @@ export const ChatGroupStore = {
     const rows = db.prepare(`SELECT gm.thread_id, t.account_id, gm.codex_thread_id, t.engine_changes,
       (SELECT MAX(m.id) FROM codex_chat_messages m WHERE m.thread_id = gm.thread_id) AS last_message_id
       FROM chat_group_members gm JOIN codex_chat_threads t ON t.id = gm.thread_id WHERE gm.profile_id = ?`).all(profileId) as Array<{ thread_id: number; account_id: number | null; codex_thread_id: string | null; engine_changes: string | null; last_message_id: number | null }>
-    db.prepare(`UPDATE chat_group_members SET ${RESET_MEMBER_CODEX}, chat_model_slot_id = NULL, chat_model = NULL WHERE profile_id = ?`).run(profileId)
+    db.prepare(`UPDATE chat_group_members SET ${resetMemberCodex()}, chat_model_slot_id = NULL, chat_model = NULL WHERE profile_id = ?`).run(profileId)
     const at = new Date().toISOString()
     const notice = db.prepare('UPDATE codex_chat_threads SET engine_changes = ? WHERE id = ?')
     for (const row of rows) {
@@ -189,10 +190,10 @@ export const ChatGroupStore = {
     return rows.map((row) => ({ threadId: row.thread_id, accountId: row.account_id, codexThreadId: row.codex_thread_id }))
   },
 
-  /** Forget one member's memory of the room; returns its Codex thread (or Claude session value) to delete. */
+  /** Forget one member's memory of the room and return its Codex thread, if any. */
   resetMemberMemory(threadId: number, profileId: number) {
     const codexThreadId = ChatGroupStore.member(threadId, profileId)?.codex_thread_id ?? null
-    getUserSettingsDb().prepare(`UPDATE chat_group_members SET ${RESET_MEMBER_CODEX} WHERE thread_id = ? AND profile_id = ?`).run(threadId, profileId)
+    getUserSettingsDb().prepare(`UPDATE chat_group_members SET ${resetMemberCodex()} WHERE thread_id = ? AND profile_id = ?`).run(threadId, profileId)
     return codexThreadId
   },
 
@@ -202,15 +203,15 @@ export const ChatGroupStore = {
    */
   resetMemoryOfMessage(threadId: number, messageId: number, speakerProfileId: number | null) {
     return ChatGroupStore.members(threadId)
-      .filter((member) => member.codex_thread_id && (member.profile_id === speakerProfileId || (member.last_seen_message_id ?? 0) >= messageId))
+      .filter((member) => (member.codex_thread_id || member.session_id) && (member.profile_id === speakerProfileId || (member.last_seen_message_id ?? 0) >= messageId))
       .map((member) => ({ profileId: member.profile_id, codexThreadId: ChatGroupStore.resetMemberMemory(threadId, member.profile_id) }))
   },
 
-  /** Forget every Codex member's memory (history rewritten or cleared); returns the Codex threads to delete. */
+  /** Forget every member's memory (history rewritten or cleared); returns the Codex threads to delete. */
   resetCodexMemory(threadId: number) {
     const db = getUserSettingsDb()
     const codexThreadIds = ChatGroupStore.members(threadId).map((member) => member.codex_thread_id).filter((id): id is string => Boolean(id))
-    db.prepare(`UPDATE chat_group_members SET ${RESET_MEMBER_CODEX} WHERE thread_id = ?`).run(threadId)
+    db.prepare(`UPDATE chat_group_members SET ${resetMemberCodex()} WHERE thread_id = ?`).run(threadId)
     return codexThreadIds
   },
 }

@@ -56,7 +56,7 @@ test('chat generation: terminal results and owner-only completion events', { tim
     const listen = (accountId: number, isAdmin: boolean) => {
       const frames: string[] = []
       const res = { write: (frame: string) => frames.push(frame), end: () => {}, writableEnded: false } as unknown as Response
-      return { frames, ...RuntimeEventBroadcaster.register({ res, accountId, isAdmin, topics: ['generation-history'], resumeCursor: null, revalidateAccess: () => ({ ok: true }) }) }
+      return { frames, ...RuntimeEventBroadcaster.register({ res, accountId, isAdmin, topics: ['chat', 'generation-history'], resumeCursor: null, revalidateAccess: () => ({ ok: true }) }) }
     }
     const owner = listen(1, false)
     const stranger = listen(2, false)
@@ -81,7 +81,7 @@ test('chat generation: terminal results and owner-only completion events', { tim
     }
   })
 
-  await t.test('chat media includes owned pending results, but not pending library lookups or foreign histories', () => {
+  await t.test('chat media shows stored images before postprocessing ends and prefers the owned history', () => {
     const hash = 'd1'.repeat(24)
     const folder = main.db.prepare('SELECT id FROM watched_folders LIMIT 1').get() as { id: number }
     main.db.prepare("INSERT INTO media_items (composite_hash, width, height, postprocess_status) VALUES (?, 32, 32, 'pending')").run(hash)
@@ -98,9 +98,9 @@ test('chat generation: terminal results and owner-only completion events', { tim
       assert.equal(media[0].historyId, own, 'prefer the owned history when multiple rows point to the same pixels')
       assert.equal(media[0].postprocessStatus, 'pending')
       const lookedUp = [{ ...messages[0], tool_calls: [{ ...call(id, 'search_images'), historyIds: [], compositeHashes: [hash] }] }]
-      assert.deepEqual(collectCodexChatMedia(lookedUp), [])
+      assert.deepEqual(collectCodexChatMedia(lookedUp).map((item) => [item.source, item.postprocessStatus]), [['found', 'pending']])
       const foreignOnly = [{ ...messages[0], tool_calls: [{ ...call(id), historyIds: [foreign] }] }]
-      assert.deepEqual(collectCodexChatMedia(foreignOnly), [])
+      assert.deepEqual(collectCodexChatMedia(foreignOnly).map((item) => item.postprocessStatus), ['pending'], 'library media is not hidden by who generated it; per-account access is checked in chatResultMediaAccess')
       main.db.prepare("UPDATE media_items SET postprocess_status = 'ready' WHERE composite_hash = ?").run(hash)
       assert.equal(collectCodexChatMedia(lookedUp).length, 1)
       main.db.prepare("UPDATE image_files SET file_status = 'deleted' WHERE composite_hash = ?").run(hash)
@@ -259,7 +259,7 @@ test('chat generation: terminal results and owner-only completion events', { tim
     const subscribe = (accountId: number | null, isAdmin = false, resumeCursor: number | null = null) => {
       const frames: string[] = []
       const res = { write: (frame: string) => frames.push(frame), end: () => {}, writableEnded: false } as unknown as Response
-      const subscription = RuntimeEventBroadcaster.register({ res, accountId, isAdmin, topics: ['generation-queue'], resumeCursor, revalidateAccess: () => ({ ok: true }) })
+      const subscription = RuntimeEventBroadcaster.register({ res, accountId, isAdmin, topics: ['chat', 'generation-queue'], resumeCursor, revalidateAccess: () => ({ ok: true }) })
       return { frames, ...subscription }
     }
     const cursor = getRuntimeEventCursor()

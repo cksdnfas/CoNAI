@@ -17,6 +17,7 @@ import { notifySemanticChange } from '../embeddings/semanticSignal'
 import { cancelAgentCallsForThread } from './chatAgentCalls'
 import type { ChatModelPatch } from './chatModelOverride'
 import type { ChatProfileEngine } from './chatProfiles'
+import type { SessionRuntime } from './claudeChatSessions'
 import type { ChatToolDirectiveSnapshot } from '@conai/shared'
 import { readToolDirectiveSnapshot } from './chatToolDirective'
 
@@ -25,7 +26,13 @@ import type { ChatToolCall as CodexChatToolCall } from '@conai/shared'
 
 export type ChatEngine = 'codex' | 'llm'
 
-export type CodexChatThreadRecord = {
+export type StoredEngineSession = {
+  session_runtime: SessionRuntime | null
+  session_id: string | null
+  session_system_hash: string | null
+}
+
+export type CodexChatThreadRecord = StoredEngineSession & {
   id: number
   account_id: number | null
   codex_thread_id: string | null
@@ -245,9 +252,12 @@ export function parseMessageRouting(value: string | null): ChatMessageRouting | 
 }
 
 
-/** A new or emptied Codex thread starts with no usage and no lore in its memory. */
-const RESET_CODEX_STATE = `codex_context_tokens = NULL, codex_context_window = NULL, codex_input_tokens = NULL,
-  codex_cached_input_tokens = NULL, codex_output_tokens = NULL, codex_lore_sent = NULL`
+export const RESET_CODEX_USAGE = `codex_context_tokens = NULL, codex_context_window = NULL, codex_input_tokens = NULL,
+  codex_cached_input_tokens = NULL, codex_output_tokens = NULL`
+export const RESET_CODEX_STATE = `${RESET_CODEX_USAGE}, codex_lore_sent = NULL,
+  session_runtime = NULL, session_id = NULL, session_system_hash = NULL`
+const MARK_COMPACTED = `UPDATE codex_chat_threads SET summary_until_message_id = ?, summary_updated_date = CURRENT_TIMESTAMP,
+  codex_lore_sent = NULL, context_revision = context_revision + 1`
 
 /** A profile engine switch after `afterMessageId`; `profileId` names the room member it was. */
 export type ChatEngineChange = { afterMessageId: number; from: ChatProfileEngine; to: ChatProfileEngine; at: string; profileId?: number }
@@ -647,11 +657,19 @@ export const CodexChatStore = {
     return Math.max(target, covered)
   },
 
-  /** A Codex thread with the fingerprint of the instructions it started with; a Claude Code or pi session value has none. */
+  /** A Codex thread with the fingerprint of the instructions it started with. */
   setCodexThreadId(threadId: number, codexThreadId: string, instructionsFingerprint: string | null = null) {
     getUserSettingsDb().prepare(`
       UPDATE codex_chat_threads SET codex_thread_id = ?, codex_instructions_fingerprint = ?, ${RESET_CODEX_STATE}, updated_date = CURRENT_TIMESTAMP WHERE id = ?
     `).run(codexThreadId, instructionsFingerprint, threadId)
+  },
+
+  setEngineSession(threadId: number, runtime: SessionRuntime, sessionId: string, systemHash: string) {
+    getUserSettingsDb().prepare(`
+      UPDATE codex_chat_threads SET session_runtime = ?, session_id = ?, session_system_hash = ?,
+        codex_thread_id = NULL, codex_instructions_fingerprint = NULL, ${RESET_CODEX_USAGE}, codex_lore_sent = NULL,
+        updated_date = CURRENT_TIMESTAMP WHERE id = ?
+    `).run(runtime, sessionId, systemHash, threadId)
   },
 
   /** A Codex thread kept from before fingerprints goes on under the current one (it is never reset for lacking one). */
@@ -673,10 +691,12 @@ export const CodexChatStore = {
 
   /** Codex folded its memory up to `untilMessageId` (shown as the summary divider); lore must be given again. */
   markCodexCompacted(codexThreadId: string, untilMessageId: number | null) {
-    getUserSettingsDb().prepare(`
-      UPDATE codex_chat_threads SET summary_until_message_id = ?, summary_updated_date = CURRENT_TIMESTAMP, codex_lore_sent = NULL,
-      context_revision = context_revision + 1 WHERE codex_thread_id = ?
-    `).run(untilMessageId, codexThreadId)
+    getUserSettingsDb().prepare(`${MARK_COMPACTED} WHERE codex_thread_id = ?`).run(untilMessageId, codexThreadId)
+  },
+
+  markEngineSessionCompacted(threadId: number, runtime: SessionRuntime, sessionId: string, untilMessageId: number | null) {
+    getUserSettingsDb().prepare(`${MARK_COMPACTED} WHERE id = ? AND session_runtime = ? AND session_id = ?`)
+      .run(untilMessageId, threadId, runtime, sessionId)
   },
 
   setCodexLoreSent(threadId: number, keys: string[]) {
@@ -1060,7 +1080,7 @@ export const CodexChatStore = {
     }).immediate()
     if (accountId === undefined) return false
     notifySemanticChange('message')
-    publishRuntimeEvent({ name: 'chat.message.updated', topic: 'generation-queue', visibility: 'owner', accountId,
+    publishRuntimeEvent({ name: 'chat.message.updated', topic: 'chat', visibility: 'owner', accountId,
       payload: { threadId, messageId, requestedByAccountId: accountId } })
     return true
   },
@@ -1183,7 +1203,7 @@ export const CodexChatStore = {
       return row.account_id
     }).immediate()
     if (accountId === undefined) return false
-    publishRuntimeEvent({ name: 'chat.message.updated', topic: 'generation-queue', visibility: 'owner', accountId,
+    publishRuntimeEvent({ name: 'chat.message.updated', topic: 'chat', visibility: 'owner', accountId,
       payload: { threadId, messageId, requestedByAccountId: accountId } })
     return true
   },
@@ -1226,7 +1246,7 @@ export const CodexChatStore = {
   notifyMessageAdded(message: { id: number; threadId: number; accountId: number | null; role: CodexChatMessageRecord['role'] }) {
     notifySemanticChange('message')
     if (message.role === 'assistant') {
-      publishRuntimeEvent({ name: 'chat.message.created', topic: 'generation-queue', visibility: 'owner', accountId: message.accountId,
+      publishRuntimeEvent({ name: 'chat.message.created', topic: 'chat', visibility: 'owner', accountId: message.accountId,
         payload: { threadId: message.threadId, messageId: message.id, requestedByAccountId: message.accountId } })
     }
   },

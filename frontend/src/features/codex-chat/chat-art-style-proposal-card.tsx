@@ -7,8 +7,8 @@ import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useFeaturePermissions } from '@/features/auth/use-feature-permissions'
 import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { useI18n } from '@/i18n'
-import { artStyleThumbnailUrl, createArtStyle, deleteArtStyle, invalidateArtStyles, isArtStyleNameConflict, isArtStyleRevisionConflict, updateArtStyle } from '@/lib/api-art-styles'
-import { dismissChatProposal, markChatProposalSaved, type CodexChatToolCall } from '@/lib/api-codex-chat'
+import { artStyleThumbnailUrl, invalidateArtStyles, isArtStyleNameConflict, isArtStyleRevisionConflict } from '@/lib/api-art-styles'
+import { applyChatProposal, dismissChatProposal, type ChatProposalApplied, type CodexChatToolCall } from '@/lib/api-codex-chat'
 import { getErrorMessage } from '@/lib/error-message'
 import { ChatMediaAttachments } from './chat-media-attachments'
 import { useAutoApproveCard } from './chat-auto-approve'
@@ -20,8 +20,8 @@ type StyleProposal = Extract<NonNullable<CodexChatToolCall['proposal']>, { kind:
 
 /**
  * An art style change the chat proposed (`propose_art_style`): create a style, change some of its fields against its
- * revision, or delete it. A person with the edit right (the delete right to delete) applies it here through the art style REST with their own
- * session (a taken title shows on the card); the proposal is then marked saved.
+ * revision, or delete it. A person with the edit right (the delete right to delete) applies it here with their own
+ * session (a taken title shows on the card); the server saves the change, then marks the proposal.
  */
 export function ChatArtStyleProposalCard({ proposal, threadId }: { proposal: StyleProposal; threadId?: number }) {
   const { t } = useI18n()
@@ -43,19 +43,9 @@ export function ChatArtStyleProposalCard({ proposal, threadId }: { proposal: Sty
 
   const apply = useMutation({
     mutationFn: async () => {
-      if (proposal.action === 'delete_style') {
-        // The card names one stored version; the server refuses the delete when the style changed since.
-        await deleteArtStyle(proposal.styleId, proposal.revision)
-        await markChatProposalSaved(proposal.id, proposal.styleId)
-        void invalidateArtStyles(queryClient, { styleIds: [proposal.styleId], listsChanged: true })
-        return proposal.styleId
-      }
-      const result = proposal.styleId === null
-        ? await createArtStyle({ ...proposal.input, title: proposal.input.title ?? proposal.title })
-        : await updateArtStyle(proposal.styleId, { ...proposal.input, revision: proposal.revision ?? -1 })
-      await markChatProposalSaved(proposal.id, result.id)
-      void invalidateArtStyles(queryClient, { styleIds: [result.id], listsChanged: proposal.styleId === null })
-      return result.id
+      const { savedId } = await applyChatProposal<ChatProposalApplied>(proposal.id)
+      void invalidateArtStyles(queryClient, { styleIds: [savedId], listsChanged: deleting || proposal.styleId === null })
+      return savedId
     },
     onSuccess: async (id) => { setState('saved'); setSavedId(id); setNameError(null); await refreshThread() },
     onError: (error) => {

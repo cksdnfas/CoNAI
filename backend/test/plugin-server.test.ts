@@ -860,6 +860,12 @@ test('trusted plugins run a server module with their own data, hooks and tools',
     for (const maxTokens of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
       assert.throws(() => llm.startPluginLlmJob('chat-instructions', admin, { ...input, requestId: `invalid-${maxTokens}`, maxTokens }))
     }
+    // Even a temporary write followed by a successful restore would leak the run cap to other readers.
+    CodexChatStore.updateThreadContext(run.threadId, { maxTokens: 256 })
+    const db = user.getUserSettingsDb()
+    db.exec(`CREATE TEMP TRIGGER protect_room_cap BEFORE UPDATE OF max_tokens ON codex_chat_threads
+      WHEN OLD.id = ${run.threadId} BEGIN SELECT RAISE(ABORT, 'profile run changed the room cap'); END`)
+    st.after(() => { db.exec('DROP TRIGGER protect_room_cap') })
     for (const [requestId, mode, maxTokens, expected] of [
       ['explicit-profile', 'profile', 128, 128],
       ['reset-profile', 'profile', undefined, 8192],
@@ -879,6 +885,7 @@ test('trusted plugins run a server module with their own data, hooks and tools',
     budgets.length = 0; captureToolsOnly = true; folderName = 'profile-ceiling'
     assert.equal((await done(llm.startPluginLlmJob('chat-instructions', admin, { ...input, requestId: 'profile-ceiling', maxTokens: 128 }).jobId)).status, 'completed')
     assert.ok(budgets.length > 0 && budgets.every(value => value === 64), 'explicit limits cannot exceed the profile ceiling')
+    assert.equal(CodexChatStore.findThreadById(run.threadId)!.max_tokens, 256)
     const guestId = Number((auth.prepare("SELECT id FROM auth_accounts WHERE username='llm-guest'").get() as { id: number }).id)
     assert.throws(() => llm.getPluginLlmJob('chat-instructions', { accountId: guestId, accountType: 'guest' }, job.jobId), /찾을 수 없어/)
     assert.ok(!CodexChatStore.findThread(run.threadId, guestId))

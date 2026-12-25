@@ -63,7 +63,7 @@ import { CodexChatStore, type ChatBranchPurpose, type CodexChatMessageRecord, ty
 import { ChatSummaryStore } from './chatMemory'
 import { branchChatThread } from './chatBranch'
 import { addChatOpening, chatOpeningHistory } from './chatGreeting'
-import { deleteClaudeMemberSession, deleteClaudeSessions, isClaudeSessionValue } from './claudeChatSessions'
+import { deleteClaudeMemberSession, deleteClaudeSessions } from './claudeChatSessions'
 import { assembleSessionIncrementalInput, nextLoreSent, pendingAuthorNote, pendingBlockState, prepareSessionLore, pendingUserPersona, readLoreSent } from './chatSessionMemory'
 import { logger } from '../../utils/logger'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
@@ -833,8 +833,7 @@ export function codexTurnInput(text: string, images: string[]) {
  * background: any chat process can delete it (they share CODEX_HOME), and one is started only when none is running.
  */
 export function deleteCodexRollout(requester: McpRequester, codexThreadId: string | null) {
-  // A Claude Code chat keeps its session in the same column; its folder goes with the chat instead (deleteClaudeSessions).
-  if (!codexThreadId || isClaudeSessionValue(codexThreadId)) return
+  if (!codexThreadId) return
   void (async () => {
     for (const session of sessions.values()) session.loadedThreads.delete(codexThreadId)
     const session = [...sessions.values()].find((entry) => entry.client.isAlive && entry.requester.accountId === requester.accountId) ?? await ensureSession(requester, [], [])

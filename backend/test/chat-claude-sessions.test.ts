@@ -14,8 +14,9 @@ test('claude sessions: forked turns, input once, resets and cleanup', { timeout:
   const dbModule = await import('../src/database/userSettingsDb')
   dbModule.initializeUserSettingsDb()
   const { claudeChatArgs, claudeSessionInput, claudeSessionFileExists } = await import('../src/services/codex-chat/claudeChatCompletion')
-  const { buildClaudeSessionTurn, claudeSessionDir, deleteClaudeSessions, readClaudeSession } = await import('../src/services/codex-chat/claudeChatSessions')
+  const { buildClaudeSessionTurn, claudeSessionDir, deleteClaudeSessions } = await import('../src/services/codex-chat/claudeChatSessions')
   const { CodexChatStore } = await import('../src/services/codex-chat/codexChatStore')
+  const { ChatGroupStore } = await import('../src/services/codex-chat/chatGroupStore')
   const { ChatProfileStore } = await import('../src/services/codex-chat/chatProfiles')
   t.after(async () => {
     dbModule.closeUserSettingsDb()
@@ -24,6 +25,30 @@ test('claude sessions: forked turns, input once, resets and cleanup', { timeout:
     await new Promise<void>((resolve) => logger.close(resolve))
     assert.equal(path.dirname(path.resolve(root)), temp)
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+  })
+
+  await t.test('version 3 moves direct and member sessions without changing Codex IDs or member cursors', async () => {
+    const { runUserSettingsMigrations } = await import('../src/database/userSettingsMigrations')
+    const db = dbModule.getUserSettingsDb()
+    const thread = CodexChatStore.createThread(1, 'legacy', 'llm')
+    const room = ChatGroupStore.create(1, 'legacy group', [1, 2], 1)
+    const id = '11111111-1111-4111-8111-111111111111'
+    for (const table of ['codex_chat_threads', 'chat_group_members']) {
+      db.exec(`ALTER TABLE ${table} DROP COLUMN session_runtime;
+        ALTER TABLE ${table} DROP COLUMN session_id;
+        ALTER TABLE ${table} DROP COLUMN session_system_hash;`)
+    }
+    db.exec('DELETE FROM user_db_migrations WHERE version = 3')
+    db.prepare('UPDATE codex_chat_threads SET codex_thread_id = ? WHERE id = ?').run(`claude:${id}:abcdef012345`, thread)
+    db.prepare("UPDATE chat_group_members SET codex_thread_id = 'pi:session_1.2:123456abcdef', last_seen_message_id = 7 WHERE thread_id = ? AND profile_id = 1").run(room)
+    db.prepare("UPDATE chat_group_members SET codex_thread_id = 'real-codex' WHERE thread_id = ? AND profile_id = 2").run(room)
+    runUserSettingsMigrations(db)
+    runUserSettingsMigrations(db)
+    const direct = CodexChatStore.findThreadById(thread)!
+    assert.deepEqual([direct.codex_thread_id, direct.session_runtime, direct.session_id, direct.session_system_hash], [null, 'claude', id, 'abcdef012345'])
+    const [pi, codex] = ChatGroupStore.members(room)
+    assert.deepEqual([pi.codex_thread_id, pi.session_runtime, pi.session_id, pi.session_system_hash, pi.last_seen_message_id], [null, 'pi', 'session_1.2', '123456abcdef', 7])
+    assert.deepEqual([codex.codex_thread_id, codex.session_runtime, codex.session_id, codex.session_system_hash], ['real-codex', null, null, null])
   })
 
   await t.test('a session run keeps the conversation: a new one by id, a later turn forks the last', () => {
@@ -109,9 +134,11 @@ test('claude sessions: forked turns, input once, resets and cleanup', { timeout:
     const one = '11111111-1111-4111-8111-111111111111'
     fakeSession(one)
     first.session.onDone(one, false)
-    assert.equal(readClaudeSession(CodexChatStore.findThreadById(threadId)!.codex_thread_id)?.id, one)
+    const stored = CodexChatStore.findThreadById(threadId)!
+    assert.deepEqual([stored.codex_thread_id, stored.session_runtime, stored.session_id], [null, 'claude', one])
+    assert.match(stored.session_system_hash!, /^[a-f0-9]{12}$/)
 
-    add('assistant', '그림 그렸어.')
+    const earlier = add('assistant', '그림 그렸어.')
     add('user', '보여줘')
     const second = await build()
     assert.equal(second.session.resumeId, one)
@@ -123,6 +150,8 @@ test('claude sessions: forked turns, input once, resets and cleanup', { timeout:
     const two = '22222222-2222-4222-8222-222222222222'
     fakeSession(two)
     second.session.onDone(two, true)
+    CodexChatStore.markEngineSessionCompacted(threadId, 'claude', one, null)
+    assert.equal(CodexChatStore.findThreadById(threadId)!.summary_until_message_id, earlier, 'a stale session cannot move the divider')
     const third = await build()
     assert.equal(third.session.resumeId, two)
     assert.match(textOf(third.messages), /분위기는 차분하게/)
@@ -139,7 +168,8 @@ test('claude sessions: forked turns, input once, resets and cleanup', { timeout:
     // Rewriting the history drops the session like a Codex thread; lost files do too.
     const last = CodexChatStore.listMessages(threadId).at(-1)!
     CodexChatStore.prepareRegeneration(threadId, last.id)
-    assert.equal(CodexChatStore.findThreadById(threadId)!.codex_thread_id, null)
+    const reset = CodexChatStore.findThreadById(threadId)!
+    assert.deepEqual([reset.session_runtime, reset.session_id, reset.session_system_hash], [null, null, null])
     assert.equal((await build()).session.resumeId, null)
     changed.session.onDone(two, false)
     fs.rmSync(path.join(claudeSessionDir(threadId), 'home', 'projects'), { recursive: true, force: true })
@@ -181,7 +211,6 @@ test('claude sessions: forked turns, input once, resets and cleanup', { timeout:
   })
 
   await t.test('a room member keeps its own session: what it missed goes in, member changes and rewrites start over', async () => {
-    const { ChatGroupStore } = await import('../src/services/codex-chat/chatGroupStore')
     const { buildClaudeGroupSessionTurn, claudeMemberSessionDir } = await import('../src/services/codex-chat/claudeChatSessions')
     const requester = { accountId: 1, accountType: 'admin' as const }
     const luna = ChatProfileStore.create({ name: '루나', engine: 'claude', model: 'haiku', systemPrompt: '너는 루나야.', authorNote: '분위기는 차분하게.' })
@@ -219,7 +248,8 @@ test('claude sessions: forked turns, input once, resets and cleanup', { timeout:
     const one = '11111111-1111-4111-8111-111111111111'
     finish(first, luna.id, one)
     const seen = ChatGroupStore.member(roomId, luna.id)!
-    assert.equal(readClaudeSession(seen.codex_thread_id)?.id, one)
+    assert.deepEqual([seen.codex_thread_id, seen.session_runtime, seen.session_id], [null, 'claude', one])
+    assert.match(seen.session_system_hash!, /^[a-f0-9]{12}$/)
     assert.equal(seen.last_seen_message_id, CodexChatStore.listMessages(roomId).at(-1)!.id)
 
     // Each member has its own session: 카이 starts its own, in its own folder.
@@ -265,7 +295,8 @@ test('claude sessions: forked turns, input once, resets and cleanup', { timeout:
 
     // Clearing or rewriting the room forgets every member's session.
     ChatGroupStore.resetCodexMemory(roomId)
-    assert.equal(ChatGroupStore.member(roomId, luna.id)!.codex_thread_id, null)
+    const reset = ChatGroupStore.member(roomId, luna.id)!
+    assert.deepEqual([reset.session_runtime, reset.session_id, reset.session_system_hash], [null, null, null])
     assert.equal((await build(luna.id)).session.resumeId, null)
     deleteClaudeSessions(roomId)
     assert.equal(fs.existsSync(claudeMemberSessionDir(roomId, luna.id)), false)

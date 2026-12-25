@@ -27,6 +27,8 @@ import { ChatProfileError } from '../services/codex-chat/chatProfileError'
 import { ChatProposalApplyError } from '../services/codex-chat/chatProposals'
 import { applyPromptResourceProposal } from '../services/codex-chat/chatPromptResourceProposals'
 import { applyAutomationProposal } from '../services/codex-chat/chatAutomationProposals'
+import { applyPersistentProposal } from '../services/codex-chat/chatPersistentProposals'
+import { sendChatError } from './codex-chat-route-helpers'
 
 const router = express.Router()
 
@@ -55,7 +57,7 @@ function pageProposal(req: Request, res: Response, receipt = false): Extract<Cha
     const started = receipt && (proposal.saved === true || ChatProposalStore.pageApplicationStarted(id))
     if (receipt && !started) throw new ChatPageContextError('적용 시작을 확인할 수 없어. 페이지를 다시 읽고 새 검토 카드를 제안해줘.', 409)
     requireChatPageProposalBinding(proposal, req.body, undo, started)
-    if (!receipt && proposal.kind === 'page_action' && proposal.nativeRevision !== chatPageNativeActionRevision(proposal.page, proposal.action.id, proposal.arguments)) throw new ChatPageContextError('저장된 항목이 다른 작업에서 바뀌었어. 새로 읽고 다시 요청해줘.', 409)
+    if (!receipt && proposal.kind === 'page_action' && proposal.nativeRevision !== chatPageNativeActionRevision(proposal.page, proposal.action.id, proposal.arguments, proposal.before)) throw new ChatPageContextError('저장된 항목이 다른 작업에서 바뀌었어. 새로 읽고 다시 요청해줘.', 409)
     if (proposal.kind === 'workflow_graph') {
       try { requireChatWorkflowModules(proposal.modules) }
       catch (error) { throw new ChatPageContextError(error instanceof Error ? error.message : '모듈 정의를 확인하지 못했어.', 409) }
@@ -118,9 +120,9 @@ function savedGuard(req: Request) {
 }
 
 /**
- * POST /:proposalId/saved — a person saved a proposal from the card (through the admin REST with their own session);
- * this records it so the card shows as saved after a reload. Display block and profile proposals carry the id of
- * what was created; profile updates need none.
+ * POST /:proposalId/saved — a person saved a proposal in its editor (through the admin REST with their own session);
+ * this records it so the card shows as saved after a reload. The card's own save button uses /apply. Display block and
+ * profile proposals carry the id of what was created; profile updates need none.
  */
 router.post('/:proposalId/saved', (req, res, next) => savedGuard(req)(req, res, next), asyncHandler(async (req: Request, res: Response) => {
   const proposalId = visibleProposalId(req, res)
@@ -157,8 +159,8 @@ router.post('/:proposalId/saved', (req, res, next) => savedGuard(req)(req, res, 
 }))
 
 /**
- * POST /:proposalId/apply — save a lore proposal (save_lore) into the chat's own lorebook: the server writes the entry
- * (and its file) and marks the proposal saved with the book's id. Other kinds are saved through the admin REST.
+ * POST /:proposalId/apply — save the card on the server and mark it saved. Block, skill, profile and library cards take
+ * the same right as /saved and an optional `{ linkProfile }` (false: without the offered profile link).
  */
 router.post('/:proposalId/apply', asyncHandler(async (req: Request, res: Response) => {
   const proposalId = visibleProposalId(req, res)
@@ -198,6 +200,24 @@ router.post('/:proposalId/apply', asyncHandler(async (req: Request, res: Respons
         throw error
       }
       return
+    case 'display_block':
+    case 'skill':
+    case 'profile':
+    case 'profile_update':
+    case 'character_library':
+    case 'art_style': {
+      let allowed = false
+      savedGuard(req)(req, res, () => { allowed = true })
+      if (!allowed) return
+      const linkProfile = (req.body as { linkProfile?: unknown } | undefined)?.linkProfile
+      if (linkProfile !== undefined && typeof linkProfile !== 'boolean') { res.status(400).json({ success: false, error: 'linkProfile must be a boolean' }); return }
+      try { res.json({ success: true, data: await applyPersistentProposal(getRequester(req), proposalId, { linkProfile }) }) }
+      catch (error) {
+        if (error instanceof ChatProposalApplyError) { res.status(error.status).json({ success: false, error: error.message }); return }
+        sendChatError(res, error)
+      }
+      return
+    }
     case 'lore':
       try {
         const applied = applyLoreProposal(proposalId)

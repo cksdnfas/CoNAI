@@ -5,6 +5,7 @@
  */
 
 export type RuntimeEventTopic =
+  | 'chat'
   | 'generation-queue'
   | 'generation-history'
   | 'graph-schedule'
@@ -48,6 +49,7 @@ export type RuntimeEventName =
   | 'characters.changed'
 
 export const RUNTIME_EVENT_TOPICS: readonly RuntimeEventTopic[] = [
+  'chat',
   'generation-queue',
   'generation-history',
   'graph-schedule',
@@ -64,6 +66,7 @@ export const RUNTIME_EVENT_TOPICS: readonly RuntimeEventTopic[] = [
 
 /** Topic rights match the corresponding REST surface (the read right); null means an owner-filtered authenticated session. */
 export const RUNTIME_EVENT_TOPIC_PERMISSIONS: Record<RuntimeEventTopic, string | null> = {
+  chat: null,
   'generation-queue': null,
   'runtime-job': null,
   'generation-history': 'content.read',

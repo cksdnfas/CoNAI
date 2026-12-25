@@ -83,6 +83,8 @@ export function createProductionGracefulShutdownDependencies(): GracefulShutdown
       await ChatGenerationReactionService.stop();
       const { ChatGenerationPromptingService } = await import('../services/codex-chat/chatGenerationPrompting');
       await ChatGenerationPromptingService.stop();
+      const { closeClaudeChatMcpServer } = await import('../services/codex-chat/claudeChatCompletion');
+      await closeClaudeChatMcpServer();
       const { closeExternalMcpServers } = await import('../services/externalMcp/externalMcpServers');
       await closeExternalMcpServers();
       const { closePluginServers } = await import('../services/plugins/pluginServerRuntime');

@@ -2,8 +2,9 @@ import fs from 'fs'
 import path from 'path'
 import { randomBytes, randomUUID } from 'crypto'
 import { spawn } from 'child_process'
+import { once } from 'node:events'
 import { createServer } from 'http'
-import express from 'express'
+import { isDeepStrictEqual } from 'node:util'
 import { createMcpHandler, Server, type CallToolResult } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { runtimePaths } from '../../config/runtimePaths'
@@ -19,6 +20,38 @@ import type { ChatCompletionMessage, ChatCompletionResult, ChatCompletionTarget,
 export const CLAUDE_CHAT_PROVIDER = '__conai_claude_code__'
 /** The end of the CLI's own stderr kept for a failed run's error; the rest is dropped as it arrives. */
 const STDERR_TAIL_LENGTH = 2000
+const MCP_BODY_LIMIT = 16 * 1024 * 1024
+type TurnHandler = { signal: AbortSignal; serve: ReturnType<typeof toNodeHandler> }
+const claudeTurns = new Map<string, TurnHandler>()
+let claudeListener: Promise<ReturnType<typeof createServer>> | undefined
+
+async function listenClaudeChatMcp() {
+  const http = createServer((req, res) => {
+    if (req.method !== 'POST' || req.url !== '/mcp') { res.writeHead(404).end(); return }
+    const auth = req.headers.authorization
+    const turn = auth?.startsWith('Bearer ') ? claudeTurns.get(auth.slice(7)) : undefined
+    if (!turn || turn.signal.aborted) { res.writeHead(401).end(); return }
+    void turn.serve(req, res).catch(() => {
+      if (res.headersSent) { res.destroy(); return }
+      res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'CoNAI tool request failed' } }))
+    })
+  })
+  http.listen(0, '127.0.0.1')
+  await once(http, 'listening')
+  return http.unref()
+}
+
+export async function closeClaudeChatMcpServer() {
+  const pending = claudeListener
+  if (!pending) return
+  claudeListener = undefined
+  claudeTurns.clear()
+  const http = await pending
+  await new Promise<void>((resolve) => {
+    http.close(() => resolve())
+    http.closeAllConnections()
+  })
+}
 
 /** Where Claude chat runs keep their state (each run's home, and the session folders of chats that keep memory). */
 export function claudeChatPrivateRoot() {
@@ -121,10 +154,18 @@ export async function streamClaudeChatCompletion(params: {
   const privateRoot = claudeChatPrivateRoot()
   const session = params.target.claudeSession ?? null
   let root: string | null = null
-  let tools = params.tools ?? []
-  const refreshTools = async () => { if (params.refreshTools) tools = await params.refreshTools() }
-  let http: ReturnType<typeof createServer> | null = null
-  const mcp = createMcpHandler(() => {
+  let tools = params.tools?.slice() ?? []
+  const token = randomBytes(32).toString('base64url')
+  const refreshTools = async () => {
+    const next = await params.refreshTools?.()
+    params.signal.throwIfAborted()
+    if (!claudeTurns.has(token)) throw new Error('Claude MCP turn ended')
+    // The bridge reuses tool objects until a rebind. Compare schemas only for replaced entries.
+    if (!next || (next.length === tools.length && next.every((tool, i) => tool === tools[i] || isDeepStrictEqual(tool, tools[i])))) return false
+    tools = next.slice()
+    return true
+  }
+  const mcp = tools.length ? createMcpHandler(() => {
     const server = new Server({ name: 'conai-claude-chat', version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } })
     server.setRequestHandler('tools/list', async () => {
       await refreshTools()
@@ -132,19 +173,15 @@ export async function streamClaudeChatCompletion(params: {
     })
     server.setRequestHandler('tools/call', async (request, ctx) => {
       params.signal.throwIfAborted()
-      const previousTools = JSON.stringify(tools)
-      await refreshTools()
-      if (JSON.stringify(tools) !== previousTools) await server.notification({ method: 'notifications/tools/list_changed' }, { relatedRequestId: ctx.mcpReq.id })
+      const notify = () => server.notification({ method: 'notifications/tools/list_changed' }, { relatedRequestId: ctx.mcpReq.id })
+      if (await refreshTools()) await notify()
       if (!tools.some((tool) => tool.function.name === request.params.name) || !params.callTool) throw new Error('Unknown or not permitted tool')
-      const before = JSON.stringify(tools)
       const result = await params.callTool(request.params.name, request.params.arguments ?? {}, randomUUID()) as CallToolResult
-      await refreshTools()
-      if (JSON.stringify(tools) !== before) await server.notification({ method: 'notifications/tools/list_changed' }, { relatedRequestId: ctx.mcpReq.id })
+      if (await refreshTools()) await notify()
       return result
     })
     return server
-  })
-  const serveMcp = toNodeHandler(mcp)
+  }, { maxRequestBodySize: MCP_BODY_LIMIT }) : null
   let credentialSource: string | null = null
   let originalCredentials: string | null = null
   try {
@@ -181,20 +218,16 @@ export async function streamClaudeChatCompletion(params: {
       originalCredentials = fs.readFileSync(credentialSource, 'utf8')
       fs.writeFileSync(path.join(config, '.credentials.json'), originalCredentials, { mode: 0o600 })
     }
-    const token = randomBytes(32).toString('base64url')
-    const app = express()
-    app.use(express.json({ limit: '16mb' }))
-    app.post('/mcp', async (req, res) => {
-      if (req.headers.authorization !== `Bearer ${token}` || params.signal.aborted) { res.sendStatus(401); return }
-      try { await serveMcp(req, res, req.body) }
-      catch { if (!res.headersSent) res.status(500).json({ jsonrpc: '2.0', id: req.body?.id ?? null, error: { code: -32603, message: 'CoNAI tool request failed' } }) }
-    })
-    http = createServer(app)
-    await new Promise<void>((resolve, reject) => { http!.once('error', reject); http!.listen(0, '127.0.0.1', resolve) })
-    const address = http.address()
-    if (!address || typeof address === 'string') throw new Error('Claude MCP 연결을 만들지 못했어.')
+    let mcpServers = {}
+    if (mcp) {
+      claudeTurns.set(token, { signal: params.signal, serve: toNodeHandler(mcp, { maxRequestBodySize: MCP_BODY_LIMIT }) })
+      const http = await (claudeListener ??= listenClaudeChatMcp().catch(error => { claudeListener = undefined; throw error }))
+      const address = http.address()
+      if (!address || typeof address === 'string' || !claudeTurns.has(token)) throw new Error('Claude MCP 연결을 만들지 못했어.')
+      mcpServers = { conai: { type: 'http', url: `http://127.0.0.1:${address.port}/mcp`, headers: { Authorization: `Bearer ${token}` } } }
+    }
     const mcpFile = path.join(config, 'mcp.json')
-    fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: tools.length ? { conai: { type: 'http', url: `http://127.0.0.1:${address.port}/mcp`, headers: { Authorization: `Bearer ${token}` } } } : {} }), { mode: 0o600 })
+    fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers }), { mode: 0o600 })
     const systemFile = path.join(config, 'system.txt')
     fs.writeFileSync(systemFile, params.messages.filter((message) => message.role === 'system').map((message) => message.content).join('\n\n'), { mode: 0o600 })
     const input = session ? claudeSessionInput(params.messages) : claudeChatInput(params.messages, params.hostTools?.length ? `the available tools (${params.hostTools.join(', ')})` : undefined)
@@ -283,8 +316,8 @@ export async function streamClaudeChatCompletion(params: {
       })
     })
   } finally {
-    await mcp.close().catch(() => {})
-    if (http) { http.closeAllConnections(); await new Promise<void>((resolve) => http!.close(() => resolve())) }
+    claudeTurns.delete(token)
+    await mcp?.close().catch(() => {})
     try { if (root) {
       // Refreshes are copied back only if another administrator has not replaced the source login in the meantime.
       const refreshed = path.join(root, 'home', '.credentials.json')

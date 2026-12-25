@@ -60,7 +60,7 @@ test('pi sessions: tool rounds, forked turns, failures leave no trace, compactio
   const dbModule = await import('../src/database/userSettingsDb')
   dbModule.initializeUserSettingsDb()
   const { piAnthropicRoot, piPromptInput, piSessionFileExists, streamPiChatCompletion, verifyPiTools } = await import('../src/services/codex-chat/piChatCompletion')
-  const { buildClaudeSessionTurn, claudeSessionDir, deleteClaudeSessions, isClaudeSessionValue, readClaudeSession } = await import('../src/services/codex-chat/claudeChatSessions')
+  const { buildClaudeSessionTurn, claudeSessionDir, deleteClaudeSessions } = await import('../src/services/codex-chat/claudeChatSessions')
   const { CodexChatStore } = await import('../src/services/codex-chat/codexChatStore')
   const { ChatProfileStore, sessionRuntimeOf } = await import('../src/services/codex-chat/chatProfiles')
   const mock = scriptedServer()
@@ -610,7 +610,7 @@ test('pi sessions: tool rounds, forked turns, failures leave no trace, compactio
     assert.doesNotMatch(JSON.stringify(mock.requests[2].body), /cache_control/, 'the refusal is remembered')
   })
 
-  await t.test('a pi profile keeps its chat as a pi session value; deleting the chat drops the folder', async (sub) => {
+  await t.test('a pi profile resumes only its own runtime and deleting the chat drops the folder', async (sub) => {
     mockModelRows(sub, { 1: ['test', 'test'] }, 1)
     const profile = ChatProfileStore.draft({ name: 'Pi', llmRuntime: 'pi' })
     assert.equal(sessionRuntimeOf(profile), 'pi')
@@ -619,15 +619,21 @@ test('pi sessions: tool rounds, forked turns, failures leave no trace, compactio
     const threadId = CodexChatStore.createThread(1, 'pi chat', 'llm', null)
     CodexChatStore.addMessage({ thread_id: threadId, role: 'user', content: 'hello', tool_calls: [], status: 'completed', error: null })
     const history = CodexChatStore.listMessages(threadId)
-    const turn = await buildClaudeSessionTurn({ requester: { accountId: 1 } as never, threadId, profile, history, withTools: false, runtime: 'pi' })
+    const build = () => buildClaudeSessionTurn({ requester: { accountId: 1 } as never, threadId, profile, history, withTools: false, runtime: 'pi' })
+    const turn = await build()
     assert.equal(turn.session.runtime, 'pi')
     assert.equal(turn.session.resumeId, null)
-    turn.session.onDone('2026-10-12T00-00-00-000Z_abc', false)
-    const stored = CodexChatStore.findThreadById(threadId)?.codex_thread_id ?? null
-    assert.ok(isClaudeSessionValue(stored))
-    assert.equal(readClaudeSession(stored, 'pi')?.id, '2026-10-12T00-00-00-000Z_abc')
-    assert.equal(readClaudeSession(stored, 'claude'), null, 'a pi session is never resumed as a Claude one')
+    const id = '2026-10-12T00-00-00-000Z_abc'
+    turn.session.onDone(id, false)
+    const stored = CodexChatStore.findThreadById(threadId)!
+    assert.deepEqual([stored.codex_thread_id, stored.session_runtime, stored.session_id], [null, 'pi', id])
+    assert.match(stored.session_system_hash!, /^[a-f0-9]{12}$/)
     fs.mkdirSync(path.join(claudeSessionDir(threadId, 'pi'), 'sessions'), { recursive: true })
+    const { piSessionFile } = await import('../src/services/codex-chat/piChatCompletion')
+    fs.writeFileSync(piSessionFile(turn.session.dir, id), '{}\n')
+    assert.equal((await build()).session.resumeId, id)
+    CodexChatStore.setEngineSession(threadId, 'claude', id, stored.session_system_hash!)
+    assert.equal((await build()).session.resumeId, null, 'matching files and hash cannot resume a different runtime')
     deleteClaudeSessions(threadId)
     assert.ok(!fs.existsSync(claudeSessionDir(threadId, 'pi')))
   })
@@ -675,7 +681,7 @@ test('pi sessions: tool rounds, forked turns, failures leave no trace, compactio
     }
     const sent = () => JSON.parse(CodexChatStore.findThreadById(threadId)?.codex_lore_sent ?? '[]') as string[]
     const edits = () => {
-      const id = readClaudeSession(CodexChatStore.findThreadById(threadId)?.codex_thread_id, 'pi')!.id
+      const id = CodexChatStore.findThreadById(threadId)!.session_id!
       return fs.readFileSync(piSessionFile(claudeSessionDir(threadId, 'pi'), id), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((entry) => entry.type === 'context_edit')
     }
     const intro = /do not call get_current_page first/

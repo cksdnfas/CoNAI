@@ -35,7 +35,7 @@ export function runChatPageCommand(requester: McpRequester, page: ChatPageSnapsh
   if (options.signal?.aborted) return Promise.reject(options.signal.reason)
   // No open stream for this account (the tab is closed, or hidden long enough to drop its stream): nothing would run
   // the command, so say so now instead of after the whole wait, and send nothing a reconnecting tab could replay late.
-  if (RuntimeEventBroadcaster.reachesAccount(requester.accountId, 'generation-queue') === false) {
+  if (RuntimeEventBroadcaster.reachesAccount(requester.accountId, 'chat') === false) {
     return Promise.reject(new ChatPageContextError('연결된 페이지 탭이 지금 응답할 수 없어 (닫혔거나 오래 숨겨져 있어). 그 탭을 다시 열어 화면에 띄우면 이어서 할 수 있어.', 503))
   }
   return new Promise<ChatPageSnapshot>((resolve, reject) => {
@@ -50,14 +50,14 @@ export function runChatPageCommand(requester: McpRequester, page: ChatPageSnapsh
       pending.delete(commandId)
       cleanup()
       const payload: ChatPageCommandEvent = { type: 'cancel', commandId, connectionId: page.connectionId, instanceId: page.instanceId, threadId, expiresAt }
-      publishRuntimeEvent({ name: 'chat.page.command', topic: 'generation-queue', visibility: 'owner', accountId: requester.accountId, payload })
+      publishRuntimeEvent({ name: 'chat.page.command', topic: 'chat', visibility: 'owner', accountId: requester.accountId, payload })
       reject(options.signal?.reason ?? new DOMException('Aborted', 'AbortError'))
     }
     const cleanup = () => { clearTimeout(timer); options.signal?.removeEventListener('abort', onAbort) }
     options.signal?.addEventListener('abort', onAbort, { once: true })
     pending.set(commandId, { accountId: requester.accountId, connectionId: page.connectionId, resolve, reject, cleanup, claimed: false, expiresAt })
     const payload: ChatPageCommandEvent = { ...command, commandId, connectionId: page.connectionId, instanceId: page.instanceId, threadId, expiresAt, requiresClaim: true }
-    publishRuntimeEvent({ name: 'chat.page.command', topic: 'generation-queue', visibility: 'owner', accountId: requester.accountId, payload })
+    publishRuntimeEvent({ name: 'chat.page.command', topic: 'chat', visibility: 'owner', accountId: requester.accountId, payload })
   })
 }
 

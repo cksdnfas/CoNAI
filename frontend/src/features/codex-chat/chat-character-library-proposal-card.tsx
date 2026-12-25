@@ -10,15 +10,11 @@ import { folderPath, refreshCharacterViews, useCharacterFolders } from '@/featur
 import { useSectionLabels } from '@/features/characters/components/character-look-editor'
 import { useI18n } from '@/i18n'
 import {
-  createCharacterSetting,
-  deleteCharacterFolder,
-  deleteCharacterSetting,
   getCharacterFolderDeletePreview,
   getCharacterSettingDeletePreview,
   isCharacterRevisionConflict,
-  updateCharacterSetting,
 } from '@/lib/api-character-library'
-import { dismissChatProposal, markChatProposalSaved, type CodexChatToolCall } from '@/lib/api-codex-chat'
+import { applyChatProposal, dismissChatProposal, type ChatProposalApplied, type CodexChatToolCall } from '@/lib/api-codex-chat'
 import { getErrorMessage } from '@/lib/error-message'
 import { ChatMediaAttachments } from './chat-media-attachments'
 import { useAutoApproveCard } from './chat-auto-approve'
@@ -30,7 +26,7 @@ type LibraryProposal = Extract<NonNullable<CodexChatToolCall['proposal']>, { kin
 /**
  * A character library change the chat proposed (`propose_character_library`): save a setting (new or against its
  * revision), or delete a setting or a folder with what goes with it. A person with the edit right (the delete right to delete) applies it here
- * through the library REST with their own session; the proposal is then marked saved.
+ * with their own session; the server saves the change and marks the proposal together.
  */
 export function ChatCharacterLibraryProposalCard({ proposal, threadId }: { proposal: LibraryProposal; threadId?: number }) {
   const { t } = useI18n()
@@ -66,25 +62,11 @@ export function ChatCharacterLibraryProposalCard({ proposal, threadId }: { propo
 
   const apply = useMutation({
     mutationFn: async () => {
-      if (proposal.action === 'save_setting') {
-        const result = proposal.settingId === null
-          ? await createCharacterSetting({ ...proposal.input, folderId: proposal.input.folderId ?? null, name: proposal.input.name ?? proposal.settingName })
-          : await updateCharacterSetting(proposal.settingId, { ...proposal.input, revision: proposal.revision ?? -1 })
-        await markChatProposalSaved(proposal.id, result.id)
-        void refreshCharacterViews(queryClient, { folderIds: [result.folderId], settingIds: [result.id] })
-        return result.id
-      }
-      if (proposal.action === 'delete_setting') {
-        // The card names one stored version; the server refuses the delete when the setting changed since.
-        await deleteCharacterSetting(proposal.settingId, proposal.revision)
-        await markChatProposalSaved(proposal.id, proposal.settingId)
-        void refreshCharacterViews(queryClient, { folderIds: [], settingIds: [proposal.settingId] })
-        return proposal.settingId
-      }
-      await deleteCharacterFolder(proposal.folderId)
-      await markChatProposalSaved(proposal.id, proposal.folderId)
-      void refreshCharacterViews(queryClient, { folderIds: [proposal.folderId], settingIds: [], foldersChanged: true })
-      return proposal.folderId
+      const { savedId, folderId = null } = await applyChatProposal<ChatProposalApplied>(proposal.id)
+      void refreshCharacterViews(queryClient, proposal.action === 'delete_folder'
+        ? { folderIds: [savedId], settingIds: [], foldersChanged: true }
+        : { folderIds: [folderId], settingIds: [savedId] })
+      return savedId
     },
     onSuccess: async (id) => { setState('saved'); setSavedId(id); await refreshThread() },
     onError,

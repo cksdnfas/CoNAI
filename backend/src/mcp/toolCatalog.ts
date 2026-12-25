@@ -1,19 +1,16 @@
-import { McpServer } from '@modelcontextprotocol/server';
-import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import type { CallToolResult, McpServer, StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { rawTokenEstimate } from '../services/llmUsage';
 import { CHAT_PAGE_TOOLS, CHAT_ROOM_TOOLS, CHAT_VISION_BUILTIN_TOOLS, isChatGenerationTool, isConnectedChatPageTool, type McpRequestContext } from './context';
 import { errorResult } from './toolResults';
 import { PLUGIN_SERVER_TOOL_PREFIX, pluginProfileTools } from '../services/plugins/pluginServerTools';
 import { chatProposalToolRefusal, isChatProposalToolAvailable } from '../services/codex-chat/chatProposals';
-import { inProcessMcpClient, NO_TOOL_DEADLINE } from './inProcessClient';
 import { slimToolSchema } from './toolSchemaSlim';
 
 /**
  * A chat agent sees the app's tools as a table of contents instead of every definition at once: the chat's own tools
  * (room, choices, connected page, linked generation presets) stay direct, the rest sit behind `open_tools` (read a
- * category's descriptions and input schemas) and `run_tool` (call one). The catalogued tools run on a private
- * server with the same wrapped handlers, so permission checks and argument validation are exactly those of a direct call.
+ * category's descriptions and input schemas) and `run_tool` (call one). Both paths use the same wrapped handlers.
  */
 export const CATALOG_OPEN_TOOL = 'open_tools';
 export const CATALOG_RUN_TOOL = 'run_tool';
@@ -113,9 +110,67 @@ export function unwrapCatalogCall(name: string, args: unknown): { tool: string; 
 /** `listed`: false for a tool only a connected page lends; it stays openable and runnable but out of the static contents. */
 type PendingTool = { name: string; category: ToolCategoryId; summary: string; args: unknown[]; direct: boolean; listed: boolean };
 
-const catalogNames = new WeakMap<McpServer, string[]>();
+type ToolConfig = { description?: string; inputSchema?: StandardSchemaWithJSON | z.ZodRawShape };
+type ToolHandler = (...input: unknown[]) => CallToolResult | Promise<CallToolResult>;
+
+/** One registration per allowed tool. A catalog lookup converts only the schemas it actually shows. */
+export class ToolRegistry {
+  readonly names = new Set<string>();
+  private readonly entries = new Map<string, {
+    description?: string;
+    schema?: StandardSchemaWithJSON;
+    inputSchema?: Record<string, unknown>;
+    handler: ToolHandler;
+  }>();
+
+  registerTool(...args: unknown[]) {
+    this.names.add(this.add(args));
+  }
+
+  add(args: unknown[]) {
+    const [name, { description, inputSchema }, handler] = args as [string, ToolConfig, ToolHandler];
+    if (this.entries.has(name)) throw new Error(`Tool ${name} is already registered`);
+    const schema = inputSchema && !('~standard' in inputSchema) ? z.object(inputSchema) : inputSchema as StandardSchemaWithJSON | undefined;
+    this.entries.set(name, { description, schema, handler });
+    return name;
+  }
+
+  definition(name: string) {
+    const entry = this.entries.get(name)!;
+    if (!entry.inputSchema) {
+      // Both Zod and forwarded JSON schemas expose the same Standard Schema interface used by the MCP SDK.
+      const json = entry.schema?.['~standard'].jsonSchema.input({ target: 'draft-2020-12' }) ?? { properties: {} };
+      if (json.type !== undefined && json.type !== 'object') throw new Error(`Expected object input schema for ${name}`);
+      entry.inputSchema = { type: 'object', ...json };
+    }
+    return { name, description: entry.description, inputSchema: entry.inputSchema };
+  }
+
+  async invoke(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
+    signal.throwIfAborted();
+    const entry = this.entries.get(name);
+    if (!entry) return errorResult(`Unknown or not permitted tool: ${name}`);
+    try {
+      const ctx = { mcpReq: { signal } };
+      if (!entry.schema) return await entry.handler(ctx);
+      const parsed = await entry.schema['~standard'].validate(args);
+      signal.throwIfAborted();
+      if (parsed.issues) {
+        const message = parsed.issues.map(({ path, message }) => path?.length
+          ? `${path.map(p => String(typeof p === 'object' ? p.key : p)).join('.')}: ${message}` : message).join(', ');
+        return errorResult(`Input validation error: Invalid arguments for tool ${name}: ${message}`);
+      }
+      return await entry.handler(parsed.value, ctx);
+    } catch (error) {
+      signal.throwIfAborted();
+      return errorResult(error);
+    }
+  }
+}
+
+const catalogNames = new WeakMap<McpServer | ToolRegistry, string[]>();
 /** The tools a server offers through its catalog (empty when it lists everything directly). */
-export function catalogToolNames(server: McpServer): string[] {
+export function catalogToolNames(server: McpServer | ToolRegistry): string[] {
   return catalogNames.get(server) ?? [];
 }
 
@@ -126,9 +181,9 @@ function firstSentence(description: string) {
 
 /**
  * Collects the catalogued tools while the server is built, then either lists them directly (few of them) or puts them
- * on a private server behind `open_tools` / `run_tool`.
+ * behind `open_tools` / `run_tool`.
  */
-export function createToolCatalog(server: McpServer, registerDirect: (args: unknown[]) => void, remainingTokens?: () => number, chatContext?: McpRequestContext['chatContext'], forceCatalog = false, minTools = CATALOG_MIN_TOOLS) {
+export function createToolCatalog(server: McpServer | ToolRegistry, registerDirect: (args: unknown[]) => void, remainingTokens?: () => number, chatContext?: McpRequestContext['chatContext'], forceCatalog = false, minTools = CATALOG_MIN_TOOLS) {
   const pending: PendingTool[] = [];
   return {
     add(name: string, category: ToolCategoryId, args: unknown[], direct = false, listed = true) {
@@ -142,28 +197,10 @@ export function createToolCatalog(server: McpServer, registerDirect: (args: unkn
         for (const tool of catalogued) registerDirect(tool.args);
         return;
       }
-      const inner = new McpServer({ name: 'conai-catalog', version: '1.0.0' });
-      const innerRegister = inner.registerTool.bind(inner) as (...args: unknown[]) => unknown;
-      for (const tool of pending) innerRegister(...tool.args);
+      const registry = server instanceof ToolRegistry ? server : new ToolRegistry();
+      for (const tool of pending) if (!tool.direct || registry !== server) registry.add(tool.args);
       const byName = new Map(pending.map((tool) => [tool.name, tool]));
       catalogNames.set(server, catalogued.map((tool) => tool.name));
-
-      let connecting: Promise<Client> | null = null;
-      const client = () => connecting ??= (async () => {
-        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-        await inner.connect(serverTransport);
-        const connected = inProcessMcpClient({ name: 'conai-catalog-client', version: '1.0.0' });
-        await connected.connect(clientTransport);
-        return connected;
-      })();
-      let definitions: ReturnType<Client['listTools']> | null = null;
-      const listDefinitions = () => definitions ??= client().then((connected) => connected.listTools()).catch((error) => { definitions = null; throw error; });
-      const close = server.close.bind(server);
-      server.close = async () => {
-        await close();
-        if (connecting) await (await connecting).close().catch(() => undefined);
-        await inner.close().catch(() => undefined);
-      };
 
       /** The tools whose full definition this server has already shown (opened, or returned with a failed call). */
       const seen = new Set<string>();
@@ -199,19 +236,18 @@ export function createToolCatalog(server: McpServer, registerDirect: (args: unkn
           if (!isChatProposalToolAvailable(chatContext, name) || !terms.every((term) => text.includes(term))) wanted.delete(name);
         }
         if (wanted.size === 0) return errorResult(`Nothing to open. Pass "tools": ["<name>"], a "category" or a "query". Categories: ${categories.join(', ')}.`);
-        const { tools: listed } = await listDefinitions();
-        const selected = listed.filter((tool) => wanted.has(tool.name)).slice(offset);
+        const selected = pending.filter((tool) => wanted.has(tool.name)).slice(offset);
         const adaptive = detail === undefined && !tools?.length && offset === 0;
         const budget = Math.max(0, Math.min(max_tokens, remainingTokens?.() ?? max_tokens) - 150);
         const page = (mode: 'schema' | 'summary') => {
           const opened: Array<{ name: string; description?: string; input_schema?: unknown; direct?: boolean }> = [];
           let chars = 0;
           let tokens = 0;
-          for (const tool of selected) {
-            const entry = byName.get(tool.name)!;
+          for (const entry of selected) {
+            const tool = mode === 'schema' ? registry.definition(entry.name) : undefined;
             const definition = {
-              name: tool.name,
-              ...(mode === 'summary' ? { description: entry.summary } : { description: tool.description, input_schema: slimToolSchema(tool.inputSchema) }),
+              name: entry.name,
+              ...(tool ? { description: tool.description, input_schema: slimToolSchema(tool.inputSchema) } : { description: entry.summary }),
               ...(entry.direct ? { direct: true } : {}),
             };
             const serialized = JSON.stringify(definition);
@@ -251,14 +287,13 @@ export function createToolCatalog(server: McpServer, registerDirect: (args: unkn
       registerDirect([CATALOG_RUN_TOOL, { description: 'Run a catalogued tool with its arguments. If needed, use open_tools with exact names for schemas or browse by category or query first.', inputSchema: z.object({
         tool: z.string().describe('The tool name, e.g. "create_audio_folder"'),
         arguments: z.record(z.string(), z.unknown()).optional().describe('The tool\'s arguments, as its input schema describes'),
-      }) }, async ({ tool, arguments: args }: { tool: string; arguments?: Record<string, unknown> }, ctx: { mcpReq?: { signal?: AbortSignal } }) => {
+      }) }, async ({ tool, arguments: args }: { tool: string; arguments?: Record<string, unknown> }, ctx: { mcpReq: { signal: AbortSignal } }) => {
         if (!byName.has(tool)) return errorResult(`Unknown tool: ${tool}. See the contents of ${CATALOG_OPEN_TOOL}.`);
         if (byName.get(tool)?.direct) return errorResult(`${tool} is available directly. Call ${tool} with its arguments, not through ${CATALOG_RUN_TOOL}. ${CATALOG_OPEN_TOOL} {"tools":["${tool}"]} shows its schema.`);
         const refused = chatProposalToolRefusal(chatContext, tool);
         if (refused) return errorResult(refused);
         try {
-          const connected = await client();
-          const result = await connected.callTool({ name: tool, arguments: args ?? {} }, { signal: ctx?.mcpReq?.signal, timeout: NO_TOOL_DEADLINE });
+          const result = await registry.invoke(tool, args ?? {}, ctx.mcpReq.signal);
           const content = Array.isArray(result.content) ? result.content as Array<{ type?: string; text?: string }> : [];
           if (!result.isError) return result;
           // A failed call comes back with what the next one needs, so it can be right without another lookup: the
@@ -266,11 +301,11 @@ export function createToolCatalog(server: McpServer, registerDirect: (args: unkn
           // description may hold the format the arguments follow), the schema alone for wrong arguments after that.
           const blind = !seen.has(tool);
           if (!blind && !content.some((part) => part.type === 'text' && part.text?.includes('Input validation error'))) return result;
-          const listed = (await listDefinitions()).tools.find((entry) => entry.name === tool);
-          const schema = slimToolSchema(listed?.inputSchema ?? {});
+          const listed = registry.definition(tool);
+          const schema = slimToolSchema(listed.inputSchema);
           seen.add(tool);
           return { ...result, content: [...content, { type: 'text' as const, text: blind
-            ? `Definition of ${tool} (from open_tools): ${JSON.stringify({ description: listed?.description, input_schema: schema })}`
+            ? `Definition of ${tool} (from open_tools): ${JSON.stringify({ description: listed.description, input_schema: schema })}`
             : `Input schema of ${tool} (from open_tools): ${JSON.stringify(schema)}` }] };
         } catch (error) {
           return errorResult(`${error instanceof Error ? error.message : String(error)} (open_tools {"tools": ["${tool}"]} shows its input schema)`);

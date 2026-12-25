@@ -930,7 +930,7 @@ export function updateChatProfile(profileId: number, patch: ChatProfileInput, re
   return requestRevisionChecked<ChatProfile>(`/api/codex-chat/admin/profiles/${profileId}`, { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ ...patch, ...(revision === undefined ? {} : { revision }) }) })
 }
 
-/** Marks a chat proposal saved (after the card's save or the editor's) so the card shows "saved" on every reload. */
+/** Marks a chat proposal saved after its editor saved it (a card's own save is applyChatProposal) so the card shows "saved" on every reload. */
 export function markChatProposalSaved(proposalId: number, savedId?: number | null) {
   return requestApiData<{ id: number; savedId: number | null; saved: boolean }>(`/api/chat-proposals/${proposalId}/saved`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(savedId == null ? {} : { savedId }) })
 }
@@ -1236,9 +1236,12 @@ export function describeLinkedFiles(links: LinkedFileLink[]) {
   return requestApiData<LinkedFileView[]>('/api/codex-chat/linked-files/describe', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ links }) })
 }
 
-/** Save a save_lore proposal into the chat book (the server writes it). */
-export function applyChatProposal(proposalId: number) {
-  return requestApiData<{ proposal: unknown; book: OwnedChatLorebook | null }>(`/api/chat-proposals/${proposalId}/apply`, { method: 'POST' })
+/** What a block, skill, profile or library card saved. */
+export type ChatProposalApplied = { proposal: ChatProposal; savedId: number; folderId?: number | null }
+
+/** Save a proposal card on the server, which marks it saved with the change. `linkProfile` false skips the offered profile link. */
+export function applyChatProposal<T = unknown>(proposalId: number, body: { linkProfile?: boolean } = {}) {
+  return requestRevisionChecked<T>(`/api/chat-proposals/${proposalId}/apply`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) })
 }
 
 export function applyChatProfileFolderProposal(proposalId: number) {

@@ -227,7 +227,7 @@ export function notePageViewShown(context: McpRequestContext, page: ChatPageSnap
   if (context.source !== 'codex-chat') return { pageView: shown?.key ?? pageViewKey(context.requester!, page, limit), ...(shown?.base ? { pageViewBase: shown.base } : {}) }
   const threadId = context.chatContext!.threadId
   const thread = CodexChatStore.findThreadById(threadId)
-  if (!thread?.codex_thread_id) return null
+  if (!thread?.codex_thread_id && !thread?.session_id) return null
   let sent: string[] = []
   try { sent = JSON.parse(thread.codex_lore_sent || '[]') } catch { sent = [] }
   const keys = Array.isArray(sent) ? sent.filter((entry) => typeof entry === 'string') : []

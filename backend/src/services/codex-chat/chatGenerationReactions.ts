@@ -174,7 +174,7 @@ export class ChatGenerationReactionService {
           return messageId
         }).immediate(),
       })
-      if (message) publishRuntimeEvent({ name: 'chat.reaction.created', topic: 'generation-queue', visibility: 'owner', accountId: thread.account_id,
+      if (message) publishRuntimeEvent({ name: 'chat.reaction.created', topic: 'chat', visibility: 'owner', accountId: thread.account_id,
         payload: { threadId, messageId: message.id, requestedByAccountId: thread.account_id } })
       else this.transition(replyId, 'running', 'skipped')
     } catch (error) {

@@ -69,6 +69,7 @@ type GenerationReaction = {
   skip: () => void
   /** A judge's follow-up message (not a generation result): the judge may follow it up once more, within its limit. */
   followUp?: boolean
+  maxTokensOverride?: number | null
 }
 
 /** Tool output kept on the stored call for replay; the model gets more of it within the reply itself. */
@@ -303,7 +304,7 @@ export async function runToolCall(turn: LlmTurn, bridge: ChatMcpBridge, call: { 
 }
 
 /** A direct chat's reply: the profile's prompt and the thread's context window (summarized first if it overflows). */
-async function runReply(turn: LlmTurn, requester: McpRequester, thread: CodexChatThreadRecord, chatProfile: ChatProfile) {
+async function runReply(turn: LlmTurn, requester: McpRequester, thread: CodexChatThreadRecord, chatProfile: ChatProfile, maxTokensOverride?: number | null) {
   // Without its own context length, the profile is sized to what a small local server holds.
   const profile = withServerContextLimit(chatProfile)
   // Rewrites and continuations reserve the turn synchronously before any asynchronous grant lookup.
@@ -311,7 +312,7 @@ async function runReply(turn: LlmTurn, requester: McpRequester, thread: CodexCha
   if (savedDirective) turn.toolDirective = await retryChatToolDirective(requester, thread, profile, savedDirective)
   // Creation calls replay with their outcome (image attached / failed / running), not the "queued" JSON of their submission.
   const listMessages = () => withGenerationOutcomes(turnHistory(turn, profile))
-  const config = resolveContextConfig(thread, profile)
+  const config = resolveContextConfig(thread, profile, maxTokensOverride)
   if (turn.reaction && thread.kind === 'group') config.maxTokens = ChatGroupStore.member(thread.id, profile.id)?.max_tokens ?? config.maxTokens
   // A Claude Code or pi direct reply continues the chat's session: it sends only what is new, and the session (not
   // the context window or the summary) holds the conversation. A continuation of a cut reply stays a one-off request
@@ -347,7 +348,7 @@ async function runReply(turn: LlmTurn, requester: McpRequester, thread: CodexCha
     const extraTokens = estimateMessagesTokens(profile.id, [...continuation, ...pageMessages, ...reactionMessages]) + generatedImagesTokens(profile.id, generatedImages)
     // Claude and pi sessions fold themselves; a direct chat with one keeps no summary of its own.
     if (config.summaryEnabled && !turn.reaction && !(sessionRuntime && thread.kind === 'direct')) {
-      await whileWaiting(turn, 'summary', fitThreadSummary(thread.id, profile, history, turn.controller.signal, tools, { attachmentTexts, attachedImages, extraTokens, historySource: turn.historySource, catalogued }))
+      await whileWaiting(turn, 'summary', fitThreadSummary(thread.id, profile, history, turn.controller.signal, tools, { attachmentTexts, attachedImages, extraTokens, historySource: turn.historySource, catalogued, maxTokensOverride }))
     }
     return { history, attachmentTexts, attachedImages, generatedImages, continuation, reference, reactionMessages, extraTokens }
   }
@@ -854,11 +855,11 @@ const CONTINUE_DIRECTIVE = '[Continue] Your last reply was cut off by the length
  * carried on — the turn starts with its text and tool calls, and is stored as a new variant of it.
  */
 function startReply(requester: McpRequester, thread: CodexChatThreadRecord, profile: ChatProfile, listener: (event: CodexChatStreamEvent) => void,
-  prepare: () => CodexChatStreamEvent, replacingMessageId?: number, continuing?: CodexChatMessageRecord, page?: ChatPageSnapshot, reaction?: undefined, toolDirective?: ResolvedChatToolDirective, autoApprove?: string): Promise<CodexChatMessageRecord>
+  prepare: () => CodexChatStreamEvent, replacingMessageId?: number, continuing?: CodexChatMessageRecord, page?: ChatPageSnapshot, reaction?: undefined, toolDirective?: ResolvedChatToolDirective, autoApprove?: string, maxTokensOverride?: number | null): Promise<CodexChatMessageRecord>
 function startReply(requester: McpRequester, thread: CodexChatThreadRecord, profile: ChatProfile, listener: (event: CodexChatStreamEvent) => void,
   prepare: null, replacingMessageId: undefined, continuing: undefined, page: undefined, reaction: GenerationReaction): Promise<CodexChatMessageRecord | null>
 function startReply(requester: McpRequester, thread: CodexChatThreadRecord, profile: ChatProfile, listener: (event: CodexChatStreamEvent) => void,
-  prepare: (() => CodexChatStreamEvent) | null, replacingMessageId?: number, continuing?: CodexChatMessageRecord, page?: ChatPageSnapshot, reaction?: GenerationReaction, toolDirective?: ResolvedChatToolDirective, autoApprove?: string) {
+  prepare: (() => CodexChatStreamEvent) | null, replacingMessageId?: number, continuing?: CodexChatMessageRecord, page?: ChatPageSnapshot, reaction?: GenerationReaction, toolDirective?: ResolvedChatToolDirective, autoApprove?: string, maxTokensOverride = reaction?.maxTokensOverride) {
   return withChatTokenModel(profile, () => {
   if (busy(thread.id)) throw new LlmChatError('이전 답변이 아직 진행 중이야.', 409)
   let resolveFinished: (message: CodexChatMessageRecord | null) => void = () => {}
@@ -892,7 +893,7 @@ function startReply(requester: McpRequester, thread: CodexChatThreadRecord, prof
   const updatedThread = CodexChatStore.findThreadById(thread.id) as CodexChatThreadRecord
   // Session recaps/outcomes and room turn boundaries have explicit historical reads, separate from request bodies.
   const source: ChatHistorySource = { threadId: thread.id, excludeMessageId: replacingMessageId, untilMessageId: CodexChatStore.latestMessageId(thread.id) ?? 0 }
-  const config = resolveContextConfig(updatedThread, profile)
+  const config = resolveContextConfig(updatedThread, profile, maxTokensOverride)
   const group = updatedThread.kind === 'group' ? readGroupReplyHistory(updatedThread, profile, source) : null
   const inSession = sessionRuntimeOf(profile) && !reaction && continuing === undefined
   const history = group?.messages ?? readReplyHistory(profile, source, Number.MAX_SAFE_INTEGER, inSession ? undefined : config.contextTurns)
@@ -910,7 +911,7 @@ function startReply(requester: McpRequester, thread: CodexChatThreadRecord, prof
     if (latestUser && latestUser.display_content == null) translateTurnInput(turn, profile, latestUser.id, latestUser.content)
   }
   let stored: CodexChatMessageRecord | null = null
-  void withLlmUsageContext({ threadId: thread.id, replyId: turn.delivery.context.replyId }, () => runReply(turn, requester, updatedThread, profile)
+  void withLlmUsageContext({ threadId: thread.id, replyId: turn.delivery.context.replyId }, () => runReply(turn, requester, updatedThread, profile, maxTokensOverride)
     .then(() => finishTurn(turn, profile, turn.controller.signal.aborted ? 'interrupted' : 'completed', null), (error: unknown) => {
       const aborted = turn.controller.signal.aborted
       return finishTurn(turn, profile, aborted ? 'interrupted' : 'failed', aborted ? null : error instanceof Error ? error.message : String(error))
@@ -926,10 +927,10 @@ function startReply(requester: McpRequester, thread: CodexChatThreadRecord, prof
       // A direct chat's finished reply (or follow-up) may get a follow-up message from the judge.
       if ((!reaction || reaction.followUp) && thread.kind !== 'group') {
         const last = CodexChatStore.latestMessage(thread.id)
-        if (last) judgeAfterReply({ profile, threadId: thread.id, message: last, write: (directive, signal) => writeFollowUp(requester, thread.id, profile.id, directive, signal) })
+        if (last) judgeAfterReply({ profile, threadId: thread.id, message: last, write: (directive, signal) => writeFollowUp(requester, thread.id, profile.id, directive, signal, maxTokensOverride) })
       }
       if (reaction || (sessionRuntimeOf(profile) && thread.kind === 'direct')) return
-      summarizeAhead(thread.id, profile, turn.offeredTools, turn.offeredCatalogued).catch((error: unknown) => {
+      summarizeAhead(thread.id, profile, turn.offeredTools, turn.offeredCatalogued, maxTokensOverride).catch((error: unknown) => {
         console.warn('[llm-chat] summary update failed:', error instanceof Error ? error.message : error)
       })
     }))
@@ -941,7 +942,7 @@ function startReply(requester: McpRequester, thread: CodexChatThreadRecord, prof
  * The judge's follow-up: a headless reply (like a generation reaction) told to add one more message. Skipped when the
  * chat or profile changed meanwhile or another turn runs; the user's next message interrupts it.
  */
-function writeFollowUp(requester: McpRequester, threadId: number, profileId: number, directive: string, signal: AbortSignal) {
+function writeFollowUp(requester: McpRequester, threadId: number, profileId: number, directive: string, signal: AbortSignal, maxTokensOverride?: number | null) {
   const thread = CodexChatStore.findThreadById(threadId)
   const profile = ChatProfileStore.find(profileId, threadId)
   if (!thread || thread.profile_id !== profileId || !profile?.isEnabled || (profile.engine !== 'llm' && profile.engine !== 'claude') || busy(threadId) || signal.aborted) return Promise.resolve(null)
@@ -952,6 +953,7 @@ function writeFollowUp(requester: McpRequester, threadId: number, profileId: num
     persist: (save) => (save ? save() : null),
     skip: () => {},
     followUp: true,
+    maxTokensOverride,
   }).finally(() => signal.removeEventListener('abort', onAbort))
 }
 
@@ -1094,7 +1096,7 @@ export const LlmChatService = {
       ChatFlagStore.setThreadFlags(thread.id, flags.filter((flag) => !flag.pick).map((flag) => flag.id))
       if (firstTitle !== null) namedFromMessage = CodexChatStore.renameThreadIf(thread.id, '', firstTitle)
       return { type: 'user', message: CodexChatStore.findMessage(thread.id, userMessageId) as CodexChatMessageRecord }
-    }, undefined, undefined, page, undefined, toolDirective, autoApprove)
+    }, undefined, undefined, page, undefined, toolDirective, autoApprove, options.maxTokensOverride)
     if (firstTitle !== null && namedFromMessage) void titleAfterFirstReply(profile, thread, firstTitle, trimmed, reply)
     return reply
   },

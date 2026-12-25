@@ -79,7 +79,7 @@ export function titleAfterFirstReply(profile: ChatProfile, thread: Pick<CodexCha
     if (!title || !isCurrent() || !CodexChatStore.renameThreadIf(threadId, firstTitle, title)) return
     const updated = CodexChatStore.findThreadById(threadId)
     if (!updated) return
-    publishRuntimeEvent({ name: 'chat.thread.updated', topic: 'generation-queue', visibility: 'owner', accountId: updated.account_id, payload: { threadId, title: updated.title, requestedByAccountId: updated.account_id } })
+    publishRuntimeEvent({ name: 'chat.thread.updated', topic: 'chat', visibility: 'owner', accountId: updated.account_id, payload: { threadId, title: updated.title, requestedByAccountId: updated.account_id } })
   }, () => undefined).catch((error: unknown) => {
     console.warn('[chat] automatic title failed:', error instanceof Error ? error.message : error)
   }).finally(watch.release)

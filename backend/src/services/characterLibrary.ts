@@ -449,7 +449,8 @@ export function deleteCharacterSetting(settingId: number, database: Database.Dat
   for (const profile of profiles) ChatProfileStore.update(profile.id, { characterLink: null }, database, { deletingCharacterSetting: true })
   database.prepare('DELETE FROM character_settings WHERE id = ?').run(settingId)
 }
-export function deleteCharacterLibrary(kind: 'folder' | 'setting', targetId: number, revision?: number): CharacterLibraryDeleteResult {
+/** `deferNotify`: a caller that owns the transaction takes the change event here and publishes it after its commit. */
+export function deleteCharacterLibrary(kind: 'folder' | 'setting', targetId: number, revision?: number, deferNotify: (publish: () => void) => void = (publish) => publish()): CharacterLibraryDeleteResult {
   const targets = write(() => {
     if (kind === 'setting' && revision !== undefined) {
       const current = characterSettingRow(targetId).revision
@@ -461,7 +462,7 @@ export function deleteCharacterLibrary(kind: 'folder' | 'setting', targetId: num
     if (kind === 'folder') getUserSettingsDb().prepare('DELETE FROM character_folders WHERE id = ?').run(targetId)
     return { ...targets, profileIds }
   })
-  characterChanged([...targets.folderIds, targets.parentId], targets.settingIds, targets.profileIds)
+  deferNotify(() => characterChanged([...targets.folderIds, targets.parentId], targets.settingIds, targets.profileIds))
   return { deletedFolders: targets.folderIds.length, deletedSettings: targets.settingIds.length }
 }
 

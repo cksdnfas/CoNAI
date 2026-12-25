@@ -17,7 +17,7 @@ import { userPersonaForThread } from './chatUserProfiles'
 import { claudeChatPrivateRoot, claudeSessionFileExists, type ClaudeChatSession } from './claudeChatCompletion'
 import { piChatPrivateRoot, piIdleResume, piSessionFileExists, type PiIdleResume } from './piChatCompletion'
 import { loadChatSettings } from './chatSettings'
-import { CodexChatStore, type ChatHistorySource, type CodexChatMessageRecord, type CodexChatThreadRecord } from './codexChatStore'
+import { CodexChatStore, type ChatHistorySource, type CodexChatMessageRecord, type CodexChatThreadRecord, type StoredEngineSession } from './codexChatStore'
 import { buildGroupCodexInput, buildGroupHeader, groupMissedMessages, type GroupHistory } from './groupChatContext'
 import type { ChatCompletionMessage, ChatContentPart } from './llmChatCompletion'
 import { buildPersonaPrompt, fixedContextGuidance, flagDirectiveFor, postHistoryText, type ChatContextMeta, type ToolGuidance } from './llmChatContext'
@@ -27,12 +27,8 @@ import { skillReminderText } from './chatSkills'
  * Claude Code direct chats keep their memory as a Claude Code session, like a Codex chat keeps its thread: each turn
  * sends only the new message and what the session was not given yet (lore, note, state, results, pictures — tracked
  * as sent keys, see chatSessionMemory), so the provider's prompt cache holds the whole conversation. The session lives
- * in the chat's own folder; the chat stores which one it is on as `claude:<session id>:<system prompt hash>` in the
- * Codex thread column, so every history rewrite that resets a Codex thread starts a new session too. A new session
- * (first turn, rewritten history, changed system prompt, lost files) is told the past once (codexHistoryRecap).
- *
- * API LLM profiles that run through pi (ChatLlmRuntime 'pi', piChatCompletion.ts) keep their chats the same way, as
- * `pi:<session file id>:<system prompt hash>`, in a folder of their own.
+ * in the chat's own folder. Claude and pi share the same session fields on the thread or group member. A new
+ * session (first turn, rewritten history, changed system prompt, lost files) is told the past once (codexHistoryRecap).
  */
 
 /** The agent that keeps a chat's session (sessionRuntimeOf). */
@@ -44,21 +40,6 @@ export type SessionRuntime = 'claude' | 'pi'
  * carry the screen. `idleResume` (pi): the chat comes back after a pause (PiChatSession).
  */
 export type EngineSession = ClaudeChatSession & { runtime: SessionRuntime; shownPageView?: string; idleResume?: PiIdleResume }
-
-const SESSION_VALUE: Record<SessionRuntime, RegExp> = {
-  claude: /^claude:([0-9a-f-]{36}):([0-9a-f]{12})$/,
-  pi: /^pi:([\w.-]{1,160}):([0-9a-f]{12})$/,
-}
-
-export function readClaudeSession(value: string | null | undefined, runtime: SessionRuntime = 'claude') {
-  const match = value ? SESSION_VALUE[runtime].exec(value) : null
-  return match ? { id: match[1], systemHash: match[2] } : null
-}
-
-/** A Claude Code or pi session kept in the Codex thread column (not a Codex thread). */
-export function isClaudeSessionValue(value: string | null | undefined) {
-  return Boolean(value?.startsWith('claude:') || value?.startsWith('pi:'))
-}
 
 export function claudeSessionDir(threadId: number, runtime: SessionRuntime = 'claude') {
   return path.join(runtime === 'pi' ? piChatPrivateRoot() : claudeChatPrivateRoot(), 'sessions', `thread-${threadId}`)
@@ -89,10 +70,11 @@ export function claudeSessionSystem(profile: ChatProfile, withTools: ToolGuidanc
 const systemHashOf = (system: string) => createHash('sha1').update(system).digest('hex').slice(0, 12)
 
 /** The session a turn continues: the stored one, unless it is another agent's, its fixed part changed or its files are gone. */
-function resumableSession(value: string | null | undefined, systemHash: string, dir: string, runtime: SessionRuntime) {
-  const stored = readClaudeSession(value, runtime)
-  if (!stored || stored.systemHash !== systemHash) return null
-  return (runtime === 'pi' ? piSessionFileExists(dir, stored.id) : claudeSessionFileExists(path.join(dir, 'home'), stored.id)) ? stored.id : null
+function resumableSession(stored: StoredEngineSession | null | undefined, systemHash: string, dir: string, runtime: SessionRuntime) {
+  if (stored?.session_runtime !== runtime || stored.session_system_hash !== systemHash || !stored.session_id) return null
+  const id = stored.session_id
+  const exists = runtime === 'pi' ? piSessionFileExists(dir, id) : /^[0-9a-f-]{36}$/.test(id) && claudeSessionFileExists(path.join(dir, 'home'), id)
+  return exists ? id : null
 }
 
 /**
@@ -125,7 +107,7 @@ export async function buildClaudeSessionTurn(params: {
   const baseDir = claudeSessionDir(threadId, runtime)
   const workspaceKey = workspaceRuntimeKey(workspaces)
   const dir = workspaceKey ? path.join(baseDir, 'projects', workspaceKey) : baseDir
-  const resumeId = resumableSession(thread?.codex_thread_id, systemHash, dir, runtime)
+  const resumeId = resumableSession(thread, systemHash, dir, runtime)
   // A pi memory folded before this turn (idleResume.compact) lost what it was given: everything goes in again now.
   const idleResume = runtime === 'pi' && resumeId ? piIdleResume(dir, resumeId, loadChatSettings().piIdleCompactMinutes) : null
   const sent = resumeId && !idleResume?.compact ? readLoreSent(thread?.codex_lore_sent ?? null) : new Set<string>()
@@ -153,11 +135,10 @@ export async function buildClaudeSessionTurn(params: {
     ...(runtime === 'pi' && pageReference.viewKey ? { shownPageView: pageReference.viewKey } : {}),
     ...(idleResume ? { idleResume } : {}),
     onDone: (sessionId, compacted) => {
-      const value = `${runtime}:${sessionId}:${systemHash}`
-      CodexChatStore.setCodexThreadId(threadId, value)
+      CodexChatStore.setEngineSession(threadId, runtime, sessionId, systemHash)
       // A folded memory lost what it was given: everything goes in again from the next turn. A fold before the turn
       // (idleResume.done) came before this turn's input, which the session holds.
-      if (compacted || session.idleResume?.done) CodexChatStore.markCodexCompacted(value, earlier.at(-1)?.id ?? null)
+      if (compacted || session.idleResume?.done) CodexChatStore.markEngineSessionCompacted(threadId, runtime, sessionId, earlier.at(-1)?.id ?? null)
       // The screen the reply's own page tools showed last supersedes the one it started on.
       if (!compacted) CodexChatStore.setCodexLoreSent(threadId, nextLoreSent(sent, session.shownPageView ? [...keys.filter((key) => !key.startsWith(PAGE_VIEW_KEY)), session.shownPageView] : keys))
     },
@@ -201,7 +182,7 @@ export async function buildClaudeGroupSessionTurn(params: {
   const systemHash = systemHashOf(system)
   const dir = claudeMemberSessionDir(thread.id, profile.id, runtime)
   const member = ChatGroupStore.member(thread.id, profile.id)
-  const resumeId = resumableSession(member?.codex_thread_id, systemHash, dir, runtime)
+  const resumeId = resumableSession(member, systemHash, dir, runtime)
   const idleResume = runtime === 'pi' && resumeId ? piIdleResume(dir, resumeId, loadChatSettings().piIdleCompactMinutes) : null
   const sent = resumeId && !idleResume?.compact ? readLoreSent(member?.codex_lore_sent ?? null) : new Set<string>()
   const lastSeen = resumeId ? member?.last_seen_message_id ?? null : null
@@ -231,7 +212,7 @@ export async function buildClaudeGroupSessionTurn(params: {
     ...(idleResume ? { idleResume } : {}),
     // A folded memory lost what it was given: everything goes in again from the next turn (a fold before the turn
     // started `sent` empty, so this turn's keys are all it holds).
-    onDone: (sessionId, compacted) => ChatGroupStore.setMemberClaudeSession(thread.id, profile.id, `${runtime}:${sessionId}:${systemHash}`, compacted ? null : nextLoreSent(sent, keys), seen),
+    onDone: (sessionId, compacted) => ChatGroupStore.setMemberEngineSession(thread.id, profile.id, runtime, sessionId, systemHash, compacted ? null : nextLoreSent(sent, keys), seen),
   }
   const contextMeta = pending.meta(shown, text, { text: flags, messageId: [...messages].reverse().find((message) => message.role === 'user')?.id }, missed.length - shown.length)
   return { messages: [{ role: 'system', content: system }, { role: 'user', content }], session, contextMeta }

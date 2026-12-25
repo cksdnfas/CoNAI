@@ -25,21 +25,13 @@ import {
   MODEL_SLOTS_QUERY_KEY,
   applyChatProposal,
   undoChatLoreProposal,
-  createChatBlock,
-  createChatSkill,
-  updateChatSkill,
-  getChatAdminProfile,
   isChatRevisionConflict,
   dismissChatProposal,
   threadLorebooksQueryKey,
-  chatProfileSaveInput,
-  createChatProfile,
   getChatProfileDefaults,
   listChatAdminProfiles,
-  listChatBlocks,
   listModelSlots,
   markChatProposalSaved,
-  updateChatProfile,
   type ChatDisplayBlock,
   type ChatProfile,
   type ChatProfileInput,
@@ -48,7 +40,6 @@ import {
   type CodexChatToolCall,
 } from '@/lib/api-codex-chat'
 import { getErrorMessage } from '@/lib/error-message'
-import { ApiRequestError } from '@/lib/api-request'
 import { ChatDisplayBlockView, parseBlockPayload } from './chat-display-block'
 import { codexChatThreadQueryKey } from './codex-chat-context'
 import { ChatPageProposalCard } from './chat-page-proposal-card'
@@ -222,19 +213,7 @@ function BlockProposalCard({ proposal, threadId }: { proposal: BlockProposal; th
   const initialBlock = useMemo(() => proposal.block as unknown as ChatDisplayBlock, [proposal.block])
 
   const saveMutation = useMutation({
-    mutationFn: async () => {
-      // Read first: the editor forbids two linked blocks with one key, so a clash skips the link.
-      let linkTo: { profile: ChatProfile; keys: Set<string> } | null = null
-      if (canLink && link) {
-        const [profiles, blocks] = await Promise.all([listChatAdminProfiles(), listChatBlocks()])
-        const profile = profiles.find((entry) => entry.id === proposal.linkProfileId)
-        if (profile) linkTo = { profile, keys: new Set(profile.blockIds.map((id) => blocks.find((entry) => entry.id === id)?.block.key).filter((key): key is string => Boolean(key))) }
-      }
-      const created = await createChatBlock({ name: proposal.name || block.key, block })
-      if (linkTo && !linkTo.keys.has(block.key)) await updateChatProfile(linkTo.profile.id, { blockIds: [...linkTo.profile.blockIds, created.id] })
-      await markChatProposalSaved(proposal.id, created.id)
-      return created
-    },
+    mutationFn: () => applyChatProposal(proposal.id, { linkProfile: link }),
     onSuccess: async () => {
       setSavedNow(true)
       await refresh()
@@ -346,24 +325,7 @@ function SkillProposalCard({ proposal, threadId }: { proposal: SkillProposal; th
   const changed = (['name', 'description', 'category', 'instructions'] as const).filter((key) => (before ? before[key] !== fields[key] : key !== 'category' || fields.category !== ''))
 
   const saveMutation = useMutation({
-    mutationFn: async () => {
-      // A change sends only the fields and sections the card changes, so edits made to the others since the proposal stay.
-      const patch: Partial<typeof fields> = {}
-      for (const key of changed) patch[key] = fields[key]
-      const skill = proposal.skillId === null
-        ? await createChatSkill({ ...fields, sections: addedSections })
-        : await updateChatSkill(proposal.skillId, { ...patch, ...(sectionChanges.length > 0 ? { sectionChanges } : {}) })
-      if (proposal.linkProfileId !== null && link) {
-        // A profile deleted since the proposal leaves the skill saved and unlinked.
-        const profile = await getChatAdminProfile(proposal.linkProfileId).catch((error: unknown) => {
-          if (error instanceof ApiRequestError && error.status === 404) return null
-          throw error
-        })
-        if (profile && !profile.skillIds.includes(skill.id)) await updateChatProfile(profile.id, { skillIds: [...profile.skillIds, skill.id] })
-      }
-      await markChatProposalSaved(proposal.id, skill.id)
-      return skill
-    },
+    mutationFn: () => applyChatProposal(proposal.id, { linkProfile: link }),
     onSuccess: async () => {
       setSavedNow(true)
       await refresh()
@@ -433,11 +395,7 @@ function ProfileProposalCard({ proposal, threadId }: { proposal: ProfileProposal
   const initialDraft = useMemo<ChatProfileInput>(() => ({ ...(proposal.input as ChatProfileInput), engine: 'llm', mcpEnabled: false }), [proposal.input])
 
   const saveMutation = useMutation({
-    mutationFn: async () => {
-      const created = await createChatProfile(chatProfileSaveInput({ ...input, engine: 'llm', mcpEnabled: false, isEnabled: true }))
-      await markChatProposalSaved(proposal.id, created.id)
-      return created
-    },
+    mutationFn: () => applyChatProposal(proposal.id),
     onSuccess: async () => {
       setSavedNow(true)
       await refresh()
@@ -619,11 +577,7 @@ function ProfileUpdateCard({ proposal, threadId }: { proposal: UpdateProposal; t
   }
 
   const saveMutation = useMutation({
-    mutationFn: async () => {
-      const updated = await updateChatProfile(proposal.profileId, chatProfileSaveInput(proposal.patch as ChatProfileInput))
-      await markChatProposalSaved(proposal.id, proposal.profileId)
-      return updated
-    },
+    mutationFn: () => applyChatProposal(proposal.id),
     onSuccess: async () => {
       setSavedNow(true)
       await refresh()

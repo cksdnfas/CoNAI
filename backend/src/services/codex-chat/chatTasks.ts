@@ -17,7 +17,16 @@ import { withLlmUsageContext } from '../llmUsage'
 
 /** Extra options of a send that the person did not type: a task continuation or an automation's wake is marked so it shows as one thin line. */
 /** `choice`: the request body's answer to the chat's question card, unchecked (see readChoiceAnswer). */
-export type ChatSendOptions = { task?: ChatTaskRouting; routine?: ChatRoutineRouting; choice?: unknown; toolDirective?: unknown; autoApprove?: unknown; onDelivered?: (messageId: number) => void }
+export type ChatSendOptions = {
+  task?: ChatTaskRouting
+  routine?: ChatRoutineRouting
+  choice?: unknown
+  toolDirective?: unknown
+  autoApprove?: unknown
+  onDelivered?: (messageId: number) => void
+  /** This run only. Undefined uses the room, null inherits the profile, a number lowers the profile cap. */
+  maxTokensOverride?: number | null
+}
 
 type TaskRow = { id: number; thread_id: number; goal: string; steps: string; status: ChatTaskStatus; wait: ChatTaskWait | null; wait_ids: string | null; reason: string | null; budget: string; used: string; progress: string | null; stalled: number; active_since: string | null; waiting_since: string | null; created_at: string; updated_at: string }
 
@@ -34,7 +43,7 @@ const clip = (value: unknown, max: number) => String(value ?? '').replace(/\s+/g
 function announce(task: ChatTask | null) {
   if (!task) return
   const thread = CodexChatStore.findThreadById(task.threadId)
-  publishRuntimeEvent({ name: 'chat.task.updated', topic: 'generation-queue', visibility: 'owner', accountId: thread?.account_id ?? null, payload: { threadId: task.threadId, taskId: task.id, status: task.status } })
+  publishRuntimeEvent({ name: 'chat.task.updated', topic: 'chat', visibility: 'owner', accountId: thread?.account_id ?? null, payload: { threadId: task.threadId, taskId: task.id, status: task.status } })
 }
 
 export const ChatTaskStore = {

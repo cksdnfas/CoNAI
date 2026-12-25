@@ -29,7 +29,7 @@ export function RuntimeEventStreamProvider({ children }: PropsWithChildren) {
   const bridgeRef = useRef(bridge)
   bridgeRef.current = bridge
   const authStatusQuery = useAuthStatusQuery()
-  // 서버는 인증 세션이면 generation-queue 토픽을 항상 허용하고, 나머지 토픽은 페이지 권한으로
+  // 서버는 인증 세션이면 chat·generation-queue 등 권한 없는 토픽을 항상 허용하고, 나머지는 읽기 권한으로
   // 걸러 hello.topics 로 알려 준다. 비로그인 세션은 401 이므로 연결을 시도하지 않는다 —
   // 익명 열람 페이지에서 30초 간격 재접속 루프가 도는 것을 막고, 해당 표면은 폴링 폴백으로 남는다.
   const hasStreamSession = authStatusQuery.data !== undefined

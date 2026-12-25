@@ -4,7 +4,7 @@
 
 그룹 이동은 `groupMutationService.moveCustomGroups` → `groupMoveService.executeGroupMove`를 HTTP 단건/대량·MCP·페이지 어시스턴트가 공유한다. `preview:true`는 롤백된 트랜잭션에서 최대 500개 그룹의 재귀 충돌 목록과 SHA-256 `merge_token`을 반환한다. 원본 설정 소실과 정확한 원본/대상 ID를 확인한 뒤에만 토큰으로 실행한다. 실행은 동일 행·소속·리소스를 다시 확인하며 변경 시 전체 롤백한다. 대상 설정은 보존하고 미디어 해시·리소스 키로 중복 제거한다. 외부 DB의 생성 큐/이력·채팅 프로필 참조와 키워드 충돌은 안전하게 거부한다. 기존 권한 검사와 페이지 어시스턴트 검토 카드는 유지한다.
 
-확인: 2026-12-07, 현재 작업 트리 기준. 정책은 [AGENTS.md](AGENTS.md), 화면 규칙은 [프론트 구조](frontend/APP_ARCHITECTURE.md)와 [디자인 기준](frontend/DESIGN_PRESET.md)을 따른다. 이 문서는 전체 API 명세를 복제하지 않고 변경할 코드의 진입점을 안내한다.
+확인: 2026-12-25, 현재 작업 트리 기준. 정책은 [AGENTS.md](AGENTS.md), 화면 규칙은 [프론트 구조](frontend/APP_ARCHITECTURE.md)와 [디자인 기준](frontend/DESIGN_PRESET.md)을 따른다. 이 문서는 전체 API 명세를 복제하지 않고 변경할 코드의 진입점을 안내한다.
 
 ## 기본 구조
 
@@ -19,6 +19,14 @@
 개발 포트 기본값은 backend `1666`, frontend `1677`이다. 실행은 [README](README.md)를 따른다. 의존성 버전·검증 명령의 원본은 각 `package.json`이며 문서에 패치 버전을 중복 고정하지 않는다.
 
 ## 공용 실행 수명
+
+백엔드 한 프로세스가 DB와 런타임 작업을 소유한다. [stdio MCP](backend/src/mcp/stdio.ts)는 [`localStdioBridge.ts`](backend/src/mcp/localStdioBridge.ts)로 실행 중인 로컬 서버에 요청을 넘기고 서버가 없을 때만 DB를 직접 연다. [`RuntimeJobRunner`](backend/src/services/runtimeJobs/runtimeJobRunner.ts)는 같은 프로세스에서 작업을 실행하며, `lane`별 `maxConcurrent`를 넘은 작업은 거절하지 않고 `queued`로 등록 순서대로 기다린다.
+
+`user.db`의 구조 변경은 [`userSettingsMigrations.ts`](backend/src/database/userSettingsMigrations.ts)에 버전을 추가하고 `user_db_migrations`에 적용 기록을 남긴다. 현재 1은 서비스별 지연 스키마 통합, 2는 채팅 메시지의 미디어·대체 답변 분리, 3은 엔진 세션 분리다. 서비스가 처음 호출될 때 테이블을 만드는 코드를 새로 두지 않는다.
+
+같은 채팅방의 깨우기·에이전트 호출은 [`chatRoomQueue.ts`](backend/src/services/codex-chat/chatRoomQueue.ts)의 `withChatRoomTurn`으로 순서를 지키며, 대기 기한은 앞선 예약과 진행 중인 답변을 기다리는 시간에만 적용된다. 채팅 제목·메시지·생성 결과 변경은 SSE `chat` 토픽으로 대화 소유 계정에만 보낸다(`visibility: 'owner'`).
+
+표시 블록·스킬·프로필·프로필 수정·캐릭터 라이브러리·그림 스타일 제안 카드의 저장은 [`chatPersistentProposals.ts`](backend/src/services/codex-chat/chatPersistentProposals.ts)가 `POST /api/chat-proposals/:id/apply`에서 처리한다. 도메인 저장·프로필 연결·저장 표시를 `user.db` 트랜잭션 하나로 커밋한 뒤 알린다. 그림 스타일만 이미지 복사가 비동기라 저장 커밋 직후에 표시한다. 편집 창에서 고쳐 저장한 카드는 기존 `/saved`를 쓴다.
 
 [채팅 목록](backend/src/routes/codex-chat.routes.ts)은 각 방의 `(thread_id, id)` 인덱스 끝에서 미리보기 한 건을 읽는다. 자동화 종류는 응답할 방만 조회하고 기본 방과 보관함 유무는 계정 전체에서 확인한다. [루틴](backend/src/services/codex-chat/chatRoutines.ts)은 일정만 먼저 읽고 실행할 때 지시문을 가져온다. [예약 실행](backend/src/services/graphWorkflowScheduleService.ts)은 ID·리비전·예정 시각만 모으고 실행 직전에 활성 상태와 세 값을 다시 대조하면서 워크플로 버전과 직전 실행 상태를 읽는다.
 
@@ -48,7 +56,7 @@
 
 그래프 산출물 보존 정리는 진행 중인 Promise를 공유해 중복 실행하지 않는다. 종료 시 그래프 실행 큐가 멈춘 뒤 `drainGraphWorkflowOutputRetention()`이 예약 타이머와 진행 중인 정리를 마치고 나서 임시 파일·DB를 닫는다. ComfyUI 모델 썸네일 캐시는 서버 ID뿐 아니라 접속 주소도 키에 포함해 주소 변경 후 이전 서버의 이미지·없음 캐시를 재사용하지 않는다.
 
-영상 최적화와 `applyToUpload`가 켜져 있으면 업로드 영상도 생성 영상과 같은 백그라운드 큐에서 원본을 보존한 채 재생본을 만들고, 저장을 마치면 `media.changed` SSE로 화면을 갱신한다. 종료 시 `GeneratedVideoOptimizationService.stopAndDrain()`으로 주기 타이머와 새 작업 인수를 멈추고 진행 중인 재생본 저장을 기다린다. 생성 큐 종료 후, 임시 파일·DB 정리 전에 호출한다. 대기 작업은 DB에 남아 다음 시작에 이어지며 원본은 변경하지 않는다. 진행 중인 FFmpeg를 강제 취소하지 않고 기존 전체 종료 시간 제한을 따른다.
+영상 최적화와 `applyToUpload`가 켜져 있으면 업로드 영상도 생성 영상과 같은 백그라운드 큐에서 원본을 보존한 채 재생본을 만들고, 저장을 마치면 `media.changed` SSE로 화면을 갱신한다. 종료 시 `GeneratedVideoOptimizationService.stopAndDrain()`으로 주기 타이머와 새 작업 인수를 멈추고 진행 중인 재생본 저장을 기다린다. 생성 큐 종료 후, 임시 파일·DB 정리 전에 호출한다. 진행 중인 FFmpeg는 AbortSignal로 중단하고 그 행을 `pending`으로 되돌린다(시도 횟수 환원, `lease_until = 0`). 대기·중단된 작업은 DB에 남아 다음 시작에 이어지며 원본은 변경하지 않는다.
 
 파일 감시기의 `stopWatcher()`는 오류 복구 타이머와 진행 중인 재시작 신호를 취소한다. 파일·백업 감시기는 `watcherLifecycleUtils.restartWatcherAfterDelay()`를 공유하고, `stopAll()`은 재시작 대기 중이라 감시기 레지스트리에서 잠시 빠진 폴더도 포함하므로 종료·비활성화 뒤 지연 재시작이 감시기를 다시 열지 않는다.
 

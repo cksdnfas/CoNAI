@@ -60,6 +60,7 @@ export async function wakeChatRoom(params: {
   recipients?: number[]
   /** Host-only receipt, called after the direct room stores the input, before generation. */
   onDelivered?: (messageId: number) => void
+  maxTokensOverride?: number | null
   onPrimaryComplete?: () => void
   /** Only the caller's explicit plugin deadline may preserve the already-completed primary. */
   followUpDeadlineExpired?: () => boolean
@@ -88,7 +89,8 @@ export async function wakeChatRoom(params: {
       if (isGroup) {
         await GroupChatService.sendMessage(requester, threadId, text, () => {}, params.fileIds, undefined, params.mediaHashes, undefined, undefined, { routine: params.routing, chainLimit: params.chainLimit, recipients: params.recipients })
       } else {
-        const primary = await CodexChatService.sendMessage(requester, threadId, text, () => {}, params.fileIds, undefined, undefined, params.mediaHashes, undefined, undefined, { routine: params.routing, onDelivered: params.onDelivered })
+        const primary = await CodexChatService.sendMessage(requester, threadId, text, () => {}, params.fileIds, undefined, undefined, params.mediaHashes, undefined, undefined,
+          { routine: params.routing, onDelivered: params.onDelivered, maxTokensOverride: params.maxTokensOverride })
         if (params.routing.source === 'plugin' && primary?.status === 'completed' && !params.signal?.aborted) {
           params.onPrimaryComplete?.()
           draining = true
