@@ -635,7 +635,7 @@ test('an MCP run result carries its download while library postprocessing is pen
     }
   }
 
-  assert.equal(await McpArtifactService.createMediaDescriptor(pending, baseUrl), null, 'the library route still waits for postprocessing')
+  assert.ok((await McpArtifactService.createMediaDescriptor(pending, baseUrl))?.download_url, 'the library original is available during postprocessing')
   const run = await callTool({ baseUrl }, 'execute_graph_workflow', { workflow_id: id })
   assert.equal(run.execution.status, 'completed')
   assert.deepEqual([run.outputs[0].download?.history_id, run.outputs[0].download?.mime_type], [historyId, 'image/png'])
