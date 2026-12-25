@@ -443,16 +443,6 @@ export function ImageViewModalProvider({ children }: PropsWithChildren) {
       return
     }
 
-    const openedAtHref = window.location.href
-    const scrollX = window.scrollX
-    const scrollY = window.scrollY
-    const previousBodyStyle = {
-      position: document.body.style.position,
-      top: document.body.style.top,
-      left: document.body.style.left,
-      right: document.body.style.right,
-      width: document.body.style.width,
-    }
     const handleKeyDown = (event: KeyboardEvent) => {
       // Keys typed in a docked chat panel beside the viewer belong to the chat.
       if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('[data-chat-dock]'))) {
@@ -482,27 +472,11 @@ export function ImageViewModalProvider({ children }: PropsWithChildren) {
     }
 
     const releaseScroll = lockBodyScroll()
-    document.body.style.position = 'fixed'
-    document.body.style.top = `-${scrollY}px`
-    document.body.style.left = `-${scrollX}px`
-    document.body.style.right = '0'
-    document.body.style.width = '100%'
     window.addEventListener('keydown', handleKeyDown)
 
     return () => {
       releaseScroll()
-      document.body.style.position = previousBodyStyle.position
-      document.body.style.top = previousBodyStyle.top
-      document.body.style.left = previousBodyStyle.left
-      document.body.style.right = previousBodyStyle.right
-      document.body.style.width = previousBodyStyle.width
       window.removeEventListener('keydown', handleKeyDown)
-
-      if (window.location.href === openedAtHref) {
-        window.requestAnimationFrame(() => {
-          window.scrollTo({ top: scrollY, left: scrollX, behavior: 'instant' as ScrollBehavior })
-        })
-      }
     }
   }, [closeImageView, isModalOpen, viewNextImage, viewPreviousImage])
 

@@ -17,9 +17,7 @@ export function buildImageSourceState(location: SourceLocation): ImageSourceLoca
 /** Build the source state right before navigating, remembering the Home scroll offset first. */
 export function prepareImageSourceState(location: SourceLocation): ImageSourceLocationState {
   if (location.pathname === '/') {
-    // The image viewer pins the body while open, so the real offset sits in body.style.top.
-    const lockedTop = document.body.style.position === 'fixed' ? Number.parseFloat(document.body.style.top) : Number.NaN
-    markHomeScrollRestorePending(Number.isFinite(lockedTop) ? -lockedTop : window.scrollY)
+    markHomeScrollRestorePending(window.scrollY)
   }
 
   return buildImageSourceState(location)
