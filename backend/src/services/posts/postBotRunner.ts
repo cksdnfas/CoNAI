@@ -1,5 +1,4 @@
 import { parseMentions } from '@conai/shared';
-import { setTimeout as delay } from 'node:timers/promises';
 import { getUserSettingsDb } from '../../database/userSettingsDb';
 import { getMcpToolScope, type McpRequester } from '../../mcp/context';
 import { AutomationSwitch } from '../automationSwitch';
@@ -10,6 +9,7 @@ import type { ChatScope } from '../codex-chat/chatSettings';
 import { resolveChatAccess, resolveChatProfileToolGrant } from '../codex-chat/codexChatAccess';
 import { CodexChatStore } from '../codex-chat/codexChatStore';
 import { ChatWakeBusyError, ensureAutomationRoom, wakeChatRoom } from '../codex-chat/chatRoomWake';
+import { GenerationQueueService } from '../generationQueueService';
 import { actorFromRequester, type PostActor } from './postActor';
 import { BoardCallRooms, PostBotRuns, summonableProfiles, type BotRunRow } from './postBotRuns';
 import { announcePostChange, requirePostRow, PostCategoryStore, PostCommentStore, type CommentRow, type PostRow } from './postStore';
@@ -27,7 +27,6 @@ const MAX_PARALLEL = 3;
 const BUSY_RETRY_MS = 30_000;
 const BUSY_RETRIES = 10;
 const JOB_WAIT_MS = 20 * 60_000;
-const JOB_POLL_MS = 5_000;
 
 const running = new Map<number, { room: string; controller: AbortController; finished: Promise<unknown> }>();
 const attachments = new Map<AbortController, Promise<void>>();
@@ -191,16 +190,12 @@ function instructionFor(post: PostRow, trigger: CommentRow | null) {
 
 async function waitForGeneratedMedia(threadId: number, replyId: string | null | undefined, signal: AbortSignal): Promise<string[]> {
   if (!replyId) return [];
+  signal.throwIfAborted();
   const jobIds = (db().prepare('SELECT job_id FROM chat_generation_links WHERE thread_id = ? AND reply_id = ?').all(threadId, replyId) as Array<{ job_id: number }>).map((row) => row.job_id);
   if (jobIds.length === 0) return [];
-  const marks = jobIds.map(() => '?').join(',');
-  const deadline = Date.now() + JOB_WAIT_MS;
-  while (!signal.aborted && Date.now() < deadline) {
-    const open = count(`SELECT COUNT(*) AS count FROM generation_queue_jobs WHERE id IN (${marks}) AND status NOT IN ('completed', 'failed', 'cancelled')`, ...jobIds);
-    if (open === 0) break;
-    await delay(JOB_POLL_MS, undefined, { signal, ref: false });
-  }
+  await Promise.all(jobIds.map(id => GenerationQueueService.waitForTerminalJob(id, { timeoutMs: JOB_WAIT_MS, signal })));
   signal.throwIfAborted();
+  const marks = jobIds.map(() => '?').join(',');
   const images = (db().prepare(`SELECT composite_hash FROM api_generation_history WHERE queue_job_id IN (${marks}) AND generation_status = 'completed' AND composite_hash IS NOT NULL ORDER BY id`).all(...jobIds) as Array<{ composite_hash: string }>)
     .map((row) => `![](media:${row.composite_hash})`);
   const sounds = [...audioCandidatesByQueueJob(jobIds).values()].flat().map((id) => `![](audio:${id})`);

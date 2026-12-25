@@ -1499,6 +1499,34 @@ test('trusted plugins run a server module with their own data, hooks and tools',
     tasks.callPluginTask('chat-instructions', runner, 'cancel', { jobId: waiting.jobId })
     await until(() => tasks.callPluginTask('chat-instructions', runner, 'get', { jobId: waiting.jobId }).status === 'cancelled', 'processing cancelled')
 
+    const { RuntimeJobStore } = await import('../src/services/runtimeJobs/runtimeJobStore')
+    for (const id of ['task-lane-b', 'task-lane-c']) {
+      await registry.installPlugin(packageOf(folder, m => { m.id = id }, { 'server.mjs': module }))
+      await registry.setPluginEnabled(id, true, adminId)
+      await until(() => runtime.pluginServerStatus(id).state === 'ready', `${id} ready`)
+    }
+    const jobStatus = (job: { jobId: string }) => RuntimeJobStore.get(job.jobId)!.status
+    const waitOn = (pluginId: string, requestId: string) => tasks.callPluginTask(pluginId, runner, 'start', { requestId, data: { wait: true } })
+    const intervals = t.mock.method(globalThis, 'setInterval')
+    const laneA = waitOn('chat-instructions', 'lane-request-a'), laneB = waitOn('task-lane-b', 'lane-request-b')
+    const laneC = waitOn('task-lane-c', 'lane-request-c')
+    assert.deepEqual([laneA, laneB, laneC].map(jobStatus), ['running', 'running', 'queued'], 'a third plugin waits instead of failing')
+    assert.throws(() => waitOn('task-lane-c', 'lane-overlap-c'), (error: { status?: number }) => error.status === 429, 'a queued job still counts as the one job of its plugin')
+    await until(() => RuntimeJobStore.get(laneB.jobId)!.progress.processed === 25, 'lane job reached the module')
+    assert.ok(!intervals.mock.calls.some(call => call.arguments[1] === 1000), 'no per-second permission poll')
+    intervals.mock.restore()
+    await registry.setPluginEnabled('task-lane-b', false)
+    assert.equal(RuntimeJobStore.get(laneB.jobId)!.cancelRequested, true, 'disabling the plugin cancels its job at once')
+    await until(() => jobStatus(laneB) === 'cancelled' && jobStatus(laneC) === 'running', 'the freed lane slot runs the queued job')
+    await registry.setPluginEnabled('task-lane-b', true, adminId)
+    const queued = waitOn('task-lane-b', 'lane-request-queued')
+    assert.equal(jobStatus(queued), 'queued')
+    await registry.setPluginEnabled('task-lane-b', false)
+    assert.equal(jobStatus(queued), 'cancelled', 'a queued job of a disabled plugin never starts')
+    for (const id of ['task-lane-b', 'task-lane-c']) await registry.removePlugin(id)
+    tasks.callPluginTask('chat-instructions', runner, 'cancel', { jobId: laneA.jobId })
+    await until(() => [laneA, laneC].every(job => jobStatus(job) === 'cancelled'), 'lane jobs cancelled')
+
     const { FileStoreService, fileOwnerKey } = await import('../src/services/fileStoreService')
     const incoming = path.join(root, 'source.png')
     const sharp = (await import('sharp')).default

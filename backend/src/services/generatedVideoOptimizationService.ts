@@ -22,25 +22,26 @@ type OptimizationJob = {
 export class GeneratedVideoOptimizationService {
   private static activeDrain: Promise<void> | undefined;
   private static stopped = false;
-  private static timer: ReturnType<typeof setInterval> | undefined;
+  private static retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private static shutdownController: AbortController | null = null;
   private static readonly LEASE_MS = 5 * 60_000;
+  private static readonly MIN_RETRY_DELAY_MS = 5_000;
   private static readonly PLAYBACK_CACHE_LIMIT = 2_000;
   private static readonly PLAYBACK_CACHE_TTL_MS = 30_000;
   private static readonly playbackCache = new Map<string, { outputPath: string | null; expiresAt: number }>();
   private static playbackCacheDb?: typeof db;
 
   static start(): void {
-    if (this.timer) return;
     this.stopped = false;
-    this.timer = setInterval(() => this.kick(), 5_000);
-    this.timer.unref();
+    if (this.shutdownController?.signal.aborted) this.shutdownController = null;
     this.kick();
   }
 
   static async stopAndDrain(): Promise<void> {
     this.stopped = true;
-    clearInterval(this.timer);
-    this.timer = undefined;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.shutdownController?.abort();
     await this.activeDrain;
   }
 
@@ -59,9 +60,33 @@ export class GeneratedVideoOptimizationService {
 
   private static kick(): void {
     if (this.stopped || this.activeDrain) return;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
     this.activeDrain = this.drain()
       .catch((error) => console.warn('Generated video optimization worker failed:', error))
-      .finally(() => { this.activeDrain = undefined; });
+      .finally(() => {
+        this.activeDrain = undefined;
+        this.scheduleRetry();
+      });
+  }
+
+  /** Wake once for the next leased or paused row; an empty queue leaves no timer behind. */
+  private static scheduleRetry(): void {
+    if (this.stopped) return;
+    let delayMs = this.MIN_RETRY_DELAY_MS;
+    if (!SystemMaintenanceLockService.isExclusiveActive()) {
+      try {
+        // A row interrupted on its final attempt also needs a wake-up, so drain() can mark it failed.
+        const { next_at } = db.prepare(`SELECT MIN(lease_until) AS next_at FROM generated_video_optimizations
+          WHERE status IN ('pending', 'processing') AND (attempts < 3 OR status = 'processing')`).get() as { next_at: number | null };
+        if (next_at === null) return;
+        delayMs = Math.min(Math.max(next_at - Date.now(), this.MIN_RETRY_DELAY_MS), this.LEASE_MS);
+      } catch (error) {
+        console.warn('Generated video optimization retry lookup failed:', error);
+      }
+    }
+    this.retryTimer = setTimeout(() => this.kick(), delayMs);
+    this.retryTimer.unref();
   }
 
   private static outputDirectory(): string {
@@ -138,6 +163,7 @@ export class GeneratedVideoOptimizationService {
       return;
     }
     // An expired worker must never overwrite/delete a newer worker's successful rendition.
+    const shutdownSignal = (this.shutdownController ??= new AbortController()).signal;
     const outputPath = path.join(this.outputDirectory(), `${job.composite_hash}.${job.attempts}.mp4`);
     const heartbeat = setInterval(() => {
       try {
@@ -158,7 +184,7 @@ export class GeneratedVideoOptimizationService {
       };
       if (!await isCurrent()) throw new Error('Original media changed or was removed');
       const result = await VideoOptimizationService.transcodeToMp4(sourcePath, outputPath, {
-        crf: job.crf, audioBitrateKbps: job.audio_bitrate, logLabel: 'background playback copy',
+        crf: job.crf, audioBitrateKbps: job.audio_bitrate, logLabel: 'background playback copy', signal: shutdownSignal,
       });
       if (!await isCurrent()) throw new Error('Original media changed during optimization');
       if (result.fileSize >= job.source_size) {
@@ -180,6 +206,12 @@ export class GeneratedVideoOptimizationService {
       MediaPostprocessVisibilityService.publishLinkedGenerationHistoryEvents([job.composite_hash]);
     } catch (error) {
       await fs.promises.unlink(outputPath).catch(() => undefined);
+      if (this.stopped || shutdownSignal.aborted) {
+        // Shutdown is not an encoding failure: hand the attempt back for the next start.
+        db.prepare(`UPDATE generated_video_optimizations SET status = 'pending', attempts = MAX(0, attempts - 1), lease_until = 0
+          WHERE composite_hash = ? AND status = 'processing' AND attempts = ?`).run(job.composite_hash, job.attempts);
+        return;
+      }
       db.prepare(`UPDATE generated_video_optimizations SET status = ?, lease_until = ?, last_error = ? WHERE composite_hash = ? AND attempts = ?`)
         .run(job.attempts >= 3 ? 'failed' : 'pending', Date.now() + 30_000,
           (error instanceof Error ? error.message : String(error)).slice(0, 1000), job.composite_hash, job.attempts);

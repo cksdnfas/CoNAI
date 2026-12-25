@@ -2,13 +2,12 @@ import { GenerationQueueModel } from '../../models/GenerationQueue'
 import type { GenerationQueueJobListRecord, GenerationQueueJobStatus } from '../../types/generationQueue'
 import { GenerationQueueService } from '../generationQueueService'
 import { isTerminalQueueStatus } from '../generation-queue/queueTerminalWaiters'
-import { abortableDelay, GraphAbortError } from './execution-abort'
+import { GraphAbortError } from './execution-abort'
 import { type ExecutionContext } from './shared'
 
 // 취소 문구의 원본은 leaf 인 execution-abort.ts 다. 계약 스크립트와 기존 호출부가 쓰는 import 경로는 그대로 둔다.
 export { GRAPH_EXECUTION_CANCELLED_MESSAGE } from './execution-abort'
 
-const QUEUE_POLL_INTERVAL_MS = 1500
 const QUEUE_TERMINAL_WAIT_TIMEOUT_MS = 15000
 
 export function isGraphQueueTerminalStatus(status: GenerationQueueJobStatus) {
@@ -59,40 +58,18 @@ export async function waitForGraphQueueCompletion(params: {
   jobId: number
   cancellationMessage: string
 }) {
-  let terminalWait: Promise<GenerationQueueJobListRecord | null> | null = null
-
-  while (true) {
-    if (params.context.signal.aborted || params.context.shouldCancel?.()) {
-      // 버려지는 terminal waiter 가 나중에 reject 해도 unhandled 로 남지 않게 먼저 흡수한다.
-      void terminalWait?.catch(() => undefined)
-      await requestGraphQueueCancellation(params.jobId)
-      throw new GraphAbortError({ ...(params.context.getAbortReason() ?? { kind: 'user_cancel' }), nodeId: params.nodeId })
+  const { context, jobId } = params
+  const { signal } = context
+  while (!signal?.aborted && !context.shouldCancel?.()) {
+    const job = await GenerationQueueService.waitForTerminalJob(jobId, { timeoutMs: QUEUE_TERMINAL_WAIT_TIMEOUT_MS, signal })
+    if (signal?.aborted) break
+    // A missing row resolves immediately, so retry only while the job still exists.
+    if (job === null && !GenerationQueueModel.findListRecordById(jobId)) {
+      throw new Error(`Queue job ${jobId} no longer exists, so its result can never arrive`)
     }
-
-    terminalWait ??= GenerationQueueService.waitForTerminalJob(params.jobId, { timeoutMs: QUEUE_TERMINAL_WAIT_TIMEOUT_MS })
-    const job = await Promise.race([
-      terminalWait,
-      // abort 시 폴링 간격을 기다리지 않고 즉시 깨어나 상단의 취소 분기로 돌아간다.
-      abortableDelay(QUEUE_POLL_INTERVAL_MS, params.context.signal).then(() => undefined),
-    ])
-
-    if (job === undefined) {
-      continue
-    }
-
-    terminalWait = null
-    if (job === null) {
-      // null 은 대기 시간 초과·큐 서비스 정지·행 없음 중 하나다. 행이 없으면 다음 대기도 즉시 null 로 끝나
-      // 타이머 없이 도는 루프가 되므로 여기서 노드를 실패시킨다. 나머지는 다음 대기가 타이머로 막힌다.
-      if (!GenerationQueueModel.findListRecordById(params.jobId)) {
-        throw new Error(`Queue job ${params.jobId} no longer exists, so its result can never arrive`)
-      }
-      continue
-    }
-
-    const completedJob = resolveGraphQueueTerminalJob(job, params.jobId)
-    if (completedJob) {
-      return completedJob as GenerationQueueJobListRecord
-    }
+    if (job && resolveGraphQueueTerminalJob(job, jobId)) return job
   }
+
+  await requestGraphQueueCancellation(jobId)
+  throw new GraphAbortError({ ...(context.getAbortReason() ?? { kind: 'user_cancel' }), nodeId: params.nodeId })
 }

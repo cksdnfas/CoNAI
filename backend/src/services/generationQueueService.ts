@@ -339,7 +339,7 @@ export class GenerationQueueService {
   }
 
   /** Wait for a queue job to reach a terminal state without per-consumer DB polling. */
-  static waitForTerminalJob(id: number, options?: { timeoutMs?: number }) {
+  static waitForTerminalJob(id: number, options?: { timeoutMs?: number; signal?: AbortSignal }) {
     return this.terminalJobWaiters.waitFor(id, options)
   }
 

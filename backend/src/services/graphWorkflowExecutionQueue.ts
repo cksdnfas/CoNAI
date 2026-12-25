@@ -5,7 +5,10 @@ import { GenerationQueueModel } from '../models/GenerationQueue'
 import { GraphExecutionModel } from '../models/GraphExecution'
 import { GraphWorkflowModel, getGraphWorkflowRevision } from '../models/GraphWorkflow'
 import { ModuleDefinitionModel, getModuleDefinitionRevision } from '../models/ModuleDefinition'
-import { GraphWorkflowExecutor, recordFailedGraphRun } from './graphWorkflowExecutor'
+import { GraphWorkflowExecutor, recordFailedGraphRun, RUNNING_EXECUTION_RESTART_MESSAGE } from './graphWorkflowExecutor'
+import { isTerminalQueueStatus } from './generation-queue/queueTerminalWaiters'
+import { subscribeToRuntimeEvents } from './runtime-events/runtimeEventBus'
+import type { QueueJobEventPayload } from '../types/runtimeEvents'
 import { settingsService } from './settingsService'
 import { getGenerationQueueServerCapacity } from './generationQueueRouting'
 import { parseGraphWorkflowRecord, parseModuleDefinition } from './graph-workflow-executor/shared'
@@ -62,7 +65,7 @@ type StartupRecoverySnapshot = InterruptedExecutionRecoverySummary & {
 
 type ReservationLane = GraphNodeLane | 'other'
 
-export const RUNNING_EXECUTION_RESTART_MESSAGE = 'Backend restarted while this graph execution was running. Re-run is required.'
+export { RUNNING_EXECUTION_RESTART_MESSAGE }
 const STRANDED_RUNNING_EXECUTION_MESSAGE = 'Execution process is no longer active. Re-run is required.'
 const OTHER_PROCESS_RUNNING_EXECUTION_MESSAGE = 'Execution is running in another process. Cancel it from the worker process.'
 const QUEUE_RECHECK_INTERVAL_MS = 5000
@@ -142,6 +145,7 @@ export class GraphWorkflowExecutionQueue {
   private static runningJobPromises = new Map<number, Promise<void>>()
   private static cancelRequestedExecutionIds = new Set<number>()
   private static processRetryTimer: NodeJS.Timeout | null = null
+  private static unsubscribeFromQueue: (() => void) | null = null
   private static lastStartupRecovery: StartupRecoverySnapshot | null = null
   private static reservationLaneCache = new Map<string, Set<ReservationLane>>()
 
@@ -158,6 +162,11 @@ export class GraphWorkflowExecutionQueue {
       recoveredAt: new Date().toISOString(),
     }
     this.initialized = true
+    this.unsubscribeFromQueue = subscribeToRuntimeEvents(event => {
+      if (event.name !== 'queue.job.status') return
+      const job = event.payload as QueueJobEventPayload
+      if (isTerminalQueueStatus(job?.status) && GraphExecutionModel.hasQueued('schedule')) this.processQueue()
+    })
     console.log(`🧩 Graph workflow execution queue ready (queued_backlog=${recovery.queuedBacklog}, failed_running=${recovery.failedRunning})`)
     this.processQueue()
     return true
@@ -167,11 +176,13 @@ export class GraphWorkflowExecutionQueue {
   static async stop() {
     const wasInitialized = this.initialized
     this.initialized = false
+    this.unsubscribeFromQueue?.()
+    this.unsubscribeFromQueue = null
     this.clearProcessRetry()
 
     for (const executionId of this.runningJobs.keys()) {
       this.cancelRequestedExecutionIds.add(executionId)
-      requestGraphExecutionAbort(executionId, { kind: 'shutdown' })
+      requestGraphExecutionAbort(executionId, { kind: 'shutdown', message: RUNNING_EXECUTION_RESTART_MESSAGE })
     }
 
     await Promise.allSettled([...this.runningJobPromises.values()])
@@ -489,7 +500,7 @@ export class GraphWorkflowExecutionQueue {
   }
 
   /** Start queued executions while manual and reservation policies allow it. */
-  private static processQueue() {
+  static processQueue() {
     if (!this.initialized) {
       // start() 하지 않은 프로세스는 잡을 claim 하지 않는다. 실행은 큐를 소유한 프로세스에서만 일어난다.
       return

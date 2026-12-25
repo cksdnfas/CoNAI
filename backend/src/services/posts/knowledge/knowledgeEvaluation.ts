@@ -334,6 +334,7 @@ async function evaluateRequest(ctx:RuntimeJobContext<{requestId:string;lease:str
     }).immediate();
     return {status:committed?'completed':rowById(requestId)?.status??'cancelled'};
   } catch(error) {
+    if(ctx.abortReason==='shutdown') return;
     const diagnostic=evaluationFailure(error);
     db().prepare(`UPDATE post_evaluation_requests SET failure_diagnostic_json=?,failure_diagnostic_expires_at=? WHERE id=? AND status='running' AND lease_token=?`)
       .run(JSON.stringify(diagnostic),new Date(Date.now()+settings.diagnosticRetentionDays*86_400_000).toISOString(),requestId,lease);

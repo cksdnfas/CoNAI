@@ -250,10 +250,11 @@ type WrittenJob = {
   reply: string
   focus: string
   afterReply: boolean
+  signal: AbortSignal
 }
 
 /** One picture's prompt, written with the preset's guide by a call of its own, then queued. Returns the queued job. */
-async function writeAndQueue({ context, thread, profile, preset, toolName, messages: history, reply, focus, afterReply }: WrittenJob) {
+async function writeAndQueue({ context, thread, profile, preset, toolName, messages: history, reply, focus, afterReply, signal }: WrittenJob) {
   const writer = writerOf(profile)
   if (!writer) throw new Error('프롬프트를 쓸 모델이 없어. 프로필의 대화 모델이나 기본 모델을 정해줘.')
   const { shape, problem } = presetInputShape(preset)
@@ -293,7 +294,7 @@ async function writeAndQueue({ context, thread, profile, preset, toolName, messa
     const messages: ChatCompletionMessage[] = refused
       ? [...request.messages, { role: 'assistant', content: refused.answer || '(empty)' }, { role: 'user', content: `That answer was refused: ${refused.reason}\nAnswer again with one corrected JSON object and nothing else.` }]
       : request.messages
-    const answer = await completeChat({ ...request.target, promptCacheMarks: false }, messages, new AbortController().signal, { purpose: 'image_prompt', profileId: profile.id, threadId: thread.id })
+    const answer = await completeChat({ ...request.target, promptCacheMarks: false }, messages, signal, { purpose: 'image_prompt', profileId: profile.id, threadId: thread.id })
     const parsed = z.object(shape).safeParse(parseWriterAnswer(answer))
     if (parsed.success) args = parsed.data
     else refused = { answer: stripThinking(answer).trim(), reason: z.prettifyError(parsed.error).replace(/\s+/g, ' ') }
@@ -317,10 +318,10 @@ export async function writeEarlyPresetJob(context: McpRequestContext, preset: Ch
   const thread = chat ? CodexChatStore.findThreadById(chat.threadId) : null
   const profile = chat ? ChatProfileStore.find(chat.profileId, chat.threadId) : null
   if (!thread || !profile) throw new Error('채팅 안에서만 쓸 수 있어.')
-  return writeAndQueue({ context, thread, profile, preset, toolName, messages: CodexChatStore.listContextMessages({ threadId: thread.id }, WRITER_HISTORY), reply: '', focus: scene, afterReply: false })
+  return writeAndQueue({ context, thread, profile, preset, toolName, messages: CodexChatStore.listContextMessages({ threadId: thread.id }, WRITER_HISTORY), reply: '', focus: scene, afterReply: false, signal: ChatGenerationPromptingService.shutdownSignal() })
 }
 
-async function runDeferred(row: DeferredGenerationRow) {
+async function runDeferred(row: DeferredGenerationRow, signal: AbortSignal) {
   const context = JSON.parse(row.context) as McpRequestContext
   const thread = CodexChatStore.findThreadById(row.thread_id)
   const profile = context.chatContext ? ChatProfileStore.find(context.chatContext.profileId, context.chatContext.threadId) : null
@@ -330,7 +331,7 @@ async function runDeferred(row: DeferredGenerationRow) {
   requireMcpToolAccess(context, row.tool_name, {}, 'after-reply')
   const saved = await savedReply(row)
   if (!saved || saved.reply.status !== 'completed') throw new DeferredSkip('답변이 끝까지 저장되지 않았어.')
-  const queued = await writeAndQueue({ context, thread, profile, preset, toolName: row.tool_name, messages: saved.messages, reply: replyText(saved.reply), focus: row.focus, afterReply: true })
+  const queued = await writeAndQueue({ context, thread, profile, preset, toolName: row.tool_name, messages: saved.messages, reply: replyText(saved.reply), focus: row.focus, afterReply: true, signal })
   return (queued as { id?: number } | null)?.id
 }
 
@@ -338,9 +339,15 @@ async function runDeferred(row: DeferredGenerationRow) {
 export class ChatGenerationPromptingService {
   private static unsubscribe: (() => void) | null = null
   private static running = new Map<string, Promise<void>>()
+  private static shutdownController: AbortController | null = null
+
+  static shutdownSignal() {
+    return (this.shutdownController ??= new AbortController()).signal
+  }
 
   static start() {
     if (this.unsubscribe) return
+    if (this.shutdownController?.signal.aborted) this.shutdownController = null
     ChatDeferredGenerationStore.failInterrupted()
     this.unsubscribe = onChatReplyFinished((context) => { if (context.replyId) this.schedule(context.replyId) })
     for (const replyId of ChatDeferredGenerationStore.pendingReplies()) this.schedule(replyId)
@@ -355,13 +362,17 @@ export class ChatGenerationPromptingService {
   }
 
   private static async process(replyId: string) {
+    const signal = this.shutdownSignal()
     for (const row of ChatDeferredGenerationStore.pendingFor(replyId)) {
+      if (signal.aborted) return
       if (!ChatDeferredGenerationStore.claim(row.id)) continue
       announce(row)
       try {
-        const jobId = await runDeferred(row)
+        const jobId = await runDeferred(row, signal)
         ChatDeferredGenerationStore.settle(row.id, 'queued', { jobId })
       } catch (error) {
+        // Left as 'writing': failInterrupted() reports it at the next start, and untouched requests stay pending.
+        if (signal.aborted) return
         const message = error instanceof Error ? error.message : String(error)
         ChatDeferredGenerationStore.settle(row.id, error instanceof DeferredSkip ? 'skipped' : 'failed', { error: message })
       }
@@ -372,6 +383,8 @@ export class ChatGenerationPromptingService {
   static async stop() {
     this.unsubscribe?.()
     this.unsubscribe = null
+    const controller = (this.shutdownController ??= new AbortController())
+    controller.abort()
     await Promise.allSettled([...this.running.values()])
   }
 }

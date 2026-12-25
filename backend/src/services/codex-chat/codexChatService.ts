@@ -1135,16 +1135,22 @@ export async function runCodexOrderTurn(params: {
   }
 }
 
+// GroupChatService imports this module. Resolve it only when inspecting a live room.
+function groupChatService() {
+  return (require('./groupChatService') as typeof import('./groupChatService')).GroupChatService
+}
+
 export const CodexChatService = {
   isRunning(threadId: number) {
-    return deletingThreads.has(threadId) || startingThreads.has(threadId) || Boolean(findActiveTurn(threadId)) || LlmChatService.isRunning(threadId)
+    return deletingThreads.has(threadId) || startingThreads.has(threadId) || Boolean(findActiveTurn(threadId))
+      || isChatOrderRunning(threadId) || LlmChatService.isRunning(threadId) || groupChatService().isRunning(threadId)
   },
-  /** Await actual preparation/reply/order completion without interrupting it or polling. */
+  /** Await preparation, replies, orders and group runs without interrupting them or polling. */
   async waitUntilIdle(threadId: number, signal?: AbortSignal) {
     for (;;) {
       signal?.throwIfAborted()
       const finished = startingFinished.get(threadId)?.promise ?? findActiveTurn(threadId)?.turn.finished
-        ?? LlmChatService.replyFinished(threadId) ?? chatOrderFinished(threadId)
+        ?? LlmChatService.replyFinished(threadId) ?? chatOrderFinished(threadId) ?? groupChatService().runFinished(threadId)
       if (!finished) return
       let abort: (() => void) | undefined
       try {
@@ -1160,7 +1166,7 @@ export const CodexChatService = {
   /** Snapshot only the work active now; later unrelated turns cannot extend this wait. */
   captureRunningCompletion(threadId: number) {
     const promises = [startingFinished.get(threadId)?.promise, findActiveTurn(threadId)?.turn.finished,
-      LlmChatService.replyFinished(threadId), chatOrderFinished(threadId)].filter(promise => promise !== undefined)
+      LlmChatService.replyFinished(threadId), chatOrderFinished(threadId), groupChatService().runFinished(threadId)].filter(promise => promise !== undefined)
     return Promise.allSettled(promises).then(() => undefined)
   },
 

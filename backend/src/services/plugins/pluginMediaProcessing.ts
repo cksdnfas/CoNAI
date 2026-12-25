@@ -10,7 +10,6 @@ import { workspaceTarget } from '../workspaceService'
 import { PluginFolder } from './pluginFolder'
 import { requireRequesterRight } from '../../middleware/featureAccess'
 import { RuntimeJobRunner } from '../runtimeJobs/runtimeJobRunner'
-import { RuntimeJobConflictError } from '../runtimeJobs/runtimeJobStore'
 import { runtimePaths } from '../../config/runtimePaths'
 import { saveSpriteOutputToLibrary } from '../sprite/spriteLibrary'
 import { runAudioFfmpeg } from '../audio/audioFfmpeg'
@@ -68,9 +67,13 @@ function requireProposal(id: string, caller: PluginCaller) {
   if (!row || row.expires_at <= Date.now()) throw new PluginError('검토가 만료됐어.', 410)
   const proposal = JSON.parse(row.body) as PluginMediaProposal
   if (proposal.source !== 'media') throw new PluginError('미디어 처리 검토가 아니야.')
+  proposalInstance(proposal, caller)
+  return { row, proposal }
+}
+function proposalInstance(proposal: PluginMediaProposal, caller: PluginCaller) {
   const instance = access(proposal.instanceId, caller, proposal.operation.kind)
   if (proposal.projectId !== instance.workspace.id) throw new PluginError('프로젝트가 달라.', 403)
-  return { row, proposal, instance }
+  return instance
 }
 async function validate(proposal: PluginMediaProposal, caller: PluginCaller) {
   const source = await mediaTarget(proposal.instanceId, proposal.sourceTarget, caller, proposal.sourceRevision)
@@ -84,18 +87,22 @@ export async function approvePluginMedia(id: string, caller: PluginCaller) {
   return { applied: false, approval: issueProposalApproval(id) }
 }
 // Session credentials stay in memory. Interrupted jobs fail on restart; they are never silently replayed.
-const callers = new Map<string, PluginCaller>()
+// Keyed by the params object the runner holds, so a job cancelled while queued frees its entry. The approved proposal
+// travels along because its review row may expire while the job waits in the queue.
+type Params = { proposalId: string }
+const approved = new WeakMap<Params, { caller: PluginCaller; proposal: PluginMediaProposal }>()
 let registered = false
 function registerHandler() {
   if (registered) return
   registered = true
-  // One media job per account at a time: crops and audio extraction are heavy, but one person's job must not hold up everyone's.
-  RuntimeJobRunner.register<{ proposalId: string; owner?: string }, unknown>({ kind: 'plugin-media', singletonKey: params => `plugin-media:${params.owner ?? 'any'}`, handler: async ctx => {
-    const caller = callers.get(ctx.params.proposalId)
-    if (!caller) throw new PluginError('연결이 종료됐어. 결과를 확인한 뒤 다시 요청해줘.', 410)
+  // Crops and audio extraction are heavy: two run at once, the rest wait their turn.
+  RuntimeJobRunner.register<Params, unknown>({ kind: 'plugin-media', lane: 'plugin-media', maxConcurrent: 2, singletonKey: params => `plugin-media:${params.proposalId}`, handler: async ctx => {
+    const approval = approved.get(ctx.params)
+    if (!approval) throw new PluginError('연결이 종료됐어. 결과를 확인한 뒤 다시 요청해줘.', 410)
+    const { caller, proposal } = approval
     let temporary: string | undefined
     try {
-      const { proposal, instance } = requireProposal(ctx.params.proposalId, caller)
+      const instance = proposalInstance(proposal, caller)
       const source = await validate(proposal, caller), operation = proposal.operation
       ctx.flush({ total: 1, phase: 'processing', currentLabel: proposal.target })
       ctx.throwIfCancelled()
@@ -128,7 +135,6 @@ function registerHandler() {
       ctx.flush({ processed: 1, succeeded: 1 })
       return { reference, target: proposal.target, link }
     } finally {
-      callers.delete(ctx.params.proposalId)
       if (temporary) await fs.promises.unlink(temporary).catch(() => undefined)
     }
   } })
@@ -142,17 +148,13 @@ export async function applyPluginMedia(id: string, approval: string, caller: Plu
   state = requireProposal(id, caller)
   if (state.row.approval_hash !== hash(approval)) throw new PluginError('승인이 변경됐어.', 409)
   if (state.row.result) return JSON.parse(state.row.result)
-  registerHandler(); callers.set(id, caller)
-  try {
-    const job = RuntimeJobRunner.start('plugin-media', { proposalId: id, owner: String(caller.requester.accountId ?? 'bootstrap') }, { requestedByAccountId: caller.requester.accountId, total: 1 })
-    const result = { jobId: job.jobId }
-    pluginDb().prepare('UPDATE plugin_proposals SET result=? WHERE id=?').run(JSON.stringify(result), id)
-    return result
-  } catch (error) {
-    callers.delete(id)
-    if (error instanceof RuntimeJobConflictError) throw new PluginError('내 다른 확장 미디어 작업이 진행 중이야. 완료 후 같은 검토 카드에서 다시 적용해줘.', 409)
-    throw error
-  }
+  registerHandler()
+  const params: Params = { proposalId: id }
+  approved.set(params, { caller, proposal: state.proposal })
+  const job = RuntimeJobRunner.start('plugin-media', params, { requestedByAccountId: caller.requester.accountId, total: 1 })
+  const result = { jobId: job.jobId }
+  pluginDb().prepare('UPDATE plugin_proposals SET result=? WHERE id=?').run(JSON.stringify(result), id)
+  return result
 }
 export function dismissPluginMedia(id: string, caller: PluginCaller) {
   const { row } = requireProposal(id, caller)

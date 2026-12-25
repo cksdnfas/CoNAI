@@ -36,7 +36,6 @@ export class AutoScanScheduler {
   private static phase2Timer: NodeJS.Timeout | null = null;
   private static phase3Timer: NodeJS.Timeout | null = null;
   private static isRunning = false;
-  private static isPhase2Running = false;
   private static activeRuns = new Set<Promise<void>>();
 
   private static track(task: Promise<void>): Promise<void> {
@@ -79,40 +78,17 @@ export class AutoScanScheduler {
         this.isRunning = false;
       }
     };
-    this.cronTask = cron.schedule('* * * * *', () => this.track(runScan()));
-
-    // Phase 2 백그라운드 처리 스케줄러 (초 단위로 동작)
-    // 사용자 설정 제거 -> 1초로 고정
-    const phase2IntervalMs = 1000;
-
-    const runPhase2 = async () => {
-      // 중복 실행 방지 락
-      if (this.isPhase2Running) {
-        return;
-      }
-
-      this.isPhase2Running = true;
-
-      try {
-        // 매초 도는 게이트이므로 COUNT(*) 대신 존재 여부만 확인한다(백로그가
-        // 클수록 COUNT 비용이 커져 이벤트 루프를 그만큼 잡는다).
-        if (BackgroundProcessorService.hasUnprocessedFiles()) {
-          try {
-            await BackgroundProcessorService.processUnhashedImages();
-          } catch (error) {
-            console.error('❌ 백그라운드 처리 중 오류 발생:', error);
-          }
-        }
-      } finally {
-        this.isPhase2Running = false;
-      }
-    };
+    const runPhase2 = async () => BackgroundProcessorService.triggerHashGeneration({ quietIfIdle: true });
+    this.cronTask = cron.schedule('* * * * *', () => {
+      void this.track(runScan());
+      // 배치 도중 등록된 파일과 재시도 시각이 지난 파일은 배치 체인이 다시 잡지 않으므로 여기서 이어받는다.
+      if (!this.phase2Timer) void this.track(runPhase2());
+    });
 
     // 첫 배치는 기동 직후 워처 초기화·정적 리소스 로딩과 겹치지 않게 잠시 미룬다.
-    // setTimeout/setInterval 핸들은 stop() 의 clearInterval 로 함께 정리된다.
     this.phase2Timer = setTimeout(() => {
+      this.phase2Timer = null;
       void this.track(runPhase2());
-      this.phase2Timer = setInterval(() => this.track(runPhase2()), phase2IntervalMs);
     }, PHASE2_STARTUP_DELAY_MS);
 
     // Phase 3 파일 검증 스케줄러 (초 단위로 동작, 활성화 시만)
@@ -150,7 +126,7 @@ export class AutoScanScheduler {
     // 파일 검증 스케줄러 시작
     startFileVerification();
 
-    console.log('🤖 Auto-scan scheduler ready (scan: 60s, background: 1s)');
+    console.log('🤖 Auto-scan scheduler ready (scan: 60s)');
   }
 
   /**
@@ -168,7 +144,7 @@ export class AutoScanScheduler {
     }
 
     if (this.phase2Timer) {
-      clearInterval(this.phase2Timer);
+      clearTimeout(this.phase2Timer);
       this.phase2Timer = null;
     }
 

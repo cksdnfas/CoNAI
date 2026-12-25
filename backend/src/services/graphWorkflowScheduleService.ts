@@ -5,6 +5,7 @@ import { GraphWorkflowModel } from '../models/GraphWorkflow'
 import type {
   GraphWorkflowScheduleRecord,
   GraphWorkflowScheduleStatus,
+  GraphWorkflowScheduleUpdateData,
   GraphWorkflowUpdateData,
 } from '../types/moduleGraph'
 import { GraphWorkflowExecutionQueue, RUNNING_EXECUTION_RESTART_MESSAGE } from './graphWorkflowExecutionQueue'
@@ -200,26 +201,38 @@ export class GraphWorkflowScheduleService {
 
   /** Validate one due schedule and enqueue the configured number of next executions when allowed. */
   private static async handleDueSchedule(due: DueGraphWorkflowSchedule, now: Date) {
+    const change = getUserSettingsDb().transaction(() => this.claimDueSchedule(due, now)).immediate()
+    if (!change) return
+    GraphWorkflowScheduleModel.publishChanges([due.id])
+    change.afterCommit?.()
+  }
+
+  private static claimDueSchedule(due: DueGraphWorkflowSchedule, now: Date) {
+    // Advancing a recurring schedule's next_run_at alone does not change its editor revision.
     const schedule = GraphWorkflowScheduleModel.findCurrentDue(due)
     if (!schedule) return
+    const update = (data: GraphWorkflowScheduleUpdateData, afterCommit?: () => void) => {
+      if (!GraphWorkflowScheduleModel.writeUpdate(schedule.id, data, schedule.revision)) {
+        throw new Error(`Schedule ${schedule.id} changed during reservation`)
+      }
+      return { afterCommit }
+    }
+
     if (schedule.workflow_version == null) {
-      GraphWorkflowScheduleModel.update(schedule.id, {
+      return update({
         status: 'paused',
         stop_reason_code: 'workflow_missing',
         stop_reason_message: '연결된 워크플로우가 더 이상 없어.',
         next_run_at: null,
-      }, schedule.revision)
-      return
+      })
     }
 
     if (schedule.confirmed_graph_version != null && schedule.workflow_version !== schedule.confirmed_graph_version) {
-      GraphWorkflowScheduleModel.update(schedule.id, {
+      return update({
         status: 'paused',
         stop_reason_code: 'workflow_changed',
         stop_reason_message: '워크플로우가 바뀌어서 다시 시작 전에 검토가 필요해.',
-      }, schedule.revision)
-      GraphWorkflowExecutionQueue.cancelQueuedByScheduleIds([schedule.id])
-      return
+      }, () => GraphWorkflowExecutionQueue.cancelQueuedByScheduleIds([schedule.id]))
     }
 
     const executionSummary = GraphExecutionModel.countStatusesByScheduleIds([schedule.id]).get(schedule.id) ?? {
@@ -234,23 +247,21 @@ export class GraphWorkflowScheduleService {
     // A run cut off by a server restart is not the workflow failing; the schedule goes on.
     const lastRunFailed = schedule.last_status === 'failed' && schedule.last_error !== RUNNING_EXECUTION_RESTART_MESSAGE
     if (lastRunFailed && (schedule.failure_policy ?? 'stop') !== 'continue') {
-      GraphWorkflowScheduleModel.update(schedule.id, {
+      return update({
         status: 'error_stopped',
         stop_reason_code: 'execution_failed',
         stop_reason_message: schedule.last_error || '예약 실행에 실패했어.',
         next_run_at: null,
-      }, schedule.revision)
-      return
+      })
     }
 
     if (schedule.max_run_count !== null && schedule.max_run_count !== undefined && reservedRunCount >= schedule.max_run_count) {
-      GraphWorkflowScheduleModel.update(schedule.id, {
+      return update({
         status: 'completed',
         stop_reason_code: 'max_run_count_reached',
         stop_reason_message: '최대 예약 횟수에 도달했어.',
         next_run_at: null,
-      }, schedule.revision)
-      return
+      })
     }
 
     // Saved before accounts were recorded: keeps running without one, as it always did.
@@ -259,32 +270,31 @@ export class GraphWorkflowScheduleService {
       // Saving a schedule only needs sign-in, so running it only needs the account to still be active.
       : resolveAutomationRunAs(schedule.run_as_account_id, [])
     if (runAs && !runAs.ok) {
-      GraphWorkflowScheduleModel.update(schedule.id, {
+      return update({
         status: 'paused',
         stop_reason_code: runAs.code,
         stop_reason_message: runAs.message,
         next_run_at: null,
-      }, schedule.revision)
-      return
+      })
     }
 
     if (schedule.schedule_type !== 'once' && activeOverlapCount > 0) {
       const deferredNextRunAt = GraphWorkflowScheduleService.buildInitialNextRunAt({ ...timingOf(schedule), now })
 
-      GraphWorkflowScheduleModel.update(schedule.id, {
+      return update({
         status: 'active',
         next_run_at: deferredNextRunAt,
         stop_reason_code: null,
         stop_reason_message: null,
-      }, schedule.revision)
-      return
+      })
     }
 
     const nextRunAt = followingRunAt(timingOf(schedule), schedule.next_run_at, now)
-    const { execution_ids: executionIds } = enqueueScheduleRuns({
+    const { execution_ids: executionIds, dispatch } = enqueueScheduleRuns({
       scheduleId: schedule.id, workflowId: schedule.graph_workflow_id, inputValues: parseStoredScheduleInputValues(schedule.input_values),
       requestedCount: normalizeRunEnqueueCount(schedule.run_enqueue_count), maxRunCount: schedule.max_run_count,
       reservedRunCount, requestedByAccountId: runAs?.ok ? runAs.requester.accountId : null,
+      deferDispatch: { workflowVersion: schedule.workflow_version },
     })
 
     const nextStatus: GraphWorkflowScheduleStatus = schedule.schedule_type === 'once'
@@ -303,13 +313,13 @@ export class GraphWorkflowScheduleService {
         ? '최대 예약 횟수에 도달했어.'
         : null
 
-    GraphWorkflowScheduleModel.update(schedule.id, {
+    return update({
       status: nextStatus,
       last_execution_id: executionIds.at(-1) ?? schedule.last_execution_id ?? null,
       last_enqueued_at: executionIds.length > 0 ? now.toISOString() : schedule.last_enqueued_at ?? null,
       next_run_at: nextStatus === 'completed' ? null : nextRunAt,
       stop_reason_code: completionReasonCode,
       stop_reason_message: completionReasonMessage,
-    }, schedule.revision)
+    }, dispatch)
   }
 }

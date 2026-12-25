@@ -181,31 +181,47 @@ export class BackgroundQueueService {
   private static readonly MAX_RETRIES = 3;
   private static readonly MAX_QUEUED_METADATA_TASKS = 2000;
   private static readonly MAX_QUEUED_PROMPT_TASKS = 2000;
+  private static readonly RECOVERY_BATCH_SIZE = 50;
   private static readonly BATCH_SIZE = resolveBackgroundQueueBatchSize(); // 동시 처리 작업 수
 
   /** Pending metadata survives a restart; failed extraction stays private instead of becoming public. */
   static startMetadataRecovery(): void {
-    if (this.stopping || this.recoveryTimer) return;
-    const recover = () => {
-      if (this.metadataTasks.size >= this.MAX_QUEUED_METADATA_TASKS) return;
-      try {
+    if (this.stopping) return;
+    this.recoverPendingMetadata();
+  }
+
+  private static recoverPendingMetadata(): void {
+    let more = true;
+    try {
+      if (this.metadataTasks.size < this.MAX_QUEUED_METADATA_TASKS) {
         const rows = db.prepare(`SELECT mm.composite_hash, f.original_file_path AS file_path
           FROM media_metadata mm JOIN image_files f ON f.id = (
             SELECT candidate.id FROM image_files candidate WHERE candidate.composite_hash = mm.composite_hash
               AND candidate.file_status = 'active' AND candidate.original_file_path IS NOT NULL
               ORDER BY candidate.last_verified_date DESC, candidate.id DESC LIMIT 1
-          ) WHERE mm.metadata_extraction_status = 'pending' LIMIT 50`).all() as Array<{ composite_hash: string; file_path: string }>;
+          ) WHERE mm.metadata_extraction_status = 'pending' LIMIT ?`).all(this.RECOVERY_BATCH_SIZE) as Array<{ composite_hash: string; file_path: string }>;
         for (const row of rows) {
           if (this.metadataTasks.size >= this.MAX_QUEUED_METADATA_TASKS) break;
           this.addMetadataExtractionTask(row.file_path, row.composite_hash);
         }
-      } catch (error) {
-        logger.warn('Pending metadata recovery failed', error);
+        more = rows.length === this.RECOVERY_BATCH_SIZE || this.metadataTasks.size >= this.MAX_QUEUED_METADATA_TASKS;
       }
-    };
-    this.recoveryTimer = setInterval(recover, 30_000);
+    } catch (error) {
+      logger.warn('Pending metadata recovery failed', error);
+    }
+    if (more) {
+      this.armMetadataRecovery();
+    } else {
+      clearInterval(this.recoveryTimer);
+      this.recoveryTimer = undefined;
+    }
+  }
+
+  /** Poll only while pending rows may exist outside the queue. */
+  private static armMetadataRecovery(): void {
+    if (this.stopping || this.recoveryTimer) return;
+    this.recoveryTimer = setInterval(() => this.recoverPendingMetadata(), 30_000);
     this.recoveryTimer.unref();
-    recover();
   }
 
   private static taskKey(filePath: string, compositeHash: string): string {
@@ -243,6 +259,7 @@ export class BackgroundQueueService {
     if (this.extractions.has(key) || this.metadataTasks.has(key)) return;
     // Pending rows are picked up by recovery. Count active tasks too so retries retain their slot.
     if (this.metadataTasks.size >= this.MAX_QUEUED_METADATA_TASKS) {
+      this.armMetadataRecovery();
       // Rematch and duplicate backfill can target completed rows. Marking them pending would
       // change the first-import metadata protection in extract(). Keep only those keys in SQLite.
       if (!db.open || !db.prepare("SELECT 1 FROM media_metadata WHERE composite_hash = ? AND metadata_extraction_status <> 'pending'").get(compositeHash)) return;
@@ -548,7 +565,14 @@ export class BackgroundQueueService {
     const resolvedFilePath = path.resolve(resolveUploadsPath(filePath));
     if (!this.metadataTasks.has(key)) this.deferredReextractions.remove(resolvedFilePath, compositeHash);
     if (!db.open) return Promise.resolve(false);
-    const work = this.extract(resolvedFilePath, compositeHash).finally(() => this.extractions.delete(key));
+    let extracted = false;
+    const work = this.extract(resolvedFilePath, compositeHash)
+      .then((result) => (extracted = result))
+      .finally(() => {
+        this.extractions.delete(key);
+        // A source moved mid-read leaves its row pending with nothing queued for it.
+        if (!extracted) this.armMetadataRecovery();
+      });
     this.extractions.set(key, work);
     return work;
   }

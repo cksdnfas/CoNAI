@@ -282,7 +282,10 @@ async function runRoutine(routine: ChatRoutine, manual: boolean, signal: AbortSi
   }
 
   try {
-    const result = await wakeChatRoom({ requester, threadId, instruction: routine.message, routing: { source: 'routine', id, name: routine.name }, chainLimit: routine.chainLimit, signal })
+    const result = await wakeChatRoom({
+      requester, threadId, instruction: routine.message, routing: { source: 'routine', id, name: routine.name },
+      chainLimit: routine.chainLimit, signal, waitBusyMs: !manual && routine.scheduleType !== 'once' ? 5_000 : 0,
+    })
     const failure = wakeFailure(result, '캐릭터가 답하지 못했어.')
     if (failure !== null) throw new Error(failure)
   } catch (error) {

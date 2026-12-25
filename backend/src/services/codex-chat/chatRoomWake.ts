@@ -5,6 +5,9 @@ import type { McpRequester } from '../../mcp/context'
 import { ChatProfileStore } from './chatProfiles'
 import { CodexChatStore, type CodexChatMessageRecord, type CodexChatThreadRecord } from './codexChatStore'
 import { drainJudgeFollowUps } from './chatJudge'
+import { ChatWakeBusyError, withChatRoomTurn } from './chatRoomQueue'
+
+export { ChatWakeBusyError }
 
 /**
  * Waking a chat from an automation (a chat routine or the 채팅방 깨우기 workflow node): the app sends an instruction
@@ -14,13 +17,6 @@ import { drainJudgeFollowUps } from './chatJudge'
  *
  * The chat services are loaded on use: the workflow executor reaches this file while they are still loading.
  */
-/** The room was still answering; an automation never cuts in, the wake is skipped. */
-export class ChatWakeBusyError extends Error {
-  readonly status = 409
-  constructor() {
-    super('채팅방이 아직 답하는 중이라 이번엔 건너뛰었어.')
-  }
-}
 
 /** What the model reads: the instruction, framed as the app's request rather than the person's words. */
 export function wakeInstructionText(routing: ChatRoutineRouting, instruction: string) {
@@ -47,7 +43,7 @@ export type ChatWakeResult = { thread: CodexChatThreadRecord; replies: CodexChat
 
 /**
  * Send one wake into a room the requester owns and wait for the answer (in a group room, every reply the wake set
- * off). `signal` stops the answer. Throws ChatWakeBusyError while the room is still answering.
+ * off). `signal` cancels the wait or stops this answer. Busy rooms reject immediately unless given a wait budget.
  */
 export async function wakeChatRoom(params: {
   requester: McpRequester
@@ -56,6 +52,7 @@ export async function wakeChatRoom(params: {
   routing: ChatRoutineRouting
   /** Group rooms: lowers the room's chain limit for this run. */
   chainLimit?: number | null
+  waitBusyMs?: number
   signal?: AbortSignal
   mediaHashes?: string[]
   /** Server-validated attachments explicitly handed to a delegated run. */
@@ -74,44 +71,45 @@ export async function wakeChatRoom(params: {
   if (!thread) throw new CodexChatError('실행 계정의 채팅방이 아니거나 없는 채팅방이야.', 404)
   if (!params.instruction.trim()) throw new CodexChatError('보낼 지시를 넣어줘.')
   const isGroup = thread.kind === 'group'
-  if (isGroup ? GroupChatService.isRunning(threadId) : CodexChatService.isRunning(threadId)) throw new ChatWakeBusyError()
   if (params.signal?.aborted) throw new CodexChatError('실행이 취소됐어.', 409)
 
-  const lastId = CodexChatStore.latestMessageId(threadId) ?? 0
-  const text = wakeInstructionText(params.routing, params.instruction)
-  let stopping: Promise<unknown> | undefined
-  const stop = () => {
-    if (stopping) return
-    const active = params.routing.source === 'plugin' && !isGroup ? CodexChatService.captureRunningCompletion(threadId) : Promise.resolve()
-    stopping = Promise.all([active, Promise.resolve(isGroup ? GroupChatService.stop(threadId) : CodexChatService.interrupt(requester, threadId)).catch(() => undefined)])
-  }
-  params.signal?.addEventListener('abort', stop, { once: true })
-  let followUpFailed = false
-  let draining = false, followUpTimedOut = false
-  try {
-    if (isGroup) {
-      await GroupChatService.sendMessage(requester, threadId, text, () => {}, params.fileIds, undefined, params.mediaHashes, undefined, undefined, { routine: params.routing, chainLimit: params.chainLimit, recipients: params.recipients })
-    } else {
-      const primary = await CodexChatService.sendMessage(requester, threadId, text, () => {}, params.fileIds, undefined, undefined, params.mediaHashes, undefined, undefined, { routine: params.routing, onDelivered: params.onDelivered })
-      if (params.routing.source === 'plugin' && primary?.status === 'completed' && !params.signal?.aborted) {
-        params.onPrimaryComplete?.()
-        draining = true
-        followUpFailed = await drainJudgeFollowUps(threadId, params.signal)
+  return withChatRoomTurn(threadId, { waitBusyMs: params.waitBusyMs ?? 0, signal: params.signal }, async () => {
+    const lastId = CodexChatStore.latestMessageId(threadId) ?? 0
+    const text = wakeInstructionText(params.routing, params.instruction)
+    let stopping: Promise<unknown> | undefined
+    const stop = () => {
+      if (stopping) return
+      const active = params.routing.source === 'plugin' && !isGroup ? CodexChatService.captureRunningCompletion(threadId) : Promise.resolve()
+      stopping = Promise.all([active, Promise.resolve(isGroup ? GroupChatService.stop(threadId) : CodexChatService.interrupt(requester, threadId)).catch(() => undefined)])
+    }
+    params.signal?.addEventListener('abort', stop, { once: true })
+    let followUpFailed = false
+    let draining = false, followUpTimedOut = false
+    try {
+      if (isGroup) {
+        await GroupChatService.sendMessage(requester, threadId, text, () => {}, params.fileIds, undefined, params.mediaHashes, undefined, undefined, { routine: params.routing, chainLimit: params.chainLimit, recipients: params.recipients })
+      } else {
+        const primary = await CodexChatService.sendMessage(requester, threadId, text, () => {}, params.fileIds, undefined, undefined, params.mediaHashes, undefined, undefined, { routine: params.routing, onDelivered: params.onDelivered })
+        if (params.routing.source === 'plugin' && primary?.status === 'completed' && !params.signal?.aborted) {
+          params.onPrimaryComplete?.()
+          draining = true
+          followUpFailed = await drainJudgeFollowUps(threadId, params.signal)
+        }
+      }
+    } catch (error) {
+      // Lost the race with a send that started after the check above (either engine's "still answering").
+      if (error instanceof Error && (error as { status?: unknown }).status === 409 && /진행 중/.test(error.message)) throw new ChatWakeBusyError()
+      if (draining && params.followUpDeadlineExpired?.()) { followUpFailed = true; followUpTimedOut = true }
+      else throw error
+    } finally {
+      params.signal?.removeEventListener('abort', stop)
+      if (params.routing.source === 'plugin' && stopping) {
+        await stopping
       }
     }
-  } catch (error) {
-    // Lost the race with a send that started after the check above (either engine's "still answering").
-    if (error instanceof Error && (error as { status?: unknown }).status === 409 && /진행 중/.test(error.message)) throw new ChatWakeBusyError()
-    if (draining && params.followUpDeadlineExpired?.()) { followUpFailed = true; followUpTimedOut = true }
-    else throw error
-  } finally {
-    params.signal?.removeEventListener('abort', stop)
-    if (params.routing.source === 'plugin' && stopping) {
-      await stopping
-    }
-  }
-  const replies = CodexChatStore.listMessages(threadId, { after: lastId }).filter((message) => message.role === 'assistant')
-  return { thread, replies, ...(followUpFailed ? { followUpFailed } : {}), ...(followUpTimedOut ? { followUpTimedOut } : {}) }
+    const replies = CodexChatStore.listMessages(threadId, { after: lastId }).filter((message) => message.role === 'assistant')
+    return { thread, replies, ...(followUpFailed ? { followUpFailed } : {}), ...(followUpTimedOut ? { followUpTimedOut } : {}) }
+  })
 }
 
 /**

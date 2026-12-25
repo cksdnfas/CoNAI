@@ -548,14 +548,8 @@ export function startSourceNormalizeJob(params: { hashes: string[]; options: Par
   return RuntimeJobRunner.start('sprite-normalize', input, { requestedByAccountId: params.requester.accountId, total: params.hashes.length })
 }
 
-/** Wait for a job to end, polling the job table (works for subprocess and in-process jobs alike). */
-export async function waitForRuntimeJob(jobId: string, timeoutMs: number): Promise<RuntimeJobRecord | null> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const job = RuntimeJobStore.get(jobId)
-    if (!job || isRuntimeJobTerminalStatus(job.status) || Date.now() >= deadline) return job
-    await new Promise((resolve) => setTimeout(resolve, 250))
-  }
+export function waitForRuntimeJob(jobId: string, timeoutMs: number): Promise<RuntimeJobRecord | null> {
+  return RuntimeJobRunner.waitForTerminal(jobId, timeoutMs)
 }
 
 export function isSpriteJobKind(kind: string): kind is SpriteJobKind {

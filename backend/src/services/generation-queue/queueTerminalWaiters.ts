@@ -16,40 +16,55 @@ export class QueueTerminalJobWaiters {
   private waiters = new Map<number, Set<TerminalJobWaiter>>()
 
   /** Wait for a queue job to reach a terminal state without per-consumer DB polling. */
-  waitFor(id: number, options?: { timeoutMs?: number }) {
-    // PAYLOAD-1: 대기자는 상태만 본다. 그래프 실행기가 잡당 수 초마다 부르는 경로다.
+  waitFor(id: number, options?: { timeoutMs?: number; signal?: AbortSignal }) {
+    const { signal, timeoutMs } = options ?? {}
+    if (signal?.aborted) return Promise.resolve(null)
     const current = GenerationQueueModel.findListRecordById(id)
+    if (signal?.aborted) return Promise.resolve(null)
     if (!current || isTerminalQueueStatus(current.status)) {
       return Promise.resolve(current)
     }
 
-    return new Promise<GenerationQueueJobListRecord | null>((resolve) => {
+    return new Promise<GenerationQueueJobListRecord | null>((resolve, reject) => {
+      const waiters = this.waiters.get(id) ?? new Set<TerminalJobWaiter>()
       const waiter: TerminalJobWaiter = {
-        resolve,
+        resolve: record => {
+          cleanup()
+          resolve(record)
+        },
         timeoutHandle: null,
       }
-      const waiters = this.waiters.get(id) ?? new Set<TerminalJobWaiter>()
+      const onAbort = () => waiter.resolve(null)
+      const cleanup = () => {
+        if (waiter.timeoutHandle) clearTimeout(waiter.timeoutHandle)
+        signal?.removeEventListener('abort', onAbort)
+        waiters.delete(waiter)
+        if (!waiters.size) this.waiters.delete(id)
+      }
       waiters.add(waiter)
       this.waiters.set(id, waiters)
+      signal?.addEventListener('abort', onAbort, { once: true })
 
-      const timeoutMs = options?.timeoutMs
       if (timeoutMs && timeoutMs > 0) {
         waiter.timeoutHandle = setTimeout(() => {
-          waiters.delete(waiter)
-          if (waiters.size === 0) {
-            this.waiters.delete(id)
+          cleanup()
+          try {
+            const latest = GenerationQueueModel.findListRecordById(id)
+            resolve(latest && isTerminalQueueStatus(latest.status) ? latest : null)
+          } catch (error) {
+            reject(error)
           }
-
-          const latest = GenerationQueueModel.findListRecordById(id)
-          resolve(latest && isTerminalQueueStatus(latest.status) ? latest : null)
         }, timeoutMs)
+        waiter.timeoutHandle.unref?.()
       }
     })
   }
 
   resolve(record: GenerationQueueJobListRecord | null) {
     if (record === null) {
-      this.resolveAllAsNull()
+      for (const waiters of this.waiters.values()) {
+        this.resolveWaiters(waiters, null)
+      }
       return
     }
 
@@ -62,22 +77,11 @@ export class QueueTerminalJobWaiters {
       return
     }
 
-    this.waiters.delete(record.id)
     this.resolveWaiters(waiters, record)
-  }
-
-  private resolveAllAsNull() {
-    for (const waiters of this.waiters.values()) {
-      this.resolveWaiters(waiters, null)
-    }
-    this.waiters.clear()
   }
 
   private resolveWaiters(waiters: Set<TerminalJobWaiter>, record: GenerationQueueJobListRecord | null) {
     for (const waiter of waiters) {
-      if (waiter.timeoutHandle) {
-        clearTimeout(waiter.timeoutHandle)
-      }
       waiter.resolve(record)
     }
   }

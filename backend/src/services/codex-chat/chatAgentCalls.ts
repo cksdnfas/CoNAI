@@ -13,6 +13,7 @@ import { ChatProfileStore } from './chatProfiles'
 import { CodexChatStore } from './codexChatStore'
 import { onChatReplyFinished, requireActiveChatReply } from './chatReplyRegistry'
 import { translateReply } from './chatTranslation'
+import { withChatRoomTurn } from './chatRoomQueue'
 import { userPersonaForThread } from './chatUserProfiles'
 import { ChatWakeBusyError, ensureAutomationRoom, forgetAutomationRoom, isAgentRoom, wakeChatRoom, wakeFailure } from './chatRoomWake'
 import { automationResults } from './chatAutomationResults'
@@ -64,6 +65,7 @@ const reacting = new Map<number, AbortController>()
 let timer: NodeJS.Timeout | null = null
 let stopReplyListener: (() => void) | null = null
 const processing = new Map<number, { promise: Promise<void>; controller: AbortController }>()
+const pendingTranslations = new Map<number, string>()
 /** How often a call admitted while automation is paused looks at the switch again (as often as routines poll). */
 const PAUSED_RECHECK_MS = 15_000
 function find(id: number) { return table().prepare('SELECT * FROM chat_agent_calls WHERE id = ?').get(id) as AgentCall | undefined }
@@ -151,26 +153,36 @@ function moveResultLinks(call: AgentCall, messageId: number) {
 /** Publishing and the marker commit together: sweeps/restarts never post a second result. */
 async function publish(call: AgentCall, signal: AbortSignal) {
   if (call.publish_failed || call.result_message_id !== null || (call.status !== 'completed' && call.status !== 'failed')) return true
+  try {
+    return await withChatRoomTurn(call.caller_thread_id, { waitBusyMs: 5_000, signal }, () => publishInRoom(call, signal))
+  } catch (error) {
+    if (error instanceof ChatWakeBusyError) return false
+    throw error
+  }
+}
+
+async function publishInRoom(call: AgentCall, signal: AbortSignal) {
+  const { CodexChatService } = await import('./codexChatService')
+  signal.throwIfAborted()
   const thread = CodexChatStore.findThread(call.caller_thread_id, accountIdOf(call))
   if (!thread) return true
-  const [{ CodexChatService }, { GroupChatService }] = await Promise.all([import('./codexChatService'), import('./groupChatService')])
-  const busy = () => thread.kind === 'group' ? GroupChatService.isRunning(thread.id) : CodexChatService.isRunning(thread.id)
-  if (busy()) return false
   const replies = repliesOf(call)
   const content = call.status === 'failed' ? `${call.agent_name} 에이전트 작업 실패: ${call.error ?? '작업을 완료하지 못했어.'}` : replies.map(reply => reply.content).filter(Boolean).join('\n\n')
   const profileId = thread.kind === 'group' ? call.caller_profile_id : thread.profile_id ?? call.caller_profile_id
   const profile = ChatProfileStore.find(profileId, thread.id)
   const replyId = `agent-result:${call.id}`
   const parts = call.status === 'completed' ? replies : [{ content, display_content: null }]
-  const displayed = (await Promise.all(parts.map(async reply => reply.display_content?.trim() ? reply.display_content
+  const displayed = pendingTranslations.get(call.id) ?? (await Promise.all(parts.map(async reply => reply.display_content?.trim() ? reply.display_content
     : await translateReply(profile, reply.content, signal, userPersonaForThread(thread).name, { threadId: thread.id, replyId }) ?? reply.content)))
     .filter(Boolean).join('\n\n')
   signal.throwIfAborted()
+  // Human sends can still win during translation. Reuse the paid result until publication commits.
+  pendingTranslations.set(call.id, displayed)
   const db = table()
   const savedId = db.transaction(() => {
     const current = find(call.id)
-    // A new caller turn may have started while display translation was in flight. Never insert ahead of it.
-    if (!current || current.status !== call.status || current.result_message_id !== null || !CodexChatStore.findThread(call.caller_thread_id, accountIdOf(call)) || busy()) return
+    if (!current || current.status !== call.status || current.result_message_id !== null || !CodexChatStore.findThread(call.caller_thread_id, accountIdOf(call))) return null
+    if (CodexChatService.isRunning(thread.id)) return
     const { calls, messageToolsTruncated: toolsTruncated } = automationResults(replies)
     const messageId = CodexChatStore.addMessage({
       thread_id: call.caller_thread_id, role: 'assistant', speaker_profile_id: call.agent_profile_id,
@@ -187,8 +199,11 @@ async function publish(call: AgentCall, signal: AbortSignal) {
     db.prepare('UPDATE chat_agent_calls SET result_message_id = ? WHERE id = ?').run(messageId, call.id)
     return messageId
   }).immediate()
-  if (savedId !== undefined) CodexChatStore.notifyMessageAdded({ id: savedId, threadId: call.caller_thread_id, accountId: accountIdOf(call), role: 'assistant' })
-  return savedId !== undefined
+  if (savedId === undefined) return false
+  pendingTranslations.delete(call.id)
+  if (savedId === null) return false
+  CodexChatStore.notifyMessageAdded({ id: savedId, threadId: call.caller_thread_id, accountId: accountIdOf(call), role: 'assistant' })
+  return true
 }
 
 function finish(id: number, status: 'completed' | 'failed', error: string | null) {
@@ -243,6 +258,7 @@ export function cancelAgentCallsForThread(threadId: number) {
   }
   return () => {
     for (const call of calls) {
+      pendingTranslations.delete(call.id)
       running.get(call.id)?.abort()
       reacting.get(call.id)?.abort()
       processing.get(call.id)?.controller.abort()
@@ -344,6 +360,7 @@ function processCall(row: AgentCall, now = new Date()): Promise<void> {
         const reason = `결과 게시 재시도 기한 만료: ${error instanceof Error ? error.message : String(error)}`
         table().prepare("UPDATE chat_agent_calls SET status = 'failed', publish_failed = 1, error = ?, reaction_state = 'done' WHERE id = ?")
           .run([reason, row.error].filter(Boolean).join('\n').slice(0, 1000), row.id)
+        pendingTranslations.delete(row.id)
         warn(row.id, error)
       }
       const call = find(row.id)

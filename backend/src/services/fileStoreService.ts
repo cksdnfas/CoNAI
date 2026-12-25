@@ -375,6 +375,12 @@ function changedEntry(row: Pick<FileRow, 'id' | 'kind' | 'name' | 'parent_id'>, 
 
 let purgeScheduled = false;
 let chatAttachmentCleanup: NodeJS.Timeout | undefined;
+
+export function stopFileStoreMaintenance(): void {
+  clearInterval(chatAttachmentCleanup);
+  chatAttachmentCleanup = undefined;
+}
+
 function scheduleDeletedFilePurge() {
   if (purgeScheduled) return;
   const db = getUserSettingsDb();

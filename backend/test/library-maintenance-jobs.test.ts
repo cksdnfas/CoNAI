@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type Database from 'better-sqlite3'
+import type { RuntimeJobContext } from '../src/services/runtimeJobs'
 
 /**
  * Whole-library maintenance as paged runtime jobs: auto-tag reset / rating recalculation / batch tagging / tag
@@ -553,6 +554,103 @@ test('maintenance routes answer 202 with a job, and a cancelled job stops after 
   }
 })
 
+test('runtime lanes fill two slots in FIFO order and skip local and persisted cancellations', async (t) => {
+  await booted
+  const { RuntimeJobRunner, RuntimeJobStore } = await import('../src/services/runtimeJobs')
+  const { registerLibraryMaintenanceJobHandlers } = await import('../src/services/runtimeJobs/handlers/libraryMaintenanceHandlers')
+  t.after(registerLibraryMaintenanceJobHandlers)
+  const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const calls: number[] = []
+  RuntimeJobRunner.register<{ id: number; lane: string }, void>({
+    kind: 'auto-tag-reset',
+    singletonKey: () => null,
+    lane: (params) => params.lane,
+    maxConcurrent: 2,
+    handler: async ({ params }) => {
+      calls.push(params.id)
+      await gates[params.id - 1]?.promise
+    },
+  })
+  const start = (id: number, lane = 'library') => RuntimeJobRunner.start('auto-tag-reset', { id, lane }).jobId
+  const first = start(1), second = start(2), third = start(3)
+  try {
+    assert.deepEqual([first, second, third].map((id) => RuntimeJobStore.get(id)?.status), ['running', 'running', 'queued'])
+    const cancelled = start(4), flagged = start(5), last = start(6)
+    start(7, 'other')
+    assert.deepEqual(calls, [1, 2, 7])
+    const waiting = RuntimeJobRunner.waitForTerminal(cancelled, 2000)
+    assert.equal(RuntimeJobRunner.cancel(cancelled)?.status, 'cancelled')
+    assert.equal((await waiting)?.startedAt, null)
+    RuntimeJobStore.requestCancel(flagged)
+    gates[0].resolve()
+    assert.equal((await RuntimeJobRunner.waitForTerminal(last, 2000))?.status, 'completed')
+    assert.deepEqual(calls, [1, 2, 7, 3, 6])
+    assert.equal(RuntimeJobStore.get(second)?.status, 'running')
+    assert.equal(RuntimeJobStore.get(flagged)?.status, 'cancelled')
+    assert.equal(RuntimeJobStore.get(flagged)?.startedAt, null)
+  } finally {
+    for (const gate of gates) gate.resolve()
+    await RuntimeJobRunner.waitForTerminal(second, 2000)
+  }
+})
+
+test('exclusive maintenance keeps jobs queued until release and allows cancellation before claim', async (t) => {
+  await booted
+  const { RuntimeJobRunner, RuntimeJobStore } = await import('../src/services/runtimeJobs')
+  const { SystemMaintenanceLockService } = await import('../src/services/systemMaintenanceLockService')
+  const { registerLibraryMaintenanceJobHandlers } = await import('../src/services/runtimeJobs/handlers/libraryMaintenanceHandlers')
+  t.after(registerLibraryMaintenanceJobHandlers)
+  const calls: string[] = []
+  RuntimeJobRunner.register({
+    kind: 'auto-tag-reset', singletonKey: () => null,
+    handler: async (ctx) => { calls.push(ctx.jobId) },
+  })
+  const lock = SystemMaintenanceLockService.acquireExclusive({ owner: 'database-compaction', reason: 'test', message: 'test' })
+  let jobId: string
+  try {
+    jobId = RuntimeJobRunner.start('auto-tag-reset', {}).jobId
+    const cancelled = RuntimeJobRunner.start('auto-tag-reset', {})
+    assert.equal(RuntimeJobRunner.cancel(cancelled.jobId)?.status, 'cancelled')
+    assert.equal(RuntimeJobStore.get(jobId)?.status, 'queued')
+    assert.deepEqual(calls, [])
+  } finally {
+    lock.release()
+  }
+  assert.equal((await RuntimeJobRunner.waitForTerminal(jobId, 2000))?.status, 'completed')
+  assert.deepEqual(calls, [jobId])
+})
+
+test('sprite waits read on matching status hints without polling and release listeners on every exit', async (t) => {
+  await booted
+  const { RuntimeJobRunner, RuntimeJobStore } = await import('../src/services/runtimeJobs')
+  const { waitForRuntimeJob } = await import('../src/services/sprite/spriteService')
+  const { publishRuntimeEvent } = await import('../src/services/runtime-events/runtimeEventBus')
+  const { jobId } = RuntimeJobStore.create({ kind: 'auto-tag-reset' })
+  const hint = (job_id: string) => publishRuntimeEvent({ name: 'job.status', topic: 'runtime-job', payload: { job_id } })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const get = t.mock.method(RuntimeJobStore, 'get')
+  const done = waitForRuntimeJob(jobId, 10000)
+  t.mock.timers.tick(1000)
+  await Promise.resolve()
+  hint('unrelated')
+  assert.equal(get.mock.callCount(), 2, 'only read before and after subscription')
+  const controller = new AbortController()
+  const aborted = RuntimeJobRunner.waitForTerminal(jobId, 5000, controller.signal)
+  const timedOut = RuntimeJobRunner.waitForTerminal(jobId, 100)
+  RuntimeJobStore.markRunning(jobId, 'all')
+  controller.abort()
+  t.mock.timers.tick(100)
+  assert.equal((await aborted)?.status, 'running')
+  assert.equal((await timedOut)?.status, 'running')
+  RuntimeJobStore.markCompleted(jobId, { ok: true })
+  const reads = get.mock.callCount()
+  hint(jobId)
+  assert.deepEqual((await done)?.result, { ok: true })
+  hint(jobId)
+  t.mock.timers.tick(10000)
+  assert.equal(get.mock.callCount(), reads + 1)
+})
+
 test('duplicate runtime execution preserves the active owner and cancellation signal', async () => {
   await booted
   const { RuntimeJobRunner, RuntimeJobStore, registerRuntimeJobHandlers } = await import('../src/services/runtimeJobs')
@@ -562,12 +660,12 @@ test('duplicate runtime execution preserves the active owner and cancellation si
   let release!: () => void
   const gate = new Promise<void>((resolve) => { release = resolve })
   let calls = 0
-  let signal: AbortSignal | undefined
+  let context!: RuntimeJobContext<unknown>
   RuntimeJobRunner.register({
     kind: 'auto-tag-reset',
     handler: async (ctx) => {
       calls++
-      signal = ctx.signal
+      context = ctx
       await gate
       ctx.throwIfCancelled()
     },
@@ -583,8 +681,10 @@ test('duplicate runtime execution preserves the active owner and cancellation si
     assert.equal(calls, 1)
     assert.deepEqual(row(job.jobId), before)
     assert.equal(RuntimeJobRunner.ownsJob(job.jobId), true)
+    assert.equal(context.abortReason, null)
     RuntimeJobRunner.cancel(job.jobId)
-    assert.equal(signal?.aborted, true, 'duplicate execution must not replace or remove the original controller')
+    assert.equal(context.signal.aborted, true, 'duplicate execution must not replace or remove the original controller')
+    assert.equal(context.abortReason, 'user_cancel')
   } finally {
     release()
     await first
@@ -599,12 +699,13 @@ test('runtime shutdown waits for cancelled handlers to finish their final databa
   const { RuntimeJobRunner, RuntimeJobStore, registerRuntimeJobHandlers } = await import('../src/services/runtimeJobs')
   let release!: () => void
   const gate = new Promise<void>((resolve) => { release = resolve })
-  let signal!: AbortSignal
+  let context!: RuntimeJobContext<unknown>
   let finished = false
   RuntimeJobRunner.register({
     kind: 'auto-tag-reset',
+    maxConcurrent: 1,
     handler: async (ctx) => {
-      signal = ctx.signal
+      context = ctx
       await gate
       ctx.flush({ processed: 1 })
       finished = true
@@ -612,17 +713,24 @@ test('runtime shutdown waits for cancelled handlers to finish their final databa
     },
   })
   const job = RuntimeJobRunner.start('auto-tag-reset', {})
+  const queued = RuntimeJobRunner.start('auto-tag-reset', {})
   try {
+    assert.equal(RuntimeJobStore.get(queued.jobId)?.status, 'queued')
+    const waiting = RuntimeJobRunner.waitForTerminal(queued.jobId, 2000)
     let drained = false
     const shutdown = RuntimeJobRunner.shutdownAndDrain().then((count) => { drained = true; return count })
     await new Promise((resolve) => setImmediate(resolve))
-    assert.equal(signal.aborted, true)
+    assert.equal(context.signal.aborted, true)
+    assert.equal(context.abortReason, 'shutdown')
+    assert.equal((await waiting)?.failureCode, 'process_restarted')
+    assert.equal(RuntimeJobStore.get(queued.jobId)?.startedAt, null)
     assert.equal(drained, false, 'the caller must not close the database while a handler is pending')
     assert.throws(() => RuntimeJobRunner.start('auto-tag-reset', {}), { statusCode: 503 })
     release()
-    assert.equal(await shutdown, 1)
+    assert.equal(await shutdown, 2)
     assert.equal(finished, true)
     assert.equal(RuntimeJobStore.get(job.jobId)?.status, 'failed', 'interrupted jobs retain shutdown recovery state')
+    assert.equal(RuntimeJobStore.get(job.jobId)?.failureCode, 'process_restarted')
   } finally {
     release()
     await new Promise((resolve) => setImmediate(resolve))

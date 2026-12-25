@@ -25,6 +25,7 @@ export interface GracefulShutdownDependencies {
   stopAutoScanScheduler(): void | Promise<void>;
   stopAutoTagScheduler(): void | Promise<void>;
   stopTempImageCleanupScheduler(): void | Promise<void>;
+  stopFileStoreMaintenance?(): void | Promise<void>;
   stopGenerationHistoryCleanupScheduler(): void | Promise<void>;
   cleanupTempFiles(): void | Promise<void>;
   stopTaggerDaemon(): void | Promise<void>;
@@ -87,9 +88,9 @@ export function createProductionGracefulShutdownDependencies(): GracefulShutdown
       const { closePluginServers } = await import('../services/plugins/pluginServerRuntime');
       await closePluginServers();
       const { GenerationQueueService } = await import('../services/generationQueueService');
-      await GenerationQueueService.stopAndDrain();
       const { GeneratedVideoOptimizationService } = await import('../services/generatedVideoOptimizationService');
-      await GeneratedVideoOptimizationService.stopAndDrain();
+      // Together, so a slow generation job cannot delay the FFmpeg abort past the forced exit.
+      await Promise.all([GenerationQueueService.stopAndDrain(), GeneratedVideoOptimizationService.stopAndDrain()]);
     },
     stopGraphWorkflowExecutionQueue: async () => {
       const { GraphWorkflowExecutionQueue } = await import('../services/graphWorkflowExecutionQueue');
@@ -133,6 +134,10 @@ export function createProductionGracefulShutdownDependencies(): GracefulShutdown
       const { TempImageCleanupScheduler } = await import('../cron/tempImageCleanup');
       TempImageCleanupScheduler.stop();
     },
+    stopFileStoreMaintenance: async () => {
+      const { stopFileStoreMaintenance } = await import('../services/fileStoreService');
+      stopFileStoreMaintenance();
+    },
     stopGenerationHistoryCleanupScheduler: async () => {
       const { CleanupService } = await import('../services/cleanupService');
       CleanupService.stopPeriodicCleanup();
@@ -145,6 +150,9 @@ export function createProductionGracefulShutdownDependencies(): GracefulShutdown
       await TempImageService.cleanupAll(!shouldCleanupCanvas);
     },
     stopTaggerDaemon: async () => {
+      // Running jobs must record 'shutdown' before losing the daemon, or they end as handler errors. Idempotent.
+      const { RuntimeJobRunner } = await import('../services/runtimeJobs/runtimeJobRunner');
+      RuntimeJobRunner.shutdown();
       const { imageTaggerService } = await import('../services/imageTaggerService');
       await imageTaggerService.stopDaemon();
       const { semanticIndexer } = await import('../services/embeddings/semanticIndex');
@@ -155,6 +163,7 @@ export function createProductionGracefulShutdownDependencies(): GracefulShutdown
     },
     shutdownRuntimeJobs: async () => {
       const { RuntimeJobRunner } = await import('../services/runtimeJobs/runtimeJobRunner');
+      const interrupted = RuntimeJobRunner.shutdown();
       const { shutdownKnowledgeEvaluationRuntime } = await import('../services/posts/knowledge/knowledgeEvaluation');
       const { shutdownPostTopicEvaluationRuntime } = await import('../services/posts/postTopicEvaluation');
       const { DatabaseMaintenanceScheduler } = await import('../services/maintenance/databaseMaintenanceScheduler');
@@ -162,7 +171,7 @@ export function createProductionGracefulShutdownDependencies(): GracefulShutdown
       DatabaseMaintenanceScheduler.stop();
       shutdownKnowledgeEvaluationRuntime();
       shutdownPostTopicEvaluationRuntime();
-      const interrupted = await RuntimeJobRunner.shutdownAndDrain();
+      await RuntimeJobRunner.shutdownAndDrain();
       const { BackgroundQueueService } = await import('../services/backgroundQueue');
       await BackgroundQueueService.stopAndDrain();
       // The abort above stops a running backup at its next page step; let it close its handles before the
@@ -276,110 +285,61 @@ export function createGracefulShutdownCoordinator(options: GracefulShutdownOptio
           logger,
         );
       }
-      await runCleanupStep(
-        dependencies.stopGraphWorkflowScheduleService,
-        () => logger.log('✅ Graph workflow schedule service stopped'),
-        '⚠️  Error stopping graph workflow schedule service:',
-        logger,
-      );
-      await runCleanupStep(
-        dependencies.stopGraphWorkflowExecutionQueue,
-        () => logger.log('✅ Graph workflow execution queue drained'),
-        '⚠️  Error stopping graph workflow execution queue:',
-        logger,
-      );
-      await runCleanupStep(
-        dependencies.stopGenerationQueue,
-        () => logger.log('✅ Generation queue drained'),
-        '⚠️  Error stopping generation queue:',
-        logger,
-      );
-      await runCleanupStep(
-        dependencies.cancelRuntimeWatcherStartup,
-        () => undefined,
-        '⚠️  Error cancelling runtime watcher startup:',
-        logger,
-      );
-      await runCleanupStep(
-        dependencies.waitForRuntimeWatcherStartup,
-        () => undefined,
-        '⚠️  Error waiting for runtime watcher startup:',
-        logger,
-      );
-      await runCleanupStep(
-        dependencies.stopBackupSourceWatcher,
-        () => logger.log('✅ Backup source watcher service stopped'),
-        '⚠️  Error stopping backup source watcher service:',
-        logger,
-      );
     }
 
+    const step = (action: () => void | Promise<void>, success: string, warning: string) =>
+      runCleanupStep(action, () => logger.log(success), warning, logger);
+    const stopGraphWorkflows = async () => {
+      await step(dependencies.stopGraphWorkflowScheduleService, '✅ Graph workflow schedule service stopped', '⚠️  Error stopping graph workflow schedule service:');
+      await step(dependencies.stopGraphWorkflowExecutionQueue, '✅ Graph workflow execution queue drained', '⚠️  Error stopping graph workflow execution queue:');
+    };
+    const stopWatchersAndSchedulers = async () => {
+      await runCleanupStep(dependencies.cancelRuntimeWatcherStartup, () => undefined, '⚠️  Error cancelling runtime watcher startup:', logger);
+      await runCleanupStep(dependencies.waitForRuntimeWatcherStartup, () => undefined, '⚠️  Error waiting for runtime watcher startup:', logger);
+      await Promise.all([
+        step(dependencies.stopBackupSourceWatcher, '✅ Backup source watcher service stopped', '⚠️  Error stopping backup source watcher service:'),
+        step(dependencies.stopFileWatcher, '✅ File watcher service stopped', '⚠️  Error stopping file watcher service:'),
+        step(dependencies.stopCustomNodeWatcher, '✅ Custom node watcher service stopped', '⚠️  Error stopping custom node watcher service:'),
+        step(dependencies.stopAutoScanScheduler, '✅ Auto-scan scheduler stopped', '⚠️  Error stopping auto-scan scheduler:'),
+        step(dependencies.stopAutoTagScheduler, '✅ Auto-tag scheduler stopped', '⚠️  Error stopping auto-tag scheduler:'),
+        step(dependencies.stopTempImageCleanupScheduler, '✅ Temp image cleanup scheduler stopped', '⚠️  Error stopping temp image cleanup scheduler:'),
+        step(dependencies.stopGenerationHistoryCleanupScheduler, '✅ Generation history cleanup scheduler stopped', '⚠️  Error stopping generation history cleanup scheduler:'),
+      ]);
+    };
+
+    // Stage 1: stop every source of new work and drain the queues.
+    if (dependencies.stopFileStoreMaintenance) {
+      await runCleanupStep(dependencies.stopFileStoreMaintenance, () => undefined, '⚠️  Error stopping file store maintenance:', logger);
+    }
     if (!isSafeSmokeMode) {
-      await runCleanupStep(
-        dependencies.stopFileWatcher,
-        () => logger.log('✅ File watcher service stopped'),
-        '⚠️  Error stopping file watcher service:',
-        logger,
-      );
-      await runCleanupStep(
-        dependencies.stopCustomNodeWatcher,
-        () => logger.log('✅ Custom node watcher service stopped'),
-        '⚠️  Error stopping custom node watcher service:',
-        logger,
-      );
-      await runCleanupStep(
-        dependencies.stopAutoScanScheduler,
-        () => logger.log('✅ Auto-scan scheduler stopped'),
-        '⚠️  Error stopping auto-scan scheduler:',
-        logger,
-      );
-      await runCleanupStep(
-        dependencies.stopAutoTagScheduler,
-        () => logger.log('✅ Auto-tag scheduler stopped'),
-        '⚠️  Error stopping auto-tag scheduler:',
-        logger,
-      );
-      await runCleanupStep(
-        dependencies.stopTempImageCleanupScheduler,
-        () => logger.log('✅ Temp image cleanup scheduler stopped'),
-        '⚠️  Error stopping temp image cleanup scheduler:',
-        logger,
-      );
-      await runCleanupStep(
-        dependencies.stopGenerationHistoryCleanupScheduler,
-        () => logger.log('✅ Generation history cleanup scheduler stopped'),
-        '⚠️  Error stopping generation history cleanup scheduler:',
-        logger,
-      );
+      await Promise.all([
+        (async () => {
+          // Workflows must record their shutdown abort before the queue and MCP/plugin servers end their child work.
+          await stopGraphWorkflows();
+          await step(dependencies.stopGenerationQueue, '✅ Generation queue drained', '⚠️  Error stopping generation queue:');
+        })(),
+        stopWatchersAndSchedulers(),
+      ]);
     }
 
-    await runCleanupStep(
-      dependencies.shutdownRuntimeJobs,
-      (interruptedJobCount) => {
-        if (interruptedJobCount > 0) {
-          logger.log(`✅ Runtime jobs marked as interrupted (${interruptedJobCount})`);
-        }
-      },
-      '⚠️  Error closing runtime jobs:',
-      logger,
-    );
+    // Stage 2: runs after the producers above, which may submit jobs while they drain.
+    await Promise.all([
+      runCleanupStep(
+        dependencies.shutdownRuntimeJobs,
+        (interruptedJobCount) => {
+          if (interruptedJobCount > 0) {
+            logger.log(`✅ Runtime jobs marked as interrupted (${interruptedJobCount})`);
+          }
+        },
+        '⚠️  Error closing runtime jobs:',
+        logger,
+      ),
+      isSafeSmokeMode ? undefined : step(dependencies.stopTaggerDaemon, '✅ Tagger daemon stopped', '⚠️  Error stopping tagger daemon:'),
+    ]);
 
+    // Stage 3: temp files, streams and the server; databases close last.
     if (shouldOwnTempFileLifecycle) {
-      await runCleanupStep(
-        dependencies.cleanupTempFiles,
-        () => logger.log('✅ All temp files cleaned up'),
-        '⚠️  Error cleaning up temp files:',
-        logger,
-      );
-    }
-
-    if (!isSafeSmokeMode) {
-      await runCleanupStep(
-        dependencies.stopTaggerDaemon,
-        () => logger.log('✅ Tagger daemon stopped'),
-        '⚠️  Error stopping tagger daemon:',
-        logger,
-      );
+      await step(dependencies.cleanupTempFiles, '✅ All temp files cleaned up', '⚠️  Error cleaning up temp files:');
     }
 
     await runCleanupStep(

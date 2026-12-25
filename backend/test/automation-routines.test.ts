@@ -50,6 +50,7 @@ test('automation routines: run-as schedules, timing, chat wakes, routines and no
   const { CodexChatService } = await import('../src/services/codex-chat/codexChatService')
   const { GroupChatService } = await import('../src/services/codex-chat/groupChatService')
   const { wakeChatRoom, ensureAutomationRoom, ChatWakeBusyError } = await import('../src/services/codex-chat/chatRoomWake')
+  const { withChatRoomTurn, isChatRoomReserved, waitForChatRoomTurnSlot } = await import('../src/services/codex-chat/chatRoomQueue')
   const { ChatRoutineStore, ChatRoutineRunner, normalizeChatRoutineInput } = await import('../src/services/codex-chat/chatRoutines')
   const { ExternalApiProvider } = await import('../src/models/ExternalApiProvider')
   const { ComfyUIServerModel } = await import('../src/models/ComfyUIServer')
@@ -230,6 +231,58 @@ test('automation routines: run-as schedules, timing, chat wakes, routines and no
     assert.equal(CodexChatStore.listMessages(threadId).filter((message) => message.role === 'user').length, 0)
   })
 
+  await t.test('room turns are FIFO, reject immediate contenders and remove cancelled or expired waiters', async () => {
+    const threadId = CodexChatStore.createThread(1, 'FIFO', 'llm', mina.id)
+    const gate = Promise.withResolvers<void>()
+    const order: number[] = []
+    const first = withChatRoomTurn(threadId, {}, async () => { order.push(1); await gate.promise; order.push(2) })
+    const wait = { waitBusyMs: 5_000 }
+    const second = withChatRoomTurn(threadId, wait, async () => { order.push(3); await Promise.resolve(); order.push(4) })
+    const controller = new AbortController()
+    const cancelled = withChatRoomTurn(threadId, { ...wait, signal: controller.signal }, async () => order.push(-1))
+    const last = withChatRoomTurn(threadId, wait, async () => order.push(5))
+    try {
+      assert.equal(isChatRoomReserved(threadId), true)
+      controller.abort()
+      await assert.rejects(cancelled, { name: 'AbortError' })
+      await assert.rejects(withChatRoomTurn(threadId, { waitBusyMs: 0 }, async () => order.push(-1)), ChatWakeBusyError)
+      await assert.rejects(waitForChatRoomTurnSlot(threadId, 10), ChatWakeBusyError)
+      assert.deepEqual(order, [1])
+    } finally {
+      gate.resolve()
+      await Promise.all([first, second, last])
+    }
+    assert.deepEqual(order, [1, 2, 3, 4, 5])
+    assert.equal(isChatRoomReserved(threadId), false)
+  })
+
+  await t.test('agent publication reuses a paid translation when a caller turn starts before commit', async (s) => {
+    const { ChatAgentRunner } = await import('../src/services/codex-chat/chatAgentCalls')
+    await ChatAgentRunner.poll()
+    const caller = ChatProfileStore.create({ name: 'Reader', engine: 'llm', modelSlotId: mina.modelSlotId,
+      translationSlotId: mina.modelSlotId, translationModelLanguage: 'en', translationDisplayLanguage: 'ko' })
+    const threadId = CodexChatStore.createThread(1, 'Caller', 'llm', caller.id)
+    const source = CodexChatStore.createThread(1, 'Agent', 'llm', rui.id)
+    CodexChatStore.addMessage({ thread_id: source, role: 'assistant', content: 'Finished work.', tool_calls: [], status: 'completed', error: null })
+    settings.getUserSettingsDb().prepare(`INSERT INTO chat_agent_calls
+      (account_key, caller_thread_id, caller_profile_id, agent_profile_id, agent_thread_id, agent_name, caller_name, instruction, on_done, status, created_at)
+      VALUES ('1', ?, ?, ?, ?, 'Rui', 'Reader', 'work', 'notify', 'completed', ?)`)
+      .run(threadId, caller.id, rui.id, source, new Date().toISOString())
+    let busy = false
+    s.mock.method(CodexChatService, 'isRunning', (id: number) => id === threadId && busy)
+    const translation = s.mock.method(globalThis, 'fetch', async () => {
+      busy = true
+      return response('작업을 마쳤어요.')
+    })
+    await ChatAgentRunner.poll()
+    assert.equal(CodexChatStore.messageCount(threadId), 0)
+    CodexChatStore.addMessage({ thread_id: threadId, role: 'assistant', content: 'Caller reply', tool_calls: [], status: 'completed', error: null })
+    busy = false
+    await ChatAgentRunner.poll()
+    assert.equal(translation.mock.calls.length, 1)
+    assert.equal(CodexChatStore.latestMessage(threadId)?.display_content, '작업을 마쳤어요.')
+  })
+
   await t.test('a group wake goes to the representative within its own chain limit', async () => {
     const room = GroupChatService.create(admin, { profileIds: [mina.id, rui.id], representativeId: rui.id, userProfileId: null })
     const result = await wakeChatRoom({ requester: admin, threadId: room.id, instruction: 'Talk among yourselves.', routing: { source: 'workflow', id: 3, name: 'Chatter' }, chainLimit: 0 })
@@ -254,6 +307,29 @@ test('automation routines: run-as schedules, timing, chat wakes, routines and no
   })
 
   // ---- Chat routines -------------------------------------------------------------------------------------------------
+  await t.test('manual runs skip an active group, scheduled repeats wait for its completion', async (s) => {
+    const room = GroupChatService.create(admin, { profileIds: [mina.id, rui.id], representativeId: rui.id, userProfileId: null })
+    const routine = ChatRoutineStore.create({ ...normalizeChatRoutineInput({ name: 'Group', target: 'room', threadId: room.id,
+      message: 'Check in.', scheduleType: 'interval', intervalMinutes: 5, chainLimit: 0 }, 1), status: 'active' })
+    const finished = Promise.withResolvers<void>()
+    const waiting = Promise.withResolvers<void>()
+    let busy = true
+    s.mock.method(GroupChatService, 'isRunning', (id: number) => id === room.id && busy)
+    s.mock.method(GroupChatService, 'runFinished', (id: number) => {
+      if (id !== room.id || !busy) return undefined
+      waiting.resolve()
+      return finished.promise
+    })
+    assert.equal((await ChatRoutineRunner.fire(routine.id, { manual: true }))?.lastResult, 'skipped')
+    const scheduled = ChatRoutineRunner.fire(routine.id)!
+    await Promise.race([waiting.promise, scheduled])
+    busy = false
+    finished.resolve()
+    assert.equal((await scheduled)?.lastResult, 'ok')
+    assert.equal(ChatRoutineStore.find(routine.id)?.runCount, 1)
+    ChatRoutineStore.delete(routine.id)
+  })
+
   await t.test('routine input is checked against the saving account', () => {
     const theirs = CodexChatStore.createThread(2, 'theirs', 'llm', mina.id)
     assert.throws(() => normalizeChatRoutineInput({ name: 'x', target: 'room', threadId: theirs, message: 'm', scheduleType: 'interval', intervalMinutes: 5 }, 1), /내 채팅방/)

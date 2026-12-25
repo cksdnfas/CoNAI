@@ -37,6 +37,8 @@ import {
 } from './graph-workflow-executor/execution-abort'
 import { runReadyGraphNodes, type GraphNodeThrottleLane } from './graph-workflow-executor/node-scheduler'
 
+export const RUNNING_EXECUTION_RESTART_MESSAGE = 'Backend restarted while this graph execution was running. Re-run is required.'
+
 /** Execute a saved module graph workflow from validation through node engines. */
 type GraphExecutionPlan = {
   orderedNodeIds: string[]
@@ -269,7 +271,10 @@ export class GraphWorkflowExecutor {
     let completedOutputs: Map<string, Record<string, RuntimeArtifact>> | null = null
     const abortHandle = createExecutionAbortHandle(executionId)
     // A called run stops as soon as the run that called it does, even in the middle of a node.
-    const stopWithCaller = () => abortHandle.abort({ kind: 'user_cancel', message: null })
+    const stopWithCaller = () => {
+      const error = options?.caller?.signal.reason
+      abortHandle.abort(error instanceof GraphAbortError && error.reason.kind === 'shutdown' ? error.reason : { kind: 'user_cancel' })
+    }
 
     // 종료 상태는 실행당 한 번만 쓴다. 드레인을 넘긴 고아 노드나 큐 백스톱이 확정된 결과를 되돌리지 못하게 한다.
     const finalizeExecutionStatus = (
@@ -304,7 +309,6 @@ export class GraphWorkflowExecutor {
         signal: abortHandle.signal,
         abort: abortHandle.abort,
         getAbortReason: abortHandle.getReason,
-        // 기존 폴링 소비처(queue-wait, codexMessageService)를 그대로 살리려고 signal 과 OR 로 합성한다.
         shouldCancel: () => abortHandle.signal.aborted || options?.shouldCancel?.() === true,
         outputGroupId: options?.outputGroupId ?? null,
         fileName: options?.fileName,
@@ -401,17 +405,21 @@ export class GraphWorkflowExecutor {
         },
       })
 
+      abortHandle.signal.throwIfAborted()
       completedOutputs = context.artifactsByNode
       finalizeExecutionStatus('completed')
       return { executionId, status: 'completed' as const, ...runSummary }
     } catch (error) {
-      if (isGraphCancellationError(error) || error instanceof GraphWorkflowStoppedError) {
+      // The scheduler can throw the generic cancellation marker while the handle retains the first reason.
+      const abortReason = abortHandle.getReason() ?? (error instanceof GraphAbortError ? error.reason : null)
+      const shutdown = abortReason?.kind === 'shutdown'
+      if (!shutdown && (isGraphCancellationError(error) || error instanceof GraphWorkflowStoppedError)) {
         const stoppedReason = error instanceof GraphWorkflowStoppedError ? error.reason ?? null : null
         finalizeExecutionStatus('cancelled', stoppedReason, failedNodeIdHint)
         return { executionId, status: 'cancelled' as const, ...runSummary }
       }
 
-      const errorMessage = error instanceof Error ? error.message : 'Unknown execution error'
+      const errorMessage = shutdown ? RUNNING_EXECUTION_RESTART_MESSAGE : error instanceof Error ? error.message : 'Unknown execution error'
       if (finalizeExecutionStatus('failed', errorMessage, failedNodeIdHint)) {
         recordFailedGraphRun({
           executionId,

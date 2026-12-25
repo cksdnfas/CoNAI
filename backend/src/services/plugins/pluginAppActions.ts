@@ -11,7 +11,7 @@ import { requirePluginInstance, type PluginCaller } from './pluginHost'
 import { pluginAppToolScope, pluginAppTools } from './pluginAppPolicy'
 import { callPluginAppTool, pluginAppDefinitions } from './pluginAppBridge'
 import { RuntimeJobRunner } from '../runtimeJobs/runtimeJobRunner'
-import { RuntimeJobStore, RuntimeJobConflictError } from '../runtimeJobs/runtimeJobStore'
+import { RuntimeJobStore } from '../runtimeJobs/runtimeJobStore'
 import { WorkspaceService } from '../workspaceService'
 import { requireFileStoreOwner } from '../fileStoreAccess'
 import { pluginPublicScopeSchema, scopeForPlugin } from './pluginPublicScope'
@@ -157,7 +157,6 @@ export async function runPluginAppTool(pluginId: string, value: unknown, context
 function view(row: Row, includeResult = true): PluginAppRequest {
   const body = JSON.parse(row.body) as PluginAppRequest
   const job = row.job_id ? RuntimeJobStore.get(row.job_id, { includeResultFile: includeResult }) : null
-  if (job && ['completed', 'failed', 'cancelled'].includes(job.status) && row.status !== job.status) pluginDb().prepare('UPDATE plugin_app_requests SET status=? WHERE id=?').run(job.status, row.id)
   return { ...body, status: job ? job.status === 'queued' ? 'running' : job.status : row.job_id ? 'failed' : row.status, jobId: row.job_id, ...(includeResult && job?.result ? { result: job.result } : {}), ...(job?.failureMessage ? { error: job.failureMessage } : {}), ...(row.status === 'starting' && !row.job_id ? { error: '작업 시작이 중단됐을 수 있어. 자동 재실행하지 않고 실행 이력을 확인해줘.' } : {}) }
 }
 function requireRequest(id: string, context: Context, admin = false) {
@@ -190,7 +189,8 @@ let registered = false
 function registerJob() {
   if (registered) return
   registered = true
-  RuntimeJobRunner.register<{ id: string; actor: Context; slot: number }, unknown>({ kind: 'plugin-action', singletonKey: params => `plugin-action:${params.slot}`, handler: async ctx => {
+  // Cancellation has its own lane so slow native calls cannot block it.
+  RuntimeJobRunner.register<{ id: string; actor: Context; cancel: boolean }, unknown>({ kind: 'plugin-action', lane: params => params.cancel ? 'plugin-action-cancel' : 'plugin-action', maxConcurrent: 4, singletonKey: params => `plugin-action:${params.id}`, handler: async ctx => {
     const row = requireRequest(ctx.params.id, ctx.params.actor, true)
     const request = JSON.parse(row.body) as PluginAppRequest
     try {
@@ -225,22 +225,9 @@ function startRequest(id: string, actor: Context, request: PluginAppRequest, acc
   registerJob()
   const changed = pluginDb().prepare("UPDATE plugin_app_requests SET status='starting' WHERE id=? AND status='pending'").run(id)
   if (!changed.changes) throw new PluginError('이미 실행을 시작한 요청이야.', 409)
-  try {
-    let job: ReturnType<typeof RuntimeJobRunner.start> | undefined
-    let conflict: RuntimeJobConflictError | undefined
-    // Four bounded execution slots; cancellation has a separate slot so a slow native call cannot block it.
-    for (const slot of request.tool.startsWith('cancel_') ? [4] : [0, 1, 2, 3]) {
-      try { job = RuntimeJobRunner.start('plugin-action', { id, actor, slot }, { requestedByAccountId: accountId, total: 1 }); break }
-      catch (error) { if (!(error instanceof RuntimeJobConflictError)) throw error; conflict = error }
-    }
-    if (!job) throw conflict ?? new PluginError('실행 가능한 작업 슬롯이 없어.', 409)
-    pluginDb().prepare("UPDATE plugin_app_requests SET job_id=?,status='running' WHERE id=?").run(job.jobId, id)
-    return getPluginAppRequest(id, actor, true)
-  } catch (error) {
-    // Only a rejected admission is safe to retry. Other start failures have uncertain side effects.
-    if (error instanceof RuntimeJobConflictError) { pluginDb().prepare("UPDATE plugin_app_requests SET status='pending' WHERE id=? AND job_id IS NULL").run(id); throw new PluginError('확장 작업 실행 슬롯이 사용 중이야. 완료 후 같은 요청을 다시 적용해줘.', 409) }
-    throw error
-  }
+  const job = RuntimeJobRunner.start('plugin-action', { id, actor, cancel: request.tool.startsWith('cancel_') }, { requestedByAccountId: accountId, total: 1 })
+  pluginDb().prepare("UPDATE plugin_app_requests SET job_id=?,status='running' WHERE id=?").run(job.jobId, id)
+  return getPluginAppRequest(id, actor, true)
 }
 export function cancelPluginAppRequest(id: string, context: Context, { admin = false, pendingOnly = false } = {}) {
   const row = requireRequest(id, fresh(context), admin)

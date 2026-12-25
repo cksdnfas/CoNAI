@@ -221,6 +221,7 @@ async function evaluateRequest(ctx: RuntimeJobContext<{requestId: number; lease:
       finish(row,lease,allMissing ? 'failed' : items.some(item => item.answerStatus === 'missing') ? 'partial' : 'completed',allMissing ? 'invalid_response' : null);
     }).immediate();
   } catch (error) {
+    if (ctx.abortReason === 'shutdown') return;
     if (ctx.signal.aborted || ctx.isCancelRequested()) finish(row,lease,'cancelled','cancelled');
     else if (error instanceof PostError) finish(row,lease,[403,404].includes(error.status) || ['daily_budget','evaluation_disabled','input_budget','judge_unavailable'].includes(error.code ?? '') ? 'skipped' : 'superseded',error.code ?? 'access_revoked');
     else {
