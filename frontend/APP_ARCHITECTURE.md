@@ -52,6 +52,8 @@ The public workflow route has its own access flow; being inside the shell does n
 
 ## App shell navigation
 
+The queue badge uses `/api/generation-queue/active-summary` even when the newest job falls outside the first page. The open Jobs tab, generation stage and RefMod builds share `useActiveGenerationQueue`. The Review tab pages through the signed-in account's task approvals and failures and, for administrators, failed routines. Selecting a row opens the existing chat or routine editor. Task and routine events refresh their own lists. A connected chat on `/chat` can read the first task page in `taskAttention` and use `chat.open`.
+
 Where the header folds search into the account menu (`useHeaderKeys`), the gallery toolbar shows a search key with the applied filter count (`HomeSearchToolbarKey`) that opens the same drawer. The library search drawer dismisses suggestions on an outside `click`. Collapsing the list on `pointerdown` moves the search, filter and history controls before the pointer is released.
 
 The skip link focuses the current main region without changing the router hash. A mobile sidebar keeps its opener for the entire open interval. `openDialogs()` excludes closed and inert surfaces so the top dialog owns Escape and background shortcuts resume on close.

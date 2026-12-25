@@ -85,6 +85,7 @@ export function requireChatAccess(req: Request, res: Response, next: NextFunctio
     res.status(403).json({ success: false, error: '채팅 권한이 없어.' })
     return
   }
+  res.locals.chatAdmin = access.isAdmin
   next()
 }
 

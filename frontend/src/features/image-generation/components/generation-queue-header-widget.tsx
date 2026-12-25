@@ -1,6 +1,6 @@
 import { CONTENT_PERMISSIONS } from '@conai/shared'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListTodo, RefreshCw } from 'lucide-react'
 import { SegmentedTabBar } from '@/components/common/segmented-tab-bar'
 import { AnchoredPopup } from '@/components/ui/anchored-popup'
@@ -9,32 +9,32 @@ import { IconButton } from '@/components/ui/icon-button'
 import { CountBadge } from '@/components/ui/count-badge'
 import { useSnackbar } from '@/components/ui/snackbar-context'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
+import { useCodexChatMenuActions } from '@/features/codex-chat/codex-chat-context'
 import { resolveStreamFallbackInterval } from '@/features/runtime-events/runtime-event-fallback'
 import { useRuntimeEventStream } from '@/features/runtime-events/use-runtime-event-stream'
 import { useI18n } from '@/i18n'
+import { CHAT_TASK_ATTENTION_KEY, ROUTINE_FAILURES_KEY } from '@/lib/api-chat-routines'
 import { getGenerationWorkflows } from '@/lib/api-image-generation-workflows'
-import { cancelGenerationQueueJob, getGenerationQueue } from '@/lib/api-image-generation-queue'
+import { cancelGenerationQueueJob, getActiveQueueSummary } from '@/lib/api-image-generation-queue'
 import type { GenerationQueueJobRecord } from '@/lib/api-image-generation-types'
 import { getGraphWorkflowNames, getGraphWorkflowSchedules } from '@/lib/api-module-graph'
 import { runGenerationQueueMutation } from './generation-queue-actions'
 import {
   canRetryGenerationQueueCancellation,
-  getGenerationQueueHeaderQuerySnapshot,
-  getGenerationQueueHeaderRefreshTargets,
   getGenerationQueueWorkflowLabel,
-  shouldEnableFilteredQueueHeaderQuery,
 } from './generation-queue-ui'
+import { useActiveGenerationQueue } from './use-generation-stage-queue'
 import { GenerationQueueJobsTab, type QueueFilterValue } from './generation-queue-jobs-tab'
+import { GenerationQueueAttentionTab } from './generation-queue-attention-tab'
 import { GenerationQueueReservationsTab } from './generation-queue-reservations-tab'
 import { getActiveWorkflowReservationScheduleCount, sortWorkflowReservationSchedules } from './workflow-reservations-ui'
 
 const POPUP_LIST_CLASS_NAME = 'max-h-[min(24rem,calc(100dvh-var(--theme-shell-header-height)-var(--shell-bottom-inset)-5rem))] space-y-3 overflow-y-auto px-3 py-3 sm:max-h-[min(28rem,calc(100dvh-var(--theme-shell-header-height)-var(--shell-bottom-inset)-2rem))] sm:px-4'
-const ACTIVE_QUEUE_STATUSES: Array<GenerationQueueJobRecord['status']> = ['queued', 'dispatching', 'running']
 const ACTIVE_QUEUE_REFETCH_INTERVAL_MS = 3_000
 const IDLE_QUEUE_REFETCH_INTERVAL_MS = 30_000
 const LAST_SEEN_QUEUE_JOB_ID_STORAGE_KEY = 'conai:image-generation-queue:last-seen-job-id'
 
-type HeaderPopupTab = 'jobs' | 'reservations'
+type HeaderPopupTab = 'jobs' | 'attention' | 'reservations'
 
 function readLastSeenQueueJobId() {
   if (typeof window === 'undefined') {
@@ -113,6 +113,8 @@ export function GenerationQueueHeaderWidget() {
   const confirm = useConfirm()
   const { t, formatNumber } = useI18n()
   const authStatusQuery = useAuthStatusQuery()
+  const queryClient = useQueryClient()
+  const chat = useCodexChatMenuActions()
   // SSE 가 살아 있으면 폴링을 끄고, 끊기면 아래 기존 interval 로직이 그대로 되살아난다.
   const { status: runtimeStreamStatus } = useRuntimeEventStream()
   const [isOpen, setIsOpen] = useState(false)
@@ -126,6 +128,9 @@ export function GenerationQueueHeaderWidget() {
   const closePopup = useCallback(() => setIsOpen(false), [])
 
   const canRunWorkflows = (authStatusQuery.data?.permissionKeys ?? []).some((key) => key === CONTENT_PERMISSIONS.read || key === 'page.generation.view')
+  const isAdmin = authStatusQuery.data?.isAdmin === true
+  const canReview = chat?.canUse || isAdmin
+  const effectiveTab = (activeTab === 'reservations' && !canRunWorkflows) || (activeTab === 'attention' && !canReview) ? 'jobs' : activeTab
   // 큐 목록 REST 는 인증만 요구한다(permission-neutral). 워크플로 실행 권한은 워크플로 필터 목록과
   // 예약 탭에만 필요하므로, 큐 조회 자체는 인증 세션 기준으로 켠다.
   const canViewQueue = authStatusQuery.data !== undefined
@@ -136,47 +141,24 @@ export function GenerationQueueHeaderWidget() {
     queryKey: ['image-generation-workflows'],
     queryFn: () => getGenerationWorkflows(true, 'all'),
     staleTime: 60_000,
-    enabled: isOpen && canRunWorkflows,
+    enabled: isOpen && effectiveTab === 'jobs' && canRunWorkflows,
   })
 
   const workflows = useMemo(() => workflowsQuery.data ?? [], [workflowsQuery.data])
   const filterParams = useMemo(() => parseQueueFilter(selectedFilter), [selectedFilter])
-  const isFilteredQueueView = selectedFilter !== 'all'
-  const isFilteredQueueQueryEnabled = shouldEnableFilteredQueueHeaderQuery({
-    canViewQueue,
-    isFilteredQueueView,
-    isOpen,
-  })
-
-  const globalQueueQuery = useQuery({
-    queryKey: ['image-generation-queue', 'header-widget', 'global-active'],
-    queryFn: () => getGenerationQueue({ status: ACTIVE_QUEUE_STATUSES }),
+  const summaryQuery = useQuery({
+    queryKey: ['image-generation-queue', 'header-widget', 'summary'],
+    queryFn: ({ signal }) => getActiveQueueSummary(signal),
     enabled: canViewQueue,
-    refetchInterval: (query) => {
-      const activeCount = query.state.data?.records.length ?? 0
-      return resolveStreamFallbackInterval(runtimeStreamStatus, getGenerationQueueHeaderRefetchInterval(activeCount, isOpen))
-    },
+    refetchInterval: query => resolveStreamFallbackInterval(runtimeStreamStatus, getGenerationQueueHeaderRefetchInterval(query.state.data?.total ?? 0, isOpen)),
   })
-
-  const filteredQueueQuery = useQuery({
-    queryKey: ['image-generation-queue', 'header-widget', 'filtered-active', filterParams.serviceType ?? 'all', filterParams.workflowId ?? null],
-    queryFn: () => getGenerationQueue({
-      status: ACTIVE_QUEUE_STATUSES,
-      serviceType: filterParams.serviceType,
-      workflowId: filterParams.workflowId,
-    }),
-    enabled: isFilteredQueueQueryEnabled,
-    refetchInterval: (query) => {
-      const activeCount = query.state.data?.records.length ?? 0
-      return resolveStreamFallbackInterval(runtimeStreamStatus, getGenerationQueueHeaderRefetchInterval(activeCount, isOpen))
-    },
-  })
+  const activeQueueQuery = useActiveGenerationQueue(canViewQueue && isOpen && effectiveTab === 'jobs', filterParams)
 
   // WF-1: 헤더 위젯은 예약 라벨만 필요하므로 이름 전용 소스를 쓴다(그래프 문서를 받지 않는다).
   const reservationWorkflowQuery = useQuery({
     queryKey: ['graph-workflows', 'header-widget', 'names'],
     queryFn: () => getGraphWorkflowNames(true),
-    enabled: isOpen && canRunWorkflows,
+    enabled: isOpen && effectiveTab === 'reservations',
     staleTime: 60_000,
   })
 
@@ -191,29 +173,10 @@ export function GenerationQueueHeaderWidget() {
     },
   })
 
-  const globalRecords = useMemo(() => globalQueueQuery.data?.records ?? [], [globalQueueQuery.data?.records])
-  const activeQueueQuery = getGenerationQueueHeaderQuerySnapshot({
-    isFilteredQueueView,
-    globalQueue: {
-      records: globalQueueQuery.data?.records,
-      total: globalQueueQuery.data?.total,
-      isPending: globalQueueQuery.isPending,
-      isError: globalQueueQuery.isError,
-      error: globalQueueQuery.error,
-    },
-    filteredQueue: {
-      records: filteredQueueQuery.data?.records,
-      total: filteredQueueQuery.data?.total,
-      isPending: filteredQueueQuery.isPending,
-      isError: filteredQueueQuery.isError,
-      error: filteredQueueQuery.error,
-    },
-  })
-  const records = useMemo(() => activeQueueQuery.records ?? [], [activeQueueQuery.records])
-  // 목록은 서버에서 200건으로 잘리므로 배지는 서버 total 을 쓴다(목록 길이는 폴백).
-  const globalActiveCount = globalQueueQuery.data?.total ?? globalRecords.length
-  const filteredActiveCount = activeQueueQuery.total ?? records.length
-  const latestQueueJobId = useMemo(() => globalRecords.reduce((maxId, record) => Math.max(maxId, record.id), 0), [globalRecords])
+  const records = activeQueueQuery.data?.records ?? []
+  const globalActiveCount = summaryQuery.data?.total ?? 0
+  const filteredActiveCount = activeQueueQuery.data?.total ?? records.length
+  const latestQueueJobId = summaryQuery.data?.latest_id ?? 0
   const reservationWorkflowNameById = useMemo(
     () => new Map((reservationWorkflowQuery.data ?? []).map((workflow) => [workflow.id, workflow.name] as const)),
     [reservationWorkflowQuery.data],
@@ -223,39 +186,33 @@ export function GenerationQueueHeaderWidget() {
   const activeReservationCount = getActiveWorkflowReservationScheduleCount(reservationSchedules)
 
   useEffect(() => {
-    if (globalQueueQuery.isPending || globalQueueQuery.isError || isNotificationBaselineReady) {
+    if (summaryQuery.isPending || summaryQuery.isError || isNotificationBaselineReady) {
       return
     }
 
     persistLastSeenQueueJobId(latestQueueJobId)
     setLastSeenQueueJobId(latestQueueJobId)
     setIsNotificationBaselineReady(true)
-  }, [globalQueueQuery.isError, globalQueueQuery.isPending, isNotificationBaselineReady, latestQueueJobId])
+  }, [summaryQuery.isError, summaryQuery.isPending, isNotificationBaselineReady, latestQueueJobId])
 
   useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen || !summaryQuery.data) {
       return
     }
 
     persistLastSeenQueueJobId(latestQueueJobId)
     setLastSeenQueueJobId(latestQueueJobId)
-  }, [isOpen, latestQueueJobId])
+  }, [isOpen, latestQueueJobId, summaryQuery.data])
 
   const hasUnreadQueueUpdate = isNotificationBaselineReady && latestQueueJobId > (lastSeenQueueJobId ?? 0)
-  // 예약 탭은 워크플로를 실행할 수 없는 계정에는 백엔드가 403 을 주므로 숨긴다.
-  const effectiveTab: HeaderPopupTab = canRunWorkflows ? activeTab : 'jobs'
-
   const handleRefresh = async () => {
-    const refreshTargets = getGenerationQueueHeaderRefreshTargets({
-      activeTab: effectiveTab,
-      isFilteredQueueQueryEnabled,
-    })
-
+    if (effectiveTab === 'attention') {
+      await Promise.all([CHAT_TASK_ATTENTION_KEY, ROUTINE_FAILURES_KEY].map(queryKey => queryClient.refetchQueries({ queryKey, type: 'active' })))
+      return
+    }
     await Promise.all([
-      refreshTargets.includes('globalQueue') ? globalQueueQuery.refetch() : Promise.resolve(undefined),
-      refreshTargets.includes('filteredQueue') ? filteredQueueQuery.refetch() : Promise.resolve(undefined),
-      refreshTargets.includes('reservationSchedules') ? reservationSchedulesQuery.refetch() : Promise.resolve(undefined),
-      refreshTargets.includes('reservationWorkflows') ? reservationWorkflowQuery.refetch() : Promise.resolve(undefined),
+      summaryQuery.refetch(),
+      ...(effectiveTab === 'jobs' ? [activeQueueQuery.refetch()] : [reservationSchedulesQuery.refetch(), reservationWorkflowQuery.refetch()]),
     ])
   }
 
@@ -332,8 +289,11 @@ export function GenerationQueueHeaderWidget() {
         <div className="px-3 py-3 sm:px-4">
           <SegmentedTabBar
             value={effectiveTab}
+            ariaLabel={t({ ko: '작업 목록', en: 'Work lists' })}
+            controlClassName="max-md:[&>button]:min-h-11"
             items={[
               { value: 'jobs', label: t('image-generation.components.generation.queue.header.widget.job.queue') },
+              ...(canReview ? [{ value: 'attention', label: t({ ko: '확인 필요', en: 'Review' }) }] : []),
               ...(canRunWorkflows
                 ? [{
                     value: 'reservations',
@@ -369,10 +329,12 @@ export function GenerationQueueHeaderWidget() {
             isError={activeQueueQuery.isError}
             error={activeQueueQuery.error}
             pendingJobId={pendingJobId}
-            isAdmin={authStatusQuery.data?.isAdmin === true}
+            isAdmin={isAdmin}
             onCancel={cancelJob}
             listClassName={POPUP_LIST_CLASS_NAME}
           />
+        ) : effectiveTab === 'attention' ? (
+          <GenerationQueueAttentionTab isAdmin={isAdmin} onClose={closePopup} listClassName={POPUP_LIST_CLASS_NAME} />
         ) : (
           <GenerationQueueReservationsTab
             schedules={reservationSchedules}

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import { shortRunLabel } from '@/components/common/schedule-field'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -45,22 +45,27 @@ export function ScheduleRow({ leading, status, statusLabel, name, cadence, detai
   noticeTone?: 'warning' | 'destructive'
   compact?: boolean
 }) {
+  const nameId = useId()
   const active = status === 'active'
   return (
     <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 border-b border-line py-2.5 last:border-b-0">
       <div className="flex items-start">{leading}</div>
-      <div className="flex min-w-0 items-start gap-3">
-        <div className="min-w-0 flex-1 space-y-0.5">
+      <div className="flex min-w-0 items-start gap-3 max-sm:flex-col max-sm:gap-1">
+        <div className="min-w-0 flex-1 space-y-0.5 max-sm:w-full">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
             <ScheduleStatusDot status={status} label={statusLabel} />
-            <span className="truncate text-sm font-semibold text-foreground">{name}</span>
+            <span id={nameId} className="truncate text-sm font-semibold text-foreground">{name}</span>
             <span className={cn('text-xs font-semibold tabular-nums', active ? 'text-secondary-text' : 'text-muted-foreground')}>{cadence}</span>
           </div>
           {details ? <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">{details}</div> : null}
           {stats ? <div className="flex flex-wrap items-center gap-x-1.5 text-2xs tabular-nums text-muted-foreground">{stats}</div> : null}
         </div>
         <ScheduleNextRun nextRunAt={active ? nextRunAt : null} statusLabel={statusLabel} stopped={status === 'stopped'} />
-        {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
+        {actions ? (
+          <div role="group" aria-labelledby={nameId} className="flex shrink-0 items-center gap-1 max-sm:w-full max-sm:flex-wrap max-sm:justify-between max-sm:gap-0 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11">
+            {actions}
+          </div>
+        ) : null}
       </div>
       {notice ? (
         <div

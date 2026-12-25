@@ -22,6 +22,10 @@ export function createGenerationQueueReadRoutes() {
     res.json({ success: true, data: await getCodexModelSuggestions() })
   }))
 
+  router.get('/active-summary', (_req, res) => {
+    res.json({ success: true, ...GenerationQueueModel.activeSummary(ACTIVE_QUEUE_STATUSES) })
+  })
+
   /** GET /api/generation-queue/stats */
 
   router.get('/stats', asyncHandler(async (req: Request, res: Response) => {

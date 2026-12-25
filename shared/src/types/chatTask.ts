@@ -55,5 +55,11 @@ export type ChatTaskPlanProposal = {
 /** What a chat list row shows of the chat's unfinished task. */
 export type ChatTaskSummary = { status: ChatTaskStatus; wait: ChatTaskWait | null; done: number; total: number; step: string | null }
 
+/** A queue shortcut. Administrators can inspect a failed routine without access to its owner's room. */
+export type ChatAttentionItem = { id: number; title: string; detail: string | null } & (
+  | { kind: 'approval' | 'task_failure'; threadId: number }
+  | { kind: 'routine_failure' }
+)
+
 /** Marks a request the server sent to move a task on; shown as one thin line instead of a user message. */
 export type ChatTaskRouting = { id: number; step: number | null; total: number; title: string | null; event: string; /** Group rooms: the member this turn woke. */ assignee?: number }

@@ -4,6 +4,7 @@ import { requireAdmin } from '../middleware/authMiddleware'
 import { ChatRoutineRunner, ChatRoutineStore, deleteChatRoutine, saveChatRoutine, setChatRoutineActive } from '../services/codex-chat/chatRoutines'
 import { CodexChatError } from '../services/codex-chat/codexChatService'
 import { getRequesterAccountId } from './requester-session-helpers'
+import { parsePositiveIntegerQuery, sendRouteBadRequest } from './routeValidation'
 import { AutomationSwitch } from '../services/automationSwitch'
 import { AuthAccount } from '../models/AuthAccount'
 import { ChatProfileStore } from '../services/codex-chat/chatProfiles'
@@ -55,10 +56,23 @@ function sendError(res: Response, error: unknown) {
 }
 
 router.get('/', asyncHandler(async (req: Request, res: Response) => {
-  const threadId = Number(req.query.threadId)
-  const routines = Number.isInteger(threadId) && threadId > 0 ? ChatRoutineStore.forThread(threadId) : ChatRoutineStore.list('all')
-  res.json({ success: true, data: routines.map(view) })
+  const threadId = parsePositiveIntegerQuery(req.query.threadId, 0, { error: '채팅방 번호를 확인해 줘.' })
+  if (!threadId.ok) { sendRouteBadRequest(res, threadId.error); return }
+  const routines = ChatRoutineStore.list('all', threadId.value || undefined)
+  const accounts = AuthAccount.findByIds(routines.flatMap(row => row.accountId === null ? [] : [row.accountId]))
+  const names = new Map(accounts.map(account => [account.id, account.username]))
+  res.json({ success: true, data: routines.map(routine => ({
+    ...routine,
+    running: ChatRoutineRunner.isRunning(routine.id),
+    accountName: routine.accountId === null ? null : names.get(routine.accountId) ?? null,
+  })) })
 }))
+
+router.get('/failures', (req, res) => {
+  const before = parsePositiveIntegerQuery(req.query.before, Number.MAX_SAFE_INTEGER, { error: '루틴 번호를 확인해 줘.' })
+  if (!before.ok) { sendRouteBadRequest(res, before.error); return }
+  res.json({ success: true, data: ChatRoutineStore.failures(before.value) })
+})
 
 router.get('/profiles/:profileId', (req, res) => {
   const { profileId } = req.params

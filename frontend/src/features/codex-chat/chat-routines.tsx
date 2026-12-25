@@ -13,9 +13,11 @@ import { useConfirm } from '@/components/ui/confirm-dialog'
 import { CountSummary } from '@/components/ui/count-summary'
 import { EditorFooter } from '@/components/ui/editor-footer'
 import { EmptyState } from '@/components/ui/empty-state'
+import { ErrorState } from '@/components/ui/error-state'
 import { Field } from '@/components/ui/field'
 import { IconButton } from '@/components/ui/icon-button'
 import { Input } from '@/components/ui/input'
+import { LoadingState } from '@/components/ui/loading-state'
 import { Modal } from '@/components/ui/modal'
 import { NumberStepperInput } from '@/components/ui/number-stepper-input'
 import { SettingsSwitchRow } from '@/components/ui/settings-switch-row'
@@ -36,8 +38,10 @@ import { COUNT_UNITS } from '@/lib/count-display'
 import { getErrorMessage } from '@/lib/error-message'
 import { ChatProfileAvatar } from './chat-profile-avatar'
 import { ChatProfileSelect, ChatRoomFace, ChatRoomPicker } from './chat-room-picker'
+import { scheduleChatDirectoryRefresh } from './chat-query-refresh'
+import { ChatUnavailable } from './chat-unavailable'
 import { useCodexChat } from './codex-chat-context'
-import { useChatPageRegistration } from './chat-page-context'
+import { useChatPage, useChatPageRegistration } from './chat-page-context'
 import { pageAction, pageChoice, pageNumber, pageObject, pageText } from './page-action-helpers'
 import { useChatRoomPages, useChatRoomSummaries } from './use-chat-room-directory'
 
@@ -52,13 +56,6 @@ type Translate = (input: TranslationInput, values?: Record<string, string | numb
 export function useChatRoutines(enabled = true) {
   const { status: streamStatus } = useRuntimeEventStream()
   return useQuery({ queryKey: CHAT_ROUTINES_QUERY_KEY, queryFn: listChatRoutines, enabled, refetchInterval: (query) => resolveStreamFallbackInterval(streamStatus, query.state.data?.some((routine) => routine.status === 'active') ? 10_000 : false), staleTime: 5_000 })
-}
-
-/** Rooms that have a routine (the chat list marks them); empty for accounts that cannot manage routines. */
-export function useRoutineThreadIds() {
-  const isAdmin = useAuthStatusQuery().data?.isAdmin === true
-  const query = useQuery({ queryKey: CHAT_ROUTINES_QUERY_KEY, queryFn: listChatRoutines, enabled: isAdmin, staleTime: 30_000 })
-  return useMemo(() => new Set((query.data ?? []).filter((routine) => routine.status !== 'completed' && routine.threadId !== null).map((routine) => routine.threadId as number)), [query.data])
 }
 
 function statusLabel(routine: ChatRoutineView, t: Translate) {
@@ -90,8 +87,8 @@ export function ChatRoutineRows({ routines, onEdit }: { routines: ChatRoutineVie
   const confirm = useConfirm()
   const chat = useCodexChat()
   const myAccountId = useAuthStatusQuery().data?.accountId ?? null
-  const profilesQuery = useQuery({ queryKey: CHAT_PROFILES_QUERY_KEY, queryFn: listChatProfiles, staleTime: 30_000 })
-  const threadsQuery = useChatRoomSummaries(routines.flatMap((routine) => routine.threadId === null ? [] : [routine.threadId]))
+  const profilesQuery = useQuery({ queryKey: CHAT_PROFILES_QUERY_KEY, queryFn: listChatProfiles, staleTime: 30_000, enabled: !!chat?.canUse })
+  const threadsQuery = useChatRoomSummaries(routines.flatMap((routine) => routine.threadId === null || routine.accountId !== myAccountId ? [] : [routine.threadId]), !!chat?.canUse)
   const profilesById = useMemo(() => new Map((profilesQuery.data ?? []).map((profile) => [profile.id, profile])), [profilesQuery.data])
   const threadsById = useMemo(() => new Map((threadsQuery.data ?? []).map((thread) => [thread.id, thread])), [threadsQuery.data])
   const refresh = () => queryClient.invalidateQueries({ queryKey: CHAT_ROUTINES_QUERY_KEY })
@@ -103,6 +100,7 @@ export function ChatRoutineRows({ routines, onEdit }: { routines: ChatRoutineVie
       return setChatRoutineActive(routine.id, kind === 'resume')
     },
     onSuccess: (_data, { kind }) => {
+      if (kind === 'delete') void scheduleChatDirectoryRefresh(queryClient)
       if (kind === 'run') showSnackbar({ message: t({ ko: '방을 깨웠어. 답이 끝나면 결과가 남아.', en: 'Woke the room. The outcome shows when it has answered.' }) })
       void refresh()
     },
@@ -125,7 +123,8 @@ export function ChatRoutineRows({ routines, onEdit }: { routines: ChatRoutineVie
   return (
     <div>
       {routines.map((routine) => {
-        const thread = routine.threadId !== null ? threadsById.get(routine.threadId) : undefined
+        const roomId = chat?.canUse && routine.accountId === myAccountId ? routine.threadId : null
+        const thread = roomId !== null ? threadsById.get(roomId) : undefined
         const dedicatedProfile = routine.target === 'dedicated' && routine.profileId !== null ? profilesById.get(routine.profileId) : undefined
         const roomProfile = routine.roomProfileId !== null ? profilesById.get(routine.roomProfileId) : undefined
         const reason = routine.status !== 'active' ? routine.stopReason : routine.lastResult === 'failed' ? routine.lastError : null
@@ -170,7 +169,7 @@ export function ChatRoutineRows({ routines, onEdit }: { routines: ChatRoutineVie
               {lastResultLabel(routine, t) ? <><span aria-hidden="true">·</span>{lastResultLabel(routine, t)}</> : null}
             </>}
             actions={<>
-              <IconButton size="icon-sm" variant="ghost" disabled={routine.threadId === null || !chat} onClick={() => routine.threadId !== null && openRoom(routine.threadId)} label={t({ ko: '방 열기', en: 'Open room' })}><MessageSquare /></IconButton>
+              {roomId !== null && <IconButton size="icon-sm" variant="ghost" onClick={() => openRoom(roomId)} label={t({ ko: '방 열기', en: 'Open room' })}><MessageSquare /></IconButton>}
               <IconButton size="icon-sm" variant="ghost" disabled={busy || routine.running} onClick={() => action.mutate({ kind: 'run', routine })} label={t({ ko: '지금 실행', en: 'Run now' })}><Rocket /></IconButton>
               <IconButton size="icon-sm" variant="ghost" disabled={busy || routine.running} onClick={() => onEdit(routine)} label={t({ ko: '루틴 수정', en: 'Edit routine' })}><SquarePen /></IconButton>
               {routine.status === 'active'
@@ -227,6 +226,7 @@ export function ChatRoutineEditor({ open, routine, presetThreadId = null, preset
   const queryClient = useQueryClient()
   const { showSnackbar } = useSnackbar()
   const [draft, setDraft] = useState<Draft>(() => draftOf(routine, presetThreadId, presetProfileId))
+  const canUse = useCodexChat()?.canUse === true
   const [baseline, setBaseline] = useState(() => JSON.stringify(draft))
   useEffect(() => {
     if (!open) return
@@ -234,13 +234,13 @@ export function ChatRoutineEditor({ open, routine, presetThreadId = null, preset
     setDraft(next)
     setBaseline(JSON.stringify(next))
   }, [open, routine, presetThreadId, presetProfileId])
-  const profilesQuery = useQuery({ queryKey: CHAT_PROFILES_QUERY_KEY, queryFn: listChatProfiles, staleTime: 30_000, enabled: open })
-  const threadsQuery = useChatRoomSummaries(draft.threadId ? [Number(draft.threadId)] : [], open)
+  const profilesQuery = useQuery({ queryKey: CHAT_PROFILES_QUERY_KEY, queryFn: listChatProfiles, staleTime: 30_000, enabled: open && canUse })
+  const threadsQuery = useChatRoomSummaries(draft.threadId ? [Number(draft.threadId)] : [], open && canUse)
   const profiles = useMemo(() => profilesQuery.data ?? [], [profilesQuery.data])
   const profilesById = useMemo(() => new Map(profiles.map((profile) => [profile.id, profile])), [profiles])
   const threads = useMemo(() => threadsQuery.data ?? [], [threadsQuery.data])
   const pickedThread = threads.find((thread) => String(thread.id) === draft.threadId)
-  const isGroup = draft.target === 'room' && pickedThread?.kind === 'group'
+  const isGroup = draft.target === 'room' && (pickedThread?.kind ?? (routine?.threadId === Number(draft.threadId) ? routine.roomKind : null)) === 'group'
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }))
 
   const save = useMutation({
@@ -264,13 +264,15 @@ export function ChatRoutineEditor({ open, routine, presetThreadId = null, preset
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: CHAT_ROUTINES_QUERY_KEY })
+      void scheduleChatDirectoryRefresh(queryClient)
       onClose()
     },
     onError: (error) => showSnackbar({ message: getErrorMessage(error, t({ ko: '루틴을 저장하지 못했어.', en: 'Could not save the routine.' })), tone: 'error' }),
   })
   const dirty = JSON.stringify(draft) !== baseline
   const scheduleReady = draft.schedule.type === 'once' ? Boolean(draft.schedule.runAt) : draft.schedule.type === 'daily' ? /^\d{2}:\d{2}$/.test(draft.schedule.dailyTime) : draft.schedule.intervalMinutes > 0
-  const canSave = !save.isPending && Boolean(draft.name.trim() && draft.message.trim() && (draft.target === 'room' ? draft.threadId : profilesById.has(Number(draft.profileId)))) && scheduleReady && (dirty || !routine)
+  const targetReady = draft.target === 'room' ? !!draft.threadId : profilesById.has(Number(draft.profileId)) || (!canUse && routine?.profileId === Number(draft.profileId))
+  const canSave = !save.isPending && !!draft.name.trim() && !!draft.message.trim() && targetReady && scheduleReady && (dirty || !routine)
   const submit = (event?: SyntheticEvent) => {
     event?.preventDefault()
     if (canSave) save.mutate()
@@ -290,7 +292,7 @@ export function ChatRoutineEditor({ open, routine, presetThreadId = null, preset
           <Input variant="settings" value={draft.name} maxLength={CHAT_ROUTINE_LIMITS.name} onChange={(event) => set('name', event.target.value)} disabled={save.isPending} />
         </Field>
         <FramedField label={t({ ko: '보낼 곳', en: 'Send to' })}>
-          <FieldTabs
+          {canUse ? <FieldTabs
             value={draft.target}
             onChange={(value) => set('target', value)}
             disabled={save.isPending}
@@ -299,10 +301,13 @@ export function ChatRoutineEditor({ open, routine, presetThreadId = null, preset
               { value: 'dedicated', label: t({ ko: '전용 방', en: 'Own room' }) },
               { value: 'room', label: t({ ko: '고른 방', en: 'Picked room' }) },
             ]}
-          />
-          {draft.target === 'dedicated'
-            ? <ChatProfileSelect profiles={profiles} value={draft.profileId} onChange={(value) => set('profileId', value)} disabled={save.isPending} />
-            : <ChatRoomPicker profilesById={profilesById} value={draft.threadId} onChange={(value) => set('threadId', value)} disabled={save.isPending} />}
+          /> : null}
+          {!canUse ? <div className="p-3 text-sm">{routine?.profileName ?? routine?.roomTitle ?? t({ ko: '채팅이 꺼져 있어.', en: 'Chat is turned off.' })}</div>
+            : draft.target === 'room'
+              ? <ChatRoomPicker profilesById={profilesById} value={draft.threadId} onChange={(value) => set('threadId', value)} disabled={save.isPending} />
+              : profilesQuery.isError
+                ? <ErrorState size="compact" title={t({ ko: '캐릭터를 불러오지 못했어.', en: 'Could not load characters.' })} onRetry={() => void profilesQuery.refetch()} isRetrying={profilesQuery.isFetching} />
+                : <ChatProfileSelect profiles={profiles} value={draft.profileId} onChange={(value) => set('profileId', value)} disabled={save.isPending || profilesQuery.isPending} />}
         </FramedField>
         <Field label={t({ ko: '지시', en: 'Instruction' })}>
           <Textarea variant="settings" rows={5} value={draft.message} maxLength={CHAT_ROUTINE_LIMITS.message} onChange={(event) => set('message', event.target.value)} disabled={save.isPending} />
@@ -339,7 +344,7 @@ function AutomationSwitchControl() {
     onError: (error) => showSnackbar({ message: getErrorMessage(error, t({ ko: '바꾸지 못했어.', en: 'Could not change it.' })), tone: 'error' }),
   })
   return (
-    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+    <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-muted-foreground md:min-h-8">
       {t({ ko: '전체 멈춤', en: 'Stop all' })}
       <Switch size="sm" checked={query.data?.paused === true} disabled={!query.data || mutation.isPending} onCheckedChange={(checked) => mutation.mutate(checked)} aria-label={t({ ko: '루틴과 자동 실행 전체 멈춤', en: 'Stop every routine and autorun' })} />
     </label>
@@ -353,17 +358,19 @@ function AutomationSwitchControl() {
 export function ChatSettingsRoutines({ active = true }: { active?: boolean }) {
   const { t } = useI18n()
   const query = useChatRoutines()
+  const canUse = useCodexChat()?.canUse === true
+  const page = useChatPage()
   const [params, setParams] = useSearchParams()
   const [editor, setEditor] = useState<{ routine: ChatRoutineView | null; profileId?: string } | null>(null)
-  const routines = query.data ?? []
+  const routines = query.isSuccess ? query.data : []
   const open = (routine: ChatRoutineView | null) => setEditor({ routine })
   // Consume a link once so a background refresh cannot replace an in-progress draft.
   useEffect(() => {
     const id = params.get('routine')
     const profileId = params.get('newProfile')
-    if (editor || (!id && !profileId) || (id && !query.data)) return
+    if (editor || !query.isSuccess || (!id && (!profileId || !canUse))) return
     if (id) {
-      const routine = query.data?.find((item) => String(item.id) === id)
+      const routine = query.data.find((item) => String(item.id) === id)
       if (routine) setEditor({ routine })
     } else if (profileId && /^[1-9]\d*$/.test(profileId) && Number.isSafeInteger(Number(profileId))) {
       setEditor({ routine: null, profileId })
@@ -372,19 +379,21 @@ export function ChatSettingsRoutines({ active = true }: { active?: boolean }) {
     next.delete('routine')
     next.delete('newProfile')
     setParams(next, { replace: true })
-  }, [params, setParams, query.data, editor])
-  useRoutinesChatPage(routines, active)
-  const createButton = <Button size="sm" onClick={() => open(null)}><Plus />{t({ ko: '루틴 추가', en: 'Add routine' })}</Button>
+  }, [params, setParams, query.data, query.isSuccess, editor, canUse])
+  useRoutinesChatPage(routines, active && canUse && query.isSuccess && !!page?.actionsWanted)
+  const createButton = <Button size="sm" className="max-md:min-h-11" onClick={() => open(null)}><Plus />{t({ ko: '루틴 추가', en: 'Add routine' })}</Button>
   return (
     <div className="scroll-mt-36" data-settings-group="routines" data-setting-id="chat.routines">
       <PageToolbar
         title={t({ ko: '루틴', en: 'Routines' })}
-        start={query.data ? <CountSummary status="known" total={routines.length} unit={COUNT_UNITS.items} /> : null}
-        actions={<div className="flex items-center gap-3"><AutomationSwitchControl />{createButton}</div>}
+        start={query.isSuccess ? <CountSummary status="known" total={routines.length} unit={COUNT_UNITS.items} /> : null}
+        actions={<div className="flex items-center gap-3"><AutomationSwitchControl />{canUse && routines.length > 0 && createButton}</div>}
       />
-      {query.isLoading ? null : routines.length === 0
-        ? <EmptyState icon={AlarmClock} title={t({ ko: '아직 루틴이 없어', en: 'No routines yet' })} action={createButton} />
-        : <div className="border-t border-line"><ChatRoutineRows routines={routines} onEdit={open} /></div>}
+      {query.isPending && <LoadingState variant="inline" />}
+      {query.isError && <ErrorState title={t({ ko: '루틴 목록을 불러오지 못했어.', en: 'Could not load routines.' })} error={query.error} onRetry={() => void query.refetch()} isRetrying={query.isFetching} />}
+      {!canUse && query.isSuccess && <ChatUnavailable compact={routines.length > 0} />}
+      {canUse && query.isSuccess && !routines.length && <EmptyState icon={AlarmClock} title={t({ ko: '아직 루틴이 없어', en: 'No routines yet' })} action={createButton} />}
+      {routines.length > 0 && <div className="border-t border-line"><ChatRoutineRows routines={routines} onEdit={open} /></div>}
       <ChatRoutineEditor open={editor !== null} routine={editor?.routine ?? null} presetProfileId={editor?.profileId} onClose={() => setEditor(null)} />
     </div>
   )
@@ -424,17 +433,17 @@ function routineInput(args: Record<string, ChatPageData>, base: ChatRoutineView 
 function useRoutinesChatPage(routines: ChatRoutineView[], active: boolean) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
-  const profiles = useQuery({ queryKey: CHAT_PROFILES_QUERY_KEY, queryFn: listChatProfiles, staleTime: 30_000 }).data ?? []
-  const { rooms, data: roomPages, hasNextPage, isFetching, isError, fetchNextPage } = useChatRoomPages({ archive: 'active', limit: 100 })
+  const profiles = useQuery({ queryKey: CHAT_PROFILES_QUERY_KEY, queryFn: listChatProfiles, staleTime: 30_000, enabled: active }).data ?? []
+  const { rooms, data: roomPages, hasNextPage, isFetching, isError, fetchNextPage } = useChatRoomPages({ archive: 'active', limit: 100 }, active)
   const loadedPages = roomPages?.pages.length ?? 0
   useEffect(() => {
-    if (loadedPages < 2 && hasNextPage && !isFetching && !isError) void fetchNextPage()
-  }, [loadedPages, hasNextPage, isFetching, isError, fetchNextPage])
+    if (active && loadedPages < 2 && hasNextPage && !isFetching && !isError) void fetchNextPage()
+  }, [active, loadedPages, hasNextPage, isFetching, isError, fetchNextPage])
   const threads = rooms.slice(0, 200)
   const paused = useQuery({ queryKey: AUTOMATION_SWITCH_QUERY_KEY, queryFn: getAutomationSwitch, staleTime: 10_000 }).data?.paused ?? null
   const clip = (text: string | null, max = 120) => (text && text.length > max ? `${text.slice(0, max)}…` : text)
   // Lists sit at the top of data: a long one shows as a count until read_page_data reads it.
-  const data: Record<string, ChatPageData> = {
+  const data: Record<string, ChatPageData> = active ? {
     automationPaused: paused,
     routines: routines.map((routine) => ({
       id: routine.id, name: routine.name, status: routine.status, ...(routine.running ? { running: true } : {}), target: routine.target,
@@ -446,7 +455,7 @@ function useRoutinesChatPage(routines: ChatRoutineView[], active: boolean) {
     })),
     characters: profiles.map((profile) => ({ id: profile.id, name: profile.name })),
     rooms: threads.map((thread) => ({ id: thread.id, title: thread.title, ...(thread.kind === 'group' ? { group: true } : {}) })),
-  }
+  } : {}
   useChatPageRegistration(active ? {
     kind: 'settings', title: t({ ko: '채팅 · 루틴', en: 'Chat · Routines' }), resourceId: 'chat-routines', priority: 5, fields: [], data,
     actions: [
@@ -482,6 +491,7 @@ function useRoutinesChatPage(routines: ChatRoutineView[], active: boolean) {
         else if (args.operation === 'delete') await deleteChatRoutine(routine.id)
         else await setChatRoutineActive(routine.id, args.operation === 'resume')
       }
+      if (args.operation === 'save' || args.operation === 'delete') void scheduleChatDirectoryRefresh(queryClient)
       await queryClient.invalidateQueries({ queryKey: CHAT_ROUTINES_QUERY_KEY })
     },
   } : null, { preserveOnSearchChange: true })

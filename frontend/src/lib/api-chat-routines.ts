@@ -1,5 +1,5 @@
 import { requestApiData } from '@/lib/api-request'
-import type { ChatRoutine, ChatRoutineInput } from '@conai/shared'
+import type { ChatAttentionItem, ChatRoutine, ChatRoutineInput } from '@conai/shared'
 export type { ChatRoutine, ChatRoutineInput, ChatRoutineScheduleType, ChatRoutineTarget } from '@conai/shared'
 
 /** A routine as the list shows it: the names of its character, room and account, and whether it is answering now. */
@@ -14,6 +14,15 @@ export type ChatRoutineView = ChatRoutine & {
 
 export const CHAT_ROUTINES_QUERY_KEY = ['chat-routines'] as const
 export const AUTOMATION_SWITCH_QUERY_KEY = ['automation-switch'] as const
+export const CHAT_TASK_ATTENTION_KEY = ['chat-task-attention'] as const
+export const ROUTINE_FAILURES_KEY = [...CHAT_ROUTINES_QUERY_KEY, 'failures'] as const
+
+export function listChatAttention(source: 'tasks' | 'routines', before: number | undefined, signal: AbortSignal) {
+  const url = source === 'tasks' ? '/api/codex-chat/tasks/attention' : '/api/chat-routines/failures'
+  return requestApiData<{ items: ChatAttentionItem[]; nextBefore: number | null }>(
+    before === undefined ? url : `${url}?before=${before}`, { cache: 'no-store', signal },
+  )
+}
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
 const path = (id?: number, action?: string) => `/api/chat-routines${id === undefined ? '' : `/${id}`}${action ? `/${action}` : ''}`

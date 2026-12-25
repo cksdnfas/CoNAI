@@ -46,14 +46,12 @@ function compareChatThreads(a: CodexChatThreadSummary, b: CodexChatThreadSummary
  * Several chats are picked with "Select" in the row menu; while any is picked the faces turn into checks, a row click
  * ticks it, and a floating bar archives or deletes them (Esc lets go).
  */
-export function ChatThreadList({ query = '', profilesById, activeThreadId, runningThreadIds, routineThreadIds, dense = false, onSelect, onUpdate, onBulk, onDelete }: {
+export function ChatThreadList({ query = '', profilesById, activeThreadId, runningThreadIds, dense = false, onSelect, onUpdate, onBulk, onDelete }: {
   query?: string
   profilesById: Map<number, ChatProfileSummary>
   activeThreadId: number | null
   /** Chats with a reply on its way (a dot on the row). */
   runningThreadIds: ReadonlySet<number>
-  /** Chats an automation routine wakes (a small clock on the row). */
-  routineThreadIds?: ReadonlySet<number>
   dense?: boolean
   onSelect: (threadId: number) => void
   onUpdate: (threadId: number, patch: ChatListPatch) => void
@@ -147,7 +145,7 @@ export function ChatThreadList({ query = '', profilesById, activeThreadId, runni
   const row = (entry: CodexChatThreadSummary, nested = false) => <ChatThreadRow
     key={entry.id} entry={entry} profilesById={profilesById} draft={drafts[entry.id]}
     nested={nested} dense={dense} checked={picked.has(entry.id)} selecting={selecting} active={entry.id === activeThreadId}
-    running={runningThreadIds.has(entry.id)} routine={routineThreadIds?.has(entry.id) ?? false}
+    running={runningThreadIds.has(entry.id)} routine={entry.has_routine === true}
     down={entry.kind === 'group' ? groupDown(entry.member_profile_ids ?? []) : healthOf(entry.profile_id)}
     onSelect={onSelect} onUpdate={onUpdate} onTogglePick={togglePick} onRename={rename} onDelete={onDelete}
   />

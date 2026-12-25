@@ -576,6 +576,14 @@ export class GenerationQueueModel {
     return row?.total ?? 0
   }
 
+  /** The header needs the newest id even when priority puts it beyond the first page. */
+  static activeSummary(statuses: GenerationQueueJobStatus[]) {
+    const { whereSql, values } = buildQueueWhereClause({ statuses })
+    return getUserSettingsDb().prepare(`
+      SELECT COUNT(*) AS total, COALESCE(MAX(id), 0) AS latest_id FROM generation_queue_jobs ${whereSql}
+    `).get(...values) as { total: number; latest_id: number }
+  }
+
   /** Check whether a queued ComfyUI job exists without hydrating queue rows. */
   static hasQueuedComfyJob() {
     const db = getUserSettingsDb()

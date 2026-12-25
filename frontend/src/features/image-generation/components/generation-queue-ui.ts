@@ -4,62 +4,6 @@ import type { GenerationQueueJobRecord } from '@/lib/api-image-generation-types'
 type Translate = (input: TranslationInput, params?: TranslationParams) => string
 type FormatNumber = (value: number) => string
 
-type GenerationQueueHeaderQuerySnapshot<TRecord = GenerationQueueJobRecord> = {
-  records?: readonly TRecord[] | null
-  /** Server-side total; the list itself is capped, so badges must not use `records.length`. */
-  total?: number
-  isPending: boolean
-  isError: boolean
-  error?: unknown
-}
-type GenerationQueueHeaderRefreshTarget = 'globalQueue' | 'filteredQueue' | 'reservationSchedules' | 'reservationWorkflows'
-
-export function getGenerationQueueHeaderQuerySnapshot<TRecord>({
-  isFilteredQueueView,
-  globalQueue,
-  filteredQueue,
-}: {
-  isFilteredQueueView: boolean
-  globalQueue: GenerationQueueHeaderQuerySnapshot<TRecord>
-  filteredQueue: GenerationQueueHeaderQuerySnapshot<TRecord>
-}) {
-  return isFilteredQueueView ? filteredQueue : globalQueue
-}
-
-export function shouldEnableFilteredQueueHeaderQuery({
-  canViewQueue,
-  isFilteredQueueView,
-  isOpen,
-}: {
-  /** 큐 목록 REST 는 인증만 요구하므로 페이지 권한이 아니라 세션 기준이다. */
-  canViewQueue: boolean
-  isFilteredQueueView: boolean
-  isOpen: boolean
-}) {
-  // The filtered queue is popup-only; keep the global active query as the only closed-header poller.
-  return canViewQueue && isFilteredQueueView && isOpen
-}
-
-export function getGenerationQueueHeaderRefreshTargets({
-  activeTab,
-  isFilteredQueueQueryEnabled,
-}: {
-  activeTab: 'jobs' | 'reservations'
-  isFilteredQueueQueryEnabled: boolean
-}): GenerationQueueHeaderRefreshTarget[] {
-  const targets: GenerationQueueHeaderRefreshTarget[] = ['globalQueue']
-
-  if (isFilteredQueueQueryEnabled) {
-    targets.push('filteredQueue')
-  }
-
-  if (activeTab === 'reservations') {
-    targets.push('reservationSchedules', 'reservationWorkflows')
-  }
-
-  return targets
-}
-
 const TERMINAL_QUEUE_STATUSES: GenerationQueueJobRecord['status'][] = ['completed', 'failed', 'cancelled']
 
 /**

@@ -87,7 +87,7 @@ import { applyChatReadReceipt, useChatRoomSummaries, usePagedChatDraftRetention 
 import { useChatThreadActions } from './use-chat-thread-actions'
 import { ChatDraftAttachments, useChatFileDrop } from './chat-attachments'
 import { ChatFlagManagerModal, ChatFlagTray, useChatFlags } from './chat-flags'
-import { ChatRoutineEditor, useRoutineThreadIds } from './chat-routines'
+import { ChatRoutineEditor } from './chat-routines'
 import { ChatSuggestTray } from './chat-suggestions'
 import { ChatUserProfilePickModal, newChatUserProfile, useChatUserProfiles, userSpeakerOf } from './chat-user-profiles'
 import {
@@ -200,7 +200,6 @@ function CodexChatViewContent({ chat, layout, onClose, onExpand, onCollapse }: C
   const [exportOpen, setExportOpen] = useState(false)
   const [flagManagerOpen, setFlagManagerOpen] = useState(false)
   const [routineOpen, setRoutineOpen] = useState(false)
-  const routineThreadIds = useRoutineThreadIds()
   const auth = useAuthStatusQuery().data
   const isAdmin = auth?.isAdmin === true
   const canManageProfiles = hasAuthPermission(auth?.permissionKeys, 'page.settings.view')
@@ -871,7 +870,7 @@ function CodexChatViewContent({ chat, layout, onClose, onExpand, onCollapse }: C
     {/* The page layout's list screen already sits on --page-gutter; only the panel adds its own inset. The side column carries the search in its own header row. */}
     {dense ? null : <div className={cn('pb-2 pt-3', layout === 'panel' && 'px-3')}><ChatSearchInput value={searchText} onChange={setSearchText} /></div>}
     <div ref={dense ? undefined : restoreChatListScroll} onScroll={dense ? undefined : (event) => { chatListScrollTop = event.currentTarget.scrollTop }} className={cn('min-h-0 flex-1 overflow-y-auto', !dense && layout === 'panel' && 'px-1')}>
-      <ChatThreadList query={searchText} profilesById={profilesById} activeThreadId={activeThreadId} runningThreadIds={runningThreadIds} routineThreadIds={routineThreadIds} dense={dense} onSelect={openThread} onUpdate={updateListEntry} onBulk={runBulk} onDelete={(threadId) => void handleDelete(threadId)} />
+      <ChatThreadList query={searchText} profilesById={profilesById} activeThreadId={activeThreadId} runningThreadIds={runningThreadIds} dense={dense} onSelect={openThread} onUpdate={updateListEntry} onBulk={runBulk} onDelete={(threadId) => void handleDelete(threadId)} />
       {searchText.trim() ? <ChatSearchResults query={searchText} disabled={false} onPick={pickSearchResult} /> : null}
     </div>
   </>

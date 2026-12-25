@@ -1,13 +1,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { MessageSquare } from 'lucide-react'
-import { EmptyState } from '@/components/ui/empty-state'
-import { LoadingState } from '@/components/ui/loading-state'
 import { useI18n } from '@/i18n'
-import { CHAT_PROFILES_QUERY_KEY, CHAT_STATUS_QUERY_KEY, deleteCodexChatThread, getCodexChatStatus, getCodexChatThreadSummaries, listChatProfiles } from '@/lib/api-codex-chat'
+import { CHAT_PROFILES_QUERY_KEY, deleteCodexChatThread, getCodexChatThreadSummaries, listChatProfiles } from '@/lib/api-codex-chat'
+import { ChatUnavailable } from './chat-unavailable'
 import { CODEX_CHAT_THREADS_QUERY_KEY, useCodexChat } from './codex-chat-context'
 import { activeChatRoomOptions, useChatRoomPages } from './use-chat-room-directory'
 import { useChatThreadActions } from './use-chat-thread-actions'
-import { useChatPageRegistration } from './chat-page-context'
+import { useChatPage, useChatPageRegistration } from './chat-page-context'
+import { useChatAttention } from './use-chat-attention'
 import { pageAction, pageChoice, pageNumber, pageObject, pageText } from './page-action-helpers'
 import { useLeaveCodexChatPage } from './codex-chat-shell'
 import { CodexChatView } from './codex-chat-view'
@@ -17,9 +16,10 @@ export function CodexChatPage() {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const chat = useCodexChat()
+  const page = useChatPage()
+  const attention = useChatAttention('tasks', !!chat?.canUse && !!page?.enabled)
   const { updateListEntry, forgetThread } = useChatThreadActions(chat)
   const leaveChatPage = useLeaveCodexChatPage()
-  const statusQuery = useQuery({ queryKey: CHAT_STATUS_QUERY_KEY, queryFn: getCodexChatStatus, staleTime: 60_000, retry: false })
   // The chat list's own cache: the page adds no directory read of its own.
   const threadsQuery = useChatRoomPages(activeChatRoomOptions(''), Boolean(chat?.canUse))
   const profilesQuery = useQuery({ queryKey: CHAT_PROFILES_QUERY_KEY, queryFn: listChatProfiles, staleTime: 30_000, enabled: Boolean(chat?.canUse) })
@@ -31,6 +31,10 @@ export function CodexChatPage() {
     kind: 'page', title: t({ ko: '채팅', en: 'Chat' }), resourceId: null, priority: 5, fields: [],
     data: {
       openThreadId: chat.selectedThreadId ?? null,
+      ...(page?.enabled && attention.isSuccess ? {
+        taskAttention: attention.data.items.map(item => ({ id: item.id, kind: item.kind, threadId: 'threadId' in item ? item.threadId : null })),
+        taskAttentionHasMore: attention.data.nextBefore !== null,
+      } : {}),
       roomsLoaded: threadsQuery.rooms.length,
       roomsTotal: threadsQuery.total ?? 0,
       roomsHaveMore: threadsQuery.hasNextPage,
@@ -76,13 +80,7 @@ export function CodexChatPage() {
     },
   } : null)
 
-  if (statusQuery.isPending) {
-    return <LoadingState variant="inline" />
-  }
-
-  if (!chat?.canUse) {
-    return <EmptyState icon={MessageSquare} title={t({ ko: '채팅을 쓸 수 없어', en: 'Chat is not available' })} />
-  }
+  if (!chat?.canUse) return <ChatUnavailable />
 
   return (
     // The workspace (ChatWorkspaceLayout) gives this the shell's full height under its tab row, edge to edge: the thread

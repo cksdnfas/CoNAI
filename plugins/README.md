@@ -793,6 +793,8 @@ The host adds authoritative `extensionHost.pendingReviews` and `extensionHost.jo
 
 ## Native app bridge and headless actions
 
+The authenticated host exposes `GET /api/generation-queue/active-summary` with `total` and `latest_id` (zero when idle). `GET /api/codex-chat/tasks/attention` requires chat access and returns only the caller's latest pending or failed task per room. `GET /api/chat-routines/failures` requires an administrator and excludes room IDs and instructions. Both lists return `data.items` and `data.nextBefore`. Pass the latter as `?before=<id>` until null. A row has `id`, `title`, `detail`, and `kind` (`approval`, `task_failure`, or `routine_failure`). Only task rows include `threadId`. These reads need a current host, keep the SDK unchanged and never approve or retry work.
+
 Every enabled plugin can use native app tools through the same validation, account permissions and storage/queue services as the app. `appTools` is optional legacy metadata and does not restrict discovery or execution. Server modules are not required. Tools requiring an active chat/page context are excluded. A native feature with no MCP tool can be used through its existing HTTP API without adding a shared adapter.
 
 For a single native-tool call, the host reuses only tool-to-registrar metadata and registers the needed tools with the current request context; the first discovery or an unknown conditional tool can still scan all registrars. Dynamic plugin tools are resolved live. MCP validation, per-call authorization, cancellation and results are unchanged; clients and handlers are not shared between accounts. This optimization requires an updated host, not an SDK change, and still creates an MCP client/server connection per call.

@@ -20,6 +20,10 @@
 
 ## 공용 실행 수명
 
+헤더의 [작업 큐](frontend/src/features/image-generation/components/generation-queue-header-widget.tsx)는 `GET /api/generation-queue/active-summary`로 활성 건수와 가장 큰 활성 ID를 읽는다. [목록 조회](frontend/src/features/image-generation/components/use-generation-stage-queue.ts)는 열린 큐 탭·생성 화면·진행 중인 RefMod가 공유하며 마지막 구독이 끝나면 해제한다. [확인 필요](frontend/src/features/image-generation/components/generation-queue-attention-tab.tsx)는 [계정별 최신 작업](backend/src/services/codex-chat/chatTasks.ts)과 [관리자용 실패 루틴](backend/src/services/codex-chat/chatRoutines.ts)을 각각 20건씩 읽는다. 상세 계약은 [공용 연결 목록](docs/GUIDE/PLUGIN_DEVELOPMENT.md#현재-공용-연결-목록)에 있다.
+
+채팅 작업 테이블의 진행·대기·확인 필요 부분 인덱스는 처음 접근할 때 기존 DB에도 생성된다. 완료 이벤트는 대기 행의 숫자·문자열 작업 ID를 구분하며, 누락된 이벤트의 1분 주기 확인과 재시작 복구도 같은 대기 인덱스를 사용한다. 루틴 화면과 MCP의 대상 이름은 목록에서 함께 읽고 HTTP는 실행 계정 이름을 일괄 조회한다. 채팅 목록은 관리자에게만 현재 방들의 `has_routine` 표시를 더한다.
+
 홈은 첫 쪽의 확정 총건수를 사용하고 미확정일 때만 따로 조회한다. 삭제와 숨김 그룹 추가는 `removeImagesFromPages`로 첫 쪽의 합계를 함께 줄인다. 미디어 선택기는 최근 20쪽의 표시 항목 수로 자동 조회를 제한한다.
 
 게시판 목록과 첨부 창은 `nextPostPage`를 공유한다. 검색 순서가 고정된 경우 서버가 현재 공개 상태를 확인하기 전에 자른 범위만큼 이동한다. `refreshPostSearchIndex`는 글과 댓글의 누락된 색인을 ID 순서로 200개씩 복구하고 트랜잭션 사이에 취소를 확인한다.

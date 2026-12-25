@@ -9,7 +9,7 @@ import { FILES_QUERY_KEY } from '@/lib/api-files'
 import { audioQueue } from '@/features/files/audio-queue'
 import { CHARACTER_LIBRARY_QUERY_KEY, invalidateCharacterLibrary } from '@/lib/api-character-library'
 import { chatTaskQueryKey, invalidateChatProfileViews, type CodexChatThreadDetail } from '@/lib/api-codex-chat'
-import { CHAT_ROUTINES_QUERY_KEY } from '@/lib/api-chat-routines'
+import { CHAT_ROUTINES_QUERY_KEY, CHAT_TASK_ATTENTION_KEY } from '@/lib/api-chat-routines'
 import { PLUGINS_QUERY_KEY } from '@/lib/api-plugins'
 import { PLUGIN_DRAFT_QUERY_ROOT, PLUGIN_DRAFTS_QUERY_KEY, pluginDraftQueryKey } from '@/lib/api-plugin-authoring'
 import { POSTS_QUERY_KEY, invalidatePostScopes } from '@/lib/api-posts'
@@ -355,6 +355,7 @@ export function useRuntimeEventQueryBridge() {
       }
       case 'chat.task.updated': {
         const { threadId } = envelope.payload as { threadId: number }
+        scheduleInvalidate([CHAT_TASK_ATTENTION_KEY[0]], 200)
         void scheduleChatDirectoryRefresh(queryClient)
         void refreshRuntimeQueryKeys(queryClient, [
           chatTaskQueryKey(threadId),
@@ -451,6 +452,7 @@ export function useRuntimeEventQueryBridge() {
       }
       case 'chat.routine.changed': {
         scheduleInvalidate([CHAT_ROUTINES_QUERY_KEY_PREFIX], 200)
+        if ((envelope.payload as { threadsChanged?: boolean })?.threadsChanged) void scheduleChatDirectoryRefresh(queryClient)
         return
       }
       case 'job.status': {
@@ -477,6 +479,7 @@ export function useRuntimeEventQueryBridge() {
       'codex-chat-history',
       'codex-chat-thread',
       'codex-chat-task',
+      CHAT_TASK_ATTENTION_KEY[0],
       'codex-chat-threads',
       'codex-chat-media',
       GRAPH_SCHEDULE_QUERY_KEY_PREFIX,

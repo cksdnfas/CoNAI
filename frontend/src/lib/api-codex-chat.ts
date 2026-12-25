@@ -594,6 +594,7 @@ export interface CodexChatThread {
   id: number
   /** Chat lists: the chat's unfinished task (progress ring). */
   task?: import('@conai/shared').ChatTaskSummary | null
+  has_routine?: boolean
   /** Chat lists: the automation that made this room for itself (filed under 자동화), or null. */
   automation?: import('@conai/shared').ChatAutomationRoomKind | null
   /** save_lore saves right away (1), leaves a card (0), or follows the chat settings (null). */
@@ -674,7 +675,7 @@ export interface CodexChatThread {
 export type CodexChatThreadSummary = Pick<CodexChatThread,
   'id' | 'title' | 'engine' | 'profile_id' | 'kind' | 'pinned' | 'archived' |
   'branched_from_thread_id' | 'branched_at_message_id' | 'branch_purpose' | 'created_date' | 'updated_date' |
-  'member_profile_ids' | 'preview' | 'running' | 'unread_count' | 'task' | 'automation' | 'notify_enabled'>
+  'member_profile_ids' | 'preview' | 'running' | 'unread_count' | 'task' | 'has_routine' | 'automation' | 'notify_enabled'>
 
 /** `preserve`: the chat as it was before an edit rewrote it; `continue`: branched to go on from that point. */
 export type ChatBranchPurpose = 'preserve' | 'continue'

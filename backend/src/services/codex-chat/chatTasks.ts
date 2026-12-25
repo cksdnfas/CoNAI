@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3'
+import type { ChatAttentionItem } from '@conai/shared'
 import { CHAT_TASK_DEFAULT_BUDGET, CHAT_TASK_LIMITS, type ChatExecutionContext, type ChatRoutineRouting, type ChatTask, type ChatTaskAssignee, type ChatTaskBudget, type ChatTaskRouting, type ChatTaskStatus, type ChatTaskStep, type ChatTaskSummary, type ChatTaskWait } from '@conai/shared'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
 import type { McpRequester } from '../../mcp/context'
@@ -22,6 +23,9 @@ export type ChatSendOptions = { task?: ChatTaskRouting; routine?: ChatRoutineRou
 type TaskRow = { id: number; thread_id: number; goal: string; steps: string; status: ChatTaskStatus; wait: ChatTaskWait | null; wait_ids: string | null; reason: string | null; budget: string; used: string; progress: string | null; stalled: number; active_since: string | null; waiting_since: string | null; created_at: string; updated_at: string }
 
 const ensured = new WeakSet<Database.Database>()
+const LIVE: ChatTaskStatus[] = ['awaiting_plan', 'running', 'waiting', 'paused']
+// Use the same constant predicate in each read so SQLite can select the partial index.
+const LIVE_SQL = `status IN ('${LIVE.join("', '")}')`
 /** Created on first use like chat_proposals; the statements are idempotent. */
 function table() {
   const db = getUserSettingsDb()
@@ -46,6 +50,10 @@ function table() {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
       CREATE INDEX IF NOT EXISTS idx_chat_tasks_thread ON chat_tasks (thread_id, id);
+      CREATE INDEX IF NOT EXISTS idx_chat_tasks_live ON chat_tasks (thread_id, id) WHERE ${LIVE_SQL};
+      CREATE INDEX IF NOT EXISTS idx_chat_tasks_wait ON chat_tasks (wait) WHERE status = 'waiting';
+      CREATE INDEX IF NOT EXISTS idx_chat_tasks_attention ON chat_tasks (id)
+        WHERE status IN ('awaiting_plan', 'failed') OR (status = 'waiting' AND wait = 'approval');
     `)
     const columns = (db.prepare('PRAGMA table_info(chat_tasks)').all() as Array<{ name: string }>).map((column) => column.name)
     if (!columns.includes('active_since')) db.exec('ALTER TABLE chat_tasks ADD COLUMN active_since TEXT')
@@ -56,7 +64,6 @@ function table() {
   return db
 }
 
-const LIVE: ChatTaskStatus[] = ['awaiting_plan', 'running', 'waiting', 'paused']
 const parse = <T>(value: string | null, fallback: T): T => { try { return value ? JSON.parse(value) as T : fallback } catch { return fallback } }
 function toTask(row: TaskRow): ChatTask {
   return { id: row.id, threadId: row.thread_id, goal: row.goal, steps: parse<ChatTaskStep[]>(row.steps, []), status: row.status, wait: row.wait, waitIds: parse<Array<number | string>>(row.wait_ids, []), reason: row.reason, budget: parse(row.budget, CHAT_TASK_DEFAULT_BUDGET), used: parse(row.used, { continuations: 0, images: 0 }), createdAt: row.created_at, updatedAt: row.updated_at }
@@ -93,19 +100,39 @@ export const ChatTaskStore = {
   },
   /** The chat's task that is not finished yet, if any. */
   live(threadId: number): ChatTask | null {
-    const row = table().prepare(`SELECT * FROM chat_tasks WHERE thread_id = ? AND status IN (${LIVE.map(() => '?').join(', ')}) ORDER BY id DESC LIMIT 1`).get(threadId, ...LIVE) as TaskRow | undefined
+    const row = table().prepare(`SELECT * FROM chat_tasks WHERE thread_id = ? AND ${LIVE_SQL} ORDER BY id DESC LIMIT 1`).get(threadId) as TaskRow | undefined
     return row ? toTask(row) : null
   },
   /** The unfinished task of each listed chat, for the progress ring in chat lists (plans not approved yet are left out). */
   summaries(threadIds: number[]): Map<number, ChatTaskSummary> {
     const result = new Map<number, ChatTaskSummary>()
     if (!threadIds.length) return result
-    const rows = table().prepare(`SELECT * FROM chat_tasks WHERE status IN ('running', 'waiting', 'paused') AND thread_id IN (${threadIds.map(() => '?').join(', ')}) ORDER BY id`).all(...threadIds) as TaskRow[]
-    for (const task of rows.map(toTask)) {
-      const current = task.steps.find((step) => step.status === 'doing') ?? task.steps.find((step) => step.status === 'todo')
-      result.set(task.threadId, { status: task.status, wait: task.wait, done: task.steps.filter((step) => step.status === 'done' || step.status === 'skipped').length, total: task.steps.length, step: current?.title ?? null })
+    const rows = table().prepare(`
+      SELECT thread_id, status, wait, steps FROM chat_tasks
+      WHERE ${LIVE_SQL} AND status <> 'awaiting_plan' AND thread_id IN (SELECT value FROM json_each(?))
+      ORDER BY thread_id, id
+    `).iterate(JSON.stringify(threadIds)) as Iterable<Pick<TaskRow, 'thread_id' | 'status' | 'wait' | 'steps'>>
+    for (const row of rows) {
+      const steps = parse<ChatTaskStep[]>(row.steps, [])
+      const current = steps.find((step) => step.status === 'doing') ?? steps.find((step) => step.status === 'todo')
+      result.set(row.thread_id, { status: row.status, wait: row.wait, done: steps.filter((step) => step.status === 'done' || step.status === 'skipped').length, total: steps.length, step: current?.title ?? null })
     }
     return result
+  },
+  /** A later task supersedes the failure even when it has already finished. */
+  attention(accountId: number | null, before: number) {
+    // Start with the sparse attention index, otherwise SQLite walks every task in the account's rooms.
+    const rows = table().prepare(`
+      SELECT a.id, a.thread_id AS threadId, a.goal AS title,
+        CASE WHEN a.status = 'failed' THEN 'task_failure' ELSE 'approval' END AS kind,
+        substr(COALESCE(NULLIF(a.reason, ''), t.title), 1, 180) AS detail
+      FROM chat_tasks a INDEXED BY idx_chat_tasks_attention JOIN codex_chat_threads t ON t.id = a.thread_id
+      WHERE t.account_id IS ? AND a.id < ?
+        AND (a.status IN ('awaiting_plan', 'failed') OR (a.status = 'waiting' AND a.wait = 'approval'))
+        AND NOT EXISTS (SELECT 1 FROM chat_tasks newer WHERE newer.thread_id = a.thread_id AND newer.id > a.id)
+      ORDER BY a.id DESC LIMIT 21
+    `).all(accountId, before) as ChatAttentionItem[]
+    return { items: rows.slice(0, 20), nextBefore: rows.length > 20 ? rows[19].id : null }
   },
   /** The newest task of the chat, finished or not (for the progress card). */
   latest(threadId: number): ChatTask | null {

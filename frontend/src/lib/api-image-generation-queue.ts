@@ -26,13 +26,17 @@ interface CodexDeviceLoginResponse {
   data: CodexDeviceLoginState
 }
 
+export function getActiveQueueSummary(signal: AbortSignal) {
+  return requestJson<{ total: number; latest_id: number }>('/api/generation-queue/active-summary', { signal })
+}
+
 /** Load queue jobs for the image generation workspace. */
 export async function getGenerationQueue(params?: {
   status?: GenerationQueueJobStatus[]
   mine?: boolean
   serviceType?: GenerationQueueJobRecord['service_type']
   workflowId?: number | null
-}) {
+}, signal?: AbortSignal) {
   const searchParams = new URLSearchParams()
   if (params?.status && params.status.length > 0) {
     searchParams.set('status', params.status.join(','))
@@ -48,7 +52,7 @@ export async function getGenerationQueue(params?: {
   }
 
   const suffix = searchParams.size > 0 ? `?${searchParams.toString()}` : ''
-  return requestJson<GenerationQueueListResponse>(`/api/generation-queue${suffix}`)
+  return requestJson<GenerationQueueListResponse>(`/api/generation-queue${suffix}`, { signal })
 }
 
 /** Create one durable image generation queue job. */

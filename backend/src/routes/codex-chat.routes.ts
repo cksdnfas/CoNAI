@@ -7,10 +7,11 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { z } from 'zod'
 import { claimChatPageCommand, resolveChatPageCommand } from '../services/codex-chat/chatPageBridge'
 import { ChatTaskRunner, ChatTaskStore } from '../services/codex-chat/chatTasks'
+import { ChatRoutineStore } from '../services/codex-chat/chatRoutines'
 import { automationRoomKinds, chatNotifyDefault, chatUnreadCount } from '../services/codex-chat/chatRoomWake'
 import { getCodexModelSuggestions } from '../services/codexGenerationOptions'
 import { asyncHandler } from '../middleware/asyncHandler'
-import { requireAdmin, requireRead } from '../middleware/authMiddleware'
+import { requireAdmin, requirePermission, requireRead } from '../middleware/authMiddleware'
 import { AUTHOR_NOTE_MAX_LENGTH, CHAT_PROFILE_DEFAULTS, ChatProfileError, ChatProfileStore, DEFAULT_CHAT_SUMMARY_PROMPT, ensureCodexProfileMigrated, isVisionTool, type ChatProfile, type ChatProfileInput } from '../services/codex-chat/chatProfiles'
 import { ChatRevisionConflict } from '../services/codex-chat/chatProfileError'
 import { checkedProfileFolder, createChatProfileFolder, deleteChatProfileFolder, listChatProfileFolders, profileFolderPaths, updateChatProfileFolder } from '../services/codex-chat/chatProfileFolders'
@@ -51,7 +52,7 @@ import { ChatSummaryStore } from '../services/codex-chat/chatMemory'
 import { isChatTargetReady, listChatCompletionModels } from '../services/codex-chat/llmChatCompletion'
 import { LlmChatService } from '../services/codex-chat/llmChatService'
 import { getRequesterAccountId } from './requester-session-helpers'
-import { sendRouteBadRequest } from './routeValidation'
+import { parsePositiveIntegerQuery, sendRouteBadRequest } from './routeValidation'
 import { FileStoreService, fileOwnerKey, parseFileId } from '../services/fileStoreService'
 import { requireFileStoreOwner } from '../services/fileStoreAccess'
 import { exportChatMarkdown } from '../services/codex-chat/chatExport'
@@ -370,9 +371,11 @@ router.get('/threads', requireChatAccess, (req: Request, res: Response) => {
   const defaultThread = defaultId === undefined ? undefined : threads.find((thread) => thread.id === defaultId) ?? threadDirectoryByIds([defaultId], getRequesterAccountId(req))[0]
   const enrichedThreads = defaultThread && !threads.some((thread) => thread.id === defaultId) ? [...threads, defaultThread] : threads
   const members = ChatGroupStore.memberIdsByThread(enrichedThreads.filter((thread) => thread.kind === 'group').map((thread) => thread.id))
-  const previews = CodexChatStore.listPreviews(enrichedThreads.map((thread) => thread.id))
-  const unread = CodexChatStore.countUnread(enrichedThreads.map((thread) => thread.id))
-  const tasks = ChatTaskStore.summaries(enrichedThreads.map((thread) => thread.id))
+  const threadIds = enrichedThreads.map(thread => thread.id)
+  const previews = CodexChatStore.listPreviews(threadIds)
+  const unread = CodexChatStore.countUnread(threadIds)
+  const tasks = ChatTaskStore.summaries(threadIds)
+  const routines = res.locals.chatAdmin === true ? ChatRoutineStore.markedThreads(threadIds) : null
   const summaries = enrichedThreads.map((thread) => ({
     ...thread,
     ...(thread.kind === 'group' ? { member_profile_ids: members.get(thread.id) ?? [] } : {}),
@@ -381,6 +384,7 @@ router.get('/threads', requireChatAccess, (req: Request, res: Response) => {
     // A reply on its way (this or another tab, or one started before a reload).
     running: CodexChatService.isRunning(thread.id) || GroupChatService.isRunning(thread.id),
     task: tasks.get(thread.id) ?? null,
+    ...(routines?.has(thread.id) ? { has_routine: true } : {}),
     // Rooms a board call, routine or workflow made for itself: the list keeps them under 자동화.
     automation: automation.get(thread.id) ?? null,
     // Whether its unread replies count on the shell badge (the room kind's default until the owner switches it).
@@ -395,6 +399,12 @@ router.get('/threads', requireChatAccess, (req: Request, res: Response) => {
     } : {}),
     ...(bootstrap ? { default_thread: summaries.find((thread) => thread.id === defaultId) ?? null } : {}),
   })
+})
+
+router.get('/tasks/attention', requirePermission('page.chat.view'), requireChatAccess, (req, res) => {
+  const before = parsePositiveIntegerQuery(req.query.before, Number.MAX_SAFE_INTEGER, { error: '작업 번호를 확인해 줘.' })
+  if (!before.ok) { sendRouteBadRequest(res, before.error); return }
+  res.json({ success: true, data: ChatTaskStore.attention(getRequesterAccountId(req), before.value) })
 })
 
 /** The shell badge is an account-scoped aggregate, not the sum of whichever directory pages are loaded. */

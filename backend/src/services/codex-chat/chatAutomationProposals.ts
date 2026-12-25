@@ -10,12 +10,10 @@ import { createGraphWorkflowSchedule, resumeGraphWorkflowSchedule, updateGraphWo
 import { GraphWorkflowScheduleService } from '../graphWorkflowScheduleService'
 import { nativeEditRevision } from '../nativeEditRevision'
 import { ComfyInputValidationError } from '../prepareComfyPromptData'
-import { ChatProfileStore } from './chatProfiles'
 import { ChatProposalApplyError, ChatProposalStore, openProposalOfKind, requireProposalActionRight } from './chatProposals'
 import { requireActiveChatReply } from './chatReplyRegistry'
 import { ChatRoutineRunner, ChatRoutineStore, deleteChatRoutine, normalizeChatRoutineInput, saveChatRoutine, setChatRoutineActive } from './chatRoutines'
 import { CodexChatError } from './codexChatService'
-import { CodexChatStore } from './codexChatStore'
 
 /**
  * Workflow autoruns (예약) and chat routines without a screen: reads for the model, and changes as review cards the chat's
@@ -102,8 +100,7 @@ export function workflowScheduleSummaries(workflowId?: number) {
 export function chatRoutineSummaries() {
   return ChatRoutineStore.list('all').map((routine) => ({
     ...routineBody(routine), id: routine.id, message: clip(routine.message, 500), status: routine.status, running: ChatRoutineRunner.isRunning(routine.id),
-    profileName: routine.profileId === null ? null : ChatProfileStore.find(routine.profileId)?.name ?? null,
-    roomTitle: routine.threadId === null ? null : CodexChatStore.findThreadById(routine.threadId)?.title ?? null,
+    profileName: routine.profileName, roomTitle: routine.roomTitle,
     nextRunAt: routine.nextRunAt, runCount: routine.runCount, lastRunAt: routine.lastRunAt, lastResult: routine.lastResult,
     lastError: clip(routine.lastError, 200), stopReason: routine.stopReason, accountId: routine.accountId, revision: routineRevision(routine),
   }))

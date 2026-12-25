@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3'
+import type { ChatAttentionItem } from '@conai/shared'
 import { CHAT_ROUTINE_LIMITS, type ChatRoutine, type ChatRoutineInput, type ChatRoutineLastResult, type ChatRoutineScheduleType, type ChatRoutineStatus, type ChatRoutineTarget } from '@conai/shared'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
 import { publishRuntimeEvent } from '../runtime-events/runtimeEventBus'
@@ -56,6 +57,9 @@ function table() {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
       CREATE INDEX IF NOT EXISTS idx_chat_routines_due ON chat_routines (status, next_run_at);
+      CREATE INDEX IF NOT EXISTS idx_chat_routines_thread ON chat_routines (thread_id);
+      CREATE INDEX IF NOT EXISTS idx_chat_routines_failed ON chat_routines (id)
+        WHERE status = 'error_stopped' OR last_result = 'failed';
     `)
     ensured.add(db)
   }
@@ -73,17 +77,27 @@ function toRoutine(row: RoutineRow): ChatRoutine {
 }
 
 const roomKey = (id: number) => `routine:${id}`
+function announceRoutine(routineId: number, threadsChanged: boolean) {
+  // A null account on an account-scoped event reaches administrators only.
+  publishRuntimeEvent({ name: 'chat.routine.changed', topic: 'generation-queue', visibility: 'account', accountId: null, payload: { routineId, threadsChanged } })
+}
 const clip = (value: unknown, max: number) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 
 type RoutinePatch = Partial<Pick<RoutineRow, 'name' | 'account_id' | 'target' | 'profile_id' | 'thread_id' | 'message' | 'schedule_type' | 'run_at' | 'interval_minutes' | 'daily_time' | 'timezone' | 'chain_limit' | 'max_run_count' | 'run_count' | 'status' | 'stop_reason' | 'next_run_at' | 'last_run_at' | 'last_result' | 'last_error' | 'fail_streak'>>
 
 export const ChatRoutineStore = {
   /** One account's routines; `'all'` lists everyone's (administrators). */
-  list(accountId: number | null | 'all') {
-    const rows = accountId === 'all'
-      ? table().prepare('SELECT * FROM chat_routines ORDER BY id').all()
-      : table().prepare('SELECT * FROM chat_routines WHERE account_id IS ? ORDER BY id').all(accountId)
-    return (rows as RoutineRow[]).map(toRoutine)
+  list(accountId: number | null | 'all', threadId?: number) {
+    type Target = { profileName: string | null; roomTitle: string | null; roomKind: 'direct' | 'group' | null; roomProfileId: number | null }
+    const rows = table().prepare(`
+      SELECT r.*, p.name AS profileName, t.title AS roomTitle, t.kind AS roomKind, t.profile_id AS roomProfileId
+      FROM chat_routines r
+      LEFT JOIN llm_chat_profiles p ON p.id = r.profile_id
+      LEFT JOIN codex_chat_threads t ON t.id = r.thread_id
+      WHERE ${accountId === 'all' ? '1' : 'r.account_id IS ?'} ${threadId === undefined ? '' : 'AND r.thread_id = ?'}
+      ORDER BY r.id
+    `).iterate(...(accountId === 'all' ? [] : [accountId]), ...(threadId === undefined ? [] : [threadId])) as Iterable<RoutineRow & Target>
+    return Array.from(rows, row => ({ ...toRoutine(row), profileName: row.profileName, roomTitle: row.roomTitle, roomKind: row.roomKind, roomProfileId: row.roomProfileId }))
   },
   find(id: number) {
     const row = table().prepare('SELECT * FROM chat_routines WHERE id = ?').get(id) as RoutineRow | undefined
@@ -92,9 +106,20 @@ export const ChatRoutineStore = {
   due(nowIso: string) {
     return (table().prepare("SELECT * FROM chat_routines WHERE status = 'active' AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at, id").all(nowIso) as RoutineRow[]).map(toRoutine)
   },
-  /** The routines that wake one room (its own room included). */
-  forThread(threadId: number) {
-    return (table().prepare('SELECT * FROM chat_routines WHERE thread_id = ? ORDER BY id').all(threadId) as RoutineRow[]).map(toRoutine)
+  /** Only the marker for rooms on the administrator's current chat page. */
+  markedThreads(threadIds: number[]) {
+    if (!threadIds.length) return new Set<number>()
+    const ids = table().prepare(`SELECT DISTINCT thread_id FROM chat_routines WHERE status <> 'completed'
+      AND thread_id IN (SELECT value FROM json_each(?))`).pluck().all(JSON.stringify(threadIds)) as number[]
+    return new Set(ids)
+  },
+  failures(before: number) {
+    const rows = table().prepare(`
+      SELECT id, name AS title, 'routine_failure' AS kind, substr(COALESCE(last_error, stop_reason), 1, 180) AS detail
+      FROM chat_routines WHERE id < ? AND (status = 'error_stopped' OR last_result = 'failed')
+      ORDER BY id DESC LIMIT 21
+    `).all(before) as ChatAttentionItem[]
+    return { items: rows.slice(0, 20), nextBefore: rows.length > 20 ? rows[19].id : null }
   },
   /** A group's representative profile does not own its routines. Only link rooms the requester can open. */
   forProfile(profileId: number, accountId: number | null, before: number) {
@@ -117,14 +142,15 @@ export const ChatRoutineStore = {
   create(values: RoutinePatch & Pick<RoutineRow, 'name' | 'target' | 'message' | 'schedule_type' | 'timezone' | 'status'>) {
     const keys = Object.keys(values) as Array<keyof RoutinePatch>
     const info = table().prepare(`INSERT INTO chat_routines (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`).run(...keys.map((key) => values[key] ?? null))
-    return ChatRoutineStore.find(Number(info.lastInsertRowid)) as ChatRoutine
+    const id = Number(info.lastInsertRowid)
+    announceRoutine(id, values.thread_id != null)
+    return ChatRoutineStore.find(id) as ChatRoutine
   },
   update(id: number, patch: RoutinePatch) {
     const keys = (Object.keys(patch) as Array<keyof RoutinePatch>).filter((key) => patch[key] !== undefined)
     if (keys.length) {
       table().prepare(`UPDATE chat_routines SET ${keys.map((key) => `${key} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...keys.map((key) => patch[key] ?? null), id)
-      // Routines are administrator-managed (the list route requires admin): 'account' with no account reaches administrators only.
-      publishRuntimeEvent({ name: 'chat.routine.changed', topic: 'generation-queue', visibility: 'account', accountId: null, payload: { routineId: id } })
+      announceRoutine(id, patch.thread_id !== undefined || patch.status === 'completed' || patch.status === 'active')
     }
     return ChatRoutineStore.find(id)
   },
@@ -133,6 +159,7 @@ export const ChatRoutineStore = {
     if (!routine) return false
     table().prepare('DELETE FROM chat_routines WHERE id = ?').run(id)
     if (routine.target === 'dedicated') forgetAutomationRoom(routine.accountId, roomKey(id))
+    announceRoutine(id, routine.threadId !== null)
     return true
   },
 }

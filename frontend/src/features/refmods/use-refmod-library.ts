@@ -11,8 +11,7 @@ import { useImagePermissions } from '@/features/auth/use-image-permissions'
 import { loadNextBatch } from '@/features/characters/character-library-shared'
 import { useEditorPageGuard } from '@/features/settings/use-unsaved-settings-guard'
 import { useI18n } from '@/i18n'
-import { getGenerationQueue } from '@/lib/api-image-generation-queue'
-import type { GenerationQueueJobRecord } from '@/lib/api-image-generation-types'
+import { ACTIVE_QUEUE_STATUSES, useActiveGenerationQueue } from '@/features/image-generation/components/use-generation-stage-queue'
 import { COMFY_REFMOD_LIBRARY_QUERY_ROOT, COMFY_REFMOD_RECORDS_QUERY_ROOT, createMiniMaxH3RefModExportWorkflow } from '@/lib/api-image-generation-workflows'
 import {
   adoptRefMods,
@@ -59,8 +58,6 @@ import {
 } from './refmod-shared'
 import { useRefModEntryEditor, type RefModEditorTarget, type RefModRecordPreview, type RefModServerSeed } from './use-refmod-entry-editor'
 
-const ACTIVE_QUEUE_STATUSES: Array<GenerationQueueJobRecord['status']> = ['queued', 'dispatching', 'running']
-const ACTIVE_QUEUE_QUERY_KEY = ['image-generation-queue', 'header-widget', 'global-active'] as const
 const ADOPT_BATCH = 500
 
 const leavesEntry = (current: Location, next: Location) => current.pathname !== next.pathname || new URLSearchParams(current.search).get('entry') !== new URLSearchParams(next.search).get('entry')
@@ -258,11 +255,7 @@ export function useRefModLibrary() {
   ])
 
   const canViewQueue = authStatus !== undefined && (authStatus.hasCredentials !== true || authStatus.authenticated === true)
-  const activeQueue = useQuery({
-    queryKey: ACTIVE_QUEUE_QUERY_KEY,
-    queryFn: () => getGenerationQueue({ status: ACTIVE_QUEUE_STATUSES }),
-    enabled: canViewQueue && (builds.size > 0 || anyPending),
-  })
+  const activeQueue = useActiveGenerationQueue(canViewQueue && (builds.size > 0 || anyPending))
   const finishBuild = async (entryId: number, build: FollowedBuild) => {
     const job = await getRefModBuildJob(build.jobId).catch(() => null)
     if (job && ACTIVE_QUEUE_STATUSES.includes(job.status)) {

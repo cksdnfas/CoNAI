@@ -1,26 +1,36 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useAuthStatusQuery } from '@/features/auth/use-auth-status-query'
+import { resolveStreamFallbackInterval } from '@/features/runtime-events/runtime-event-fallback'
+import { useRuntimeEventStream } from '@/features/runtime-events/use-runtime-event-stream'
 import { getGenerationQueue } from '@/lib/api-image-generation-queue'
 import type { GenerationQueueJobRecord, GenerationServiceType } from '@/lib/api-image-generation-types'
 
-const ACTIVE_QUEUE_STATUSES: Array<GenerationQueueJobRecord['status']> = ['queued', 'dispatching', 'running']
+export const ACTIVE_QUEUE_STATUSES: Array<GenerationQueueJobRecord['status']> = ['queued', 'dispatching', 'running']
 
-/**
- * The current requester's active queue jobs for one provider (and ComfyUI workflow).
- * Reads the header queue widget's cache entry without a refetch interval of its own: the widget and the
- * runtime-event bridge keep that entry fresh, so the stage adds no polling.
- */
+/** Full rows live only while a popup, generation stage or RefMod build needs them. */
+export function useActiveGenerationQueue(enabled: boolean, popupFilter?: { serviceType?: GenerationServiceType; workflowId?: number }) {
+  const { status } = useRuntimeEventStream()
+  return useQuery({
+    queryKey: popupFilter?.serviceType
+      ? ['image-generation-queue', 'header-widget', 'filtered-active', popupFilter.serviceType, popupFilter.workflowId ?? null]
+      : ['image-generation-queue', 'header-widget', 'global-active'],
+    queryFn: ({ signal }) => getGenerationQueue({ status: ACTIVE_QUEUE_STATUSES, ...popupFilter }, signal),
+    enabled,
+    subscribed: enabled,
+    gcTime: 0,
+    staleTime: 0,
+    refetchInterval: query => resolveStreamFallbackInterval(status, popupFilter || query.state.data?.total ? 3000 : 30_000),
+  })
+}
+
+/** The current requester's active queue jobs for one provider (and ComfyUI workflow). */
 export function useGenerationStageQueue({ serviceType, workflowId }: { serviceType: GenerationServiceType; workflowId?: number | null }) {
   const authStatusQuery = useAuthStatusQuery()
   const canViewQueue = authStatusQuery.data !== undefined
     && (authStatusQuery.data.hasCredentials !== true || authStatusQuery.data.authenticated === true)
   const accountId = authStatusQuery.data?.accountId ?? null
-  const queueQuery = useQuery({
-    queryKey: ['image-generation-queue', 'header-widget', 'global-active'],
-    queryFn: () => getGenerationQueue({ status: ACTIVE_QUEUE_STATUSES }),
-    enabled: canViewQueue,
-  })
+  const queueQuery = useActiveGenerationQueue(canViewQueue)
 
   const jobs = useMemo(() => {
     const records = queueQuery.data?.records ?? []
