@@ -42,7 +42,7 @@ export interface McpRequestContext {
   baseUrl?: string;
   requester?: McpRequester;
   /** `codex-chat` / `llm-chat`: an agent acting inside the app on a user's behalf. */
-  source?: 'http' | 'codex-chat' | 'llm-chat' | 'plugin';
+  source?: 'http' | 'stdio' | 'codex-chat' | 'llm-chat' | 'plugin';
   /** Chat profiles can narrow the tools further than the scopes (null/undefined: every tool the scopes allow). */
   toolAllowlist?: string[] | null;
   /**

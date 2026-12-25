@@ -223,7 +223,8 @@ async function enqueueGenerationJob(context: McpRequestContext, input: McpGenera
     }).value;
     if (usesComfyLibrary && !context.requester && context.keyGroup !== undefined) {
       payload = { ...payload, [MCP_QUEUE_IMAGE_GRANT_KEY]: createMcpQueueImageGrant(context, workflow_id, payload.prompt_data as Record<string, unknown>) };
-    } else if (usesComfyLibrary && !context.requester && context.keyGroup === undefined && context.source === undefined) {
+    } else if (usesComfyLibrary && !context.requester && context.keyGroup === undefined
+      && (context.source === undefined || context.source === 'stdio')) {
       payload = { ...payload, [MCP_QUEUE_IMAGE_GRANT_KEY]: createTrustedQueueImageGrant('stdio', workflow_id, payload.prompt_data as Record<string, unknown>) };
     } else if (usesComfyLibrary && context.requester && context.source === 'plugin' && context.pluginPublicScope
       && !requesterHasRight({ accountId: context.requester.accountId, accountType: context.requester.accountType }, 'read')) {

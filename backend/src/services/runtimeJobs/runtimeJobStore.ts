@@ -77,6 +77,20 @@ export interface RuntimeJobOwnership {
   requestedByAccountId: number | null
 }
 
+/** Signal 0 only probes: EPERM still means the process exists. */
+function isOtherProcessAlive(pid: number | null): boolean {
+  if (!pid || pid === process.pid) {
+    return false
+  }
+
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
 function nowIso(): string {
   return new Date().toISOString()
 }
@@ -487,15 +501,25 @@ export class RuntimeJobStore {
    * Close out jobs that a process restart left behind. 기동 시 1회, 단일 트랜잭션.
    *
    * **자동 재개하지 않는다.** 생성 큐 / 그래프 실행 복구와 같은 보수적 정책이다.
-   * 다만 `owner_role='subprocess'` 이고 하트비트가 아직 살아 있는 잡은 부모 재시작과 무관하게
+   * 다만 `owner_role='subprocess'` 이고 하트비트가 최근이며 그 PID 가 실제로 살아 있는 잡은
    * 계속 돌고 있을 수 있으므로 건드리지 않는다.
    */
   static recoverInterruptedJobs(staleAfterMs: number = RUNTIME_JOB_STALE_AFTER_MS): { cancelled: number; failedQueued: number; failedRunning: number } {
     const db = getUserSettingsDb()
     const staleSeconds = Math.max(1, Math.floor(staleAfterMs / 1000))
-    const liveSubprocessClause = `NOT (owner_role = 'subprocess' AND heartbeat_at IS NOT NULL AND heartbeat_at > datetime('now', '-${staleSeconds} seconds'))`
 
     const recovery = db.transaction(() => {
+      const freshSubprocessJobs = db.prepare(`
+        SELECT job_id, owner_pid
+        FROM runtime_jobs
+        WHERE status IN ('queued', 'running')
+          AND owner_role = 'subprocess'
+          AND heartbeat_at > datetime('now', '-${staleSeconds} seconds')
+      `).all() as Array<{ job_id: string; owner_pid: number | null }>
+      const liveJobIds = JSON.stringify(
+        freshSubprocessJobs.filter((row) => isOtherProcessAlive(row.owner_pid)).map((row) => row.job_id),
+      )
+
       const cancelled = db.prepare(`
         UPDATE runtime_jobs
         SET status = 'cancelled',
@@ -518,10 +542,11 @@ export class RuntimeJobStore {
             completed_at = CURRENT_TIMESTAMP,
             updated_date = CURRENT_TIMESTAMP
         WHERE status = 'queued'
-          AND ${liveSubprocessClause}
+          AND job_id NOT IN (SELECT value FROM json_each(?))
       `).run(
         RUNTIME_JOB_FAILURE_CODES.processRestarted,
         '백엔드가 재시작되어 대기 중이던 작업이 취소되었습니다. 다시 실행해 주세요.',
+        liveJobIds,
       ).changes
 
       const failedRunning = db.prepare(`
@@ -532,10 +557,11 @@ export class RuntimeJobStore {
             completed_at = CURRENT_TIMESTAMP,
             updated_date = CURRENT_TIMESTAMP
         WHERE status = 'running'
-          AND ${liveSubprocessClause}
+          AND job_id NOT IN (SELECT value FROM json_each(?))
       `).run(
         RUNTIME_JOB_FAILURE_CODES.processRestarted,
         '백엔드가 재시작되어 작업이 중단되었습니다. 다시 실행해 주세요.',
+        liveJobIds,
       ).changes
 
       return { cancelled, failedQueued, failedRunning }

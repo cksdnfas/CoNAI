@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import type { Request } from 'express'
 
 /** HTTP MCP keys hold the permissions of one permission group, like an account; there are no per-key permissions. */
 test('mcp keys: a key holds its permission group\'s permissions and nothing else', async (t) => {
@@ -21,6 +22,34 @@ test('mcp keys: a key holds its permission group\'s permissions and nothing else
 
   const viewers = AuthPermissionGroup.createCustomGroup({ name: '이미지 조회', permissionKeys: ['content.read'] })
   const keyContext = (keyGroup: string | null) => ({ scopes: [...MCP_HTTP_SCOPES], keyId: 'k', keyGroup })
+
+  await t.test('local stdio keeps its token private and grants all scopes only on direct loopback', async () => {
+    const { registerLocalStdioEndpoint, authenticateLocalStdioRequest, clearLocalStdioEndpoint } =
+      await import('../src/mcp/localStdioBridge')
+    const filename = 'mcp-local-endpoint.json'
+    const file = path.join(root, 'config', filename)
+    const request = (remoteAddress: string, headers: Request['headers'] = {}) =>
+      ({ socket: { remoteAddress, localAddress: remoteAddress }, headers } as Request)
+    const loopback = request('127.0.0.1')
+    registerLocalStdioEndpoint('http', 1666)
+    const { token } = JSON.parse(fs.readFileSync(file, 'utf8'))
+    try {
+      assert.equal(fs.existsSync(path.join(root, 'temp', filename)), false)
+      assert.match(token, /^conai_stdio_[\w-]{43}$/)
+      const auth = authenticateLocalStdioRequest(loopback, token)
+      assert.ok(auth)
+      assert.equal(auth.source, 'stdio')
+      assert.deepEqual(auth.scopes, [...MCP_HTTP_SCOPES])
+      assert.ok(auth.scopes.includes('backup') && auth.scopes.includes('restore'))
+      assert.equal(authenticateLocalStdioRequest(loopback, 'wrong-token'), null)
+      assert.equal(authenticateLocalStdioRequest(request('192.0.2.1'), token), null)
+      assert.equal(authenticateLocalStdioRequest(request('127.0.0.1', { 'x-forwarded-for': '192.0.2.1' }), token), null)
+    } finally {
+      clearLocalStdioEndpoint()
+    }
+    assert.equal(fs.existsSync(file), false)
+    assert.equal(authenticateLocalStdioRequest(loopback, token), null)
+  })
 
   await t.test('a key is created and updated with an existing group only', () => {
     assert.throws(() => mcpHttpSettingsService.createApiKey('키', 'no-such-group'), /permission group/)

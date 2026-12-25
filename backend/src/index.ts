@@ -16,6 +16,7 @@ import { APIImageProcessor } from './services/APIImageProcessor';
 import { PORTS, TIMEOUTS } from '@conai/shared';
 import { QueryCacheService } from './services/QueryCacheService';
 import { WatchedFolderService } from './services/watchedFolderService';
+import { clearLocalStdioEndpoint, registerLocalStdioEndpoint } from './mcp/localStdioBridge';
 import { configureAppMiddleware } from './startup/configureAppMiddleware';
 import {
   createGracefulShutdownCoordinator,
@@ -25,11 +26,6 @@ import { assembleSessionApiRoutes, initializeSessionMiddleware } from './startup
 import { attachAgentPcDisplayUpgradeProxy } from './services/agentPcProxy';
 import { registerAppRoutes } from './startup/registerAppRoutes';
 import { startRuntimeSideEffectServices } from './startup/startRuntimeSideEffectServices';
-import {
-  resolveRuntimeSideEffectRole,
-  shouldSkipHttpServerForRuntimeRole,
-  wasSplitRuntimeRoleDemoted,
-} from './startup/runtimeRole';
 import { logger } from './utils/logger';
 import { startMemoryTelemetry } from './config/memoryTelemetry';
 
@@ -51,11 +47,6 @@ configureSharpRuntime();
 const app = express();
 const PORT = process.env.PORT || PORTS.BACKEND_DEFAULT;
 const isSafeSmokeMode = process.env.SAFE_SMOKE_MODE === 'true';
-const runtimeRole = resolveRuntimeSideEffectRole();
-const splitRuntimeRoleDemoted = wasSplitRuntimeRoleDemoted();
-const shouldStartHttpServer = !shouldSkipHttpServerForRuntimeRole(runtimeRole);
-// split 런타임은 프로세스 간 상태를 공유하지 못한다. temp/canvas 정리는 워커 역할 프로세스만 담당한다.
-const shouldOwnTempFileLifecycle = runtimeRole !== 'api';
 const {
   isSecureContext,
   apiLimiter,
@@ -73,11 +64,7 @@ const saveDir = runtimePaths.saveDir;
 async function startServer() {
   try {
     console.log('🚀 CoNAI starting...\n');
-    console.log(`🧩 Runtime role: ${runtimeRole}${shouldStartHttpServer ? '' : ' (HTTP disabled)'}`);
-    if (splitRuntimeRoleDemoted) {
-      console.warn('⚠️  Split runtime role demoted to "all": set CONAI_ALLOW_SPLIT_RUNTIME=true to force the unsupported split runtime');
-    }
-    const shouldRunWorkerStartupTasks = !isSafeSmokeMode && runtimeRole !== 'api';
+    const shouldRunWorkerStartupTasks = !isSafeSmokeMode;
 
     // 0. Initialize i18n (language settings)
     const { initI18n } = await import('./i18n');
@@ -96,7 +83,7 @@ async function startServer() {
     if (shouldRunWorkerStartupTasks) {
       await WatchedFolderService.reconcileDefaultUploadFolder();
     } else {
-      console.log(`${isSafeSmokeMode ? '🧪 SAFE_SMOKE_MODE' : '🧩 CONAI_RUNTIME_ROLE=api'} enabled, runtime watchers and jobs stay disabled`);
+      console.log('🧪 SAFE_SMOKE_MODE enabled, runtime watchers and jobs stay disabled');
     }
 
     // 3-1. 첫 실행 안내
@@ -126,7 +113,7 @@ async function startServer() {
               return CustomNodeRegistryService.syncCustomNodesFromFileSystem();
             })();
         if (customNodeSyncSkipped) {
-          console.log('🧩 Custom node filesystem sync skipped in API/smoke runtime');
+          console.log('🧩 Custom node filesystem sync skipped in smoke runtime');
         }
         return result;
       },
@@ -143,12 +130,9 @@ async function startServer() {
     // 4-3. Runtime event broadcaster (SSE fan-out for queue/history/schedule/execution state)
     // 인메모리 버스만 구독하므로 구독자가 없으면 타이머조차 뜨지 않는다.
     const { RuntimeEventBroadcaster } = await import('./services/runtime-events/runtimeEventBroadcaster');
-    if (shouldStartHttpServer) {
-      RuntimeEventBroadcaster.start();
-    }
+    RuntimeEventBroadcaster.start();
 
     // 4-4. Runtime job runner (long-running operations: 202 + jobId + progress + cancel)
-    // 역할과 무관하게 1회 실행한다. 복구가 단일 트랜잭션이라 두 프로세스가 동시에 돌아도 안전하다.
     const { bootstrapRuntimeJobs } = await import('./services/runtimeJobs');
     bootstrapRuntimeJobs();
 
@@ -164,21 +148,15 @@ async function startServer() {
         console.warn('⚠️  Failed to run startup cleanup:', error instanceof Error ? error.message : error);
       });
     } else {
-      console.log('🧩 Worker startup cleanup skipped in API/smoke runtime');
+      console.log('🧩 Startup cleanup skipped in smoke runtime');
     }
 
     // 6. 쿼리 캐시 서비스 초기화
     QueryCacheService.initialize();
 
     // 6-1. 임시 이미지 서비스 초기화
-    // temp/canvas 를 소유하지 않는 API 역할 프로세스가 startup cleanup 을 돌리면
-    // 먼저 떠 있던 프로세스의 편집 중 파일까지 지워진다. 단일 프로세스에서는 항상 실행된다.
-    if (shouldOwnTempFileLifecycle) {
-      const { TempImageService } = await import('./services/tempImageService');
-      await TempImageService.initialize();
-    } else {
-      console.log('🧩 Temp image startup cleanup skipped in API runtime');
-    }
+    const { TempImageService } = await import('./services/tempImageService');
+    await TempImageService.initialize();
 
     // 6-2. ComfyUI model preview negative cache cleanup (file-only; does not block serving)
     if (shouldRunWorkerStartupTasks) {
@@ -194,14 +172,14 @@ async function startServer() {
         console.warn('⚠️  Failed to cleanup ComfyUI model preview cache:', error instanceof Error ? error.message : error);
       });
     } else {
-      console.log('🧩 ComfyUI model preview startup cleanup skipped in API/smoke runtime');
+      console.log('🧩 ComfyUI model preview startup cleanup skipped in smoke runtime');
     }
 
     // 7. API 이미지 저장 디렉토리 생성
     await APIImageProcessor.ensureDirectories();
 
     // 7-11. Runtime side-effect services
-    await startRuntimeSideEffectServices(isSafeSmokeMode, runtimeRole);
+    await startRuntimeSideEffectServices(isSafeSmokeMode);
 
     const extractHost = (value?: string | null): string | undefined => {
       if (!value || value.trim().length === 0) {
@@ -249,7 +227,7 @@ async function startServer() {
             `🧭 After build: app ${networkInfo.localUrl}`,
           ];
       const customNodeSummary = customNodeSyncSkipped
-        ? '🧩 Custom node sync: skipped in API/smoke runtime'
+        ? '🧩 Custom node sync: skipped in smoke runtime'
         : `🧩 Custom nodes: ${customNodeSyncResult.nodes.length} loaded, ${customNodeSyncResult.errors.length} errors`;
 
       console.log(`
@@ -299,27 +277,9 @@ ${tips.join('\n')}
 `);
     };
 
-    const runtimeBannerLines = [`🧩 Runtime role: ${runtimeRole}`];
-
-    const printWorkerRuntimeBanner = () => {
-      console.log(`
-╔════════════════════════════════════════════════════════════════════════╗
-║  🧩 CoNAI worker runtime active                                      ║
-╠────────────────────────────────────────────────────────────────────────╣
-║  HTTP server disabled. Queue, schedule, watcher, and cleanup jobs run. ║
-║  Data Root: ${runtimePaths.basePath.padEnd(57).slice(0, 57)}║
-╚════════════════════════════════════════════════════════════════════════╝
-
-💡 Tips:
-   - Run an API process separately with CONAI_RUNTIME_ROLE=api
-   - Set CONAI_WORKER_HTTP=true only for debugging a worker HTTP endpoint
-   - Press Ctrl+C to stop the worker
-`);
-    };
-
-    const startHttpServer = (extraLines: string[] = runtimeBannerLines): import('http').Server => {
+    const startHttpServer = (): import('http').Server => {
       const httpServer = app.listen(Number(PORT), bindHost, async () => {
-        await printBanner('http', extraLines);
+        await printBanner('http');
       });
 
       httpServer.on('error', (error: NodeJS.ErrnoException) => {
@@ -338,15 +298,13 @@ ${tips.join('\n')}
       return httpServer;
     };
 
-    let server: import('http').Server | import('https').Server | null = null;
+    let server: import('http').Server | import('https').Server;
 
-    if (!shouldStartHttpServer) {
-      printWorkerRuntimeBanner();
-    } else if (isSecureContext) {
+    if (isSecureContext) {
       const httpsOptions = await prepareHttpsOptions();
 
       if (httpsOptions) {
-        const extraLines: string[] = [...runtimeBannerLines];
+        const extraLines: string[] = [];
         if (httpsOptions.generatedCertPath) {
           extraLines.push(`🔐 Cert: ${httpsOptions.generatedCertPath}`);
         }
@@ -380,23 +338,25 @@ ${tips.join('\n')}
       server = startHttpServer();
     }
 
-    if (server) {
-      server.setTimeout?.(TIMEOUTS.SERVER);
-      (server as any).keepAliveTimeout = TIMEOUTS.KEEP_ALIVE;
-      (server as any).headersTimeout = TIMEOUTS.HEADERS;
-      attachAgentPcDisplayUpgradeProxy(server, sessionMiddleware);
-    }
+    server.setTimeout?.(TIMEOUTS.SERVER);
+    (server as any).keepAliveTimeout = TIMEOUTS.KEEP_ALIVE;
+    (server as any).headersTimeout = TIMEOUTS.HEADERS;
+    attachAgentPcDisplayUpgradeProxy(server, sessionMiddleware);
 
     const shutdown = createGracefulShutdownCoordinator({
       server,
       isSafeSmokeMode,
-      shouldOwnTempFileLifecycle,
+      shouldOwnTempFileLifecycle: true,
     });
     registerGracefulShutdownSignalHandlers(shutdown);
 
     if (!isSafeSmokeMode) {
-      if (server) server.once('listening', () => startMemoryTelemetry());
-      else startMemoryTelemetry();
+      server.once('listening', () => {
+        const protocol = server instanceof https.Server ? 'https' : 'http';
+        registerLocalStdioEndpoint(protocol, Number(PORT));
+        startMemoryTelemetry();
+      });
+      server.once('close', clearLocalStdioEndpoint);
     }
   } catch (error) {
     console.error('❌ Failed to start server:', error);

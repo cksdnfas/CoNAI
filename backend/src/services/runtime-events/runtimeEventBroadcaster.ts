@@ -1,7 +1,6 @@
 import crypto from 'crypto'
 import type { Response } from 'express'
 import { getRuntimeEventCursor, subscribeToRuntimeEvents } from './runtimeEventBus'
-import { resolveRuntimeSideEffectRole } from '../../startup/runtimeRole'
 import {
   RUNTIME_EVENT_TOPICS,
   type RuntimeEventEnvelope,
@@ -210,7 +209,7 @@ export class RuntimeEventBroadcaster {
     this.writeControlFrame(subscriber, 'hello', {
       cursor: getRuntimeEventCursor(),
       server_boot_id: serverBootId,
-      runtime_role: resolveRuntimeSideEffectRole(),
+      runtime_role: 'all',
       topics: input.topics,
       heartbeat_interval_ms: RUNTIME_EVENT_HEARTBEAT_INTERVAL_MS,
     })

@@ -33,6 +33,8 @@ export interface GracefulShutdownDependencies {
   closeUserSettingsDatabase(): void | Promise<void>;
   closeApiGenerationDatabase(): void | Promise<void>;
   closeAudioDatabase?(): void | Promise<void>;
+  closeAuthDatabase?(): void | Promise<void>;
+  closeDanbooruDatabase?(): void | Promise<void>;
   scheduleTimeout(callback: () => void, delayMs: number): ShutdownTimerHandle;
   processExit(code: number): void;
 }
@@ -183,6 +185,14 @@ export function createProductionGracefulShutdownDependencies(): GracefulShutdown
     closeAudioDatabase: async () => {
       const { closeAudioDb } = await import('../database/audioDb');
       closeAudioDb();
+    },
+    closeAuthDatabase: async () => {
+      const { closeAuthDb } = await import('../database/authDb');
+      closeAuthDb();
+    },
+    closeDanbooruDatabase: async () => {
+      const { danbooruBrowserService } = await import('../services/danbooruBrowserService');
+      danbooruBrowserService.close();
     },
     scheduleTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
     processExit: (code) => process.exit(code),
@@ -424,6 +434,22 @@ export function createGracefulShutdownCoordinator(options: GracefulShutdownOptio
         dependencies.closeAudioDatabase,
         () => logger.log('✅ Audio database connection closed'),
         '⚠️  Error closing audio database:',
+        logger,
+      );
+    }
+    if (dependencies.closeAuthDatabase) {
+      await runCleanupStep(
+        dependencies.closeAuthDatabase,
+        () => logger.log('✅ Auth database connection closed'),
+        '⚠️  Error closing auth database:',
+        logger,
+      );
+    }
+    if (dependencies.closeDanbooruDatabase) {
+      await runCleanupStep(
+        dependencies.closeDanbooruDatabase,
+        () => logger.log('✅ Danbooru database connection closed'),
+        '⚠️  Error closing Danbooru database:',
         logger,
       );
     }

@@ -26,7 +26,7 @@ export interface McpHttpAuthentication {
   requester?: McpRequester;
   /** HTTP MCP keys: the key's permission group (null: none), which decides its tools like an account's groups. */
   keyGroup?: string | null;
-  source?: 'http' | 'codex-chat';
+  source?: 'http' | 'stdio' | 'codex-chat';
   toolAllowlist?: string[] | null;
   /** Codex chat sessions: the profile's generation presets (each a generate_image tool; free-form generation withheld). */
   generationPresetIds?: number[];

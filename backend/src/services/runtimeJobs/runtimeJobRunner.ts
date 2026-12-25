@@ -1,12 +1,7 @@
-import fs from 'fs'
-import path from 'path'
-import { spawn } from 'child_process'
-import { resolveRuntimeSideEffectRole } from '../../startup/runtimeRole'
 import { publishRuntimeJobHintEvent } from '../runtime-events/runtimeEventPublishers'
 import {
   RUNTIME_JOB_FAILURE_CODES,
   type RuntimeJobKind,
-  type RuntimeJobOwnerRole,
   type RuntimeJobProgressPatch,
   type RuntimeJobRecord,
 } from '../../types/runtimeJob'
@@ -58,8 +53,6 @@ export interface RuntimeJobHandlerOptions<TParams, TResult> {
   kind: RuntimeJobKind
   /** 같은 키의 live 잡이 있으면 충돌. 기본값 = kind. null 이면 동시 실행 무제한. */
   singletonKey?: (params: TParams) => string | null
-  /** 'inline'(기본) | 'subprocess' — subprocess 는 runRuntimeJob 스크립트로 spawn 한다. */
-  execution?: 'inline' | 'subprocess'
   handler: (ctx: RuntimeJobContext<TParams>) => Promise<TResult>
 }
 
@@ -92,32 +85,6 @@ function emitJobHint(job: RuntimeJobRecord | null): void {
     status: job.status,
     updated_at: job.updatedAt,
   })
-}
-
-function resolveOwnerRole(): RuntimeJobOwnerRole {
-  if (process.env.CONAI_RUNTIME_ROLE === 'runtime-job') {
-    return 'subprocess'
-  }
-
-  return resolveRuntimeSideEffectRole()
-}
-
-/** Resolve the node command that runs one job in a child process (built JS first, tsx source second). */
-function resolveSubprocessRunnerCommand(): { command: string; args: string[] } {
-  const compiledScript = path.resolve(__dirname, '../../scripts/runRuntimeJob.js')
-  if (fs.existsSync(compiledScript)) {
-    return { command: process.execPath, args: [compiledScript] }
-  }
-
-  const sourceScript = path.resolve(__dirname, '../../scripts/runRuntimeJob.ts')
-  if (fs.existsSync(sourceScript)) {
-    return {
-      command: process.execPath,
-      args: [path.resolve(process.cwd(), 'node_modules/tsx/dist/cli.mjs'), sourceScript],
-    }
-  }
-
-  throw new Error('Runtime job runner script not found')
 }
 
 /** Build the per-job execution context handed to one handler. */
@@ -197,7 +164,7 @@ function executeJob(job: RuntimeJobRecord, registered: RegisteredHandler, params
 }
 
 async function runJob(job: RuntimeJobRecord, registered: RegisteredHandler, params: unknown): Promise<void> {
-  if (!RuntimeJobStore.markRunning(job.jobId, resolveOwnerRole())) {
+  if (!RuntimeJobStore.markRunning(job.jobId, 'all')) {
     return
   }
 
@@ -233,48 +200,6 @@ async function runJob(job: RuntimeJobRecord, registered: RegisteredHandler, para
     localControllers.delete(job.jobId)
     emitJobHint(RuntimeJobStore.get(job.jobId))
   }
-}
-
-/** Spawn one job into a dedicated Node process, preserving the legacy group rematch topology. */
-function spawnJobSubprocess(job: RuntimeJobRecord): void {
-  const runner = resolveSubprocessRunnerCommand()
-  const args = [...runner.args, '--job-id', job.jobId]
-
-  const child = spawn(runner.command, args, {
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      CONAI_RUNTIME_JOB_ID: job.jobId,
-      CONAI_RUNTIME_ROLE: 'runtime-job',
-    },
-    windowsHide: true,
-    detached: false,
-    stdio: ['ignore', 'inherit', 'inherit'],
-  })
-
-  child.unref()
-
-  child.on('error', (error) => {
-    if (isShutDown) return
-    RuntimeJobStore.markFailed(job.jobId, RUNTIME_JOB_FAILURE_CODES.handlerError, error.message)
-    emitJobHint(RuntimeJobStore.get(job.jobId))
-  })
-
-  // 부모가 먼저 죽으면 이 리스너도 사라지지만, 그때는 하트비트 스위퍼가 잡을 마감한다.
-  // The child's own job.status hints stay inside its process (the event bus is in-process), so its end is announced
-  // here; a job the exited child left open has no runner left and is closed first.
-  child.on('exit', (code) => {
-    if (isShutDown) return
-    const current = RuntimeJobStore.get(job.jobId)
-    if (current && (current.status === 'queued' || current.status === 'running')) {
-      RuntimeJobStore.markFailed(
-        job.jobId,
-        RUNTIME_JOB_FAILURE_CODES.handlerError,
-        `작업 프로세스가 코드 ${code ?? 'unknown'} 으로 종료되었습니다.`,
-      )
-    }
-    emitJobHint(RuntimeJobStore.get(job.jobId))
-  })
 }
 
 export class RuntimeJobRunner {
@@ -313,19 +238,6 @@ export class RuntimeJobRunner {
 
     emitJobHint(job)
 
-    if (registered.execution === 'subprocess') {
-      try {
-        spawnJobSubprocess(job)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        RuntimeJobStore.markFailed(job.jobId, RUNTIME_JOB_FAILURE_CODES.handlerError, message)
-        emitJobHint(RuntimeJobStore.get(job.jobId))
-        throw error
-      }
-
-      return job
-    }
-
     void executeJob(job, registered, params).catch((error) => {
       console.error(`❌ Runtime job runner crashed for ${kind}:`, error)
     })
@@ -333,10 +245,7 @@ export class RuntimeJobRunner {
     return job
   }
 
-  /**
-   * Execute one already-created job row in this process.
-   * subprocess 러너 스크립트 전용 진입점이다.
-   */
+  /** Execute one already-created job row in this process and wait for it. */
   static async runExisting(jobId: string): Promise<void> {
     if (isShutDown) throw new RuntimeJobRunnerStoppedError()
     const job = RuntimeJobStore.get(jobId)

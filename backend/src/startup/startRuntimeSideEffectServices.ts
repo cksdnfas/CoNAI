@@ -3,11 +3,6 @@ import { autoTagScheduler } from '../services/autoTagScheduler'
 import { GraphWorkflowScheduleService } from '../services/graphWorkflowScheduleService'
 import { GraphWorkflowExecutionQueue } from '../services/graphWorkflowExecutionQueue'
 import { GenerationQueueService } from '../services/generationQueueService'
-import {
-  normalizeRuntimeSideEffectRole,
-  resolveRuntimeSideEffectRole,
-  type RuntimeSideEffectRole,
-} from './runtimeRole'
 
 let watcherStartupPromise: Promise<void> | null = null
 let watcherStartupController: AbortController | null = null
@@ -24,49 +19,28 @@ export async function waitForRuntimeWatcherStartup(): Promise<void> {
   await watcherStartupPromise
 }
 
-function warnUnknownRuntimeSideEffectRole() {
-  const rawRole = process.env.CONAI_RUNTIME_ROLE || process.env.CONAI_SIDE_EFFECT_ROLE
-  if (rawRole && !normalizeRuntimeSideEffectRole(rawRole)) {
-    console.warn(`⚠️  Unknown CONAI_RUNTIME_ROLE=${rawRole}; falling back to all`)
-  }
-}
-
 /** Start runtime daemons, watchers, and schedulers after core startup succeeds. */
-export async function startRuntimeSideEffectServices(
-  isSafeSmokeMode: boolean,
-  runtimeRole: RuntimeSideEffectRole = resolveRuntimeSideEffectRole(),
-) {
+export async function startRuntimeSideEffectServices(isSafeSmokeMode: boolean) {
   if (isSafeSmokeMode) {
     console.log('🧪 SAFE_SMOKE_MODE enabled, skipping daemon, watcher, and scheduler startup')
     return
   }
 
-  warnUnknownRuntimeSideEffectRole()
-  if (runtimeRole !== 'worker') {
-    // Generation presets that still link a guide file move it into a skill (no-op once none does).
-    const { migratePresetGuideFiles } = await import('../services/codex-chat/chatGenerationPresets')
-    try { migratePresetGuideFiles() } catch (error) { console.warn('⚠️ Moving generation preset guide files into skills failed:', error instanceof Error ? error.message : error) }
-    // Official plugins that ship with this build are installed or updated before anything reads the plugin list.
-    const { syncBundledPlugins } = await import('../services/plugins/pluginBundled')
-    await syncBundledPlugins()
-    // Plugins' skills follow their packages from here on (install, update, on/off, removal).
-    const { syncAllPluginSkills } = await import('../services/codex-chat/chatPluginSkills')
-    syncAllPluginSkills()
-    // Chats (served by the API) reach the external MCP servers' tools once connected.
-    const { startExternalMcpServers } = await import('../services/externalMcp/externalMcpServers')
-    startExternalMcpServers()
-    // Plugin server modules hook into chats and add tools, so they run where the API runs.
-    const { startPluginServers } = await import('../services/plugins/pluginServerRuntime')
-    startPluginServers()
-  }
-  if (runtimeRole === 'api') {
-    console.log('🧩 CONAI_RUNTIME_ROLE=api, skipping worker daemons, watchers, queues, and schedulers')
-    return
-  }
-
-  if (runtimeRole === 'worker') {
-    console.log('🧩 CONAI_RUNTIME_ROLE=worker, starting runtime side-effect services')
-  }
+  // Generation presets that still link a guide file move it into a skill (no-op once none does).
+  const { migratePresetGuideFiles } = await import('../services/codex-chat/chatGenerationPresets')
+  try { migratePresetGuideFiles() } catch (error) { console.warn('⚠️ Moving generation preset guide files into skills failed:', error instanceof Error ? error.message : error) }
+  // Official plugins that ship with this build are installed or updated before anything reads the plugin list.
+  const { syncBundledPlugins } = await import('../services/plugins/pluginBundled')
+  await syncBundledPlugins()
+  // Plugins' skills follow their packages from here on (install, update, on/off, removal).
+  const { syncAllPluginSkills } = await import('../services/codex-chat/chatPluginSkills')
+  syncAllPluginSkills()
+  // Chats reach the external MCP servers' tools once connected.
+  const { startExternalMcpServers } = await import('../services/externalMcp/externalMcpServers')
+  startExternalMcpServers()
+  // Plugin server modules hook into chats and add tools, so they start before the queues below.
+  const { startPluginServers } = await import('../services/plugins/pluginServerRuntime')
+  startPluginServers()
 
   if (process.env.ENABLE_FILE_WATCHING !== 'false') {
     // Watcher readiness waits on chokidar's initial scan (minutes on large or
@@ -114,6 +88,15 @@ export async function startRuntimeSideEffectServices(
   AutoScanScheduler.start()
   GraphWorkflowExecutionQueue.start()
   GraphWorkflowScheduleService.start()
+  try {
+    // Audio orders whose rows were stored but not queued before the last shutdown/crash:
+    // re-queued and linked before the queue starts dispatching.
+    const { reconcileAllAudioOrders } = await import('../services/audio/audioOrders')
+    const requeued = reconcileAllAudioOrders()
+    if (requeued > 0) console.log(`🔊 Re-queued ${requeued} audio order job(s)`)
+  } catch (error) {
+    console.warn('⚠️ Audio order reconcile failed:', error instanceof Error ? error.message : error)
+  }
   GenerationQueueService.start()
   const { ChatGenerationReactionService } = await import('../services/codex-chat/chatGenerationReactions')
   ChatGenerationReactionService.start()
@@ -127,14 +110,6 @@ export async function startRuntimeSideEffectServices(
   ChatAgentRunner.start()
   const { PostBotRunner } = await import('../services/posts/postBotRunner')
   PostBotRunner.start()
-  try {
-    // Audio orders whose rows were stored but not queued before the last shutdown/crash.
-    const { reconcileAllAudioOrders } = await import('../services/audio/audioOrders')
-    const requeued = reconcileAllAudioOrders()
-    if (requeued > 0) console.log(`🔊 Re-queued ${requeued} audio order job(s)`)
-  } catch (error) {
-    console.warn('⚠️ Audio order reconcile failed:', error instanceof Error ? error.message : error)
-  }
 
   const { CleanupService } = await import('../services/cleanupService')
   CleanupService.startPeriodicCleanup()

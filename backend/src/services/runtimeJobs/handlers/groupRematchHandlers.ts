@@ -1,16 +1,15 @@
 import { GroupModel } from '../../../models/Group'
 import { AutoCollectionService } from '../../autoCollectionService'
 import { AutoFolderGroupService } from '../../autoFolderGroupService'
+import { QueryCacheService } from '../../QueryCacheService'
+import { SystemMaintenanceLockService } from '../../systemMaintenanceLockService'
 import { RuntimeJobRunner, type RuntimeJobContext } from '../runtimeJobRunner'
 
 /**
- * 그룹 재매칭 잡 (`runGroupRematchJob.ts` 에서 이동).
+ * 그룹 재매칭 잡.
  *
- * 실행 위치는 예전과 같이 별도 Node 프로세스(`execution: 'subprocess'`)다. 달라진 것은 상태 저장소로,
- * temp 디렉터리의 JSON 파일 대신 `runtime_jobs` 테이블을 쓴다. 그 덕에
- * - 쓰기 도중 폴링이 겹쳐 `JSON.parse` 가 터지는 창이 사라졌고,
- * - 재시작/자식 크래시로 잡이 영구 `running` 에 고착되지 않으며,
- * - 자동수집을 페이지 경계에서도 취소할 수 있다.
+ * 서버 프로세스 안에서 실행하고 상태는 `runtime_jobs` 테이블에 둔다. 유지보수 잠금과 조회 캐시가
+ * 프로세스 메모리에 있으므로, 같은 프로세스여야 잠금을 지키고 변경 뒤 캐시를 비울 수 있다.
  */
 
 export interface GroupAutoCollectJobParams {
@@ -44,13 +43,44 @@ function parseGroupId(params: GroupAutoCollectJobParams): number {
   return groupId
 }
 
+/** Give the starting request its turn, then hold until exclusive maintenance ends. Cancel and shutdown end the wait. */
+async function waitForMaintenance(ctx: RuntimeJobContext<any>): Promise<void> {
+  await ctx.yield()
+  ctx.throwIfCancelled()
+  if (!SystemMaintenanceLockService.isExclusiveActive()) {
+    return
+  }
+
+  await Promise.race([
+    SystemMaintenanceLockService.waitUntilUnlocked(),
+    new Promise<void>((resolve) => ctx.signal.addEventListener('abort', () => resolve(), { once: true })),
+  ])
+  ctx.throwIfCancelled()
+}
+
+/** Collect one group and drop the cached lists its membership changes made stale. */
+async function collectGroup(groupId: number, ctx: RuntimeJobContext<any>) {
+  await waitForMaintenance(ctx)
+
+  // A cancelled or failed run may already have committed some pages.
+  let changed = true
+  try {
+    const result = await AutoCollectionService.runAutoCollectionForGroup(groupId, ctx)
+    changed = result.images_added > 0 || result.images_removed > 0
+    return result
+  } finally {
+    if (changed) {
+      QueryCacheService.invalidateImageCache(undefined, true)
+    }
+  }
+}
+
 /** Run auto-collection for one group. 진행률 해상도는 1단계뿐이라 total=1 로 고정한다. */
 async function runGroupAutoCollect(ctx: RuntimeJobContext<GroupAutoCollectJobParams>) {
   const groupId = parseGroupId(ctx.params)
   ctx.flush({ total: 1, processed: 0, currentLabel: `group:${groupId}` })
-  ctx.throwIfCancelled()
 
-  const result = await AutoCollectionService.runAutoCollectionForGroup(groupId, ctx)
+  const result = await collectGroup(groupId, ctx)
   ctx.flush({ total: 1, processed: 1, succeeded: 1, currentLabel: result.group_name })
   return result
 }
@@ -76,7 +106,7 @@ async function runAllAutoCollect(ctx: RuntimeJobContext<AllAutoCollectJobParams>
     ctx.report({ currentLabel: group.name })
 
     try {
-      const result = await AutoCollectionService.runAutoCollectionForGroup(group.id, ctx)
+      const result = await collectGroup(group.id, ctx)
       results.push(result)
       succeeded++
     } catch (error) {
@@ -115,12 +145,14 @@ async function runAllAutoCollect(ctx: RuntimeJobContext<AllAutoCollectJobParams>
 /** Rebuild every auto-folder group. 단일 서비스 호출이라 진행률은 0% 또는 100% 다(취소는 페이지 경계에서 받는다). */
 async function runAutoFolderRebuild(ctx: RuntimeJobContext<AutoFolderRebuildJobParams>) {
   ctx.flush({ total: 1, processed: 0, currentLabel: 'auto-folder-rebuild' })
-  ctx.throwIfCancelled()
+  await waitForMaintenance(ctx)
 
   const result = await AutoFolderGroupService.rebuildAllFolderGroups({
     yield: () => ctx.yield(),
     throwIfCancelled: () => ctx.throwIfCancelled(),
   })
+  // Failure is returned, not thrown, and may follow committed pages.
+  QueryCacheService.invalidateImageCache(undefined, true)
   if (!result.success) {
     throw new Error(result.error || 'Failed to rebuild auto-folder groups')
   }
@@ -139,21 +171,18 @@ export function registerGroupRematchJobHandlers(): void {
     kind: 'group-auto-collect',
     // 그룹별 1개. 다른 그룹의 재매칭은 서로를 막지 않는다.
     singletonKey: (params) => groupAutoCollectSingletonKey(params?.groupId),
-    execution: 'subprocess',
     handler: runGroupAutoCollect,
   })
 
   RuntimeJobRunner.register<AllAutoCollectJobParams, AllAutoCollectJobResult>({
     kind: 'all-auto-collect',
     singletonKey: () => 'all-auto-collect',
-    execution: 'subprocess',
     handler: runAllAutoCollect,
   })
 
   RuntimeJobRunner.register<AutoFolderRebuildJobParams, unknown>({
     kind: 'auto-folder-rebuild',
     singletonKey: () => 'auto-folder-rebuild',
-    execution: 'subprocess',
     handler: runAutoFolderRebuild,
   })
 }

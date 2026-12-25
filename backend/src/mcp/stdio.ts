@@ -2,7 +2,7 @@
  * MCP Stdio 진입점
  *
  * Claude Code에서 stdio 방식으로 직접 사용할 수 있는 별도 진입점.
- * Express 서버와 독립적으로 실행되며, DB 초기화만 수행한 후 MCP 서버를 stdio로 시작한다.
+ * 실행 중인 로컬 백엔드로 요청을 전달하고, 서버가 없을 때만 DB를 직접 연다.
  *
  * 사용법:
  *   npx tsx backend/src/mcp/stdio.ts
@@ -14,38 +14,60 @@
 
 import './stdioConsole';
 import dotenv from 'dotenv';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { resolveEnvPath } from '../utils/envPath';
+import { createProductionGracefulShutdownDependencies } from '../startup/gracefulShutdown';
 
 dotenv.config({ path: resolveEnvPath(__dirname), quiet: true });
 
-import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { createMcpServer } from './server';
-import { initializeDatabase } from '../database/init';
-import { initializeUserSettingsDb } from '../database/userSettingsDb';
-import { migrateFileStoreLayout } from '../services/fileStorePaths';
-import { initializeApiGenerationDb } from '../database/apiGenerationDb';
-import { ensureRuntimeDirectories } from '../config/runtimePaths';
-import { configureSharpRuntime } from '../config/sharpRuntime';
-
 async function main() {
-  // 런타임 디렉토리 확인
-  ensureRuntimeDirectories();
+  const { tryForwardStdioToRunningServer } = await import('./localStdioBridge');
+  if (await tryForwardStdioToRunningServer()) return;
 
-  // sharp/libvips 설정 (열린 파일 캐시 비활성화 → Windows 삭제 잠금 방지)
+  // Importing the server or database/init opens images.db, even before initializeDatabase runs.
+  const { ensureRuntimeDirectories } = await import('../config/runtimePaths');
+  const { configureSharpRuntime } = await import('../config/sharpRuntime');
+  ensureRuntimeDirectories();
   configureSharpRuntime();
 
-  // 데이터베이스 초기화 (동기)
-  await initializeDatabase();
-  initializeUserSettingsDb();
-  migrateFileStoreLayout();
-  initializeApiGenerationDb();
+  const { createMcpServer } = await import('./server');
+  const { initializeDatabase } = await import('../database/init');
+  const { initializeUserSettingsDb } = await import('../database/userSettingsDb');
+  const { migrateFileStoreLayout } = await import('../services/fileStorePaths');
+  const { initializeApiGenerationDb } = await import('../database/apiGenerationDb');
 
-  // MCP 서버를 stdio로 제공 (첫 교환으로 2025/2026-07-28 프로토콜을 정하고 연결 동안 인스턴스 하나를 유지)
-  serveStdio(() => createMcpServer(), {
-    onerror: (error) => console.error('[MCP] stdio error:', error.message),
+  const stopping = new Promise<void>((resolve) => {
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+    process.stdin.once('end', resolve);
+    process.stdin.once('close', resolve);
   });
-  // stderr로 출력 (stdout은 JSON-RPC 통신에 사용)
-  console.error('[MCP] CoNAI MCP server running on stdio');
+  try {
+    await initializeDatabase();
+    initializeUserSettingsDb();
+    migrateFileStoreLayout();
+    initializeApiGenerationDb();
+
+    const server = serveStdio(() => createMcpServer(), {
+      onerror: (error) => console.error('[MCP] stdio error:', error.message),
+    });
+    console.error('[MCP] CoNAI MCP server running on stdio');
+    await stopping;
+    await server.close();
+  } finally {
+    const db = createProductionGracefulShutdownDependencies();
+    const results = await Promise.allSettled([
+      db.closeMainDatabase(), db.closeUserSettingsDatabase(), db.closeApiGenerationDatabase(),
+      db.closeAudioDatabase?.(), db.closeAuthDatabase?.(), db.closeDanbooruDatabase?.(),
+    ]);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        console.error('[MCP] Database cleanup failed:', result.reason);
+        process.exitCode = 1;
+      }
+    }
+  }
+  process.exit();
 }
 
 main().catch((error) => {

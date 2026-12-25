@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
 import { runtimePaths } from '../../config/runtimePaths';
 
 /**
@@ -10,7 +10,7 @@ import { runtimePaths } from '../../config/runtimePaths';
  * API through better-sqlite3 (`db.backup`). It copies page batches between event-loop turns; the progress callback
  * keeps each batch small so requests keep flowing during a multi-GB copy.
  *
- * Layout: `<databaseDir>/backups/<YYYYMMDD-HHMMSS>/{images,user,auth}.db`. A run writes into `<stamp>.partial`
+ * Layout: `<databaseDir>/backups/<YYYYMMDD-HHMMSS>/{images,user,auth,audio,plugin-<id>}.db`. A run writes into `<stamp>.partial`
  * first and renames it when every file is done, so a failed run never counts as a backup. Retention only ever
  * touches folders with that exact stamp name — hand-made copies in the same folder are left alone.
  */
@@ -94,6 +94,20 @@ export async function resolveDefaultBackupSources(): Promise<DatabaseBackupSourc
     }
   }
   return sources;
+}
+
+const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/i;
+
+/** Existing plugin databases, never through a link. Their live connections belong to the plugins' worker threads. */
+function listPluginDatabaseFiles(): Array<{ fileName: string; filePath: string }> {
+  const isPlain = (target: string, kind: 'isDirectory' | 'isFile') => fs.lstatSync(target, { throwIfNoEntry: false })?.[kind]() ?? false;
+  const pluginsDir = path.join(runtimePaths.basePath, 'plugins');
+  const dataDir = path.join(pluginsDir, 'data');
+  if (!isPlain(pluginsDir, 'isDirectory') || !isPlain(dataDir, 'isDirectory')) return [];
+  return fs.readdirSync(dataDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && PLUGIN_ID_PATTERN.test(entry.name))
+    .map((entry) => ({ fileName: `plugin-${entry.name}.db`, filePath: path.join(dataDir, entry.name, 'data.db') }))
+    .filter(({ filePath }) => isPlain(filePath, 'isFile'));
 }
 
 export function listDatabaseBackups(root: string = getDatabaseBackupRoot()): DatabaseBackupEntry[] {
@@ -232,21 +246,41 @@ export async function runDatabaseBackup(options: {
     fs.mkdirSync(partialDir, { recursive: true });
 
     const files: DatabaseBackupFileResult[] = [];
+    const copySource = async (source: DatabaseBackupSource) => {
+      options.hooks?.throwIfCancelled?.();
+      const target = path.join(partialDir, source.fileName);
+      const pageSize = Number(source.db.pragma('page_size', { simple: true })) || 4096;
+      const progress = await source.db.backup(target, {
+        progress: ({ totalPages, remainingPages }) => {
+          options.hooks?.progress?.(source.fileName, totalPages, remainingPages, pageSize);
+          options.hooks?.throwIfCancelled?.();
+          return PAGES_PER_STEP;
+        },
+      });
+      // The callback runs before each step, so the last step is never reported: close the file at 100%.
+      options.hooks?.progress?.(source.fileName, progress.totalPages, 0, pageSize);
+      files.push({ fileName: source.fileName, bytes: fs.statSync(target).size, totalPages: progress.totalPages });
+    };
     try {
-      for (const source of sources) {
-        options.hooks?.throwIfCancelled?.();
-        const target = path.join(partialDir, source.fileName);
-        const pageSize = Number(source.db.pragma('page_size', { simple: true })) || 4096;
-        const progress = await source.db.backup(target, {
-          progress: ({ totalPages, remainingPages }) => {
-            options.hooks?.progress?.(source.fileName, totalPages, remainingPages, pageSize);
-            options.hooks?.throwIfCancelled?.();
-            return PAGES_PER_STEP;
-          },
-        });
-        // The callback runs before each step, so the last step is never reported: close the file at 100%.
-        options.hooks?.progress?.(source.fileName, progress.totalPages, 0, pageSize);
-        files.push({ fileName: source.fileName, bytes: fs.statSync(target).size, totalPages: progress.totalPages });
+      for (const source of sources) await copySource(source);
+
+      // Opened one at a time here, not in resolveDefaultBackupSources: the stats screen reads those and closes nothing.
+      for (const { fileName, filePath } of options.sources ? [] : listPluginDatabaseFiles()) {
+        let pluginDb: Database.Database | undefined;
+        try {
+          pluginDb = new Database(filePath, { readonly: true, fileMustExist: true });
+          pluginDb.pragma('busy_timeout = 5000');
+          // One read snapshot: otherwise every write from the plugin's own connection restarts the copy.
+          pluginDb.exec('BEGIN; SELECT 1 FROM sqlite_master;');
+          await copySource({ fileName, db: pluginDb });
+        } catch (error) {
+          options.hooks?.throwIfCancelled?.();
+          // One unreadable plugin database must not cost the app its own backup.
+          console.warn(`⚠️  Plugin database left out of the backup (${fileName}):`, error instanceof Error ? error.message : error);
+          fs.rmSync(path.join(partialDir, fileName), { force: true });
+        } finally {
+          pluginDb?.close();
+        }
       }
 
       fs.renameSync(partialDir, finalDir);
