@@ -1,4 +1,4 @@
-import type { AudioCandidate, AudioExportOptions, AudioGroup, AudioOrder } from './api-audio'
+import type { AudioExportOptions, AudioGroup, AudioOrder } from './api-audio'
 import { requestApiData } from './api-request'
 
 export type AudioWorkFilter = 'all' | 'pending' | 'empty' | 'selected' | 'unselected' | 'pending_comments'
@@ -28,7 +28,6 @@ export interface AudioWorkItem extends AudioGroup {
   preview_size: number | null
   preview_duration: number | null
 }
-export interface AudioReviewItem extends AudioCandidate { group_name: string; folder_id: string | null; label: string | null }
 export interface AudioHistoryItem extends AudioOrder { group_name: string; workflow_name: string | null; created_by_account_id: number | null }
 export interface AudioWorkInput {
   name: string
@@ -40,6 +39,8 @@ export interface AudioWorkInput {
 }
 export interface AudioExportPreview {
   count: number
+  /** Adopted takes no person has confirmed yet; they are exported all the same. */
+  unconfirmed_count: number
   files: Array<{ id: string; group_id: string; group_name: string; label: string | null; filename: string }>
   options: AudioExportOptions
 }
@@ -58,12 +59,6 @@ function workParams(options: AudioWorkOptions) {
 export function listAudioWork(projectId: string, options: AudioWorkOptions = {}, signal?: AbortSignal) {
   return requestApiData<{ items: AudioWorkItem[]; total: number; summary: AudioWorkSummary }>(
     `${base(projectId)}/work?${workParams(options)}`, { signal })
-}
-
-export function listAudioReviewQueue(projectId: string, options: AudioWorkOptions & { groupIds?: string[] } = {}, signal?: AbortSignal) {
-  const params = workParams(options)
-  if (options.groupIds) params.set('group_ids', options.groupIds.join(','))
-  return requestApiData<{ items: AudioReviewItem[]; total: number }>(`${base(projectId)}/review?${params}`, { signal })
 }
 
 export function listAudioHistory(projectId: string, options: AudioHistoryOptions = {}, signal?: AbortSignal) {

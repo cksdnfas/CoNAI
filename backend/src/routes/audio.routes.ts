@@ -13,6 +13,7 @@ import {
   isAllowedAudioExtension,
   normalizeAudioExtension,
 } from '../services/audio/audioStore';
+import { getAudioCandidatePeaks } from '../services/audio/audioPeaks';
 import {
   AudioServiceError,
   audioCandidateFile,
@@ -49,12 +50,22 @@ import {
   updateAudioGroup,
   updateAudioGroupComment,
   updateAudioProject,
+  type AudioActor,
   type AudioCandidate,
   type AudioImportTarget,
   type AudioListOptions,
   type AudioListPage,
 } from '../services/audio/audioService';
 import { audioDeletionPlan, audioProjectCleanupPlan, deleteAudioGroupCandidates, deleteAudioProjectUnselectedCandidates } from '../services/audio/audioService';
+import { audioGroupIdsOf, publishAudioChanged } from '../services/audio/audioEvents';
+import {
+  adoptAudioCandidate,
+  confirmAudioAdoptions,
+  listAudioComments,
+  listAudioReviewBoard,
+  listAudioReviewBoardProjects,
+  undoAudioReviews,
+} from '../services/audio/audioReview';
 import { renderAudioEditPreview, saveAudioEdit } from '../services/audio/audioEdit';
 import {
   AUDIO_EXPORT_INLINE_MAX_FILES,
@@ -109,6 +120,12 @@ const edit = requireEdit;
 const AUDIO_INCOMING_DIR = path.join(runtimePaths.tempDir, 'audio-incoming');
 const accountId = (req: Request) => getRequesterAccountId(req);
 const param = (req: Request, name: string) => String(req.params[name] ?? '');
+/** A person on the web, unless the page assistant applied the action. Anything else is refused rather than read as a person. */
+const actorOf = (req: Request): AudioActor => {
+  const source = req.body?.source;
+  if (source !== undefined && source !== 'assistant') throw new AudioServiceError('source는 assistant만 쓸 수 있어.');
+  return { kind: source === 'assistant' ? 'ai' : 'user', accountId: accountId(req) };
+};
 const ownOrderOrEdit = (req: Request, res: Response, next: NextFunction) => (
   audioOrderOwner(param(req, 'orderId')).requested_by_account_id === accountId(req) ? next() : edit(req, res, next));
 
@@ -192,22 +209,50 @@ router.get('/groups/:groupId/candidates', (req, res) => {
   });
 });
 
+/* ------------------------------------------------------------------ review board */
+
+router.get('/review-board', (req, res) => res.json({ success: true, data: listAudioReviewBoard(req.query) }));
+router.get('/review-board/projects', (_req, res) => res.json({ success: true, data: listAudioReviewBoardProjects() }));
+/** A person's confirmation; no MCP tool or page action reaches this. */
+router.post('/review-board/confirm', edit, (req, res) => {
+  const data = confirmAudioAdoptions(req.body ?? {}, accountId(req));
+  publishAudioChanged(audioGroupIdsOf(data.updated.map((item) => item.candidate_id)));
+  res.json({ success: true, data });
+});
+/** Make one take the task's only adopted take. */
+router.post('/groups/:groupId/adopt', edit, (req, res) => {
+  const data = adoptAudioCandidate(param(req, 'groupId'), req.body ?? {}, actorOf(req));
+  publishAudioChanged([data.candidate.group_id]);
+  res.json({ success: true, data });
+});
+
 /* ------------------------------------------------------------------ comments */
 
 router.get('/groups/:groupId/comments', (req, res) => {
   res.json({ success: true, data: listAudioGroupComments(param(req, 'groupId'), { status: req.query.status, limit: req.query.limit, offset: req.query.offset }) });
 });
+router.get('/comments', (req, res) => res.json({ success: true, data: listAudioComments(req.query) }));
 router.post('/groups/:groupId/comments', edit, (req, res) => {
-  res.status(201).json({ success: true, data: createAudioGroupComment(param(req, 'groupId'), req.body ?? {}, accountId(req)) });
+  const comment = createAudioGroupComment(param(req, 'groupId'), req.body ?? {}, accountId(req), actorOf(req).kind);
+  publishAudioChanged([comment.group_id]);
+  res.status(201).json({ success: true, data: comment });
 });
 router.patch('/groups/:groupId/comments/:commentId', edit, (req, res) => {
-  res.json({ success: true, data: updateAudioGroupComment(param(req, 'groupId'), param(req, 'commentId'), req.body ?? {}) });
+  const comment = updateAudioGroupComment(param(req, 'groupId'), param(req, 'commentId'), req.body ?? {});
+  publishAudioChanged([comment.group_id]);
+  res.json({ success: true, data: comment });
 });
+/** Optional expected_revision (query or body): a comment changed since it was read is not deleted. */
 router.delete('/groups/:groupId/comments/:commentId', requireDelete, (req, res) => {
-  res.json({ success: true, data: deleteAudioGroupComment(param(req, 'groupId'), param(req, 'commentId')) });
+  const expected = req.query.expected_revision ?? req.body?.expected_revision;
+  const data = deleteAudioGroupComment(param(req, 'groupId'), param(req, 'commentId'), expected === undefined ? undefined : Number(expected));
+  publishAudioChanged([param(req, 'groupId')]);
+  res.json({ success: true, data });
 });
 router.patch('/groups/:groupId/comments/:commentId/status', edit, (req, res) => {
-  res.json({ success: true, data: setAudioGroupCommentStatus(param(req, 'groupId'), param(req, 'commentId'), req.body ?? {}) });
+  const comment = setAudioGroupCommentStatus(param(req, 'groupId'), param(req, 'commentId'), req.body ?? {}, actorOf(req).kind);
+  publishAudioChanged([comment.group_id]);
+  res.json({ success: true, data: comment });
 });
 
 /* ------------------------------------------------------------------ imports */
@@ -267,11 +312,20 @@ router.post('/candidates/delete', requireDelete, (req, res) => res.json({ succes
 router.post('/candidates/restore', requireDelete, (req, res) => res.json({ success: true, data: restoreAudioCandidates(req.body?.ids) }));
 router.get('/candidates/:candidateId', (req, res) => res.json({ success: true, data: getAudioCandidate(param(req, 'candidateId')) }));
 
-/** Review: selected / rejected / pending plus the review memo. */
+/** Put reviews back as they were before their last change: every item or none. */
+router.post('/candidates/review-undo', edit, (req, res) => {
+  const data = undoAudioReviews(req.body?.items);
+  publishAudioChanged(audioGroupIdsOf(data.changed.map((item) => item.candidate_id)));
+  res.json({ success: true, data });
+});
+
+/** Review: selected / rejected / pending plus the review memo and a short reason. */
 router.patch('/candidates/:candidateId/review', edit, (req, res) => {
-  res.json({ success: true, data: setAudioCandidateReview(param(req, 'candidateId'), {
-    review: req.body?.review, notes: req.body?.notes, expected_review: req.body?.expected_review,
-  }) });
+  const candidate = setAudioCandidateReview(param(req, 'candidateId'), {
+    review: req.body?.review, notes: req.body?.notes, reason: req.body?.reason, expected_review: req.body?.expected_review,
+  }, actorOf(req));
+  publishAudioChanged([candidate.group_id]);
+  res.json({ success: true, data: candidate });
 });
 
 /** The candidate's audio; sendFile answers single byte ranges (206/416) and HEAD for seeking players. */
@@ -279,6 +333,11 @@ router.get('/candidates/:candidateId/file', (req, res, next) => {
   const { candidate, file } = audioCandidateFile(param(req, 'candidateId'));
   sendAudioCandidateFile(req, res, next, candidate, file);
 });
+
+/** Drawn waveform of a large or long take: { peaks: 800 x 0-255, duration }. */
+router.get('/candidates/:candidateId/peaks', asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await getAudioCandidatePeaks(param(req, 'candidateId')) });
+}));
 
 /** POST /api/audio/candidates/:id/store { parentId } — copy the take into a shared folder; answers with the StoredFileEntry. */
 router.post('/candidates/:candidateId/store', edit, asyncHandler(async (req, res) => {

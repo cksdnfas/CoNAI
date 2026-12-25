@@ -1,8 +1,7 @@
 import { useEffect, useRef } from 'react'
-import { AudioLines, Bookmark, BookmarkPlus, Check, CircleCheck, CircleDashed, Headphones, Layers3, MessageSquare, Pause, Play, X } from 'lucide-react'
+import { Bookmark, BookmarkPlus, Check, CircleCheck, CircleDashed, Headphones, Layers3, MessageSquare, Play, X } from 'lucide-react'
 import { SearchField } from '@/components/common/search-field'
 import { ListRow } from '@/components/ui/list-row'
-import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { IconButton } from '@/components/ui/icon-button'
 import { SidebarGroupLabel, SidebarItem } from '@/components/ui/sidebar'
@@ -12,9 +11,8 @@ import type { AudioGroup } from '@/lib/api-audio'
 import type { AudioWorkFilter, AudioWorkItem, AudioWorkSort, AudioWorkSummary } from '@/lib/api-audio-workspace'
 import { useDropTarget } from '@/lib/use-drop-target'
 import { cn } from '@/lib/utils'
-import { audioDragType, formatSeconds, readAudioDrag, shortTime } from './audio-candidate-list'
-import { useAudioPlayerFor } from './audio-player'
-import { WaveformThumb } from './audio-waveform'
+import { audioDragType, readAudioDrag, shortTime } from './audio-candidate-list'
+import { AudioPlayButton, AudioSeek } from './audio-playback'
 import { initialWorkView, workFilters, workSorts, type SavedWorkView, type WorkView } from './audio-workspace-memory'
 
 export const EFFECT_DRAG_TYPE = 'application/x-conai-audio-effect'
@@ -31,31 +29,6 @@ const sorts = {
   name: { ko: '이름순', en: 'Name' },
   pending: { ko: '미검수 많은 순', en: 'Most unreviewed' },
   count: { ko: '후보 많은 순', en: 'Most takes' },
-}
-
-/** A stable visual cue for each task, including tasks without audio or cover art. */
-export function AudioMark({ id, className }: { id: string; className?: string }) {
-  const seed = [...id.slice(0, 8)].reduce((n, char) => (31 * n + char.charCodeAt(0)) >>> 0, 0)
-  const tone = ['--secondary', '--info', '--success', '--warning', '--destructive', '--primary'][seed % 6]
-  return (
-    <svg viewBox="0 0 40 40" className={cn('size-9 shrink-0 rounded-md', className)} style={{ color: `var(${tone})` }} aria-hidden>
-      <rect width="40" height="40" fill="currentColor" />
-      {seed % 3 === 2 ? (
-        <>
-          <circle cx="20" cy="20" r="17" className="fill-background/80" />
-          {[8, 11, 14].map((r) => <circle key={r} cx="20" cy="20" r={r} fill="none" stroke="currentColor" strokeWidth="0.7" />)}
-          <circle cx="20" cy="20" r="5" fill="currentColor" />
-          <circle cx="20" cy="20" r="1.5" className="fill-background" />
-        </>
-      ) : (
-        <>
-          <circle cx={11 + seed % 18} cy="13" r={8 + seed % 4} className="fill-foreground/80" />
-          <path d={seed % 3 ? 'M0 23 Q10 15 20 24 T40 17V40H0Z' : 'M0 25 15 13 30 26 40 19V40H0Z'} className="fill-background/85" />
-          {[0, 3, 6, 9, 12].map((y) => <path key={y} d={`M0 ${26 + y} Q12 ${18 + y + seed % 5} 21 ${26 + y} T40 ${23 + y}`} fill="none" stroke="currentColor" strokeWidth="0.9" />)}
-        </>
-      )}
-    </svg>
-  )
 }
 
 const sections = [
@@ -140,14 +113,14 @@ interface TaskListProps {
   onCheck: (next: Set<string>) => void
   canEdit: boolean
   onOpen: (item: AudioWorkItem) => void
-  onListen: (item: AudioWorkItem) => void
+  /** Without `seconds` it plays or pauses. */
+  onListen: (item: AudioWorkItem, seconds?: number) => void
   onDropTakes: (ids: string[], item: AudioGroup) => void
   onDropFiles: (item: AudioGroup, files: File[]) => void
 }
 
 function WorkTitle({ item, folder, active, onOpen, onListen }: Pick<TaskListProps, 'onOpen' | 'onListen'> & { item: AudioWorkItem; folder?: string; active: boolean }) {
   const { t } = useI18n()
-  const playing = useAudioPlayerFor(item.preview_candidate_id ?? '').playing
   const ref = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (active) ref.current?.scrollIntoView({ block: 'nearest' })
@@ -155,14 +128,9 @@ function WorkTitle({ item, folder, active, onOpen, onListen }: Pick<TaskListProp
   return (
     <>
       <div className="flex min-w-0 items-center gap-2.5 text-left">
-        {item.preview_candidate_id ? (
-          <IconButton variant="ghost" size="icon" className="group relative shrink-0 overflow-hidden" label={t({ ko: '{name} 미리듣기', en: 'Preview {name}' }, { name: item.name })} onClick={() => onListen(item)}>
-            <AudioMark id={item.id} className="absolute inset-0 size-full" />
-            <span className={cn('absolute inset-0 grid place-items-center bg-backdrop text-primary-foreground transition-opacity', !playing && 'pointer-fine:opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100')}>
-              {playing ? <Pause className="size-4 fill-current" /> : <Play className="size-4 fill-current" />}
-            </span>
-          </IconButton>
-        ) : <span className="grid size-9 shrink-0 place-items-center rounded-md bg-fill text-muted-foreground"><AudioLines className="size-4" aria-hidden /></span>}
+        {item.preview_candidate_id
+          ? <AudioPlayButton size="icon" id={item.preview_candidate_id} name={item.name} onToggle={() => onListen(item)} />
+          : <span className="grid size-9 shrink-0 place-items-center text-muted-foreground/40"><Play className="size-4" aria-hidden /></span>}
         <ListRow asChild interactive className="flex-1 after:absolute after:inset-y-0 after:right-0 after:left-20">
           <button type="button" ref={ref} onClick={() => onOpen(item)} aria-current={active} title={item.name}>
             <span className="min-w-0">
@@ -183,14 +151,11 @@ function WorkTitle({ item, folder, active, onOpen, onListen }: Pick<TaskListProp
           </button>
         </ListRow>
       </div>
-      <div className="hidden min-w-0 @lg:block">
+      <div className="relative z-1 order-last col-span-full min-w-0 pb-2 pl-8 @lg:order-none @lg:col-span-1 @lg:p-0">
         {item.preview_candidate_id && item.preview_file_hash ? (
-          <Button type="button" variant="ghost" size="content" className="relative z-1 w-full" aria-label={t({ ko: '{name} 재생', en: 'Play {name}' }, { name: item.name })} onClick={() => onListen(item)}>
-            {(item.preview_size ?? Infinity) <= 8 * 1024 * 1024 && (item.preview_duration ?? Infinity) <= 60
-              ? <WaveformThumb key={item.preview_candidate_id} candidateId={item.preview_candidate_id} fileHash={item.preview_file_hash} className={active ? 'text-primary' : undefined} />
-              : formatSeconds(item.preview_duration)}
-          </Button>
-        ) : <span className="text-xs text-muted-foreground">{t(workLabels.empty)}</span>}
+          <AudioSeek id={item.preview_candidate_id} fileHash={item.preview_file_hash} size={item.preview_size ?? 0} duration={item.preview_duration}
+            onToggle={() => onListen(item)} onSeek={(seconds) => onListen(item, seconds)} />
+        ) : <span className="hidden text-xs text-muted-foreground @lg:inline">{t(workLabels.empty)}</span>}
       </div>
     </>
   )

@@ -179,7 +179,7 @@ const TOOLS: Record<string, { group: ChatToolGroupId; label: Copy; ko: string }>
   list_audio_groups: { group: 'audio', label: { ko: '오디오 그룹 목록', en: 'List audio groups' }, ko: '프로젝트의 효과음 그룹과 파일명 규칙, 채택·코멘트 수를 나열해.' },
   list_audio_candidates: { group: 'audio', label: { ko: '후보 목록', en: 'List candidates' }, ko: '그룹의 생성 후보·업로드·편집본을 검수 상태와 함께 나열해.' },
   get_audio_candidate: { group: 'audio', label: { ko: '후보 읽기', en: 'Read candidate' }, ko: '후보 하나의 출처(프롬프트, seed, 워크플로)와 검수 메모를 읽어.' },
-  list_audio_group_comments: { group: 'audio', label: { ko: '그룹 코멘트 읽기', en: 'Read group comments' }, ko: '그룹에 남긴 작업 요청 코멘트를 읽어.' },
+  list_audio_group_comments: { group: 'audio', label: { ko: '작업 요청 코멘트 읽기', en: 'Read work request comments' }, ko: '그룹 하나, 프로젝트, 전체 프로젝트의 작업 요청 코멘트를 읽어.' },
   create_audio_project: { group: 'audio-ops', label: { ko: '프로젝트 만들기', en: 'Create audio project' }, ko: '오디오 프로젝트를 만들어. 받은 파일 그룹이 같이 생겨.' },
   update_audio_project: { group: 'audio-ops', label: { ko: '프로젝트 수정', en: 'Update audio project' }, ko: '오디오 프로젝트 이름이나 설명을 바꿔.' },
   create_audio_group: { group: 'audio-ops', label: { ko: '그룹 만들기', en: 'Create audio group' }, ko: '효과음 그룹을 만들어. 라벨이 내보내기 파일명 규칙이야.' },

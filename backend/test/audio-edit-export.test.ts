@@ -274,7 +274,7 @@ test('audio workspace: edits, exports, deletion plan and MCP tools', { timeout: 
     const buffer = Buffer.from(await response.arrayBuffer())
     return { status: response.status, headers: response.headers, buffer, json: () => JSON.parse(buffer.toString('utf8')) }
   }
-  const select = (id: string) => service.setAudioCandidateReview(id, { review: 'selected' })
+  const select = (id: string) => service.setAudioCandidateReview(id, { review: 'selected' }, { kind: 'user', accountId: null })
   const zipNames = async (buffer: Buffer) => {
     const AdmZip = (await import('adm-zip')).default
     return new AdmZip(buffer).getEntries().map((entry) => entry.entryName)
@@ -386,7 +386,7 @@ test('audio workspace: edits, exports, deletion plan and MCP tools', { timeout: 
     assert.deepEqual(await zipNames(groupZip.buffer), ['footstep_snow_01.ogg', 'footstep_snow_02.ogg'])
 
     const plan = (await call(`/api/audio/projects/${project.id}/export/manifest?format=wav`, listenerId)).json().data
-    assert.deepEqual(Object.keys(plan).sort(), ['count', 'download_url', 'files', 'options', 'project_name'])
+    assert.deepEqual(Object.keys(plan).sort(), ['count', 'download_url', 'files', 'options', 'project_name', 'unconfirmed_count'])
     assert.equal(plan.count, 3)
     assert.deepEqual(Object.keys(plan.files[0]).sort(), ['filename', 'group_id', 'group_name', 'id', 'label'])
     assert.match(plan.download_url, new RegExp(`^/api/audio/projects/${project.id}/export\\?format=wav&quality=3&normalize=false`))
@@ -547,7 +547,7 @@ test('audio workspace: edits, exports, deletion plan and MCP tools', { timeout: 
     const conflict = await call(`/api/audio/projects/${target.id}/candidates/delete`, editorId, { method: 'POST', body: JSON.stringify({ plan_revision: defPlan.plan_revision }) })
     assert.equal(conflict.status, 409)
     assert.equal(service.getAudioCandidate(aRej).deleted_at, null, 'stale plan deletes nothing')
-    service.setAudioCandidateReview(aPend, { review: 'pending' })
+    service.setAudioCandidateReview(aPend, { review: 'pending' }, { kind: 'user', accountId: null })
 
     const done = await call(`/api/audio/projects/${target.id}/candidates/delete`, editorId, { method: 'POST', body: JSON.stringify({ plan_revision: defPlan.plan_revision }) })
     assert.equal(done.status, 200)

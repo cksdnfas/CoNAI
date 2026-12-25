@@ -15,7 +15,6 @@ import { listAudioHistory, type AudioHistoryItem, type AudioHistoryStatus } from
 import { useDebouncedValue } from '@/lib/use-debounced-value'
 import { cn } from '@/lib/utils'
 import { activeJobCount, formatSeconds, shortTime } from './audio-candidate-list'
-import { AudioMark } from './audio-work-list'
 
 const limit = 30
 const statuses = {
@@ -81,7 +80,6 @@ export function AudioHistory({ history, canEdit, accountId, busy, onControl, onO
           return (
             <article key={order.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 border-b border-line py-4 lg:grid-cols-[minmax(9rem,1fr)_minmax(10rem,2fr)_auto_6rem_auto]">
               <Button variant="ghost" className="min-w-0 justify-start" onClick={() => onOpen(order)}>
-                <AudioMark id={order.group_id} />
                 <span className="truncate">{order.group_name}</span>
               </Button>
               <div className="col-span-2 row-start-2 min-w-0 lg:col-span-1 lg:row-auto">

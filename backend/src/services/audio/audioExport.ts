@@ -279,6 +279,8 @@ export interface AudioExportPlanFile {
 export interface AudioExportPlan {
   project_name: string;
   count: number;
+  /** Adopted takes no person has confirmed yet; they are exported like the others. */
+  unconfirmed_count: number;
   files: AudioExportPlanFile[];
   download_url: string;
   options: AudioExportOptions;
@@ -296,18 +298,20 @@ export function audioExportPlan(projectId: string, groupId: string | null, optio
   const project = getAudioProjectInfo(projectId);
   if (groupId && getAudioGroupInfo(groupId).project_id !== project.id) throw new AudioServiceError('이 프로젝트의 그룹이 아니야.', 404);
   const selected = getAudioDb().prepare(`
-    SELECT c.id, c.group_id, c.name, g.name AS group_name, g.label, count(*) OVER (PARTITION BY c.group_id) AS copies
+    SELECT c.id, c.group_id, c.name, c.confirmed_at, g.name AS group_name, g.label, count(*) OVER (PARTITION BY c.group_id) AS copies
     FROM audio_candidates c JOIN audio_groups g ON g.id = c.group_id
     WHERE g.project_id = ? AND c.deleted_at IS NULL AND c.review = 'selected' AND (? IS NULL OR g.id = ?)
     ORDER BY g.created_at, g.rowid, c.created_at, c.rowid
-  `).iterate(project.id, groupId, groupId) as Iterable<{ id: string; group_id: string; name: string; group_name: string; label: string | null; copies: number }>;
+  `).iterate(project.id, groupId, groupId) as Iterable<{ id: string; group_id: string; name: string; confirmed_at: string | null; group_name: string; label: string | null; copies: number }>;
   let group: string | undefined;
   let index = 0;
+  let unconfirmed = 0;
   const names = new Map<string, string>();
   const files: AudioExportPlanFile[] = [];
   for (const item of selected) {
     index = group === item.group_id ? index + 1 : 1;
     group = item.group_id;
+    if (!item.confirmed_at) unconfirmed += 1;
     const filename = item.label
       ? audioExportFileName(item.label, index, item.copies, options.format)
       : `${safeFileName(item.name)}.${options.format}`;
@@ -323,7 +327,7 @@ export function audioExportPlan(projectId: string, groupId: string | null, optio
   }
   if (names.size === 0 && !page) throw new AudioServiceError('채택된 파일이 없어.', 409);
   const base = groupId ? `/api/audio/groups/${groupId}/export` : `/api/audio/projects/${project.id}/export`;
-  return { project_name: project.name, count: names.size, files, download_url: `${base}?${audioExportOptionsQuery(options)}`, options };
+  return { project_name: project.name, count: names.size, unconfirmed_count: unconfirmed, files, download_url: `${base}?${audioExportOptionsQuery(options)}`, options };
 }
 
 /** A single candidate's download name: a selected take follows its group's label rule, anything else its own name. */

@@ -5,7 +5,7 @@ import { errorResult, runToolResult as run } from '../toolResults';
 import { McpArtifactService } from '../../services/mcpArtifactService';
 import { saveAudioEdit } from '../../services/audio/audioEdit';
 import { AudioServiceError, audioCandidateFile, audioProjectCleanupPlan, deleteAudioGroupCandidates, deleteAudioProjectUnselectedCandidates, getAudioCandidate, restoreAudioCandidates } from '../../services/audio/audioService';
-import { publishRuntimeEvent } from '../../services/runtime-events/runtimeEventBus';
+import { publishAudioChanged } from '../../services/audio/audioEvents';
 import { audioBlobPath } from '../../services/audio/audioStore';
 import { AUDIO_ANALYSIS_MAX_SECONDS, analyzeAudioFile, type AudioAnalysisSource } from '../../services/audio/audioAnalysis';
 import { requireFileStoreReader } from '../../services/fileStoreAccess';
@@ -21,7 +21,7 @@ import {
 } from '../../services/audio/audioExport';
 import { getAudioExportJob, startAudioExportJob, type AudioExportJobResult } from '../../services/audio/audioExportJob';
 import { waitForRuntimeJob } from '../../services/sprite/spriteService';
-import { candidateSummary, changed } from './audioTools';
+import { changed, publishedCandidate } from './audioTools';
 
 /**
  * Audio edits, cleanup of unselected takes and exports for agents. Reviews use the candidate-review tool;
@@ -96,7 +96,7 @@ export function registerAudioEditExportTools(server: McpServer, context: McpRequ
     fade_in: z.number().min(0).max(5).optional().describe('Seconds on the result after speed (default 0.005)'),
     fade_out: z.number().min(0).max(5).optional().describe('Seconds on the result after speed (default 0.01)'),
     request_key: z.string().min(8).max(128).optional().describe('Repeat-safe key: the same key returns the edit already saved'),
-  }) }, ({ candidate_id, request_key, ...params }) => run(async () => candidateSummary(await saveAudioEdit(candidate_id, params, { accountId, requestKey: request_key }))));
+  }) }, ({ candidate_id, request_key, ...params }) => run(async () => publishedCandidate(await saveAudioEdit(candidate_id, params, { accountId, requestKey: request_key }))));
 
   server.registerTool('delete_unselected_audio_candidates', { description: 'Soft-delete unselected candidates of one audio group; restore: true brings listed deleted ones back (list_audio_candidates deleted=only). Selected takes are never deleted: if any listed candidate is selected the whole call fails.', inputSchema: z.object({
     group_id: id,
@@ -115,9 +115,7 @@ export function registerAudioEditExportTools(server: McpServer, context: McpRequ
     const options = { excludeUnadoptedGroups: exclude_unadopted_groups, excludeInbox: exclude_inbox };
     if (expected_revision === undefined) return audioProjectCleanupPlan(project_id, options);
     const result = deleteAudioProjectUnselectedCandidates(project_id, expected_revision, options);
-    for (const groupId of result.affected_group_ids) {
-      publishRuntimeEvent({ name: 'audio.changed', topic: 'audio', payload: { group_id: groupId, project_id } });
-    }
+    publishAudioChanged(result.affected_group_ids);
     return { deleted: result.deleted, group_count: result.group_count };
   }));
 
@@ -130,7 +128,7 @@ export function registerAudioEditExportTools(server: McpServer, context: McpRequ
     const resolved = resolveAudioExportOptions(options);
     const plan = audioExportPlan(project_id, audio_group_id ?? null, resolved);
     const manifest = {
-      project_name: plan.project_name, count: plan.count, options: resolved,
+      project_name: plan.project_name, count: plan.count, unconfirmed_count: plan.unconfirmed_count, options: resolved,
       ...(plan.count > MANIFEST_FILE_LIMIT ? { files_omitted: plan.count - MANIFEST_FILE_LIMIT } : {}),
       files: plan.files.slice(0, MANIFEST_FILE_LIMIT).map(({ id: candidateId, group_name, filename }) => ({ candidate_id: candidateId, group_name, filename })),
     };
@@ -143,7 +141,7 @@ export function registerAudioEditExportTools(server: McpServer, context: McpRequ
     return { ...(await describeExportJob(context, job.jobId)), manifest };
   }));
 
-  server.registerTool('analyze_audio', { description: 'Measure one sound: loudness (LUFS, LRA, true peak), peak/RMS, DC offset, edge silence, head/tail level and 3-band balance, with defect flags for its use (kind). Give exactly one of file_id or candidate_id. Metrics screen out defects; adoption still needs a person listening.', inputSchema: z.object({
+  server.registerTool('analyze_audio', { description: 'Measure one sound: loudness (LUFS, LRA, true peak), peak/RMS, DC offset, edge silence, head/tail level and 3-band balance, with defect flags for its use (kind). Give exactly one of file_id or candidate_id. Metrics only screen out defects; an adoption stays unconfirmed until a person listens and confirms it.', inputSchema: z.object({
     file_id: z.string().regex(/^[a-f0-9]{32}$/).optional().describe('Shared file-store audio file (list_files media audio)'),
     candidate_id: id.optional().describe('Audio workspace take'),
     kind: z.enum(['oneshot', 'loop', 'bgm']).optional().describe('Use that decides the flags (default oneshot)'),

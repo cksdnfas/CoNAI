@@ -453,7 +453,7 @@ export function AudioFolderLibrary() {
       if (id === 'audio.library_workspace') {
         const group = args.groupId ? await getAudioGroup(String(args.groupId)) : null
         assertCurrent()
-        void navigate(group ? `/audio?${new URLSearchParams({ group: group.id })}` : '/audio')
+        void navigate(group ? `/audio?${new URLSearchParams({ group: group.id })}` : '/audio?view=work')
         return
       }
       if (id === 'audio.library_mount' || id === 'audio.library_unmount') {

@@ -311,7 +311,7 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
 
     // A candidate alone on its blob: purge moves the file to the RecycleBin with an `audio` origin.
     const lone = await service.importAudioUpload({ groupId: stone.id }, staged(toneB), 'lone.wav', null)
-    service.setAudioCandidateReview(lone.id, { review: 'selected', notes: 'keep' })
+    service.setAudioCandidateReview(lone.id, { review: 'selected', notes: 'keep' }, { kind: 'user', accountId: null })
     service.deleteAudioCandidates([lone.id])
     const before = new Set(binNames())
     purge = await maintenance.purgeAudioTombstones({ retentionDays: 1, now: future })
@@ -352,6 +352,7 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
     assert.equal(back.deleted_at, null)
     assert.equal(back.review, 'selected')
     assert.equal(back.notes, 'keep')
+    assert.ok(back.adopted_at && back.confirmed_at && back.reviewed_by === 'user', 'the adoption stays confirmed')
     assert.equal(back.group_id, stone.id)
     assert.ok(store.getAudioFile(lone.file_hash))
     assert.equal((audioDb.prepare('SELECT count(*) AS n FROM audio_purged_files').get() as { n: number }).n, 0)
@@ -480,6 +481,127 @@ test('audio workspace: store, lifecycle, routes and MCP tools', { timeout: 18000
     assert.equal(reviewed.status, 200)
     assert.equal(reviewed.json().data.review, 'rejected')
     assert.equal((await call('/api/audio/projects', adminId, { method: 'POST', body: JSON.stringify({ name: '' }) })).status, 400)
+  })
+
+  await t.test('review board: AI adoption waits for a person, one adopted take, undo, comments across tasks', async () => {
+    const { McpServer } = await import('@modelcontextprotocol/server')
+    const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client')
+    const { registerAudioTools } = await import('../src/mcp/tools/audioTools')
+    const mcp = new McpServer({ name: 'audio-review', version: '1' })
+    registerAudioTools(mcp, { scopes: ['read', 'organize'], source: 'http', requester: { accountId: adminId, accountType: 'admin' } })
+    const client = new Client({ name: 'audio-review', version: '1' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await Promise.all([mcp.connect(serverTransport), client.connect(clientTransport)])
+    const ai = async (name: string, args: Record<string, unknown>) => {
+      const reply = await client.callTool({ name, arguments: args }) as { isError?: boolean; content: Array<{ text: string }> }
+      return reply.isError ? null : JSON.parse(reply.content[0].text)
+    }
+    const send = async (method: string, url: string, body: unknown, status = 200) => {
+      const reply = await call(`/api/audio${url}`, adminId, { method, body: JSON.stringify(body) })
+      assert.equal(reply.status, status, reply.buffer.toString())
+      return reply.json().data
+    }
+    const board = async (query = '') => (await call(`/api/audio/review-board?project_id=${sounds.id}${query}`, listenerId)).json().data
+    const sounds = service.createAudioProject({ name: 'review board' }, null)
+    const tasks = ['one', 'two', 'three'].map((name) => service.createAudioGroup(sounds.id, { name, label: `${name}_[00]` }))
+    const insert = audioDb.prepare(`INSERT INTO audio_candidates (id, group_id, file_hash, origin, name, created_at, updated_at) VALUES (?, ?, ?, 'uploaded', ?, ?, ?)`)
+    tasks.forEach((task, index) => {
+      for (const take of ['a', 'b']) insert.run(`${task.name}-${take}`, task.id, first.file_hash, take, `2026-01-0${index + 1}T00:00:0${take === 'a' ? 0 : 1}.000Z`, '2026-01-01T00:00:00.000Z')
+    })
+    const revision = (id: string) => service.getAudioCandidate(id).revision
+    const state = (id: string) => { const { review, adopted_at, confirmed_at, confirmed_by_account_id, reviewed_by, review_reason } = service.getAudioCandidate(id); return { review, adopted_at, confirmed_at, confirmed_by_account_id, reviewed_by, review_reason } }
+    try {
+      const pending = revision('one-a')
+      const adopted = await ai('set_audio_candidate_review', { candidate_id: 'one-a', expected_revision: pending, review: 'selected', reason: '어택이 선명함' })
+      assert.deepEqual([adopted.confirmed, adopted.reviewed_by, adopted.review_reason, Boolean(adopted.adopted_at)], [false, 'ai', '어택이 선명함', true])
+      assert.equal(await ai('set_audio_candidate_review', { candidate_id: 'one-a', expected_revision: pending, review: 'rejected' }), null, 'a stale revision is refused')
+
+      const confirmed = await send('POST', '/review-board/confirm', { confirmed: true, items: [
+        { candidate_id: 'one-a', revision: adopted.revision }, { candidate_id: 'one-b', revision: revision('one-b') }, { candidate_id: 'two-a', revision: 'old' }, { candidate_id: 'gone', revision: 'x' },
+      ] })
+      assert.deepEqual(confirmed.updated.map((item: { candidate_id: string }) => item.candidate_id), ['one-a'])
+      assert.deepEqual(confirmed.skipped.map((item: { reason: string }) => item.reason), ['not_selected', 'changed', 'missing'])
+      assert.equal(state('one-a').confirmed_by_account_id, adminId)
+      assert.equal(await ai('set_audio_candidate_review', { candidate_id: 'one-a', expected_revision: adopted.revision, review: 'rejected' }), null, 'confirming changes the revision')
+
+      // Saving a memo or adopting again as an AI keeps the confirmation; an AI change drops it.
+      const kept = state('one-a')
+      await ai('set_audio_candidate_review', { candidate_id: 'one-a', expected_revision: revision('one-a'), notes: 'memo' })
+      await ai('set_audio_candidate_review', { candidate_id: 'one-a', expected_revision: revision('one-a'), review: 'selected' })
+      assert.deepEqual(state('one-a'), kept)
+      await ai('set_audio_candidate_review', { candidate_id: 'one-a', expected_revision: revision('one-a'), review: 'pending' })
+      assert.deepEqual([state('one-a').confirmed_at, state('one-a').adopted_at], [null, null])
+      await ai('set_audio_candidate_review', { candidate_id: 'one-a', expected_revision: revision('one-a'), review: 'selected', reason: '다시' })
+
+      const before = [state('one-a'), state('one-b')]
+      await send('POST', `/groups/${tasks[0].id}/adopt`, { candidate_id: 'one-b', revision: pending }, 409)
+      const swap = await send('POST', `/groups/${tasks[0].id}/adopt`, { candidate_id: 'one-b', revision: revision('one-b') })
+      assert.deepEqual([state('one-a').review, state('one-b').review, Boolean(state('one-b').confirmed_at)], ['rejected', 'selected', true])
+      assert.equal(swap.changed.length, 2)
+      await send('POST', '/candidates/review-undo', { items: [swap.changed[0], { ...swap.changed[1], revision: 'old' }] }, 409)
+      assert.equal(state('one-a').review, 'rejected', 'a refused undo changes nothing')
+      await send('POST', '/candidates/review-undo', { items: swap.changed })
+      assert.deepEqual([state('one-a'), state('one-b')], before)
+      await send('POST', '/candidates/review-undo', { items: [{ candidate_id: 'one-a', revision: revision('one-a') }] }, 409)
+
+      // A page-assistant action counts as an AI; any other source is refused.
+      await send('PATCH', '/candidates/two-a/review', { review: 'selected', source: 'robot' }, 400)
+      await send('PATCH', '/candidates/two-a/review', { review: 'selected', source: 'assistant' })
+      assert.deepEqual([state('two-a').reviewed_by, state('two-a').confirmed_at], ['ai', null])
+      await send('PATCH', '/candidates/three-b/review', { review: 'selected' })
+      assert.ok(state('three-b').confirmed_at, 'a person adopting also confirms')
+
+      const page = await board('&limit=1')
+      assert.deepEqual([page.items[0].group_id, page.items[0].take.id, page.items[0].take_count, page.counts], [tasks[1].id, 'two-a', 2, { unconfirmed: 2, all: 3, pending_comments: 0 }])
+      await send('POST', '/review-board/confirm', { confirmed: true, items: page.items[0].selected.map((take: { id: string; revision: string }) => ({ candidate_id: take.id, revision: take.revision })) })
+      const next = await board(`&limit=1&cursor=${page.next_cursor}`)
+      assert.deepEqual([next.items.map((item: { group_id: string }) => item.group_id), next.next_cursor], [[tasks[0].id], null], 'confirming a row does not skip the next')
+      const day = async (from: string, to: string) => (await board(`&state=all&from=${from}&to=${to}`)).items.map((item: { group_name: string }) => item.group_name)
+      assert.deepEqual(await day('2026-01-02T00:00:00.000Z', '2026-01-03T00:00:01.000Z'), ['two'], 'from is included, to is not')
+      const all = await board('&state=all')
+      assert.deepEqual(all.items.map((item: { group_name: string }) => item.group_name), ['three', 'two', 'one'])
+      audioDb.prepare("UPDATE audio_candidates SET adopted_at = NULL WHERE id = 'three-b'").run()
+      const byAdoption = await board('&state=all&date_basis=adopted&limit=2')
+      const undated = await board(`&state=all&date_basis=adopted&limit=2&cursor=${byAdoption.next_cursor}`)
+      assert.deepEqual([undated.items.map((item: { date: string | null }) => item.date), undated.items[0].group_name], [[null], 'three'], 'unknown adoption dates come last')
+      assert.equal((await board('&state=all&date_basis=adopted&from=2020-01-01T00:00:00.000Z')).items.length, 2)
+
+      await send('POST', `/groups/${tasks[0].id}/comments`, { text: 'wrong take', candidate_id: 'two-a' }, 404)
+      const about = await send('POST', `/groups/${tasks[0].id}/comments`, { text: '꼬리를 짧게', candidate_id: 'one-b', position_seconds: 0.2 }, 201)
+      await send('POST', `/groups/${tasks[1].id}/comments`, { text: '더 낮게' }, 201)
+      const open = await ai('list_audio_group_comments', { project_id: sounds.id, status: 'pending', limit: 1 })
+      assert.deepEqual([open.total, open.items[0].id, open.items[0].group_name, open.items[0].position_seconds, open.items[0].author_kind], [2, about.id, 'one', 0.2, 'user'])
+      const rest = await ai('list_audio_group_comments', { project_id: sounds.id, status: 'pending', limit: 1, cursor: open.next_cursor })
+      assert.deepEqual([rest.items.map((item: { text: string }) => item.text), rest.next_cursor], [['더 낮게'], null])
+      const done = await ai('set_audio_group_comment_status', { group_id: tasks[0].id, comment_id: about.id, status: 'completed', expected_revision: about.revision, completion_note: '0.3초로 줄임' })
+      assert.deepEqual([done.completed_by, done.completion_note], ['ai', '0.3초로 줄임'])
+      const listed = (await call(`/api/audio/comments?project_id=${sounds.id}`, listenerId)).json().data
+      assert.deepEqual([listed.counts, listed.items.map((item: { status: string }) => item.status), listed.items[1].candidate.id], [{ pending: 1, completed: 1 }, ['pending', 'completed'], 'one-b'])
+      const reopened = await send('PATCH', `/groups/${tasks[0].id}/comments/${about.id}/status`, { status: 'pending', expected_revision: done.revision })
+      assert.deepEqual([reopened.completion_note, reopened.completed_at, reopened.completed_by], ['', null, null])
+      await ai('move_audio_candidates', { candidate_ids: ['one-b'], group_id: tasks[2].id })
+      assert.deepEqual(service.listAudioGroupComments(tasks[2].id).map((comment) => comment.id), [about.id], 'a comment follows its take')
+      const projects = (await call('/api/audio/review-board/projects', listenerId)).json().data
+      assert.deepEqual(projects.find((item: { id: string }) => item.id === sounds.id), { id: sounds.id, name: 'review board', unconfirmed: 1, pending_comments: 2 })
+
+      // An audio.db from before confirmation existed: its adoptions count as confirmed, with no known adoption time.
+      const Database = (await import('better-sqlite3')).default
+      const old = new Database(':memory:')
+      ensureAudioSchema(old)
+      for (const column of ['adopted_at', 'confirmed_at', 'confirmed_by_account_id', 'reviewed_by', 'review_reason', 'review_prev_json']) old.exec(`ALTER TABLE audio_candidates DROP COLUMN ${column}`)
+      old.pragma('foreign_keys = OFF')
+      const row = old.prepare("INSERT INTO audio_candidates (id, group_id, file_hash, origin, name, review, created_at, updated_at) VALUES (?, 'g', 'h', 'uploaded', 'x', ?, 'c', 'u')")
+      row.run('old-selected', 'selected'); row.run('old-pending', 'pending')
+      ensureAudioSchema(old)
+      ensureAudioSchema(old)
+      assert.deepEqual(old.prepare('SELECT id, adopted_at, confirmed_at, reviewed_by FROM audio_candidates ORDER BY id').all(), [
+        { id: 'old-pending', adopted_at: null, confirmed_at: null, reviewed_by: null }, { id: 'old-selected', adopted_at: null, confirmed_at: 'u', reviewed_by: null },
+      ])
+      old.close()
+    } finally {
+      await client.close(); await mcp.close()
+      audioDb.prepare('DELETE FROM audio_projects WHERE id = ?').run(sounds.id)
+    }
   })
 
   await t.test('native audio directories preserve complete legacy arrays and opt into bounded pages', async () => {

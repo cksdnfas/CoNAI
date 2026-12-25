@@ -1,5 +1,5 @@
 import { useEffect, useRef, type DragEvent } from 'react'
-import { Check, CirclePause, Download, FolderInput, LoaderCircle, Pause, Play, RotateCcw, TriangleAlert, X } from 'lucide-react'
+import { Check, CirclePause, Download, FolderInput, LoaderCircle, RotateCcw, TriangleAlert, X } from 'lucide-react'
 import { ActionContextMenu, ActionMenuButton, type ActionMenuEntry } from '@/components/ui/action-menu'
 import { Checkbox } from '@/components/ui/checkbox'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -7,7 +7,7 @@ import { IconButton } from '@/components/ui/icon-button'
 import { useI18n } from '@/i18n'
 import type { AudioCandidate, AudioGroup, AudioOrder, AudioReview } from '@/lib/api-audio'
 import { cn } from '@/lib/utils'
-import { audioPlayer, useAudioPlayerFor } from './audio-player'
+import { AudioPlayButton, AudioSeek } from './audio-playback'
 import { shortcutLabel, useAudioShortcuts } from './audio-shortcuts'
 import { WaveformThumb } from './audio-waveform'
 
@@ -103,18 +103,41 @@ export function ReviewPill({ review }: { review: AudioReview }) {
   return null
 }
 
+/** The menu of a take, the same on every list that shows takes. */
+export function candidateMenu(t: ReturnType<typeof useI18n>['t'], take: Pick<AudioCandidate, 'review'>, { onReview, rejectKey, onDownload, more = [] }: {
+  onReview?: (review: AudioReview) => void
+  rejectKey?: string
+  onDownload: () => void
+  more?: ActionMenuEntry[]
+}): ActionMenuEntry[] {
+  return [
+    onReview ? {
+      key: 'reject',
+      icon: CirclePause,
+      label: `${take.review === 'rejected' ? t({ ko: '보류 취소', en: 'Undo hold' }) : t({ ko: '보류', en: 'Reject' })}${rejectKey ? ` (${rejectKey})` : ''}`,
+      onSelect: () => onReview(take.review === 'rejected' ? 'pending' : 'rejected'),
+    } : null,
+    { key: 'export', icon: Download, label: t({ ko: '내보내기', en: 'Export' }), onSelect: onDownload },
+    '-',
+    ...more,
+  ]
+}
+
 // Columns follow the list's own width (an @container ancestor), not the screen: beside the sidebar and the editor the list
-// can be far narrower than the window. The waveform comes last, once everything else fits.
+// can be far narrower than the window. The waveform takes a line of its own until everything fits on one.
 const ROW_GRID = 'grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-x-3 @xl:grid-cols-[2rem_minmax(0,1fr)_3.5rem_4.5rem_auto] @3xl:grid-cols-[2rem_10rem_minmax(0,1fr)_3.5rem_4.5rem_auto]'
 const CHECK_ROW_GRID = 'grid grid-cols-[1.25rem_2rem_minmax(0,1fr)_auto] items-center gap-x-3 @xl:grid-cols-[1.25rem_2rem_minmax(0,1fr)_3.5rem_4.5rem_auto] @3xl:grid-cols-[1.25rem_2rem_10rem_minmax(0,1fr)_3.5rem_4.5rem_auto]'
 
-export function AudioCandidateRow({ row, compact = false, selected, canEdit, onSelect, onPlay, onReview, onDownload, more, checked, onCheck, moveTargets, onMove, dragIds }: {
+export function AudioCandidateRow({ row, compact = false, selected, start = 0, canEdit, onSelect, onPlay, onSeek, onReview, onDownload, more, checked, onCheck, moveTargets, onMove, dragIds }: {
   row: AudioListRow
   compact?: boolean
   selected: boolean
+  /** Where the take was left, shown while it is not loaded. */
+  start?: number
   canEdit: boolean
   onSelect: () => void
   onPlay: () => void
+  onSeek: (seconds: number) => void
   onReview: (review: AudioReview) => void
   onDownload: () => void
   /** Entries after the row's own in its ⋯ and right-click menus; asked for when a menu opens. */
@@ -132,25 +155,11 @@ export function AudioCandidateRow({ row, compact = false, selected, canEdit, onS
   const shortcuts = useAudioShortcuts()
   const detail = useRowDetail()
   const { candidate, depth } = row
-  const player = useAudioPlayerFor(candidate.id)
   const ref = useRef<HTMLDivElement>(null)
-  const playing = player.key === candidate.id && player.playing
-  const waveform = !compact || (candidate.file.size <= 8 * 1024 * 1024 && (candidate.file.duration ?? Infinity) <= 60)
-  const progress = player.key === candidate.id && player.duration > 0 ? player.currentTime / player.duration : undefined
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView({ block: 'nearest' })
   }, [selected])
-  const entries = (): ActionMenuEntry[] => [
-    canEdit && !onMove && {
-      key: 'reject',
-      icon: CirclePause,
-      label: `${t({ ko: '보류', en: 'Reject' })} (${shortcutLabel(shortcuts.reject)})`,
-      onSelect: () => onReview(candidate.review === 'rejected' ? 'pending' : 'rejected'),
-    },
-    { key: 'export', icon: Download, label: t({ ko: '내보내기', en: 'Export' }), onSelect: onDownload },
-    '-',
-    ...(more?.() ?? []),
-  ]
+  const entries = () => candidateMenu(t, candidate, { onReview: canEdit && !onMove ? onReview : undefined, rejectKey: shortcutLabel(shortcuts.reject), onDownload, more: more?.() })
 
   return (
     <ActionContextMenu entries={entries}>
@@ -169,8 +178,8 @@ export function AudioCandidateRow({ row, compact = false, selected, canEdit, onS
           event.dataTransfer.effectAllowed = 'move'
         }}
         className={cn(
-          compact ? 'grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-2' : onCheck ? CHECK_ROW_GRID : ROW_GRID,
-          'group min-h-14 cursor-pointer border-b border-line py-2 pr-1 pl-2 transition-colors [-webkit-touch-callout:none] hover:bg-fill/60',
+          compact ? 'grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-x-2' : onCheck ? CHECK_ROW_GRID : ROW_GRID,
+          'group min-h-14 cursor-pointer gap-y-1 border-b border-line py-2 pr-1 pl-2 transition-colors [-webkit-touch-callout:none] hover:bg-fill/60',
           selected && 'bg-primary/10 shadow-nav-active hover:bg-primary/10',
         )}
       >
@@ -182,15 +191,9 @@ export function AudioCandidateRow({ row, compact = false, selected, canEdit, onS
             onCheckedChange={(value) => onCheck(value === true)}
           />
         ) : null}
-        <IconButton
-          variant={compact && selected ? 'default' : playing ? 'secondary' : 'ghost'}
-          size="icon-sm"
-          label={`${playing ? t({ ko: '정지', en: 'Pause' }) : t({ ko: '재생', en: 'Play' })} (${shortcutLabel(shortcuts.play)})`}
-          onClick={(event) => { event.stopPropagation(); onPlay() }}
-        >
-          {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
-        </IconButton>
-        {!compact ? <WaveformThumb candidateId={candidate.id} fileHash={candidate.file_hash} progress={progress} duration={player.key === candidate.id && player.duration > 0 ? player.duration : candidate.file.duration ?? 0} onToggle={onPlay} onSeek={(seconds) => { onSelect(); audioPlayer.seekOrPlay(candidate.id, seconds) }} className="hidden @3xl:block" /> : null}
+        <AudioPlayButton id={candidate.id} shortcut={shortcutLabel(shortcuts.play)} onToggle={onPlay} />
+        <AudioSeek id={candidate.id} fileHash={candidate.file_hash} size={candidate.file.size} duration={candidate.file.duration} start={start} onToggle={onPlay} onSeek={onSeek}
+          className={compact ? 'order-last col-span-2 col-start-2' : 'order-last col-span-full @3xl:order-none @3xl:col-span-1'} />
         <div className="min-w-0">
           <p title={candidate.name} className={cn('truncate text-sm', depth > 0 && 'text-muted-foreground', selected && 'font-semibold text-foreground')}>{candidate.name}</p>
           <p className="flex min-w-0 items-center gap-1 font-mono text-2xs text-muted-foreground" title={detail(candidate)}>
@@ -201,7 +204,6 @@ export function AudioCandidateRow({ row, compact = false, selected, canEdit, onS
         {!compact ? <span className="hidden text-right font-mono text-xs text-muted-foreground tabular-nums @xl:block">{formatSeconds(candidate.file.duration)}</span> : null}
         {!compact ? <span className="hidden @xl:block"><ReviewPill review={candidate.review} /></span> : null}
         <div className="flex items-center gap-0.5">
-          {compact && waveform ? <WaveformThumb candidateId={candidate.id} fileHash={candidate.file_hash} progress={progress} className={cn('mr-1 hidden h-6 w-16 @xs:block', selected && 'text-primary')} /> : null}
           <span className={compact ? cn('inline-flex shrink-0 justify-center text-xs text-muted-foreground', language === 'ko' ? 'w-12' : 'w-18') : '@xl:hidden'}>
             {compact && candidate.review === 'pending' ? t({ ko: '미검수', en: 'Pending' }) : <ReviewPill review={candidate.review} />}
           </span>

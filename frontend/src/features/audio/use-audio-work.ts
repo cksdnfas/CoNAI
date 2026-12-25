@@ -1,11 +1,23 @@
 import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
-import { AUDIO_QUERY_KEY } from '@/lib/api-audio'
+import { AUDIO_QUERY_KEY, listAudioCandidates, type AudioCandidatePage, type AudioReview } from '@/lib/api-audio'
 import { listAudioWork } from '@/lib/api-audio-workspace'
 import { initialWorkView, readViews, writeStored, type SavedWorkView, type WorkView } from './audio-workspace-memory'
 
-export const AUDIO_WORK_LIMIT = 40
+const AUDIO_WORK_LIMIT = 40
+const TAKES_PAGE = 200
+
+/** A task's takes, one cache for the task screen and the review board. */
+export function useAudioTakes(groupId: string | null, review: AudioReview | null = null) {
+  return useInfiniteQuery({
+    queryKey: [AUDIO_QUERY_KEY, 'candidates', groupId, review],
+    queryFn: ({ pageParam }) => listAudioCandidates(groupId!, { review, limit: TAKES_PAGE, offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last: AudioCandidatePage) => (last.offset + last.items.length < last.total ? last.offset + last.items.length : undefined),
+    enabled: Boolean(groupId),
+  })
+}
 
 function viewState(key: string) {
   const restored = readViews(`${key}:last`)[0]

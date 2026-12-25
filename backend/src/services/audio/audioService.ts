@@ -31,6 +31,9 @@ export const AUDIO_COMMENT_STATES = ['pending', 'completed'] as const;
 export type AudioReview = (typeof AUDIO_REVIEW_STATES)[number];
 export type AudioCandidateOrigin = (typeof AUDIO_CANDIDATE_ORIGINS)[number];
 export type AudioCommentStatus = (typeof AUDIO_COMMENT_STATES)[number];
+/** Who acted, decided by the server: MCP tools are 'ai', the web is 'user' unless a page-assistant action applied it. */
+export type AudioActorKind = 'user' | 'ai';
+export interface AudioActor { kind: AudioActorKind; accountId: number | null }
 export type AudioGroupFilter = 'unselected' | 'has_comments' | 'pending_comments' | 'completed_comments';
 
 export class AudioServiceError extends Error {
@@ -102,6 +105,14 @@ export interface AudioCandidate {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+  /** When the take was last adopted; null while not adopted, or when an old adoption's time is unknown. */
+  adopted_at: string | null;
+  /** When a person confirmed the adoption; an AI never sets it. */
+  confirmed_at: string | null;
+  confirmed_by_account_id: number | null;
+  reviewed_by: AudioActorKind | null;
+  review_reason: string;
+  revision: string;
   file: {
     ext: string;
     mime_type: string;
@@ -124,16 +135,21 @@ export interface AudioComment {
   author_account_id: number | null;
   created_at: string;
   updated_at: string;
+  /** The take the comment is about; null = the whole task. */
+  candidate_id: string | null;
+  position_seconds: number | null;
+  author_kind: AudioActorKind | null;
+  completed_by: AudioActorKind | null;
 }
 
 /** Where an import lands: a group, or a project's 받은 파일 inbox. */
 export type AudioImportTarget = { groupId: string } | { projectId: string };
 
-const now = () => new Date().toISOString();
+export const now = () => new Date().toISOString();
 const newId = () => crypto.randomUUID();
 const db = () => getAudioDb();
 
-function text(value: unknown, field: string, max: number, required = true): string {
+export function text(value: unknown, field: string, max: number, required = true): string {
   if (value === undefined || value === null) {
     if (required) throw new AudioServiceError(`${field}을(를) 입력해줘.`);
     return '';
@@ -323,10 +339,11 @@ export async function deleteAudioProject(id: string): Promise<{ deleted: true; r
 /* ---------------------------------------------------------------- groups */
 
 /** Aggregate each relation once for the bounded page; joining raw candidates and comments would multiply counts. */
-const GROUP_AGGREGATES = `
+export const GROUP_AGGREGATES = `
   , candidate_counts AS (
     SELECT c.group_id, count(*) AS candidate_count, sum(c.review = 'selected') AS selected_count,
-      sum(c.review = 'pending') AS pending_review_count, max(c.updated_at) AS activity_at
+      sum(c.review = 'pending') AS pending_review_count,
+      sum(c.review = 'selected' AND c.confirmed_at IS NULL) AS unconfirmed_count, max(c.updated_at) AS activity_at
     FROM page g CROSS JOIN audio_candidates c ON c.group_id = g.id AND c.deleted_at IS NULL GROUP BY c.group_id
   ), comment_counts AS (
     SELECT m.group_id, count(*) AS comment_count, sum(m.status = 'pending') AS pending_comment_count,
@@ -419,6 +436,18 @@ function workIds(value: unknown): string[] {
   return ids;
 }
 
+/** Matches a group `g` (its folder joined as `f`) by its own text, takes, comments or orders. */
+export const WORK_SEARCH = `(
+      audio_search_match(g.name, g.label, g.description, @search)
+      OR audio_search_match(g.prompt, f.name, NULL, @search)
+      OR EXISTS (SELECT 1 FROM audio_candidates t WHERE t.group_id = g.id AND t.deleted_at IS NULL
+        AND (audio_search_match(t.name, t.notes, NULL, @search) OR CASE WHEN json_valid(t.provenance_json) THEN
+          audio_search_match(json_extract(t.provenance_json, '$.original_name'), json_extract(t.provenance_json, '$.output_filename'),
+            json_extract(t.provenance_json, '$.prompt'), @search) END))
+      OR EXISTS (SELECT 1 FROM audio_group_comments m WHERE m.group_id = g.id AND audio_search_match(m.text, m.completion_note, NULL, @search))
+      OR EXISTS (SELECT 1 FROM audio_orders o WHERE o.group_id = g.id AND audio_search_match(o.text, NULL, NULL, @search))
+    )`;
+
 /** Count tasks separately from candidates. The inbox contributes files, never a task or a review queue entry. */
 function workScope(projectId: string, options: WorkOptions, queue: boolean) {
   const { limit, offset } = audioListBounds(options);
@@ -441,16 +470,7 @@ function workScope(projectId: string, options: WorkOptions, queue: boolean) {
   const search = text(options.search, '검색어', 200, false).toLowerCase();
   if (search) {
     params.search = search;
-    conditions.push(`(
-      audio_search_match(g.name, g.label, g.description, @search)
-      OR audio_search_match(g.prompt, f.name, NULL, @search)
-      OR EXISTS (SELECT 1 FROM audio_candidates t WHERE t.group_id = g.id AND t.deleted_at IS NULL
-        AND (audio_search_match(t.name, t.notes, NULL, @search) OR CASE WHEN json_valid(t.provenance_json) THEN
-          audio_search_match(json_extract(t.provenance_json, '$.original_name'), json_extract(t.provenance_json, '$.output_filename'),
-            json_extract(t.provenance_json, '$.prompt'), @search) END))
-      OR EXISTS (SELECT 1 FROM audio_group_comments m WHERE m.group_id = g.id AND audio_search_match(m.text, m.completion_note, NULL, @search))
-      OR EXISTS (SELECT 1 FROM audio_orders o WHERE o.group_id = g.id AND audio_search_match(o.text, NULL, NULL, @search))
-    )`);
+    conditions.push(WORK_SEARCH);
   }
   // Stable order while decisions change counts and timestamps, unless an explicit sort was requested.
   const order = queue && options.sort === undefined ? 's.created_at, s.task_position' : WORK_SORTS[sort as keyof typeof WORK_SORTS];
@@ -712,7 +732,8 @@ type CandidateRow = {
   id: string; group_id: string; project_id: string; file_hash: string; parent_id: string | null; origin: AudioCandidateOrigin;
   name: string; review: AudioReview; notes: string; edit_json: string | null; provenance_json: string | null;
   order_id: string | null; job_id: string | null; created_by_account_id: number | null; created_at: string;
-  updated_at: string; deleted_at: string | null;
+  updated_at: string; deleted_at: string | null; adopted_at: string | null; confirmed_at: string | null;
+  confirmed_by_account_id: number | null; reviewed_by: AudioActorKind | null; review_reason: string;
   f_ext: string; f_size: number; f_duration: number | null; f_sample_rate: number | null; f_channels: number | null; f_codec: string | null;
 };
 
@@ -731,6 +752,8 @@ function toCandidate(row: CandidateRow): AudioCandidate {
     edit: parseJsonOr<unknown>(row.edit_json, null), provenance: parseJsonOr<unknown>(row.provenance_json, null),
     order_id: row.order_id, job_id: row.job_id, created_by_account_id: row.created_by_account_id,
     created_at: row.created_at, updated_at: row.updated_at, deleted_at: row.deleted_at,
+    adopted_at: row.adopted_at, confirmed_at: row.confirmed_at, confirmed_by_account_id: row.confirmed_by_account_id,
+    reviewed_by: row.reviewed_by, review_reason: row.review_reason, revision: audioCandidateRevision(row),
     file: {
       ext: row.f_ext, mime_type: AUDIO_MIME_BY_EXTENSION[row.f_ext] ?? 'application/octet-stream', size: row.f_size,
       duration: row.f_duration, sample_rate: row.f_sample_rate, channels: row.f_channels, codec: row.f_codec,
@@ -801,7 +824,7 @@ function requireCandidates(ids: string[]): Array<{ id: string; group_id: string;
   return rows;
 }
 
-/** Move candidates to another group of the same project. */
+/** Move candidates to another group of the same project; comments about them follow. */
 export function moveAudioCandidates(ids: unknown, targetGroupId: string): { moved: number; group_id: string } {
   const list = candidateIds(ids);
   const target = getAudioGroupInfo(targetGroupId);
@@ -810,9 +833,12 @@ export function moveAudioCandidates(ids: unknown, targetGroupId: string): { move
     throw new AudioServiceError('다른 프로젝트의 효과음으로는 옮길 수 없어.');
   }
   const at = now();
-  const moved = db().transaction(() => rows.reduce((sum, row) => sum + db().prepare(
-    'UPDATE audio_candidates SET group_id = ?, updated_at = ? WHERE id = ? AND group_id != ?',
-  ).run(target.id, at, row.id, target.id).changes, 0)).immediate();
+  const moved = db().transaction(() => {
+    db().prepare('UPDATE audio_group_comments SET group_id = ? WHERE candidate_id IN (SELECT value FROM json_each(?))').run(target.id, JSON.stringify(list));
+    return rows.reduce((sum, row) => sum + db().prepare(
+      'UPDATE audio_candidates SET group_id = ?, updated_at = ? WHERE id = ? AND group_id != ?',
+    ).run(target.id, at, row.id, target.id).changes, 0);
+  }).immediate();
   return { moved, group_id: target.id };
 }
 
@@ -839,13 +865,16 @@ export function restoreAudioCandidates(ids: unknown, groupId?: string): { restor
   return { restored: info.changes };
 }
 
-/** A revision covers the candidate's identity, location, review, memo and deletion state. */
-export function audioCandidateRevision(candidate: AudioCandidate): string {
-  return nativeEditRevision({ id: candidate.id, group_id: candidate.group_id, name: candidate.name, review: candidate.review, notes: candidate.notes, deleted_at: candidate.deleted_at, updated_at: candidate.updated_at });
+/** A revision covers the candidate's identity, location, review, confirmation, memo and deletion state. */
+export function audioCandidateRevision(candidate: Pick<AudioCandidate, 'id' | 'group_id' | 'name' | 'review' | 'notes' | 'deleted_at' | 'updated_at' | 'adopted_at' | 'confirmed_at' | 'review_reason'>): string {
+  return nativeEditRevision({
+    id: candidate.id, group_id: candidate.group_id, name: candidate.name, review: candidate.review, notes: candidate.notes, deleted_at: candidate.deleted_at,
+    updated_at: candidate.updated_at, adopted_at: candidate.adopted_at, confirmed_at: candidate.confirmed_at, review_reason: candidate.review_reason,
+  });
 }
 
-function requireCandidateRevision(candidate: AudioCandidate, expected: unknown) {
-  if (expected !== undefined && expected !== audioCandidateRevision(candidate)) throw new AudioServiceError('후보가 변경됐어. 다시 읽고 요청해줘.', 409);
+export function requireCandidateRevision(candidate: AudioCandidate, expected: unknown) {
+  if (expected !== undefined && expected !== candidate.revision) throw new AudioServiceError('후보가 변경됐어. 다시 읽고 요청해줘.', 409);
 }
 
 /** Soft-delete one explicitly selected candidate, rejecting a changed review or location. */
@@ -856,7 +885,32 @@ export function deleteAudioCandidate(id: string, expectedRevision: string): { de
   }).immediate();
 }
 
-export function setAudioCandidateReview(id: string, input: { review?: unknown; notes?: unknown; expected_revision?: unknown; expected_review?: unknown }): AudioCandidate {
+export type AudioReviewState = Pick<AudioCandidate, 'review' | 'adopted_at' | 'confirmed_at' | 'confirmed_by_account_id' | 'reviewed_by' | 'review_reason'>;
+
+const reviewStateOf = ({ review, adopted_at, confirmed_at, confirmed_by_account_id, reviewed_by, review_reason }: AudioReviewState): AudioReviewState =>
+  ({ review, adopted_at, confirmed_at, confirmed_by_account_id, reviewed_by, review_reason });
+
+/** The state after `actor` sets `review`. Only a person's adoption confirms; setting the same state again keeps who decided and when. */
+export function nextAudioReview(candidate: AudioCandidate, review: AudioReview, reason: string | undefined, actor: AudioActor): AudioReviewState {
+  const at = now();
+  const state: AudioReviewState = review === candidate.review
+    ? { ...reviewStateOf(candidate), review_reason: reason ?? candidate.review_reason }
+    : { review, adopted_at: review === 'selected' ? at : null, confirmed_at: null, confirmed_by_account_id: null, reviewed_by: actor.kind, review_reason: reason ?? '' };
+  return review === 'selected' && actor.kind === 'user' && !state.confirmed_at
+    ? { ...state, confirmed_at: at, confirmed_by_account_id: actor.accountId }
+    : state;
+}
+
+/** Write a review state. `previous` is what one undo goes back to; undefined leaves the remembered one alone. */
+export function saveAudioReviewState(candidate: AudioCandidate, state: AudioReviewState, previous: AudioReviewState | null | undefined, notes = candidate.notes): AudioCandidate {
+  db().prepare(`UPDATE audio_candidates SET review = @review, adopted_at = @adopted_at, confirmed_at = @confirmed_at,
+    confirmed_by_account_id = @confirmed_by_account_id, reviewed_by = @reviewed_by, review_reason = @review_reason, notes = @notes,
+    review_prev_json = CASE WHEN @keep THEN review_prev_json ELSE @previous END, updated_at = @at WHERE id = @id`)
+    .run({ ...state, notes, keep: previous === undefined ? 1 : 0, previous: previous ? JSON.stringify(reviewStateOf(previous)) : null, at: now(), id: candidate.id });
+  return getAudioCandidate(candidate.id);
+}
+
+export function setAudioCandidateReview(id: string, input: { review?: unknown; notes?: unknown; reason?: unknown; expected_revision?: unknown; expected_review?: unknown }, actor: AudioActor): AudioCandidate {
   return db().transaction(() => {
     const candidate = getAudioCandidate(id);
     requireCandidateRevision(candidate, input.expected_revision);
@@ -868,8 +922,12 @@ export function setAudioCandidateReview(id: string, input: { review?: unknown; n
     }
     if (expected !== undefined && expected !== candidate.review) throw new AudioServiceError('검수 상태가 변경됐어. 다시 확인해 줘.', 409);
     const notes = input.notes === undefined ? candidate.notes : text(input.notes, '메모', 4000, false);
-    db().prepare('UPDATE audio_candidates SET review = ?, notes = ?, updated_at = ? WHERE id = ?').run(review, notes, now(), candidate.id);
-    return getAudioCandidate(candidate.id);
+    const reason = input.reason === undefined ? undefined : text(input.reason, '이유', 500, false);
+    const state = input.review === undefined
+      ? { ...reviewStateOf(candidate), review_reason: reason ?? candidate.review_reason }
+      : nextAudioReview(candidate, review as AudioReview, reason, actor);
+    const changed = state.review !== candidate.review || state.confirmed_at !== candidate.confirmed_at;
+    return saveAudioReviewState(candidate, state, changed ? candidate : undefined, notes);
   }).immediate();
 }
 
@@ -1204,13 +1262,22 @@ function getComment(groupId: string, commentId: string): AudioComment {
   return row;
 }
 
-export function createAudioGroupComment(groupId: string, input: { text?: unknown }, accountId: number | null): AudioComment {
+export function createAudioGroupComment(
+  groupId: string, input: { text?: unknown; candidate_id?: unknown; position_seconds?: unknown }, accountId: number | null, author: AudioActorKind = 'user',
+): AudioComment {
   const group = getAudioGroupInfo(groupId);
   const body = text(input.text, '코멘트', 4000);
+  const candidate = input.candidate_id == null ? null : getAudioCandidate(String(input.candidate_id));
+  if (candidate && (candidate.group_id !== group.id || candidate.deleted_at)) throw new AudioServiceError('이 작업의 후보가 아니야.', 404);
+  const position = input.position_seconds ?? null;
+  if (position !== null && (!candidate || typeof position !== 'number' || !Number.isFinite(position) || position < 0)) {
+    throw new AudioServiceError('position_seconds는 candidate_id와 함께 0 이상의 숫자로 보내줘.');
+  }
   const id = newId();
   const at = now();
-  db().prepare(`INSERT INTO audio_group_comments (id, group_id, text, status, revision, completion_note, author_account_id, created_at, updated_at)
-    VALUES (?, ?, ?, 'pending', 1, '', ?, ?, ?)`).run(id, group.id, body, accountId, at, at);
+  db().prepare(`INSERT INTO audio_group_comments (id, group_id, text, status, revision, completion_note, author_account_id, created_at, updated_at,
+    candidate_id, position_seconds, author_kind) VALUES (?, ?, ?, 'pending', 1, '', ?, ?, ?, ?, ?, ?)`)
+    .run(id, group.id, body, accountId, at, at, candidate?.id ?? null, position, author);
   return getComment(group.id, id);
 }
 
@@ -1221,7 +1288,8 @@ export function updateAudioGroupComment(groupId: string, commentId: string, inpu
     const current = getComment(groupId, commentId);
     if (input.expected_revision !== undefined && input.expected_revision !== current.revision) throw new AudioServiceError('코멘트가 변경됐어. 다시 읽고 요청해줘.', 409);
     if (current.text !== body) {
-      db().prepare(`UPDATE audio_group_comments SET text = ?, status = 'pending', revision = revision + 1, updated_at = ? WHERE id = ?`)
+      db().prepare(`UPDATE audio_group_comments SET text = ?, status = 'pending', completion_note = '', completed_at = NULL, completed_by = NULL,
+        revision = revision + 1, updated_at = ? WHERE id = ?`)
         .run(body, now(), current.id);
     }
     return getComment(groupId, commentId);
@@ -1237,8 +1305,13 @@ export function deleteAudioGroupComment(groupId: string, commentId: string, expe
   }).immediate();
 }
 
-/** Optimistic lock: a comment changed since the caller read it (revision differs) is not completed blindly. */
-export function setAudioGroupCommentStatus(groupId: string, commentId: string, input: { status?: unknown; expected_revision?: unknown; completion_note?: unknown }): AudioComment {
+/**
+ * Optimistic lock: a comment changed since the caller read it (revision differs) is not completed blindly. Reopening
+ * clears the completion; completing an already completed comment only saves a different note.
+ */
+export function setAudioGroupCommentStatus(
+  groupId: string, commentId: string, input: { status?: unknown; expected_revision?: unknown; completion_note?: unknown }, by: AudioActorKind = 'user',
+): AudioComment {
   const status = String(input.status ?? '');
   if (!(AUDIO_COMMENT_STATES as readonly string[]).includes(status)) throw new AudioServiceError('코멘트 상태는 pending 또는 completed를 사용해 주세요.');
   const expected = Number(input.expected_revision);
@@ -1246,17 +1319,16 @@ export function setAudioGroupCommentStatus(groupId: string, commentId: string, i
   const note = text(input.completion_note, '완료 메모', 2000, false);
   return db().transaction(() => {
     const current = getComment(groupId, commentId);
-    if (current.status === status) return current;
+    const same = current.status === status;
+    if (same && (status === 'pending' || input.completion_note === undefined || note === current.completion_note)) return current;
     if (current.revision !== expected) {
       throw new AudioServiceError('코멘트가 변경됐습니다. 최신 내용과 처리 상태를 다시 확인해 주세요.', 409);
     }
     const at = now();
     db().prepare(`
-      UPDATE audio_group_comments SET status = ?, revision = revision + 1, updated_at = ?,
-        completed_at = CASE WHEN ? = 'completed' THEN ? ELSE completed_at END,
-        completion_note = CASE WHEN ? = 'completed' THEN ? ELSE completion_note END
+      UPDATE audio_group_comments SET status = ?, revision = revision + 1, updated_at = ?, completed_at = ?, completed_by = ?, completion_note = ?
       WHERE id = ?
-    `).run(status, at, status, at, status, note, current.id);
+    `).run(status, at, ...(status === 'pending' ? [null, null, ''] : same ? [current.completed_at, current.completed_by, note] : [at, by, note]), current.id);
     return getComment(groupId, commentId);
   }).immediate();
 }

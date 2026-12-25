@@ -528,11 +528,11 @@ export async function runLegacyAudioImport(params: LegacyImportParams, hooks: Le
         const created = await ingestAudioCopy(filePath, candidate.file, ({ file, created }) => {
           db().prepare(`
             INSERT INTO audio_candidates (id, group_id, file_hash, parent_id, origin, name, review, notes, edit_json, provenance_json,
-              source_key, created_by_account_id, created_at, updated_at, deleted_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              source_key, created_by_account_id, created_at, updated_at, deleted_at, confirmed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `).run(id, groupId, file.hash, parentId, isEdit ? 'edited' : 'generated', candidate.name || '오디오', review,
             candidate.notes ?? '', candidate.edit ?? null, JSON.stringify(legacyProvenance(candidate)), `legacy:${candidate.id}`,
-            params.accountId, candidate.created || at, at, candidate.deleted ? at : null);
+            params.accountId, candidate.created || at, at, candidate.deleted ? at : null, review === 'selected' ? at : null);
           return created;
         });
         if (created) result.files.new += 1;

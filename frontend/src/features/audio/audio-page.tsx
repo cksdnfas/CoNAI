@@ -1,10 +1,9 @@
 import { CHAT_PAGE_LIMITS, CONTENT_PERMISSIONS, isPrivateChatPageKey, type ChatPageField } from '@conai/shared'
-import { lazy, Suspense, useEffectEvent, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useEffectEvent, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { AudioLines, ArrowLeft, ChevronDown, ChevronUp, CircleCheck, CircleDashed, CirclePause, Download, FolderInput, List, MessageSquare, MoreHorizontal, Pencil, Plus, RotateCcw, Trash2, Upload } from 'lucide-react'
-import { AreaTabLayout } from '@/components/common/area-tab-layout'
-import { Headphones, History, ListMusic, FolderOpen, Maximize2, WandSparkles, SlidersHorizontal, X } from 'lucide-react'
+import { ListMusic, Maximize2, WandSparkles, SlidersHorizontal, X } from 'lucide-react'
 import { CompactPager } from '@/components/common/list-pager'
 import { PageToolbar } from '@/components/common/page-toolbar'
 import { PageWithSidebar } from '@/components/common/page-with-sidebar'
@@ -83,6 +82,7 @@ import {
   type AudioProject,
   type AudioReview,
 } from '@/lib/api-audio'
+import { undoAudioReviews } from '@/lib/api-audio-board'
 import { getErrorMessage } from '@/lib/error-message'
 import { getAppSettings } from '@/lib/api-settings-general'
 import { SYSTEM_FOLDERS_QUERY_KEY } from '@/lib/api-system-folders'
@@ -94,25 +94,26 @@ import { AudioCandidateRow, AudioOrderRow, activeJobCount, arrangeCandidates } f
 import { AudioCleanupDialog, AudioCommentsDialog, AudioDeletedTakesDialog, AudioGroupDialog, AudioProjectCleanupDialog, AudioProjectDialog } from './audio-dialogs'
 import { AudioCandidateNotes, AudioEditorPanel, defaultParams, editProblem } from './audio-editor-panel'
 import { AudioGenerateBar, useAudioGenerateDraft } from './audio-generate-bar'
-import { audioPlayer, useAudioPlayerKey } from './audio-player'
+import { AudioVolume, useAudioLoop, useAudioPositionMemory } from './audio-playback'
+import { audioPlayer } from './audio-player'
+import { AudioReviewBoard } from './audio-board'
 import { AUDIO_SHORTCUT_ACTIONS, normalizeShortcutKey, shouldIgnoreReviewKey, useAudioShortcuts } from './audio-shortcuts'
 import { AudioSettingsDialog } from './audio-settings-dialog'
 import { AudioSidebar, type AudioSidebarFilter } from './audio-sidebar'
-import { createAudioWork, listAudioReviewQueue, moveAudioWork, type AudioHistoryStatus, type AudioWorkFilter, type AudioWorkItem, type AudioWorkSummary } from '@/lib/api-audio-workspace'
+import { createAudioWork, moveAudioWork, type AudioHistoryStatus, type AudioWorkFilter, type AudioWorkItem } from '@/lib/api-audio-workspace'
 import { AudioBatchGenerateDialog } from './audio-batch-generate-dialog'
 import { AudioHistory, useAudioHistory } from './audio-history'
-import { AudioCompareStage, AudioReviewRail, REVIEW_LIMIT, TakeDecisions, type QueueTake, type ReviewScope } from './audio-review'
-import { AudioTransport } from './audio-transport'
+import { AudioCompareStage, TakeDecisions } from './audio-review'
+import { AudioTabs, audioView, type AudioView } from './audio-tabs'
 import { AudioWorkDialog, AudioExportPreviewDialog } from './audio-work-dialogs'
 import { AudioWorkList, SavedWorkViews, WorkNavigation, WorkViewControls, workLabels } from './audio-work-list'
 import { initialWorkView, lastAudioPosition, readAudioProject, rememberAudioPosition, rememberAudioProject, workKeys, workFilters, type WorkView } from './audio-workspace-memory'
 import { useAudioTakeActions } from './use-audio-take-actions'
-import { AUDIO_WORK_LIMIT, useAudioWork } from './use-audio-work'
+import { useAudioTakes, useAudioWork } from './use-audio-work'
 
 /** Longer id lists are passed as text (checked on apply): listing every id in the schema fills the page view. */
 const CHAT_CHOICES_INLINE = 20
 const chatChoice = (ids: string[]) => ids.length <= CHAT_CHOICES_INLINE ? pageChoice(ids) : pageText(64)
-const PAGE_SIZE = 200
 /** Failed orders stay listed (with retry) for a day. */
 const FAILED_ORDER_WINDOW_MS = 24 * 60 * 60 * 1000
 
@@ -135,42 +136,18 @@ function useAudioPermissions() {
 }
 
 const AudioFolderLibrary = lazy(() => import('./audio-folder-library').then(({ AudioFolderLibrary }) => ({ default: AudioFolderLibrary })))
-type AudioView = 'work' | 'review' | 'history' | 'library'
-
 export function AudioPage() {
   const [params] = useSearchParams()
   const account = useAuthStatusQuery().data
-  if (params.get('view') === 'library') return (
+  const view = audioView(params)
+  if (view === 'review') return <AudioTabs><AudioReviewBoard key={account?.accountId ?? 'bootstrap'} /></AudioTabs>
+  if (view === 'library') return (
     <AudioTabs><Suspense fallback={<LoadingState />}><AudioFolderLibrary /></Suspense></AudioTabs>
   )
   return (
     <GenerationLayoutProvider>
       <AudioPageContent key={account?.accountId ?? 'bootstrap'} />
     </GenerationLayoutProvider>
-  )
-}
-
-function AudioTabs({ children, summary }: { children: ReactNode; summary?: AudioWorkSummary }) {
-  const { t } = useI18n()
-  const [params, setParams] = useSearchParams()
-  const view = params.get('view')
-  const active: AudioView = view === 'review' || view === 'history' || view === 'library' ? view : 'work'
-  const items: TextTabItem<AudioView>[] = [
-    { value: 'work', label: t({ ko: '작업 목록', en: 'Tasks' }), icon: ListMusic },
-    { value: 'review', label: t({ ko: '연속 검수', en: 'Review' }), icon: Headphones, count: summary?.pending_candidates || null },
-    { value: 'history', label: t({ ko: '생성 기록', en: 'History' }), icon: History, count: summary?.active_orders || null, mark: summary?.failed_orders ? <span className="text-destructive" title={t({ ko: '실패한 생성', en: 'Failed orders' })}>! {summary.failed_orders}</span> : undefined },
-    { value: 'library', label: t({ ko: '연결 폴더', en: 'Folders' }), icon: FolderOpen },
-  ]
-  return (
-    <AreaTabLayout items={items} value={active} ariaLabel={t({ ko: '오디오', en: 'Audio' })} onChange={(value) => {
-      const next = new URLSearchParams()
-      const id = params.get('group')
-      if (value !== 'work') next.set('view', value)
-      if (value !== 'library' && id) next.set('group', id)
-      setParams(next)
-    }}>
-      {children}
-    </AreaTabLayout>
   )
 }
 
@@ -189,7 +166,7 @@ function AudioPageContent() {
   const [storedProjectId, setProjectIdState] = useState(() => readAudioProject(accountId))
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const view = searchParams.get('view')
-  const reviewing = view === 'review'
+  const comparing = view === 'compare' && Boolean(groupId)
   const showingHistory = view === 'history'
   const [editorTake, setEditorTake] = useState<AudioCandidate | null>(null)
   const [workspace, setWorkspace] = useState<HTMLDivElement | null>(null)
@@ -205,16 +182,10 @@ function AudioPageContent() {
   const [exportScope, setExportScope] = useState<{ groupId: string } | { projectId: string } | null>(null)
   const [loop, setLoop] = useState(false)
   const [orderBusy, setOrderBusy] = useState(false)
-  const playerKey = useAudioPlayerKey()
   const [picked, setPicked] = useState<{ groupId: string; id: string | null; at?: number } | null>(null)
-  const [reviewTarget, setReviewTarget] = useState<string | null>(null)
-  const [reviewPage, setReviewPage] = useState(0)
-  const selectionScope = (searchParams.get('tasks') ?? '').split(',').filter(Boolean).slice(0, AUDIO_WORK_LIMIT)
+  const [compareTarget, setCompareTarget] = useState<string | null>(null)
   const [compareIds, setCompareIds] = useState<{ anchor: string; ids: string[] } | null>(null)
   const [reviewingId, setReviewingId] = useState<string | null>(null)
-  const reviewScope: ReviewScope = searchParams.get('scope') === 'compare' ? 'compare'
-    : searchParams.get('scope') === 'list' ? 'list' : searchParams.get('scope') === 'selection' && selectionScope.length ? 'selection' : 'project'
-  const comparing = reviewing && reviewScope === 'compare'
   const setSelectedId = useCallback((id: string | null) => {
     setPicked(groupId ? { groupId, id } : null)
   }, [groupId])
@@ -256,20 +227,16 @@ function AudioPageContent() {
     setProjectIdState(id)
     rememberAudioProject(accountId, id)
   }, [accountId])
-  const setGroupId = useCallback((id: string | null, replace = false, screen?: AudioView, scope?: ReviewScope, ids?: string[]) => {
+  const setGroupId = useCallback((id: string | null, replace = false, screen?: AudioView | 'compare') => {
     setSearchParams((current) => {
       const next = new URLSearchParams(current)
       next.delete('take')
       if (id) next.set('group', id)
       else next.delete('group')
-      if (screen) {
-        if (screen === 'work') next.delete('view')
-        else next.set('view', screen)
-        if (scope && scope !== 'project') next.set('scope', scope)
-        else next.delete('scope')
-        if (scope === 'selection' && ids?.length) next.set('tasks', ids.join(','))
-        else next.delete('tasks')
-      }
+      if (screen) next.set('view', screen)
+      // A task's link needs no screen name; without a task the bare address is the review board.
+      if (id && screen === 'work') next.delete('view')
+      else if (!id && !next.has('view')) next.set('view', 'work')
       return next
     }, { replace })
   }, [setSearchParams])
@@ -312,7 +279,7 @@ function AudioPageContent() {
     work.setView(next)
     wasFiltered.current = true
     closeDetail()
-    if (reviewing || showingHistory || group?.is_inbox) setGroupId(null, false, 'work')
+    if (comparing || showingHistory || group?.is_inbox) setGroupId(null, false, 'work')
   }
   const openTask = (id: string, options: { candidateId?: string; tab?: typeof panel; expand?: boolean; replace?: boolean } = {}) => {
     setReviewTab('all')
@@ -321,7 +288,7 @@ function AudioPageContent() {
     if (options.candidateId) setPicked({ groupId: id, id: options.candidateId })
     else if (id !== groupId) setPicked(null)
     setRestore(null)
-    if (id !== groupId || view || linkedTake) setGroupId(id, options.replace ?? false, 'work')
+    if (id !== groupId || (view && view !== 'work') || linkedTake) setGroupId(id, options.replace ?? false, 'work')
   }
   const selectProject = (id: string) => {
     setProjectId(id)
@@ -398,7 +365,7 @@ function AudioPageContent() {
   }, [searching, projects, groupSearchQuery.data])
   const titleByFolder = useMemo(() => new Map(folders.map((entry) => [entry.id, entry.name])), [folders])
   useEffect(() => {
-    if (!projectId || !work.query.isSuccess || !work.settled || reviewing || showingHistory) return
+    if (!projectId || !work.query.isSuccess || !work.settled || comparing || showingHistory) return
     if (!groupId || groupQuery.isError || wasFiltered.current) {
       const inPage = work.items.some((item) => item.id === groupId)
       const recent = !groupId && !wasFiltered.current ? lastAudioPosition(memory.recent)?.groupId : undefined
@@ -407,7 +374,7 @@ function AudioPageContent() {
       wasFiltered.current = false
       if (next !== groupId) setGroupId(next, true)
     }
-  }, [projectId, work.query.isSuccess, work.settled, work.view, work.items, memory.recent, groupId, groupQuery.isError, reviewing, showingHistory, setGroupId])
+  }, [projectId, work.query.isSuccess, work.settled, work.view, work.items, memory.recent, groupId, groupQuery.isError, comparing, showingHistory, setGroupId])
   useEffect(() => {
     if (!group || group.is_inbox || group.candidate_count) return
     rememberAudioPosition(memory.recent, { groupId: group.id, candidateId: null, seconds: 0 })
@@ -421,15 +388,8 @@ function AudioPageContent() {
     openTask(order.group_id, { tab: 'generate' })
     setRestore(order)
   }
-  const reviewFilter = reviewing || reviewTab === 'all' ? null : reviewTab
-  const candidatesKey = [AUDIO_QUERY_KEY, 'candidates', groupId, reviewFilter] as const
-  const candidatesQuery = useInfiniteQuery({
-    queryKey: candidatesKey,
-    queryFn: ({ pageParam }) => listAudioCandidates(groupId!, { review: reviewFilter, limit: PAGE_SIZE, offset: pageParam }),
-    initialPageParam: 0,
-    getNextPageParam: (last: AudioCandidatePage) => (last.offset + last.items.length < last.total ? last.offset + last.items.length : undefined),
-    enabled: Boolean(groupId),
-  })
+  const reviewFilter = comparing || reviewTab === 'all' ? null : reviewTab
+  const candidatesQuery = useAudioTakes(groupId, reviewFilter)
   const rows = useMemo(() => arrangeCandidates((candidatesQuery.data?.pages ?? []).flatMap((page) => page.items)), [candidatesQuery.data])
   // Outside 'candidates': the review cache update there expects take pages.
   const hasDeletedTakes = (useQuery({
@@ -497,6 +457,7 @@ function AudioPageContent() {
     void queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'folders'] })
     void queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'group'] })
     void queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'projects'] })
+    void queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'board'] })
   }, [queryClient])
   const refreshAll = useCallback(() => {
     refreshCounts()
@@ -505,67 +466,33 @@ function AudioPageContent() {
     void queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'orders'] })
   }, [queryClient, refreshCounts])
 
-  const queueOptions = {
-    ...(reviewScope === 'list' ? work.view : {}),
-    ...(reviewScope === 'selection' ? { groupIds: selectionScope } : {}),
-    limit: REVIEW_LIMIT, offset: reviewPage * REVIEW_LIMIT,
-  }
-  const pending = useQuery({
-    queryKey: [AUDIO_QUERY_KEY, 'groups', projectId, 'review', queueOptions],
-    queryFn: ({ signal }) => listAudioReviewQueue(projectId!, queueOptions, signal),
-    enabled: reviewing && !comparing && Boolean(projectId),
-  })
   const candidateItems = rows.map((row) => row.candidate)
   if (selected && !onPage && !candidateItems.some((item) => item.id === selected.id)) candidateItems.unshift(selected)
-  const queue: QueueTake[] = comparing
-    ? candidateItems.map((candidate) => ({ ...candidate, group_name: group?.name ?? '' }))
-    : pending.data?.items ?? []
-  const queueTotal = comparing ? queue.length : pending.data?.total ?? 0
-  const anchor = queue.find((item) => item.id === reviewTarget) ?? queue.find((item) => item.id === (chosenId || selectedId)) ?? queue[0]
-  const activeIndex = queue.findIndex((item) => item.id === anchor?.id)
-  // Keep the reviewed take available when comparing against a different page of the same task.
-  if (anchor && anchor.group_id === groupId && !candidateItems.some((item) => item.id === anchor.id)) candidateItems.unshift(anchor)
-  const first = candidateItems.find((item) => item.id === anchor?.id)
-  const reference = (!comparing && candidateItems.find((item) => item.id !== first?.id && item.review === 'selected')) || candidateItems.find((item) => item.id !== first?.id)
-  const pair = compareIds?.anchor === anchor?.id && compareIds
+  const first = comparing ? candidateItems.find((item) => item.id === compareTarget) ?? selected : null
+  const reference = candidateItems.find((item) => item.id !== first?.id)
+  const pair = first && compareIds?.anchor === first.id
     ? compareIds.ids.flatMap((id) => candidateItems.filter((item) => item.id === id))
     : [first, reference].filter((item): item is AudioCandidate => Boolean(item))
 
-  const beginReview = (scope: ReviewScope, chosen = work.selection.map((item) => item.id)) => {
-    setReviewPage(0)
-    setReviewTarget(scope === 'compare' ? selectedId : null)
+  const beginCompare = () => {
+    setCompareTarget(selectedId)
     setCompareIds(null)
     setReviewTab('all')
     closeDetail()
-    setGroupId(groupId, false, 'review', scope, chosen)
+    setGroupId(groupId, false, 'compare')
   }
-  const pickQueue = (item: QueueTake, autoplay = false) => {
-    setReviewTarget(item.id)
+  const pickCompared = (item: AudioCandidate, autoplay = false) => {
+    setCompareTarget(item.id)
     setCompareIds(null)
     setPicked({ groupId: item.group_id, id: item.id, at: 0 })
     if (autoplay) audioPlayer.play(item.id, { start: 0 })
   }
+  // The lane that opened the comparison stays put while the other one is listened to.
+  const firstId = first?.id ?? null
   useEffect(() => {
-    if (!reviewing) {
-      setReviewTarget(null)
-      setCompareIds(null)
-      setReviewPage(0)
-    }
-  }, [reviewing])
-  useEffect(() => {
-    if (!reviewing) return
-    if (!comparing && pending.data && !pending.data.items.length && reviewPage > 0) {
-      setReviewPage(Math.max(0, Math.ceil(pending.data.total / REVIEW_LIMIT) - 1))
-      return
-    }
-    if (!anchor) return
-    if (anchor.group_id !== groupId) setGroupId(anchor.group_id, true)
-    if (reviewTarget === anchor.id) return
-    setReviewTarget(anchor.id)
-    setCompareIds(null)
-    setReviewTab('all')
-    if (anchor.id !== selectedId) setPicked({ groupId: anchor.group_id, id: anchor.id })
-  }, [reviewing, comparing, pending.data, reviewPage, anchor, selectedId, reviewTarget, groupId, setGroupId])
+    if (comparing) setCompareTarget(firstId)
+    else setCompareIds(null)
+  }, [comparing, firstId])
 
   const play = (candidate: AudioCandidate) => {
     const seconds = candidate.id === selectedId ? start : 0
@@ -584,20 +511,17 @@ function AudioPageContent() {
   }
   const changeLane = (index: number, id: string) => {
     const target = candidateItems.find((item) => item.id === id)
-    if (!target || !anchor) return
+    if (!target || !first) return
     const ids = pair.map((item) => item.id)
     if (ids.includes(id)) ids.reverse()
     else ids[index] = id
-    setCompareIds({ anchor: anchor.id, ids })
+    setCompareIds({ anchor: first.id, ids })
     switchAt(target, false)
   }
   const move = (step: number, autoplay = audioPlayer.state.key === selectedId && audioPlayer.state.playing) => {
-    if (reviewing) {
-      const next = queue[activeIndex + step]
-      if (next) pickQueue(next, autoplay)
-      else if (!comparing && step > 0 && (reviewPage + 1) * REVIEW_LIMIT < queueTotal) setReviewPage(reviewPage + 1)
-      else if (!comparing && step < 0 && reviewPage) setReviewPage(reviewPage - 1)
-      else if (queue.length > 1) pickQueue(step > 0 ? queue[0] : queue[queue.length - 1], autoplay)
+    if (comparing) {
+      const count = candidateItems.length
+      if (count > 1) pickCompared(candidateItems[(candidateItems.findIndex((item) => item.id === firstId) + step + count) % count], autoplay)
       return
     }
     const next = candidateItems[candidateItems.findIndex((item) => item.id === selectedId) + step]
@@ -617,15 +541,16 @@ function AudioPageContent() {
     setEditorTake(null)
     if (reviewFilter && created.review !== reviewFilter) setReviewTab('all')
     setSelectedId(created.id)
-    if (reviewing && anchor) {
-      setCompareIds({ anchor: anchor.id, ids: pair.map((item) => item.id === created.parent_id ? created.id : item.id) })
+    if (first) {
+      setCompareIds({ anchor: first.id, ids: pair.map((item) => item.id === created.parent_id ? created.id : item.id) })
     }
   }
   const showTask = () => { if (groupId) openTask(groupId, { candidateId: selectedId ?? undefined }) }
-  const playTask = (item: AudioWorkItem) => {
+  const playTask = (item: AudioWorkItem, seconds?: number) => {
     const id = item.preview_candidate_id
     if (!id) return
     openTask(item.id, { candidateId: id, expand: false, replace: true })
+    if (seconds !== undefined) { audioPlayer.seekOrPlay(id, seconds); return }
     const last = lastAudioPosition(memory.recent, item.id)
     audioPlayer.toggle(id, audioPlayer.state.key === id ? {} : { start: last?.candidateId === id ? last.seconds : 0 })
   }
@@ -670,8 +595,8 @@ function AudioPageContent() {
     openTask(take.group_id, { candidateId: take.id })
   }
 
-  const updateReview = async (candidate: AudioCandidate, next: AudioReview, notes?: string) => {
-    const result = await setAudioReview(candidate.id, { review: next, expected_review: candidate.review, ...(notes !== undefined ? { notes } : {}) })
+  const updateReview = async (candidate: AudioCandidate, next: AudioReview, extra: Pick<Parameters<typeof setAudioReview>[1], 'notes' | 'reason' | 'source'> = {}) => {
+    const result = await setAudioReview(candidate.id, { review: next, expected_review: candidate.review, ...extra })
     queryClient.setQueryData([AUDIO_QUERY_KEY, 'candidate', candidate.id], result)
     queryClient.setQueriesData<InfiniteData<AudioCandidatePage>>({ queryKey: [AUDIO_QUERY_KEY, 'candidates', candidate.group_id] }, (data) => data && {
       ...data,
@@ -684,10 +609,7 @@ function AudioPageContent() {
     setReviewingId(candidate.id)
     try {
       const result = await updateReview(candidate, next)
-      if (reviewing && !comparing && next !== 'pending' && candidate.id === anchor?.id) {
-        const following = queue.slice(activeIndex + 1).find((item) => item.id !== candidate.id) ?? queue.find((item) => item.id !== candidate.id)
-        if (following) pickQueue(following, audioPlayer.state.key === candidate.id && audioPlayer.state.playing)
-      } else if (!reviewing && reviewFilter && next !== reviewFilter) {
+      if (reviewFilter && next !== reviewFilter) {
         const index = candidateItems.findIndex((item) => item.id === candidate.id)
         setSelectedId(candidateItems[index + 1]?.id ?? candidateItems[index - 1]?.id ?? null)
       }
@@ -696,13 +618,8 @@ function AudioPageContent() {
         message: t({ ko: '{name} · {status}', en: '{name} · {status}' }, { name: candidate.name, status: next === 'selected' ? t({ ko: '채택', en: 'Adopted' }) : next === 'rejected' ? t({ ko: '보류', en: 'On hold' }) : t({ ko: '미검수', en: 'Unreviewed' }) }),
         action: {
           label: t({ ko: '실행 취소', en: 'Undo' }),
-          onClick: () => void updateReview(result, candidate.review).then(async () => {
-            if (reviewing && !comparing && candidate.review === 'pending') {
-              const refreshed = await pending.refetch()
-              const restored = refreshed.data?.items.find((item) => item.id === candidate.id)
-              if (restored) return pickQueue(restored)
-            }
-            if (comparing) pickQueue({ ...candidate, group_name: group?.name ?? '' })
+          onClick: () => void undoAudioReviews([{ candidate_id: result.id, revision: result.revision }]).then(() => {
+            if (comparing) pickCompared(candidate)
             else openTask(candidate.group_id, { candidateId: candidate.id })
           }).catch(fail).finally(refreshAll),
         },
@@ -721,12 +638,12 @@ function AudioPageContent() {
     const key = normalizeShortcutKey(event.key)
     const action = AUDIO_SHORTCUT_ACTIONS.find((entry) => shortcuts[entry] === key)
     if (!action) {
-      if (key === '/' && !showingHistory && !reviewing) {
+      if (key === '/' && !showingHistory && !comparing) {
         event.preventDefault()
         document.getElementById('audio-work-search')?.focus()
       }
       if (key === 'l' && selected) setLoop((value) => !value)
-      if (reviewing && (key === '1' || key === '2')) {
+      if (comparing && (key === '1' || key === '2')) {
         const candidate = pair[Number(key) - 1]
         if (candidate) switchAt(candidate, false)
       }
@@ -736,9 +653,9 @@ function AudioPageContent() {
     event.preventDefault()
     if (action === 'next') return move(1)
     if (action === 'previous') return move(-1)
-    if (!selected || (reviewing && anchor?.group_id !== selected.group_id)) return
+    if (!selected) return
     if (action === 'play') return play(selected)
-    if (!group?.is_inbox && (!reviewing || anchor)) {
+    if (!group?.is_inbox) {
       void review(selected, action === 'select' ? 'selected' : action === 'reject' ? 'rejected' : 'pending')
     }
   })
@@ -747,9 +664,17 @@ function AudioPageContent() {
     window.addEventListener('keydown', handle)
     return () => window.removeEventListener('keydown', handle)
   }, [])
-  useEffect(() => () => {
-    if (selectedId && audioPlayer.state.key === selectedId) audioPlayer.stop()
-  }, [selectedId])
+  // A list that refetches may leave nothing selected for a moment: the sound stops only once the take is really gone.
+  const takesLoading = candidatesQuery.isFetching || outside.isFetching
+  const heard = useRef({ selectedId, groupId })
+  useEffect(() => {
+    const last = heard.current
+    if (!selectedId && last.groupId === groupId && takesLoading) return
+    if (last.selectedId && last.selectedId !== selectedId && audioPlayer.state.key === last.selectedId) audioPlayer.stop()
+    heard.current = { selectedId, groupId }
+  }, [selectedId, groupId, takesLoading])
+  useAudioPositionMemory(memory.recent, selected, start)
+  useAudioLoop(selectedId, loop)
   useEffect(() => () => { if (!isFileTrackKey(audioPlayer.state.key)) audioPlayer.stop() }, [])
 
   const createEffect = async (targetProjectId: string, name: string, folderId: string | null = null) => {
@@ -960,7 +885,7 @@ function AudioPageContent() {
       workFilter: { ...work.view, page: work.page, total: work.total },
       checkedTasks: work.selection.map((item) => item.id),
       folders: folders.slice(0, 60).map((item) => ({ id: item.id, name: item.name })),
-      ...(reviewing ? { reviewQueue: queue.slice(0, 40).map((item) => ({ id: item.id, name: item.name, groupId: item.group_id })), comparison: pair.map((candidate) => candidate.id) } : {}),
+      ...(comparing ? { comparison: pair.map((candidate) => candidate.id) } : {}),
       ...(showingHistory ? { orders: chatOrders.map((order) => ({ id: order.id, groupId: order.group_id, name: order.group_name, status: order.status, count: order.count })) } : {}),
       reviewFilter: reviewTab,
       selectedCandidateIds: selected ? [selected.id] : [],
@@ -972,26 +897,25 @@ function AudioPageContent() {
       ...(ordersQuery.data?.items.some((order) => activeJobCount(order) > 0) ? { generating: true } : {}),
     },
     actions: [
-      pageAction('audio.workspace', t({ ko: '오디오 화면 전환', en: 'Switch audio view' }), t({ ko: '작업 목록, 연속 검수, 생성 기록, 연결 폴더로 이동해.', en: 'Open tasks, review, order history or connected folders.' }), pageObject({ screen: pageChoice(['work', 'review', 'history', 'library']) }, ['screen'])),
+      pageAction('audio.workspace', t({ ko: '오디오 화면 전환', en: 'Switch audio view' }), t({ ko: '작업 목록, 검수 보드, 생성 기록, 연결 폴더로 이동해.', en: 'Open tasks, the review board, order history or connected folders.' }), pageObject({ screen: pageChoice(['work', 'review', 'history', 'library']) }, ['screen'])),
       ...(project ? [
         pageAction('audio.tasks', t({ ko: '프로젝트 작업 찾기', en: 'Find project tasks' }), t({ ko: '작업 목록을 조건으로 좁혀. folderId를 생략하면 전체, 빈 값이면 그룹 없음. page는 0부터.', en: 'Filter tasks. Omit folderId for all, empty for unfiled. Pages start at zero.' }), pageObject({ text: pageText(200), filter: pageChoice(workFilters), folderId: pageText(64), page: pageNumber(0, undefined, true) })),
         pageAction('audio.history', t({ ko: '생성 기록 찾기', en: 'Find orders' }), '', pageObject({ text: pageText(200), status: pageChoice(['all', 'active', 'completed', 'failed', 'cancelled']) })),
         ...(permissions.canEdit ? [pageAction('audio.add_tasks', t({ ko: '작업 추가', en: 'Add tasks' }), t({ ko: '현재 프로젝트에 여러 작업을 같은 그룹과 프롬프트로 추가해.', en: 'Add tasks sharing a group and prompt to the current project.' }), pageObject({ names: pageArray(pageText(120), 40, 1), folderId: pageText(64), prompt: pageText(8000) }, ['names']), 'save')] : []),
       ] : []),
-      ...(work.items.length && !searching && !reviewing && !showingHistory ? [
-        pageAction('audio.choose_tasks', t({ ko: '작업 선택', en: 'Select tasks' }), t({ ko: '현재 목록의 작업을 골라. review는 선택 검수, batch는 실행 전 확인 창만 열어.', en: 'Select visible tasks. Review begins listening, batch opens a preview without dispatch.' }), pageObject({ ids: pageArray(pageText(64), 40), next: pageChoice(['select', 'review', ...(permissions.canEdit && permissions.canGenerate ? ['batch'] : [])]) }, ['ids'])),
+      ...(work.items.length && !searching && !comparing && !showingHistory ? [
+        pageAction('audio.choose_tasks', t({ ko: '작업 선택', en: 'Select tasks' }), t({ ko: '현재 목록의 작업을 골라. batch는 실행 전 확인 창만 열어.', en: 'Select visible tasks. Batch opens a preview without dispatch.' }), pageObject({ ids: pageArray(pageText(64), 40), next: pageChoice(['select', ...(permissions.canEdit && permissions.canGenerate ? ['batch'] : [])]) }, ['ids'])),
         ...(permissions.canEdit ? [pageAction('audio.move_tasks', t({ ko: '작업 그룹 이동', en: 'Move tasks' }), t({ ko: '현재 목록의 작업을 같은 프로젝트의 그룹으로 옮겨. 빈 folderId는 그룹 없음.', en: 'Move listed tasks within this project. An empty folderId removes their grouping.' }), pageObject({ ids: pageArray(pageText(64), 40, 1), folderId: pageText(64) }, ['ids', 'folderId']), 'save')] : []),
       ] : []),
       ...(chatOrders.length ? [pageAction('audio.load_order', t({ ko: '주문 열기', en: 'Open order' }), t({ ko: '결과를 열거나 생성 설정을 초안으로 불러와. 실행하지 않아.', en: 'Show results or load settings as a draft without running.' }), pageObject({ id: chatChoice(chatOrders.map((row) => row.id)), mode: pageChoice(permissions.canEdit ? ['result', 'settings'] : ['result']) }, ['id', 'mode']))] : []),
       ...(chatTakes.length ? [pageAction('audio.listen', t({ ko: '후보 듣기', en: 'Listen to take' }), t({ ko: '후보를 듣거나 두 후보를 비교해.', en: 'Play a take or open an A/B comparison.' }), pageObject({ candidateId: takeChoice, compareId: takeChoice }, ['candidateId']))] : []),
-      ...(reviewing && queue.length ? [pageAction('audio.queue_take', t({ ko: '검수 후보 열기', en: 'Open queued take' }), '', pageObject({ candidateId: chatChoice(queue.map((item) => item.id)) }, ['candidateId']))] : []),
       ...(projects.length > 1 ? [pageAction('audio.project', t({ ko: '프로젝트 바꾸기', en: 'Switch project' }), t({ ko: '드롭다운의 프로젝트(data.projects)로 바꿔. 트리가 그 프로젝트의 그룹을 보여줘.', en: 'Switch the project dropdown to a listed project (data.projects); the tree then shows its groups.' }), pageObject({ projectId: pageChoice(projects.slice(0, 50).map((entry) => entry.id)) }, ['projectId']))] : []),
       pageAction('audio.search', t({ ko: '트리 검색', en: 'Search the tree' }), t({ ko: '모든 프로젝트에서 작업을 찾아. 결과는 data.groups에 나오고 audio.open으로 열어. 빈 text와 filter 없음이면 검색을 지워. filter: unselected = 채택 안 된 그룹, pending_comments = 답 안 한 코멘트가 있는 그룹.', en: 'Search tasks across every project; results appear in data.groups (open one with audio.open). Empty text and no filter clears the search. filter: unselected = groups without an adopted take, pending_comments = groups with unanswered comments.' }), pageObject({ text: pageText(200), filter: pageChoice(['none', 'unselected', 'pending_comments']) }, ['text'])),
       ...(chatGroups.length ? [pageAction('audio.open', t({ ko: '오디오 작업 열기', en: 'Open audio task' }), t({ ko: '목록(data.groups)의 작업이나 받은 파일을 열어.', en: 'Open a listed group (data.groups).' }), pageObject({ groupId: chatChoice(chatGroups.map((entry) => entry.id)) }, ['groupId']))] : []),
       ...(group ? [pageAction('audio.filter', t({ ko: '검수 탭 바꾸기', en: 'Switch review tab' }), t({ ko: '전체·미검수·채택·보류 탭으로 바꿔.', en: 'Show all, unreviewed, adopted or rejected takes.' }), pageObject({ review: pageChoice(['all', 'pending', 'selected', 'rejected']) }, ['review']))] : []),
       ...(chatTakes.length ? [pageAction('audio.select', t({ ko: '테이크 선택', en: 'Select take' }), t({ ko: '목록(data.takes)의 테이크를 골라 편집 창을 열어.', en: 'Select a listed take (data.takes) and open its editor.' }), pageObject({ candidateId: chatChoice(chatTakes.map((candidate) => candidate.id)) }, ['candidateId']))] : []),
       ...(chatTakes.length && permissions.canEdit ? [
-        pageAction('audio.review_candidate', t({ ko: '테이크 검수', en: 'Review take' }), t({ ko: '목록(data.takes)의 테이크를 채택(selected)·보류(rejected)·미검수(pending)로 정해. notes를 주면 검수 메모를 그 값으로 바꿔.', en: 'Mark a listed take (data.takes) adopted (selected), rejected or pending; notes, when given, replaces its review memo.' }), pageObject({ candidateId: takeChoice, review: pageChoice(['selected', 'rejected', 'pending']), notes: pageText(4000) }, ['candidateId', 'review']), 'save'),
+        pageAction('audio.review_candidate', t({ ko: '테이크 검수', en: 'Review take' }), t({ ko: '목록(data.takes)의 테이크를 채택(selected)·보류(rejected)·미검수(pending)로 정해. 채택은 사람이 확인할 때까지 미확인으로 남아. reason은 사용자에게 보이는 짧은 이유, notes를 주면 검수 메모를 그 값으로 바꿔.', en: 'Mark a listed take (data.takes) adopted (selected), rejected or pending; an adoption stays unconfirmed until a person confirms it. reason is a short why shown to the user; notes, when given, replaces its review memo.' }), pageObject({ candidateId: takeChoice, review: pageChoice(['selected', 'rejected', 'pending']), reason: pageText(500), notes: pageText(4000) }, ['candidateId', 'review']), 'save'),
         pageAction('audio.edit_candidate', t({ ko: '테이크 편집', en: 'Edit take' }), t({ ko: '편집 패널처럼 구간(start·end초, duration 안)·음량·피치·속도·페이드를 적용해 새 테이크로 저장해. 원본은 남아. 빠진 값은 기본값(전체 구간, 변화 없음).', en: 'Like the editor panel: apply a region (start/end seconds within duration), gain, pitch, speed and fades, saved as a new take; the original stays. Omitted values keep the defaults (whole take, unchanged).' }), pageObject({ candidateId: takeChoice, start: pageNumber(0), end: pageNumber(0), gain_db: pageNumber(-60, 24), pitch_semitones: pageNumber(-24, 24), speed: pageNumber(0.25, 4), fade_in: pageNumber(0, 5), fade_out: pageNumber(0, 5) }, ['candidateId']), 'save'),
       ] : []),
       ...(chatTakes.length ? [pageAction('audio.export', t({ ko: '테이크 내보내기', en: 'Export take' }), t({ ko: '목록의 테이크 하나를 내보내기 설정대로 변환해 이 브라우저로 내려받아.', en: 'Convert one listed take with the export settings and download it in this browser.' }), pageObject({ candidateId: takeChoice }, ['candidateId']), 'save')] : []),
@@ -999,7 +923,7 @@ function AudioPageContent() {
       ...(composing && permissions.canGenerate ? [pageAction('audio.generate', t({ ko: '생성', en: 'Generate' }), t({ ko: '생성 바의 지금 값(prompt·count, 워크플로에 있으면 seconds·seed·input:<id>)과 워크플로로 열린 작업을 생성해. 먼저 page_fill로 채워. 진행 중이면 data.generating, 끝나면 data.takes에 나와.', en: 'Generate the open task with the bar\'s current values (prompt, count, and the workflow\'s seconds, seed and input:<id> fields when present) and workflow; fill them with page_fill first. data.generating shows a running order; finished takes appear in data.takes.' }), pageObject({}), 'save')] : []),
     ],
     apply: (patch) => {
-      if (composing) { setPanel('generate'); setDetailGroupId(groupId); if (reviewing || showingHistory) setGroupId(groupId, false, 'work') }
+      if (composing) { setPanel('generate'); setDetailGroupId(groupId); if (comparing || showingHistory) setGroupId(groupId, false, 'work') }
       if ('prompt' in patch) generateDraft.setText(String(patch.prompt))
       const prefs: Partial<Record<'seconds' | 'count' | 'seed', string>> = {}
       for (const key of ['seconds', 'count', 'seed'] as const) if (key in patch) prefs[key] = String(patch[key])
@@ -1012,8 +936,8 @@ function AudioPageContent() {
     applyAction: async (id, args, assertCurrent) => {
       assertCurrent()
       if (id === 'audio.workspace') {
-        if (args.screen === 'review') beginReview('project')
-        else setGroupId(args.screen === 'library' ? null : groupId, false, args.screen === 'history' ? 'history' : args.screen === 'library' ? 'library' : 'work')
+        const screen = String(args.screen) as AudioView
+        setGroupId(screen === 'library' ? null : groupId, false, screen)
         return
       }
       if (id === 'audio.history') {
@@ -1028,20 +952,14 @@ function AudioPageContent() {
         else await openOrder(order)
         return
       }
-      if (id === 'audio.queue_take') {
-        const item = queue.find((row) => row.id === args.candidateId)
-        if (!item) throw new Error('현재 검수 목록에 없는 후보야.')
-        pickQueue(item)
-        return
-      }
       if (id === 'audio.listen') {
         const item = chatTakes.find((row) => row.id === args.candidateId)
         if (!item) throw new Error('목록에 없는 후보야.')
         if (args.compareId) {
           const other = chatTakes.find((row) => row.id === args.compareId)
           if (!other || other.id === item.id || group?.is_inbox) throw new Error('비교할 다른 후보를 골라 줘.')
-          beginReview('compare')
-          setReviewTarget(item.id)
+          beginCompare()
+          setCompareTarget(item.id)
           setCompareIds({ anchor: item.id, ids: [item.id, other.id] })
         }
         setSelectedId(item.id)
@@ -1073,7 +991,6 @@ function AudioPageContent() {
           return
         }
         work.setChecked(ids)
-        if (tasks.length && args.next === 'review') beginReview('selection', [...ids])
         if (tasks.length && args.next === 'batch') { setBatch(tasks); setDialog('batch') }
         return
       }
@@ -1098,10 +1015,10 @@ function AudioPageContent() {
         setFilter(args.filter === 'unselected' || args.filter === 'pending_comments' ? args.filter : null)
         return
       }
-      if (id === 'audio.filter') { setPanel('takes'); setDetailGroupId(groupId); if (reviewing || showingHistory) setGroupId(groupId, false, 'work'); setReviewTab(String(args.review) as ReviewTab); setSelectedId(null); return }
+      if (id === 'audio.filter') { setPanel('takes'); setDetailGroupId(groupId); if (comparing || showingHistory) setGroupId(groupId, false, 'work'); setReviewTab(String(args.review) as ReviewTab); setSelectedId(null); return }
       if (id === 'audio.comment') {
         if (!group || group.is_inbox) throw new Error('코멘트를 남길 작업이 열려 있지 않아.')
-        await createAudioComment(group.id, String(args.text))
+        await createAudioComment(group.id, { text: String(args.text), source: 'assistant' })
         refreshCounts()
         void queryClient.invalidateQueries({ queryKey: [AUDIO_QUERY_KEY, 'comments', group.id] })
         return
@@ -1111,7 +1028,11 @@ function AudioPageContent() {
         if (!candidate) throw new Error('목록에 없는 테이크야.')
         if (id === 'audio.export') { await downloadAttachment(audioCandidateExportUrl(candidate.id), candidate.name); return }
         if (id === 'audio.review_candidate') {
-          await updateReview(candidate, String(args.review) as AudioReview, typeof args.notes === 'string' ? args.notes : undefined)
+          await updateReview(candidate, String(args.review) as AudioReview, {
+            source: 'assistant',
+            ...(typeof args.reason === 'string' ? { reason: args.reason } : {}),
+            ...(typeof args.notes === 'string' ? { notes: args.notes } : {}),
+          })
           refreshAll()
           return
         }
@@ -1218,7 +1139,7 @@ function AudioPageContent() {
           <Select aria-label={t({ ko: '후보 검수 상태', en: 'Take review status' })} className="w-auto max-w-48" controlSize="compact" value={reviewTab} onChange={(e) => chooseFilter(e.target.value as ReviewTab)}>
             {tabs.map((tab) => <option key={tab.value} value={tab.value}>{tab.label} · {tab.count}</option>)}
           </Select>
-          {canCompare ? <Button variant="secondary" size="compact" onClick={() => beginReview('compare')}>{t({ ko: 'A/B 비교', en: 'Compare A/B' })}</Button> : null}
+          {canCompare ? <Button variant="secondary" size="compact" onClick={beginCompare}>{t({ ko: 'A/B 비교', en: 'Compare A/B' })}</Button> : null}
         </div>
       )}
       <div role="listbox" aria-label={t({ ko: '후보', en: 'Takes' })} className={cn('@container min-h-32', !inbox && 'max-h-[min(42dvh,30rem)] overflow-y-auto overscroll-contain')}>
@@ -1238,9 +1159,11 @@ function AudioPageContent() {
           row={row}
           compact={!inbox}
           selected={row.candidate.id === selectedId}
+          start={row.candidate.id === selectedId ? start : 0}
           canEdit={permissions.canEdit}
           onSelect={() => { setSelectedId(row.candidate.id); if (inbox) setDetailGroupId(groupId) }}
           onPlay={() => { setSelectedId(row.candidate.id); play(row.candidate) }}
+          onSeek={(seconds) => { setSelectedId(row.candidate.id); audioPlayer.seekOrPlay(row.candidate.id, seconds) }}
           onReview={(next) => void review(row.candidate, next)}
           onDownload={() => void downloadAttachment(audioCandidateExportUrl(row.candidate.id), row.candidate.name).catch(fail)}
           more={() => takeActions(row.candidate)}
@@ -1344,11 +1267,7 @@ function AudioPageContent() {
     }
   }
   const allGroups = [...new Map([...projectGroups, ...work.items].map((task) => [task.id, task])).values()]
-  const sidebar = reviewing ? (
-    <AudioReviewRail items={queue} total={queueTotal} scope={reviewScope} activeId={anchor?.id}
-      canUseSelection={Boolean(work.selection.length || selectionScope.length)} onScope={beginReview} onPick={(entry) => pickQueue(entry)}
-      page={reviewPage} onPage={setReviewPage} />
-  ) : (
+  const sidebar = (
         <AudioSidebar
           projects={projects}
           hasMoreProjects={projectsQuery.hasNextPage}
@@ -1405,6 +1324,7 @@ function AudioPageContent() {
   const newWork = permissions.canEdit && project ? (
     <Button size="sm" onClick={() => newTasks(work.view.folderId ?? null)}><Plus />{t({ ko: '새 작업', en: 'New task' })}</Button>
   ) : null
+  const volume = <AudioVolume loop={loop} onLoop={() => setLoop((value) => !value)} />
   const controls = (
     <div className="flex min-w-0 items-center gap-1">
       {summary?.failed_orders || summary?.active_orders ? (
@@ -1416,6 +1336,7 @@ function AudioPageContent() {
         </Button>
       ) : null}
       {permissions.canEdit ? <IconButton variant="ghost" size="icon-sm" label={t({ ko: '연결 폴더에서 가져오기', en: 'Import from connected folders' })} onClick={() => setGroupId(null, false, 'library')}><FolderInput /></IconButton> : null}
+      {volume}
       {newWork}
     </div>
   )
@@ -1436,7 +1357,6 @@ function AudioPageContent() {
         <div className="mb-2 flex flex-wrap items-center gap-1 rounded-md bg-primary/10 px-2 py-1 text-xs">
           <span className="mr-auto font-semibold">{t({ ko: '{n}개 선택', en: '{n} selected' }, { n: selection.length })}</span>
           {permissions.canEdit ? <Button variant="ghost" size="compact" onClick={() => { setBatch(selection); setDialog('move') }}>{t({ ko: '그룹 이동', en: 'Move' })}</Button> : null}
-          <Button variant="ghost" size="compact" onClick={() => beginReview('selection')}>{t({ ko: '선택 검수', en: 'Review' })}</Button>
           {permissions.canGenerate && permissions.canEdit ? <Button variant="secondary" size="compact" onClick={() => { setBatch(selection); setDialog('batch') }}>{t({ ko: '일괄 생성', en: 'Generate batch' })}</Button> : null}
           <IconButton size="icon-xs" variant="ghost" label={t({ ko: '선택 해제', en: 'Clear selection' })} onClick={() => work.setChecked(new Set())}><X /></IconButton>
         </div>
@@ -1458,34 +1378,26 @@ function AudioPageContent() {
     </section>
   )
 
-  const transport = selected && group && !isFileTrackKey(playerKey) && (!reviewing || anchor) && !(inbox && checked.size) ? (
-    <AudioTransport key={selected.id} candidate={selected} name={inbox ? t({ ko: '받은 파일', en: 'Inbox' }) : group.name}
-      memoryKey={memory.recent} start={start} loop={loop} onLoop={() => setLoop((prev) => !prev)} onLocate={showTask}
-      onToggle={() => play(selected)} onMove={move} />
-  ) : null
-  const fixedLayout = !inbox || reviewing || showingHistory
-  const listTitle = reviewing ? t({ ko: '연속 검수', en: 'Review' }) : t({ ko: '생성 기록', en: 'Order history' })
+  const fixedLayout = !inbox || comparing || showingHistory
   return (
     <AudioTabs summary={summary}>
-    <div style={{ '--shell-content-height': 'calc(100dvh - var(--theme-shell-header-height) - var(--shell-bottom-inset) - var(--audio-transport))' } as CSSProperties}
-      className={transport ? '[--audio-transport:6.25rem] sm:[--audio-transport:4.75rem]' : '[--audio-transport:0px]'}>
     <PageWithSidebar
-      storageKey={reviewing ? 'audio-review' : 'audio'} sidebar={sidebar}
-      sidebarLabel={reviewing ? t({ ko: '검수 대기 목록', en: 'Review queue' }) : t({ ko: '프로젝트와 작업', en: 'Projects and tasks' })}
-      sidebarWidth={reviewing ? 278 : 228}
-      className={fixedLayout ? 'h-[calc(var(--shell-content-height)-var(--page-top-offset,0px))]' : 'pb-(--audio-transport)'}
+      storageKey="audio" sidebar={sidebar}
+      sidebarLabel={t({ ko: '프로젝트와 작업', en: 'Projects and tasks' })}
+      sidebarWidth={228}
+      className={fixedLayout ? 'h-[calc(var(--shell-content-height)-var(--page-top-offset,0px))]' : undefined}
       contentClassName={cn(fixedLayout && 'flex min-h-0 flex-col overflow-hidden pb-0')}
-      sidebarFooter={reviewing ? null : (
+      sidebarFooter={(
         <>
           <IconButton variant="ghost" size="icon-sm" label={t({ ko: '오디오 설정', en: 'Audio settings' })} onClick={() => { setSettingsWorkflowId(null); setDialog('settings') }}><SlidersHorizontal /></IconButton>
           {project ? <Button variant="secondary" size="compact" disabled={exportBusy} onClick={() => setExportScope({ projectId: project.id })}>{t({ ko: '채택본 내보내기', en: 'Export picks' })}{summary ? ` · ${summary.selected_candidates}` : ''}</Button> : null}
         </>
       )}
-      toolbar={reviewing || showingHistory ? (
-        <PageToolbar sticky={false} title={listTitle} start={<span className="truncate text-sm text-muted-foreground">{project?.name}</span>}
-          actions={<Button variant="ghost" size="compact" onClick={() => setGroupId(groupId, false, 'work')}>{t({ ko: '작업 목록', en: 'Tasks' })}</Button>} />
+      toolbar={comparing || showingHistory ? (
+        <PageToolbar sticky={false} title={comparing ? t({ ko: 'A/B 비교', en: 'Compare A/B' }) : t({ ko: '생성 기록', en: 'Order history' })} start={<span className="truncate text-sm text-muted-foreground">{project?.name}</span>}
+          actions={<>{comparing ? volume : null}<Button variant="ghost" size="compact" onClick={() => setGroupId(groupId, false, 'work')}>{t({ ko: '작업 목록', en: 'Tasks' })}</Button></>} />
       ) : inbox ? (
-        <PageToolbar title={group?.name} start={<IconButton variant="ghost" size="icon-sm" label={t({ ko: '작업 목록으로', en: 'Back to tasks' })} onClick={() => showWork(initialWorkView)}><ArrowLeft /></IconButton>} actions={<div className="flex items-center gap-1">{toolbarActions}<GenerationLayoutControls wide={isDesktop} /></div>}>
+        <PageToolbar title={group?.name} start={<IconButton variant="ghost" size="icon-sm" label={t({ ko: '작업 목록으로', en: 'Back to tasks' })} onClick={() => showWork(initialWorkView)}><ArrowLeft /></IconButton>} actions={<div className="flex items-center gap-1">{toolbarActions}{volume}<GenerationLayoutControls wide={isDesktop} /></div>}>
           <span className="truncate text-xs text-muted-foreground">{location.slice(0, -1).join(' / ')}</span>
         </PageToolbar>
       ) : !project ? <PageToolbar sticky={false} title={t({ ko: '작업 목록', en: 'Tasks' })} /> : <></>}
@@ -1510,19 +1422,17 @@ function AudioPageContent() {
           title={t({ ko: '아직 프로젝트가 없어', en: 'No projects yet' })}
           action={permissions.canEdit ? <Button size="sm" onClick={() => setDialog('project-new')}><Plus />{t({ ko: '새 프로젝트', en: 'New project' })}</Button> : undefined}
         />
-      ) : !project ? <LoadingState /> : reviewing ? (
+      ) : !project ? <LoadingState /> : comparing ? (
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4">
-          {(!comparing && pending.isPending) || (comparing && candidatesQuery.isPending) ? <LoadingState /> : !comparing && pending.isError ? (
-            <ErrorState error={pending.error} onRetry={() => void pending.refetch()} />
-          ) : !queue.length ? (
-            <EmptyState icon={CircleCheck} title={t({ ko: '이 범위에 검수할 후보가 없어', en: 'No takes left to review' })}
-              action={<Button variant="secondary" size="sm" onClick={() => setGroupId(groupId, false, 'work')}>{t({ ko: '작업 목록으로', en: 'Back to tasks' })}</Button>} />
-          ) : groupQuery.isError || candidatesQuery.isError ? (
+          {groupQuery.isError || candidatesQuery.isError ? (
             <ErrorState error={groupQuery.error ?? candidatesQuery.error} onRetry={() => { void groupQuery.refetch(); void candidatesQuery.refetch() }} />
-          ) : group && selected && first && pair.length ? (
+          ) : group && selected && pair.length ? (
             <AudioCompareStage group={group} pair={pair} candidates={candidateItems} current={selected} start={start}
-              onSwitch={switchAt} onPair={changeLane} onMove={move} onBack={showTask} {...decisions} advance={!comparing && selected.id === anchor?.id}
+              onSwitch={switchAt} onPair={changeLane} onMove={move} onBack={showTask} {...decisions}
               onLoadMore={hasNextPage && !isFetchingNextPage ? () => void fetchNextPage() : undefined} />
+          ) : candidatesQuery.isSuccess && !rows.length ? (
+            <EmptyState icon={CircleCheck} title={t({ ko: '비교할 후보가 없어', en: 'No takes to compare' })}
+              action={<Button variant="secondary" size="sm" onClick={showTask}>{t({ ko: '작업으로', en: 'Open task' })}</Button>} />
           ) : <LoadingState />}
         </div>
       ) : showingHistory ? (
@@ -1565,20 +1475,20 @@ function AudioPageContent() {
           ) : null}
         </div>
       )}
-      {!reviewing && !showingHistory && !inbox && !wide && detailOpen && group ? (
+      {!comparing && !showingHistory && !inbox && !wide && detailOpen && group ? (
         <BottomDrawerSheet open title={group.name} onClose={closeDetail} ariaLabel={t({ ko: '작업 상세', en: 'Task details' })} footer={null}
           headerActions={<IconButton size="icon-sm" variant="ghost" label={t({ ko: '접기', en: 'Close' })} onClick={closeDetail}><X /></IconButton>}>
           {detail}
         </BottomDrawerSheet>
       ) : null}
       {!inbox ? editor : null}
-      {!reviewing && !showingHistory && inbox && !isDesktop && selected && detailOpen ? (
+      {!comparing && !showingHistory && inbox && !isDesktop && selected && detailOpen ? (
         <BottomDrawerSheet open title={selected.name} onClose={closeDetail} ariaLabel={t({ ko: '편집', en: 'Edit' })}>
           {editor}
         </BottomDrawerSheet>
       ) : null}
 
-      {!reviewing && !showingHistory && inbox && checked.size > 0 ? (
+      {!comparing && !showingHistory && inbox && checked.size > 0 ? (
         <SelectionActionBar
           selectedCount={checked.size}
           onClear={() => setChecked(new Set())}
@@ -1665,8 +1575,6 @@ function AudioPageContent() {
       ) : null}
       <AudioSettingsDialog open={dialog === 'settings'} canManage={permissions.canManageWorkflows} focusWorkflowId={settingsWorkflowId} onClose={() => setDialog(null)} />
     </PageWithSidebar>
-    {transport}
-    </div>
     </AudioTabs>
   )
 }

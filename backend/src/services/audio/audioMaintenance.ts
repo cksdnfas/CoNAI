@@ -268,8 +268,9 @@ async function reattachProbedAudio(resolved: string, hash: string, probe: Awaite
     const rows = purged ? safeArray(purged.candidates_json) as Array<Record<string, unknown>> : [];
     const insert = db().prepare(`
       INSERT OR IGNORE INTO audio_candidates (id, group_id, file_hash, parent_id, origin, name, review, notes, edit_json, provenance_json,
-        order_id, job_id, source_key, created_by_account_id, created_at, updated_at, deleted_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        order_id, job_id, source_key, created_by_account_id, created_at, updated_at, deleted_at,
+        adopted_at, confirmed_at, confirmed_by_account_id, reviewed_by, review_reason, review_prev_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const row of rows) {
       const id = typeof row.id === 'string' ? row.id : crypto.randomUUID();
@@ -278,11 +279,14 @@ async function reattachProbedAudio(resolved: string, hash: string, probe: Awaite
       created += insert.run(id, recoveryGroup(row), hash, parent, row.origin ?? 'imported', row.name ?? hash.slice(0, 12),
         row.review ?? 'pending', row.notes ?? '', row.edit_json ?? null, row.provenance_json ?? null, row.order_id ?? null,
         row.job_id ?? null, sourceKey, row.created_by_account_id ?? null, row.created_at ?? at, at,
-        typeof row.deleted_at === 'string' ? row.deleted_at : null).changes;
+        typeof row.deleted_at === 'string' ? row.deleted_at : null, row.adopted_at ?? null,
+        // A record saved before confirmation existed has no such key; its adoption counts as confirmed, as in the migration.
+        row.confirmed_at === undefined && row.review === 'selected' ? row.updated_at ?? at : row.confirmed_at ?? null,
+        row.confirmed_by_account_id ?? null, row.reviewed_by ?? null, row.review_reason ?? '', row.review_prev_json ?? null).changes;
     }
     if (rows.length === 0 && referenceCount(hash) === 0) {
       created += insert.run(crypto.randomUUID(), ensureNamedAudioProjectInbox(AUDIO_RECOVERED_PROJECT_NAME), hash, null, 'imported', `복구 ${hash.slice(0, 12)}`, 'pending', '', null,
-        JSON.stringify({ source: 'recovered' }), null, null, null, null, at, at, null).changes;
+        JSON.stringify({ source: 'recovered' }), null, null, null, null, at, at, null, null, null, null, null, '', null).changes;
     }
     db().prepare('DELETE FROM audio_purged_files WHERE hash = ?').run(hash);
     return { hash, path: canonical, candidates: created, skipped: false };

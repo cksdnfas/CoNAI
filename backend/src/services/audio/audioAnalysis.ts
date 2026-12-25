@@ -64,7 +64,7 @@ export interface AudioAnalysisImage {
   data: string;
 }
 
-const ADVISORY = 'Metrics only screen out defects; whether to adopt a sound is decided by a person listening to it.';
+const ADVISORY = 'Metrics only screen out defects; an adoption stays unconfirmed until a person confirms it by listening.';
 const VISUALS: Array<[AudioAnalysisImage['name'], string]> = [
   ['spectrogram', 'showspectrumpic=s=640x320:legend=1'],
   ['waveform', 'showwavespic=s=640x200:split_channels=1'],

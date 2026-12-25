@@ -120,7 +120,7 @@ export function AudioExportPreviewDialog({ projectId, groupId, busy, onClose, on
         {preview.isPending ? <LoadingState /> : preview.isError ? <ErrorState error={preview.error} onRetry={() => void preview.refetch()} /> : result ? (
           <>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-sm font-medium">{t({ ko: '채택본 {n}개', en: '{n} adopted takes' }, { n: result.count })}</span>
+              <span className="text-sm font-medium">{t({ ko: '채택본 {n}개', en: '{n} adopted takes' }, { n: result.count })}{result.unconfirmed_count ? <span className="ml-2 text-warning">{t({ ko: '미확인 {n}개', en: '{n} unconfirmed' }, { n: result.unconfirmed_count })}</span> : null}</span>
               <Select aria-label={t({ ko: '출력 형식', en: 'Format' })} className="w-auto" disabled={busy} value={format ?? result.options.format}
                 onChange={(e) => { setFormat(e.target.value as AudioExportOptions['format']); setPage(0) }}>
                 <option value="wav">WAV</option><option value="ogg">OGG</option>

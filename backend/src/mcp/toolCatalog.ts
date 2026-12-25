@@ -40,7 +40,7 @@ export const TOOL_CATEGORIES: Record<ToolCategoryId, string> = {
   prompts: 'Local Danbooru (단부루) DB for tags/artists/characters, saved prompts, groups, presets, wildcards, dropdown lists, backups; propose prompt/preset/wildcard changes',
   files: 'Shared file store: list, search, read/write/edit text docs, image generation metadata, folders, rename, move, delete/trash/restore, versions (look at stored images with view_images file_ids)',
   posts: 'Posts board and knowledge: search, read, evidence-based assessments, propose knowledge changes for human review, posts and comments, earlier versions',
-  audio: 'Sound effects (오디오): projects, effects (groups), folders (UI 그룹), takes, review/memos, comments, orders, edits, analysis, export',
+  audio: 'Sound effects (오디오): projects, effects (groups), folders (UI 그룹), takes, review/memos, open comments (미처리 코멘트), orders, edits, analysis, export',
   sprite: 'Sprites: video info, sheet extraction, normalize, animations, frames',
   chat_setup: 'Chat setup (admins): profiles, display blocks, asset batches, proposals',
   web: 'Web: research assistant with sources, read a public page',

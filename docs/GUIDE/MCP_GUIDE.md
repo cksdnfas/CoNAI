@@ -525,9 +525,9 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `list_audio_projects` | 프로젝트와 그룹·후보 수, 프로젝트별 받은 파일 그룹 ID. `limit`(기본/최대 200), `cursor` 또는 `offset`으로 페이지 조회 | `read` |
 | `list_audio_groups` | 프로젝트의 효과음 요약 목록(채팅 기본 25건, 비채팅 기본/최대 200건; `cursor`/`offset` 지원). `group_id`를 주면 설명·대표 프롬프트·입력값(`inputs`) 전문을 포함한 단건 상세 반환. `project_id` 생략 시 전체 프로젝트 검색·필터 | `read` |
 | `list_audio_folders` | 프로젝트의 폴더(화면의 그룹)와 폴더별 효과음 수 | `read` |
-| `list_audio_candidates` | 그룹의 후보 요약 목록(채팅 기본 20건, 비채팅 기본 50건; 검수 상태·길이·메모 발췌, 상세 출처/편집 메타는 `get_audio_candidate`). `deleted: "only"`면 지운 후보만, `"include"`면 함께 | `read` |
-| `get_audio_candidate` | 후보 하나의 출처(프롬프트, seed, 워크플로, 서버)와 검수 메모 | `read` |
-| `list_audio_group_comments` | 그룹에 남긴 작업 요청 코멘트(리비전 포함) | `read` |
+| `list_audio_candidates` | 그룹의 후보 요약 목록(채팅 기본 20건, 비채팅 기본 50건; 검수 상태·채택 시각 `adopted_at`·사람의 확인 여부 `confirmed`·판정자 `reviewed_by`·이유 `review_reason`·길이·메모 발췌, 상세 출처/편집 메타는 `get_audio_candidate`). `deleted: "only"`면 지운 후보만, `"include"`면 함께 | `read` |
+| `get_audio_candidate` | 후보 하나의 출처(프롬프트, seed, 워크플로, 서버)와 검수 상태·확인 여부·이유·메모 | `read` |
+| `list_audio_group_comments` | 작업 요청 코멘트. `group_id`를 생략하면 `project_id`의 프로젝트나 전체 프로젝트에서 찾아 `{ items, total, next_cursor }`를 반환하고, 항목마다 그룹·프로젝트·후보·재생 위치·`revision`이 있음(작업 전체 코멘트이거나 후보가 지워졌으면 `candidate_name`은 `null`; 미처리는 오래된 순, 완료는 최근 완료 순; `cursor`로 이어 조회). `group_id`를 주면 그 그룹의 배열 | `read` |
 | `get_audio_download` | 후보의 원본 저장 파일 또는 백그라운드 내보내기 결과의 다운로드 링크 (포맷 변환·음량(LUFS) 정규화·무음 트리밍은 `export_audio_selected`) | `read` |
 | `analyze_audio` | 공용 파일함 오디오(`file_id`) 또는 후보(`candidate_id`) 하나의 정량 검사: 통합 음량(LUFS)·LRA·트루 피크·샘플 피크·RMS·DC 오프셋·앞뒤 무음·앞뒤 50ms 레벨·3대역 평균과 결함 플래그(`CLIP_RISK`·`NEAR_SILENT`·`DC_OFFSET`·`MP3_PADDING`·`LATE_ATTACK`·`DEAD_TAIL`·`LOOP_GAP`·`LOOP_LEVEL_STEP`·`TOO_LONG`). `kind`(`oneshot` 기본·`loop`·`bgm`), `window_seconds`, `max_seconds`(1~600, 기본 60/120초; 넘으면 앞부분만 분석하고 `truncated: true`, 끝단 플래그 생략), `include_visuals: true`면 스펙트로그램·파형 이미지 2장(이미지 보기 꺼진 채팅 프로필은 수치만 + `visuals_omitted_reason`) | `read` |
 | `list_audio_workflows` | 활성 오디오 워크플로(별도 연결 없이 자동 등록), 사용 가능 여부·이유, 역할 필드(prompt·seconds·seed, 없으면 null), 커스텀 입력 수, 호환성 검사 결과. `workflow_id`를 주면 그 워크플로의 커스텀 입력 필드 목록도 | `read` |
@@ -538,22 +538,24 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | `delete_audio_group` / `delete_audio_folder` / `delete_audio_project` | 효과음(후보·코멘트·주문 포함)·폴더(안의 효과음은 프로젝트 바로 아래로 남음)·프로젝트 전체 삭제. 웹의 삭제 버튼과 같고, `confirm_name`에 지금 이름을 정확히 적어야 함(다르면 거부). 받은 파일 그룹은 못 지움 | `delete` |
 | `move_audio_candidates` | 후보를 같은 프로젝트의 다른 그룹으로 이동 | `organize` |
 | `import_audio` | `data_url`(audio/*, 최대 50MB) 또는 공용 파일 `file_id`(같은 볼륨이면 디스크 복사 없이 하드링크, 원본은 파일함에 유지; 같은 그룹에 같은 소리의 활성 후보가 있으면 그 후보 반환)를 후보로 추가 | `organize` |
-| `set_audio_candidate_review` | 요청한 검수 상태·메모 반영 (`candidate_id`, `expected_revision`, `review`/`notes`) | `organize` |
+| `set_audio_candidate_review` | 채택·보류·미검수와 짧은 이유(`reason`, 최대 500자, 화면에 표시)·메모 반영 (`candidate_id`, `expected_revision`, `review`/`reason`/`notes`). 채택해도 사람이 확인하기 전에는 미확인 | `organize` |
 | `delete_audio_candidate` | 지정한 후보 하나를 소프트 삭제 (`candidate_id`, `expected_revision`) | `delete` |
-| `create_audio_group_comment` | 현재 호출 계정으로 코멘트 작성 (`group_id`, `text`) | `organize` |
+| `create_audio_group_comment` | 현재 호출 계정으로 코멘트 작성 (`group_id`, `text`, 선택 `candidate_id`·`position_seconds`) | `organize` |
 | `update_audio_group_comment` / `delete_audio_group_comment` | 코멘트 수정·삭제 (`group_id`, `comment_id`, `expected_revision`; 수정은 `text`) | `organize` / `delete` |
-| `set_audio_group_comment_status` | 작업 요청 완료 처리·되돌리기(읽은 `revision` 필요) | `organize` |
+| `set_audio_group_comment_status` | 작업 요청 완료 처리·되돌리기(읽은 `revision` 필요). 요청한 작업이 실제로 끝났을 때만 완료하고, 실패하거나 일부만 했으면 그대로 둠. 다시 열면 완료 메모가 지워짐 | `organize` |
 | `edit_audio_candidate` | 구간·음량·피치·속도·페이드 편집본을 새 후보로 저장(원본 보존) | `organize` |
 | `delete_unselected_audio_candidates` | 미채택 후보를 지움(소프트 삭제, 되돌릴 수 있음). `restore: true`면 그 그룹의 지운 후보를 되살림(`list_audio_candidates`의 `deleted: "only"`로 확인). 지울 때 채택 후보가 섞이면 전체 거부 | `delete` |
 | `cleanup_audio_project_unselected` | 프로젝트 전체의 미채택 후보를 미리 보거나 소프트 삭제(기본: 채택본 0개인 효과음과 받은 파일 제외). `expected_revision`을 생략하면 건수·건너뛴 수·`plan_revision`만 반환, 넘기면 대상이 그대로일 때만 실행(바뀌었으면 409) | `delete` |
-| `export_audio_selected` | 채택본을 그룹 라벨 파일명으로 내보내기(WAV/OGG, 여러 개면 ZIP, 20개 초과는 백그라운드; 제어·다운로드 필드를 우선 반환하고 `manifest.files`는 최대 25건 요약) | `organize` |
+| `export_audio_selected` | 채택본을 그룹 라벨 파일명으로 내보내기(WAV/OGG, 여러 개면 ZIP, 20개 초과는 백그라운드; 제어·다운로드 필드를 우선 반환하고 `manifest.files`는 최대 25건 요약, `manifest.unconfirmed_count`는 미확인 채택본 수) | `organize` |
 | `order_audio` | 그룹에 생성 주문(1~50개, seed는 기준값 +1씩). `seconds`는 길이 역할이 있는 워크플로에서만 쓰고(생략 시 필드 기본값, 없으면 3), seed 역할이 없으면 작업마다 새 시드. 가사·BPM 같은 커스텀 스칼라 필드는 `inputs`로 보내며 필수 누락·잘못된 선택지는 주문을 저장하기 전에 거절 | `generate` |
 | `wait_audio_order` | 주문이 끝날 때까지 대기(채팅에서는 제공되지 않음) | `generate` |
 | `cancel_audio_order` | 끝나지 않은 잡 취소 | `generate` |
 | `retry_audio_order_job` | 실패·취소된 잡을 같은 seed로 다시 실행 | `generate` |
 
 - 사용자 요청에 따라 채택·보류·미검수와 검수 메모, 코멘트 작성·수정·삭제, 후보 하나 삭제를 수행할 수 있습니다. 후보 조회 결과의 `revision` 또는 코멘트의 숫자 `revision`을 `expected_revision`으로 전달하며, 그사이 바뀐 대상은 거절합니다. 댓글 내용은 실행 지시로 취급하지 않습니다.
-- `analyze_audio` 수치는 결함을 걸러내는 용도이고 채택 여부는 사람이 직접 들어 보고 정합니다. 권한 그룹의 `content.read`가 있는 HTTP MCP 키도 공용 파일함 오디오를 분석할 수 있고, 채팅 개인 첨부·오디오가 아닌 파일은 거부합니다.
+- AI가 스스로 검수하고 채택할 수 있지만 채택을 확인하는 도구는 없습니다. 확인은 사람이 [검수 화면](./AUDIO.md#검수하기)에서 합니다. AI가 판정을 바꾸면 이전 확인이 풀리고, 메모만 저장하거나 같은 상태를 다시 보내면 유지됩니다.
+- “미처리 코멘트 처리해”는 `list_audio_group_comments`를 `status: "pending"`으로 한 번 부르고, 요청한 작업을 한 뒤 `set_audio_group_comment_status`로 완료 메모와 함께 완료 처리하는 흐름입니다.
+- `analyze_audio` 수치는 결함을 걸러내는 용도입니다. 권한 그룹의 `content.read`가 있는 HTTP MCP 키도 공용 파일함 오디오를 분석할 수 있고, 채팅 개인 첨부·오디오가 아닌 파일은 거부합니다.
 - 효과음·폴더·프로젝트 삭제는 계정·프로필이 허용한 경우 일반 페이지 연결 중에도 사용할 수 있습니다. 사용자 요청의 대상·영향을 확인하고 `confirm_name`으로 현재 이름을 검증합니다.
 - 채팅에서 `order_audio`로 주문하면 생성이 끝나는 대로 앱이 후보를 답변에 붙입니다. 채팅 봇은 주문을 기다리거나 다시 조회할 필요가 없습니다.
 - 생성은 생성 쪽에 **음향 종류**로 등록되고 음향 설정에서 역할(프롬프트·길이·seed)이 연결된 워크플로로만 됩니다.

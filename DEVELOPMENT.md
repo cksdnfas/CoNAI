@@ -89,7 +89,7 @@
 - 공유 계약: 변경에 맞는 기존 계약 테스트 또는 영향을 받는 backend/frontend 타입 검사.
 - 타입 검사: `npm run typecheck --prefix backend`, `npm run typecheck --prefix frontend`.
 - 프론트 린트: frontend 디렉터리에서 변경 파일 대상으로 `npx eslint <files>`.
-- [오디오 작업 목록과 연결 폴더](docs/GUIDE/AUDIO.md)는 [미디어 저장 흐름](docs/DEV/media-and-storage.md)과 [페이지 어시스턴트](docs/DEV/chat-and-page-assistant.md)를 함께 본다. 작업 조회·검수는 `backend/src/services/audio/audioService.ts`, 생성 기록은 `audioOrders.ts`, 연결 폴더는 `frontend/src/features/audio/audio-folder-library.tsx`와 기존 파일함 서비스가 담당한다. `listAudioWork`가 고른 채택 우선 후보를 목록 파형과 재생이 공유한다. 작업·비교 화면은 `audio-page.tsx`에서 `audio-editor-panel.tsx`를 모달로 연다.
+- [오디오 작업 목록과 연결 폴더](docs/GUIDE/AUDIO.md)는 [미디어 저장 흐름](docs/DEV/media-and-storage.md)과 [페이지 어시스턴트](docs/DEV/chat-and-page-assistant.md)를 함께 본다. 작업 조회와 판정 규칙은 `backend/src/services/audio/audioService.ts`, 검수 보드·채택 확인·되돌리기·코멘트 모아 보기는 `audioReview.ts`, 생성 기록은 `audioOrders.ts`, 연결 폴더는 `frontend/src/features/audio/audio-folder-library.tsx`와 기존 파일함 서비스가 담당한다. `listAudioWork`가 고른 채택 우선 후보를 목록 파형과 재생이 공유한다. 첫 화면은 검수 보드이고, 작업·비교 화면은 `audio-page.tsx`에서 `audio-editor-panel.tsx`를 모달로 연다.
 - 오디오 파형 공유·취소·계정 경계: `npm run test:audio-waveform --prefix frontend`.
 - 미리보기 자원 해제·필터 워커 취소·오디오 재생 경합·배경화면 로딩 취소: `npm run test:media-previews --prefix frontend`. 썸네일 동시 생성·실패 복구는 `backend/test/media-lifecycle.test.ts`, 서버 폴더 원본 변경 검사는 `backend/test/system-folders.test.ts`.
 - 그룹 ZIP 선택 범위·동시 다운로드·캡션 무결성·HTTP 취소: `npx tsx --test backend/test/group-download.test.ts`.
@@ -99,7 +99,7 @@
 - 파일함 폴더 이어 올리기·오디오 색인·커버·태그 검색·파일함 전체 오디오 검색(MCP `list_files` `parent_id` 생략, 길이·채널·샘플레이트·코덱 필터)·채팅 첨부 격리·참조 음성 가져오기 권한: `npx tsx --test backend/test/file-store-audio.test.ts`.
 - 통합 미디어 테이블(정보 유지, 갤러리로 새지 않음, 예전 태그 병합, 다른 계정의 첨부): `npx tsx --test backend/test/media-items.test.ts`.
 - 파일함 그림의 태그 추출(합류·바뀐 바이트·자동 등급 판정 순서): `npx tsx --test backend/test/stored-file-tagging.test.ts`. 파일함↔라이브러리 복사: `backend/test/mcp-posts-files-tools.test.ts`. 채팅 첨부의 보기·태그·저장 계정 경계: `backend/test/chat-private-attachments.test.ts`.
-- 파일함→오디오 하드링크 연결·그룹 내 중복 후보 방지·`.oga`·`analyze_audio`(정량 지표·플래그·시각화·잘림·첨부 거부): `backend/test/audio-store.test.ts`. HTTP MCP 키의 공용 파일함 읽기·오디오 서명 다운로드·`import_audio(file_id)`: `backend/test/mcp-key-groups.test.ts`.
+- 파일함→오디오 하드링크 연결·그룹 내 중복 후보 방지·`.oga`·`analyze_audio`(정량 지표·플래그·시각화·잘림·첨부 거부)·검수 보드(AI 채택 미확인·단일 채택·되돌리기·커서·코멘트): `backend/test/audio-store.test.ts`. HTTP MCP 키의 공용 파일함 읽기·오디오 서명 다운로드·`import_audio(file_id)`: `backend/test/mcp-key-groups.test.ts`.
 - 채팅: `npm run test:chat --prefix backend` 또는 해당 기존 테스트 파일.
 - 지식·게시글: `npm run test:posts-knowledge --prefix backend`.
 - 댓글 페이지·직접 링크·조회 중 숨김 반영: `npm run test:post-comments --prefix frontend`.

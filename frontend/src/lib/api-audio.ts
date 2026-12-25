@@ -11,6 +11,9 @@ export type AudioReview = 'pending' | 'selected' | 'rejected'
 export type AudioCandidateOrigin = 'generated' | 'uploaded' | 'edited' | 'imported'
 export type AudioGroupFilter = 'unselected' | 'has_comments' | 'pending_comments' | 'completed_comments'
 export type AudioCommentStatus = 'pending' | 'completed'
+export type AudioActorKind = 'user' | 'ai'
+/** Marks a change the page assistant applied: the server records it as the AI's, so it is never a confirmation. */
+export type AudioChangeSource = 'assistant'
 
 export interface AudioProject {
   id: string
@@ -87,6 +90,13 @@ export interface AudioCandidate {
   created_at: string
   updated_at: string
   deleted_at: string | null
+  /** Opaque; adopt, confirm and undo send it back so a take changed meanwhile is refused. */
+  revision: string
+  adopted_at: string | null
+  /** When a person confirmed the adoption; an AI adoption stays null until then. */
+  confirmed_at: string | null
+  reviewed_by: AudioActorKind | null
+  review_reason: string
   file: { ext: string; mime_type: string; size: number; duration: number | null; sample_rate: number | null; channels: number | null; codec: string | null }
 }
 
@@ -98,6 +108,11 @@ export interface AudioComment {
   revision: number
   completion_note: string
   completed_at: string | null
+  completed_by: AudioActorKind | null
+  /** The take the comment is about (null: the whole task) and where in it. */
+  candidate_id: string | null
+  position_seconds: number | null
+  author_kind: AudioActorKind | null
   author_account_id: number | null
   created_at: string
   updated_at: string
@@ -281,9 +296,11 @@ export const listAudioCandidates = (groupId: string, options: { review?: AudioRe
 }
 export const getAudioCandidate = (id: string) => requestApiData<AudioCandidate>(`/api/audio/candidates/${enc(id)}`)
 export const audioCandidateFileUrl = (id: string, download = false) => buildApiUrl(`/api/audio/candidates/${enc(id)}/file${download ? '?download=1' : ''}`)
+/** Server-computed waveform of a take too large to decode here: { peaks: 0-255[], duration }. */
+export const audioCandidatePeaksUrl = (id: string) => buildApiUrl(`/api/audio/candidates/${enc(id)}/peaks`)
 /** Copy the take into a folder of the shared file box (null: the top level); a taken name gets a number. */
 export const storeAudioCandidate = (id: string, parentId: string | null) => requestApiData<StoredFileEntry>(`/api/audio/candidates/${enc(id)}/store`, body({ parentId }), { timeoutMs: 120_000 })
-export const setAudioReview = (id: string, input: { review?: AudioReview; notes?: string; expected_review?: AudioReview }) => requestApiData<AudioCandidate>(`/api/audio/candidates/${enc(id)}/review`, body(input, 'PATCH'))
+export const setAudioReview = (id: string, input: { review?: AudioReview; notes?: string; reason?: string; expected_review?: AudioReview; source?: AudioChangeSource }) => requestApiData<AudioCandidate>(`/api/audio/candidates/${enc(id)}/review`, body(input, 'PATCH'))
 export const moveAudioCandidates = (ids: string[], groupId: string) => requestApiData<unknown>('/api/audio/candidates/move', body({ ids, groupId }))
 export const audioDeletionPlan = (groupId: string, scope: 'all' | 'unselected', candidateId?: string) =>
   requestApiData<{ candidate_ids: string[]; count: number; selected_count: number }>(`/api/audio/groups/${enc(groupId)}/candidates/deletion?scope=${scope}${candidateId ? `&candidate_id=${enc(candidateId)}` : ''}`)
@@ -344,11 +361,11 @@ export const importAudioFromFileStore = (fileId: string, target: { groupId: stri
 /* comments */
 export const listAudioComments = (groupId: string, status?: AudioCommentStatus | null, offset = 0, limit = 20) =>
   requestApiData<AudioComment[]>(`/api/audio/groups/${enc(groupId)}/comments?limit=${limit}&offset=${offset}${status ? `&status=${status}` : ''}`)
-export const createAudioComment = (groupId: string, text: string) => requestApiData<AudioComment>(`/api/audio/groups/${enc(groupId)}/comments`, body({ text }))
-export const updateAudioComment = (groupId: string, commentId: string, text: string) => requestApiData<AudioComment>(`/api/audio/groups/${enc(groupId)}/comments/${enc(commentId)}`, body({ text }, 'PATCH'))
-export const deleteAudioComment = (groupId: string, commentId: string) => requestApiData<unknown>(`/api/audio/groups/${enc(groupId)}/comments/${enc(commentId)}`, { method: 'DELETE' })
-export const setAudioCommentStatus = (groupId: string, comment: AudioComment, status: AudioCommentStatus) =>
-  requestApiData<AudioComment>(`/api/audio/groups/${enc(groupId)}/comments/${enc(comment.id)}/status`, body({ status, expected_revision: comment.revision }, 'PATCH'))
+export const createAudioComment = (groupId: string, input: { text: string; candidate_id?: string; position_seconds?: number; source?: AudioChangeSource }) => requestApiData<AudioComment>(`/api/audio/groups/${enc(groupId)}/comments`, body(input))
+export const updateAudioComment = (comment: AudioComment, text: string) => requestApiData<AudioComment>(`/api/audio/groups/${enc(comment.group_id)}/comments/${enc(comment.id)}`, body({ text, expected_revision: comment.revision }, 'PATCH'))
+export const deleteAudioComment = (comment: AudioComment) => requestApiData<unknown>(`/api/audio/groups/${enc(comment.group_id)}/comments/${enc(comment.id)}?expected_revision=${comment.revision}`, { method: 'DELETE' })
+export const setAudioCommentStatus = (comment: AudioComment, status: AudioCommentStatus) =>
+  requestApiData<AudioComment>(`/api/audio/groups/${enc(comment.group_id)}/comments/${enc(comment.id)}/status`, body({ status, expected_revision: comment.revision }, 'PATCH'))
 
 /* generation */
 export const listAudioWorkflows = () => requestApiData<AudioWorkflowSummary[]>('/api/audio/workflows')

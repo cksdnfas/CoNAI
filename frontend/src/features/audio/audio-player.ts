@@ -150,11 +150,13 @@ export const audioPlayer = {
   get state() {
     return state
   },
+  /** Every state change, for code that must not re-render on each time update. */
+  subscribe,
 }
 
 function subscribe(listener: () => void) {
   listeners.add(listener)
-  return () => listeners.delete(listener)
+  return () => { listeners.delete(listener) }
 }
 
 export function useAudioPlayer(): AudioPlayerState {

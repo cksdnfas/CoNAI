@@ -46,6 +46,12 @@ export function ensureAudioSchema(db: Database.Database): void {
       created_at TEXT NOT NULL
     );
 
+    -- Drawn waveform of a large or long sound: 800 peaks (0-255), computed on first view.
+    CREATE TABLE IF NOT EXISTS audio_file_peaks (
+      hash TEXT PRIMARY KEY REFERENCES audio_files(hash) ON DELETE CASCADE,
+      peaks BLOB NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS audio_candidates (
       id TEXT PRIMARY KEY,
       group_id TEXT NOT NULL REFERENCES audio_groups(id) ON DELETE CASCADE,
@@ -181,6 +187,31 @@ export function ensureAudioSchema(db: Database.Database): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_audio_folders_name ON audio_folders(project_id, name COLLATE NOCASE);
   `);
 
+  const candidateColumns = new Set((db.prepare('PRAGMA table_info(audio_candidates)').all() as Array<{ name: string }>).map((column) => column.name));
+  if (!candidateColumns.has('adopted_at')) {
+    // Adoptions made before confirmation existed count as confirmed; when they were adopted is unknown (NULL).
+    db.transaction(() => {
+      db.exec(`
+        ALTER TABLE audio_candidates ADD COLUMN adopted_at TEXT;
+        ALTER TABLE audio_candidates ADD COLUMN confirmed_at TEXT;
+        ALTER TABLE audio_candidates ADD COLUMN confirmed_by_account_id INTEGER;
+        ALTER TABLE audio_candidates ADD COLUMN reviewed_by TEXT CHECK (reviewed_by IN ('user', 'ai'));
+        ALTER TABLE audio_candidates ADD COLUMN review_reason TEXT NOT NULL DEFAULT '';
+        ALTER TABLE audio_candidates ADD COLUMN review_prev_json TEXT;
+        UPDATE audio_candidates SET confirmed_at = updated_at WHERE review = 'selected';
+      `);
+    })();
+  }
+  const commentColumns = new Set((db.prepare('PRAGMA table_info(audio_group_comments)').all() as Array<{ name: string }>).map((column) => column.name));
+  if (!commentColumns.has('candidate_id')) {
+    db.transaction(() => db.exec(`
+      ALTER TABLE audio_group_comments ADD COLUMN candidate_id TEXT REFERENCES audio_candidates(id) ON DELETE SET NULL;
+      ALTER TABLE audio_group_comments ADD COLUMN position_seconds REAL;
+      ALTER TABLE audio_group_comments ADD COLUMN author_kind TEXT CHECK (author_kind IN ('user', 'ai'));
+      ALTER TABLE audio_group_comments ADD COLUMN completed_by TEXT CHECK (completed_by IN ('user', 'ai'));
+    `))();
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_audio_group_comments_candidate ON audio_group_comments(candidate_id) WHERE candidate_id IS NOT NULL');
   const groupColumns = new Set((db.prepare('PRAGMA table_info(audio_groups)').all() as Array<{ name: string }>).map((column) => column.name));
   if (!groupColumns.has('folder_id')) db.exec('ALTER TABLE audio_groups ADD COLUMN folder_id TEXT REFERENCES audio_folders(id) ON DELETE SET NULL');
   db.exec('CREATE INDEX IF NOT EXISTS idx_audio_groups_folder ON audio_groups(folder_id)');

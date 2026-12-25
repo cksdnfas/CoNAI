@@ -255,7 +255,7 @@ export function AudioCommentsDialog({ open, inline = false, group, canEdit, canD
     const text = draft.trim()
     if (!text) return
     void run(async () => {
-      await createAudioComment(group.id, text)
+      await createAudioComment(group.id, { text })
       setDraft((value) => value.trim() === text ? '' : value)
     })
   }
@@ -263,7 +263,7 @@ export function AudioCommentsDialog({ open, inline = false, group, canEdit, canD
     if (!editing) return
     const text = editing.text.trim()
     setEditing(null)
-    if (text && text !== comment.text) void run(() => updateAudioComment(group.id, comment.id, text))
+    if (text && text !== comment.text) void run(() => updateAudioComment(comment, text))
   }
   const tabs: Array<TextTabItem<AudioCommentStatus | 'all'>> = [{ value: 'pending', label: t({ ko: '대기', en: 'Pending' }), icon: Clock }, { value: 'completed', label: t({ ko: '완료', en: 'Completed' }), icon: CheckCheck }, { value: 'all', label: t({ ko: '전체', en: 'All' }), icon: List }]
 
@@ -280,7 +280,7 @@ export function AudioCommentsDialog({ open, inline = false, group, canEdit, canD
                 className="mt-0.5"
                 disabled={!canEdit}
                 checked={comment.status === 'completed'}
-                onCheckedChange={(checked) => void run(() => setAudioCommentStatus(group.id, comment, checked === true ? 'completed' : 'pending'))}
+                onCheckedChange={(checked) => void run(() => setAudioCommentStatus(comment, checked === true ? 'completed' : 'pending'))}
               />
               <div className="min-w-0 flex-1 space-y-1">
                 {editing?.id === comment.id ? (
@@ -315,7 +315,7 @@ export function AudioCommentsDialog({ open, inline = false, group, canEdit, canD
               {canEdit ? (
                 <div className="flex shrink-0 gap-0.5">
                   <IconButton variant="ghost" size="icon-xs" label={t({ ko: '수정', en: 'Edit' })} onClick={() => setEditing({ id: comment.id, text: comment.text })}><Pencil /></IconButton>
-                  {canDelete ? <Button variant="destructive-ghost" size="xs" onClick={() => void run(() => deleteAudioComment(group.id, comment.id))}>{t({ ko: '삭제', en: 'Delete' })}</Button> : null}
+                  {canDelete ? <Button variant="destructive-ghost" size="xs" onClick={() => void run(() => deleteAudioComment(comment))}>{t({ ko: '삭제', en: 'Delete' })}</Button> : null}
                 </div>
               ) : null}
             </li>
