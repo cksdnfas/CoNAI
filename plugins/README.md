@@ -378,7 +378,8 @@ The document runs with `sandbox allow-scripts`, may use inline scripts and style
 const settings = await api.storage.get('preferences'); // { key, value, revision }, nulls when absent
 await api.storage.set('preferences', { zoom: 2 }, settings.revision);
 // api.storage.delete(key, revision); stale revisions return HTTP 409.
-const unsubscribe = api.events.on('files.changed', event => refreshVisibleFiles(event.payload)); // payload { action: 'write'|'rename'|'move'|'delete'|'audio', ids }
+const unsubscribe = api.events.on('files.changed', event => refreshVisibleFiles(event.payload)); // payload { action: 'write'|'rename'|'move'|'delete'|'audio'|'tag', ids }
+// 'media.changed' sends { hashes, listChanged? } to readers. An empty hashes array signals a large batch.
 // 'job.status', 'audio.changed', 'posts.changed', queue/history/workflow events, 'resync', 'connection', or '*'.
 await api.navigation.open('/files'); // native navigation and unsaved-draft guard; an image page opened this way goes back to this plugin page
 ```

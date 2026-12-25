@@ -10,6 +10,7 @@ export type {
   GraphExecutionProgressEventPayload,
   GraphScheduleEventPayload,
   HistoryRecordEventPayload,
+  MediaChangedEventPayload,
   QueueJobEventPayload,
   QueueJobEventStatus,
   QueueJobProgressEventPayload,

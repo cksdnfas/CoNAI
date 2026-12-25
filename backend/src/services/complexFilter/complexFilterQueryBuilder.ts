@@ -235,6 +235,7 @@ export function buildComplexFilterQuery(
       im.height,
       im.thumbnail_path,
       im.rating_score,
+      im.postprocess_status,
       im.first_seen_date,
       im.metadata_updated_date,
       if.id as file_id,

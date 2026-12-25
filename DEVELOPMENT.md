@@ -44,7 +44,7 @@
 
 그래프 산출물 보존 정리는 진행 중인 Promise를 공유해 중복 실행하지 않는다. 종료 시 그래프 실행 큐가 멈춘 뒤 `drainGraphWorkflowOutputRetention()`이 예약 타이머와 진행 중인 정리를 마치고 나서 임시 파일·DB를 닫는다. ComfyUI 모델 썸네일 캐시는 서버 ID뿐 아니라 접속 주소도 키에 포함해 주소 변경 후 이전 서버의 이미지·없음 캐시를 재사용하지 않는다.
 
-생성 영상 최적화는 `GeneratedVideoOptimizationService.stopAndDrain()`으로 주기 타이머와 새 작업 인수를 멈추고 진행 중인 재생본 저장을 기다린다. 생성 큐 종료 후, 임시 파일·DB 정리 전에 호출한다. 대기 작업은 DB에 남아 다음 시작에 이어지며 원본은 변경하지 않는다. 진행 중인 FFmpeg를 강제 취소하지 않고 기존 전체 종료 시간 제한을 따른다.
+영상 최적화와 `applyToUpload`가 켜져 있으면 업로드 영상도 생성 영상과 같은 백그라운드 큐에서 원본을 보존한 채 재생본을 만들고, 저장을 마치면 `media.changed` SSE로 화면을 갱신한다. 종료 시 `GeneratedVideoOptimizationService.stopAndDrain()`으로 주기 타이머와 새 작업 인수를 멈추고 진행 중인 재생본 저장을 기다린다. 생성 큐 종료 후, 임시 파일·DB 정리 전에 호출한다. 대기 작업은 DB에 남아 다음 시작에 이어지며 원본은 변경하지 않는다. 진행 중인 FFmpeg를 강제 취소하지 않고 기존 전체 종료 시간 제한을 따른다.
 
 파일 감시기의 `stopWatcher()`는 오류 복구 타이머와 진행 중인 재시작 신호를 취소한다. 파일·백업 감시기는 `watcherLifecycleUtils.restartWatcherAfterDelay()`를 공유하고, `stopAll()`은 재시작 대기 중이라 감시기 레지스트리에서 잠시 빠진 폴더도 포함하므로 종료·비활성화 뒤 지연 재시작이 감시기를 다시 열지 않는다.
 

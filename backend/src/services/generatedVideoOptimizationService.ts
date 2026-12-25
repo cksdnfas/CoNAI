@@ -5,6 +5,7 @@ import { runtimePaths } from '../config/runtimePaths';
 import { settingsService } from './settingsService';
 import { VideoOptimizationService } from './videoOptimizationService';
 import { MediaPostprocessVisibilityService } from './mediaPostprocessVisibilityService';
+import { QueryCacheService } from './QueryCacheService';
 import { SystemMaintenanceLockService } from './systemMaintenanceLockService';
 
 type OptimizationJob = {
@@ -23,6 +24,10 @@ export class GeneratedVideoOptimizationService {
   private static stopped = false;
   private static timer: ReturnType<typeof setInterval> | undefined;
   private static readonly LEASE_MS = 5 * 60_000;
+  private static readonly PLAYBACK_CACHE_LIMIT = 2_000;
+  private static readonly PLAYBACK_CACHE_TTL_MS = 30_000;
+  private static readonly playbackCache = new Map<string, { outputPath: string | null; expiresAt: number }>();
+  private static playbackCacheDb?: typeof db;
 
   static start(): void {
     if (this.timer) return;
@@ -39,13 +44,15 @@ export class GeneratedVideoOptimizationService {
     await this.activeDrain;
   }
 
-  static async enqueue(compositeHash: string, sourcePath: string): Promise<void> {
+  static async enqueue(compositeHash: string, sourcePath: string, source: 'generated' | 'upload' = 'generated'): Promise<void> {
     const settings = settingsService.loadSettings().videoOptimization;
-    if (!settings.enabled || !settings.applyToGeneratedOutputs) return;
-    const stat = await fs.promises.stat(sourcePath);
+    if (!settings.enabled || (source === 'generated' ? !settings.applyToGeneratedOutputs : !settings.applyToUpload)) return;
+    const resolvedPath = path.resolve(sourcePath);
+    const stat = await fs.promises.stat(resolvedPath);
     db.prepare(`INSERT OR IGNORE INTO generated_video_optimizations
       (composite_hash, source_path, source_size, source_mtime, crf, audio_bitrate)
-      VALUES (?, ?, ?, ?, ?, ?)`).run(compositeHash, sourcePath, stat.size, stat.mtimeMs, settings.crf, settings.audioBitrateKbps);
+      VALUES (?, ?, ?, ?, ?, ?)`).run(compositeHash, resolvedPath, stat.size, stat.mtimeMs, settings.crf, settings.audioBitrateKbps);
+    this.playbackCache.delete(compositeHash);
     // Yield until registration/history publication has returned to the caller.
     setImmediate(() => this.kick());
   }
@@ -66,18 +73,38 @@ export class GeneratedVideoOptimizationService {
     if (!outputPath) return false;
     const relative = path.relative(this.outputDirectory(), outputPath);
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return false;
-    return await fs.promises.unlink(outputPath).then(() => true, (error: NodeJS.ErrnoException) => {
+    const removed = await fs.promises.unlink(outputPath).then(() => true, (error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return true;
       console.warn(`Could not remove generated video playback copy ${outputPath}:`, error);
       return false;
     });
+    // The database row has already been deleted when the caller removes its copy.
+    for (const [hash, cached] of this.playbackCache) {
+      if (cached.outputPath === outputPath) this.playbackCache.delete(hash);
+    }
+    return removed;
   }
 
   /** Only called after the caller has checked the media's access and active original file. */
   static getPlaybackPath(compositeHash: string): string | null {
+    if (this.playbackCacheDb !== db) {
+      this.playbackCache.clear();
+      this.playbackCacheDb = db;
+    }
+    const now = Date.now();
+    const cached = this.playbackCache.get(compositeHash);
+    if (cached && cached.expiresAt > now) return cached.outputPath;
+
     const row = db.prepare(`SELECT output_path FROM generated_video_optimizations
       WHERE composite_hash = ? AND status = 'completed'`).get(compositeHash) as { output_path: string | null } | undefined;
-    return row?.output_path && fs.existsSync(row.output_path) ? row.output_path : null;
+    const outputPath = row?.output_path && fs.existsSync(row.output_path) ? row.output_path : null;
+    if (cached) this.playbackCache.delete(compositeHash);
+    if (this.playbackCache.size >= this.PLAYBACK_CACHE_LIMIT) {
+      const oldest = this.playbackCache.keys().next().value;
+      if (oldest !== undefined) this.playbackCache.delete(oldest);
+    }
+    this.playbackCache.set(compositeHash, { outputPath, expiresAt: now + this.PLAYBACK_CACHE_TTL_MS });
+    return outputPath;
   }
 
   static playbackUrl(compositeHash: string, originalUrl: string): string {
@@ -107,6 +134,7 @@ export class GeneratedVideoOptimizationService {
     // Hashes are internal media identities; never use a supplied request path here.
     if (!/^[a-f0-9]+$/i.test(job.composite_hash)) {
       db.prepare("UPDATE generated_video_optimizations SET status = 'failed', last_error = 'Invalid media identity' WHERE composite_hash = ?").run(job.composite_hash);
+      this.playbackCache.delete(job.composite_hash);
       return;
     }
     // An expired worker must never overwrite/delete a newer worker's successful rendition.
@@ -121,31 +149,41 @@ export class GeneratedVideoOptimizationService {
     }, 30_000);
     heartbeat.unref();
     try {
+      const sourcePath = path.resolve(job.source_path);
       const isCurrent = async () => {
         const active = db.prepare(`SELECT 1 FROM image_files WHERE composite_hash = ?
-          AND original_file_path = ? AND file_status = 'active' LIMIT 1`).get(job.composite_hash, job.source_path);
-        const stat = await fs.promises.stat(job.source_path);
+          AND original_file_path = ? AND file_status = 'active' LIMIT 1`).get(job.composite_hash, sourcePath);
+        const stat = await fs.promises.stat(sourcePath);
         return Boolean(active) && stat.size === job.source_size && stat.mtimeMs === job.source_mtime;
       };
       if (!await isCurrent()) throw new Error('Original media changed or was removed');
-      const result = await VideoOptimizationService.transcodeToMp4(job.source_path, outputPath, {
-        crf: job.crf, audioBitrateKbps: job.audio_bitrate, logLabel: 'generated background copy',
+      const result = await VideoOptimizationService.transcodeToMp4(sourcePath, outputPath, {
+        crf: job.crf, audioBitrateKbps: job.audio_bitrate, logLabel: 'background playback copy',
       });
       if (!await isCurrent()) throw new Error('Original media changed during optimization');
       if (result.fileSize >= job.source_size) {
         await fs.promises.unlink(outputPath);
         db.prepare("UPDATE generated_video_optimizations SET status = 'skipped', lease_until = 0 WHERE composite_hash = ? AND attempts = ?").run(job.composite_hash, job.attempts);
+        this.playbackCache.delete(job.composite_hash);
         return;
       }
       const written = db.prepare(`UPDATE generated_video_optimizations SET status = 'completed', output_path = ?, lease_until = 0, last_error = NULL
         WHERE composite_hash = ? AND status = 'processing' AND attempts = ?`).run(outputPath, job.composite_hash, job.attempts);
-      if (!written.changes) await fs.promises.unlink(outputPath).catch(() => undefined);
+      this.playbackCache.delete(job.composite_hash);
+      if (!written.changes) {
+        await fs.promises.unlink(outputPath).catch(() => undefined);
+        return;
+      }
+      QueryCacheService.invalidateMetadataCache(job.composite_hash);
+      QueryCacheService.scheduleGalleryCacheInvalidation();
+      MediaPostprocessVisibilityService.notifyLibraryMediaChanged([job.composite_hash], { listChanged: true });
       MediaPostprocessVisibilityService.publishLinkedGenerationHistoryEvents([job.composite_hash]);
     } catch (error) {
       await fs.promises.unlink(outputPath).catch(() => undefined);
       db.prepare(`UPDATE generated_video_optimizations SET status = ?, lease_until = ?, last_error = ? WHERE composite_hash = ? AND attempts = ?`)
         .run(job.attempts >= 3 ? 'failed' : 'pending', Date.now() + 30_000,
           (error instanceof Error ? error.message : String(error)).slice(0, 1000), job.composite_hash, job.attempts);
+      this.playbackCache.delete(job.composite_hash);
       console.warn('Generated video optimization failed; original remains available:', error);
     } finally {
       clearInterval(heartbeat);

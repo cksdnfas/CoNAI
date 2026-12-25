@@ -3,7 +3,9 @@ import { Router, Request, Response } from 'express';
 import { uploadSingle, uploadMultiple } from '../../middleware/upload';
 import { asyncHandler } from '../../middleware/asyncHandler';
 import { requireEdit } from '../../middleware/authMiddleware';
-import { ImageProcessor } from '../../services/imageProcessor';
+import { db } from '../../database/init';
+import { ImageFileModel } from '../../models/Image/ImageFileModel';
+import { GeneratedVideoOptimizationService } from '../../services/generatedVideoOptimizationService';
 import { VideoProcessor } from '../../services/videoProcessor';
 import { BackgroundProcessorService } from '../../services/backgroundProcessorService';
 import { UploadResponse } from '../../types/image';
@@ -44,18 +46,35 @@ type ProcessedUploadData = {
 };
 
 async function processSavedUploadMedia(relativePath: string, mimeType: string) {
-  return BackgroundProcessorService.processSavedMediaFile(
-    path.join(UPLOAD_BASE_PATH, relativePath),
-    {
+  const resolvedPath = path.resolve(UPLOAD_BASE_PATH, relativePath);
+  let mediaProcessing;
+  try {
+    mediaProcessing = await BackgroundProcessorService.processSavedMediaFile(resolvedPath, {
       mimeType,
+      metadataMode: 'background',
       quiet: true,
-    },
-  );
+    });
+  } catch (error) {
+    // A postprocess hook can fail after registration has linked the original.
+    if (!ImageFileModel.findByPath(resolvedPath)?.composite_hash) {
+      await cleanupStoredUpload(UPLOAD_BASE_PATH, relativePath);
+    }
+    throw error;
+  }
+
+  if (isVideoFile(mimeType) && mediaProcessing.compositeHash) {
+    try {
+      await GeneratedVideoOptimizationService.enqueue(mediaProcessing.compositeHash, resolvedPath, 'upload');
+    } catch (error) {
+      console.warn('Could not schedule uploaded video optimization:', error);
+    }
+  }
+  return mediaProcessing;
 }
 
 async function processUploadFile(file: Express.Multer.File, imageSaveOptions: ReturnType<typeof parseUploadImageSaveOptions>): Promise<ProcessedUploadData> {
   if (isVideoFile(file.mimetype)) {
-    const processedVideo = await VideoProcessor.processVideo(file, UPLOAD_BASE_PATH);
+    const processedVideo = await VideoProcessor.processVideo(file, UPLOAD_BASE_PATH, { skipMetadata: true });
     return {
       filename: processedVideo.filename,
       originalPath: processedVideo.originalPath,
@@ -81,13 +100,18 @@ async function processUploadFile(file: Express.Multer.File, imageSaveOptions: Re
 }
 
 async function buildUploadResult(file: Express.Multer.File, imageSaveOptions: ReturnType<typeof parseUploadImageSaveOptions>) {
-  let processedData: ProcessedUploadData | null = null;
-
   try {
     await validateUploadedMediaFile(file);
-    processedData = await processUploadFile(file, imageSaveOptions);
+    const processedData = await processUploadFile(file, imageSaveOptions);
     const mimeType = processedData.mimeType || file.mimetype;
     const mediaProcessing = await processSavedUploadMedia(processedData.originalPath, mimeType);
+
+    if (mediaProcessing.compositeHash && (!processedData.width || !processedData.height)) {
+      const dimensions = db.prepare('SELECT width, height FROM media_metadata WHERE composite_hash = ?')
+        .get(mediaProcessing.compositeHash) as { width: number | null; height: number | null } | undefined;
+      if (dimensions?.width) processedData.width ||= dimensions.width;
+      if (dimensions?.height) processedData.height ||= dimensions.height;
+    }
 
     return {
       data: buildUploadResponseData({
@@ -99,11 +123,6 @@ async function buildUploadResult(file: Express.Multer.File, imageSaveOptions: Re
       originalPath: processedData.originalPath,
       compositeHash: mediaProcessing.compositeHash,
     };
-  } catch (error) {
-    if (processedData) {
-      await cleanupStoredUpload(UPLOAD_BASE_PATH, processedData.originalPath);
-    }
-    throw error;
   } finally {
     await cleanupTemporaryUploads([file]);
   }

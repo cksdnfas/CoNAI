@@ -1,6 +1,8 @@
 import path from 'path';
 import { db } from '../../database/init';
 import type { FileType } from '../../types/image';
+import { MediaPostprocessVisibilityService } from '../mediaPostprocessVisibilityService';
+import { QueryCacheService } from '../QueryCacheService';
 
 export interface ExistingMediaMetadataSummary {
   composite_hash: string;
@@ -62,7 +64,10 @@ export function findExistingMediaMetadataSummary(
 }
 
 export function linkMediaFileToHash(fileId: number, compositeHash: string): void {
-  db.prepare('UPDATE image_files SET composite_hash = ? WHERE id = ?').run(compositeHash, fileId);
+  const result = db.prepare('UPDATE image_files SET composite_hash = ? WHERE id = ?').run(compositeHash, fileId);
+  if (!result.changes) return;
+  QueryCacheService.scheduleGalleryCacheInvalidation();
+  MediaPostprocessVisibilityService.notifyLibraryMediaChanged([compositeHash], { listChanged: true });
 }
 
 export function markFileAsProcessingFailed(fileId: number, filePath: string, reason: string): void {

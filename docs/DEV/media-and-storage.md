@@ -61,6 +61,12 @@ Codex 프로젝트 홈과 Claude·Pi 프로젝트 세션은 기존 일반 채팅
 - 권한은 행이 아니라 파일에 있다. 채팅 첨부는 계속 첨부 ID와 소유 계정으로만 열리고 응답에 해시를 싣지 않는다.
 - 048을 처음 적용하기 직전에 `images.db`와 `user.db`를 `database/backups/before-unified-media/`에 한 번 백업한다. 실패하면 마이그레이션하지 않고 시작을 멈춘다. 이전 버전으로 돌아가려면 이 백업이 필요하다.
 
+라이브러리 업로드·생성·폴더 스캔으로 등록한 미디어는 파일을 저장하고 [linkMediaFileToHash](../../backend/src/services/background-media/mediaProcessingSupport.ts)로 해시를 연결하면 즉시 목록에 나온다. 기존 권한 안에서 `/api/images/:hash/*`로 원본과 썸네일을 열고 MCP·플러그인·파일함 복사에도 원본을 쓸 수 있다. `postprocess_status`는 백그라운드 메타데이터 추출과 자동 태깅의 진행 상태만 나타낸다. [isPostprocessSettled](../../backend/src/services/mediaPostprocessVisibilityService.ts)는 등록된 항목의 상태가 `ready`, `null` 또는 미지정일 때 완료로 본다.
+
+`feed_visibility = 'hide'`인 등급이 하나라도 있으면 [resolveImageFeedSafety](../../frontend/src/features/images/components/image-list/image-rating-safety.tsx)가 미평가 항목의 처리 중(`pending`) 또는 실패(`failed`) 상태에서 목록 미리보기만 임시로 흐리게 표시한다. 이때도 원본은 열 수 있다. 판정이 끝나면 `media.changed` SSE를 받아 열린 화면을 유지한 채 갱신한다. 숨김 등급으로 판정된 항목은 목록에서 제외하고 원본 요청에 403을 반환한다.
+
+[VideoProcessor.processVideo](../../backend/src/services/videoProcessor.ts)는 업로드 영상을 동기 인코딩 없이 원본 그대로 저장한다. [업로드 라우트](../../backend/src/routes/images/upload.routes.ts)는 등록 후 `GeneratedVideoOptimizationService.enqueue(hash, path, 'upload')`를 호출한다. `videoOptimization.enabled`와 `applyToUpload`가 켜져 있으면 [생성 영상과 같은 큐](../../backend/src/services/generatedVideoOptimizationService.ts)에서 H.264 MP4 재생본을 만들고 원본보다 작을 때만 `/api/images/:hash/file?variant=optimized`로 제공한다.
+
 ### 항목 도구
 
 라이브러리 항목과 파일함 파일에 쓰는 도구는 `frontend/src/features/item-tools/`와 아래 서비스를 공유한다. HTTP 계약과 권한은 [공용 연결 목록](../GUIDE/PLUGIN_DEVELOPMENT.md#현재-공용-연결-목록), 화면 규칙은 [프론트 구조](../../frontend/APP_ARCHITECTURE.md)에 있다.

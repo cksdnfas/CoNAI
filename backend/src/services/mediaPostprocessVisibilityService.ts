@@ -1,5 +1,7 @@
+import type { MediaChangedEventPayload } from '@conai/shared';
 import { db } from '../database/init';
 import { AutoTagsComposeService } from './autoTagsComposeService';
+import { publishRuntimeEvent } from './runtime-events/runtimeEventBus';
 import { settingsService } from './settingsService';
 
 type PendingPostprocessRow = {
@@ -28,7 +30,7 @@ function hasMediaMetadataColumn(columnName: string): boolean {
   }
 }
 
-function hasPostprocessStatusColumn(): boolean {
+export function hasPostprocessStatusColumn(): boolean {
   if (hasPostprocessStatusColumnCache === undefined) {
     hasPostprocessStatusColumnCache = hasMediaMetadataColumn('postprocess_status');
   }
@@ -43,6 +45,29 @@ function assertSafeSqlAlias(alias: string): void {
 }
 
 export class MediaPostprocessVisibilityService {
+  private static pendingMediaChanges?: { hashes: Set<string> | null; listChanged: boolean };
+
+  static notifyLibraryMediaChanged(hashes: Iterable<string>, options: { listChanged?: boolean } = {}): void {
+    const batch = this.pendingMediaChanges ?? { hashes: new Set<string>(), listChanged: false };
+    batch.listChanged ||= options.listChanged === true;
+    if (batch.hashes) {
+      for (const hash of hashes) {
+        batch.hashes.add(hash);
+        if (batch.hashes.size > 100) {
+          batch.hashes = null;
+          break;
+        }
+      }
+    }
+    if (this.pendingMediaChanges) return;
+    this.pendingMediaChanges = batch;
+    setImmediate(() => {
+      this.pendingMediaChanges = undefined;
+      const payload: MediaChangedEventPayload = { hashes: batch.hashes ? [...batch.hashes] : [], listChanged: batch.listChanged };
+      publishRuntimeEvent({ name: 'media.changed', topic: 'media', visibility: 'all', payload });
+    });
+  }
+
   private static scheduleGalleryCacheInvalidation(): void {
     try {
       const { QueryCacheService } = require('./QueryCacheService') as typeof import('./QueryCacheService');
@@ -75,21 +100,22 @@ export class MediaPostprocessVisibilityService {
     }
   }
 
-  static isReadyStatus(status: string | null | undefined): boolean {
-    return status === undefined || status === null || status === 'ready';
+  static isPostprocessSettled(record: { postprocess_status?: string | null } | null | undefined): boolean {
+    return !!record && (record.postprocess_status == null || record.postprocess_status === 'ready');
+  }
+
+  // Existing visibility callers can use media as soon as it is stored, even while enrichment runs.
+  static isReadyStatus(_status: string | null | undefined): boolean {
+    return true;
   }
 
   static isReadyRecord(record: { postprocess_status?: string | null } | null | undefined): boolean {
-    return !!record && this.isReadyStatus(record.postprocess_status);
+    return Boolean(record);
   }
 
   static buildReadyCondition(alias: string): string {
-    if (!hasPostprocessStatusColumn()) {
-      return '1 = 1';
-    }
-
     assertSafeSqlAlias(alias);
-    return `COALESCE(${alias}.postprocess_status, 'ready') = 'ready'`;
+    return '1 = 1';
   }
 
   static getImmediatePostprocessRequirements(autoTagsJson: string | null | undefined): ImmediatePostprocessRequirements {
@@ -149,6 +175,7 @@ export class MediaPostprocessVisibilityService {
       WHERE composite_hash = ?
     `).run(compositeHash);
     this.invalidateVisibilityCaches(compositeHash);
+    this.notifyLibraryMediaChanged([compositeHash], { listChanged: true });
     this.publishLinkedGenerationHistoryEvents([compositeHash]);
   }
 
@@ -183,6 +210,7 @@ export class MediaPostprocessVisibilityService {
     if (row.metadata_extraction_status !== 'completed' || requirements.hasPendingWork) {
       if (tagsChanged) {
         this.invalidateVisibilityCaches(compositeHash);
+        this.notifyLibraryMediaChanged([compositeHash], { listChanged: true });
         this.publishLinkedGenerationHistoryEvents([compositeHash]);
       }
       return false;
@@ -236,6 +264,7 @@ export class MediaPostprocessVisibilityService {
       this.invalidateVisibilityCaches(hash, { scheduleGallery: false });
     }
     this.scheduleGalleryCacheInvalidation();
+    this.notifyLibraryMediaChanged(releasedHashes, { listChanged: true });
     this.publishLinkedGenerationHistoryEvents(releasedHashes);
 
     return releasedHashes.length;
@@ -246,6 +275,7 @@ export class MediaPostprocessVisibilityService {
       metadata_updated_date = CURRENT_TIMESTAMP WHERE composite_hash = ? AND postprocess_status <> 'failed'`).run(compositeHash);
     if (result.changes || tagsChanged) {
       this.invalidateVisibilityCaches(compositeHash);
+      this.notifyLibraryMediaChanged([compositeHash], { listChanged: true });
       this.publishLinkedGenerationHistoryEvents([compositeHash]);
     }
   }
@@ -259,6 +289,7 @@ export class MediaPostprocessVisibilityService {
       WHERE composite_hash = ?`).run(status, status, compositeHash).changes > 0)();
     if (!changed) return false;
     this.invalidateVisibilityCaches(compositeHash);
+    this.notifyLibraryMediaChanged([compositeHash], { listChanged: true });
     this.publishLinkedGenerationHistoryEvents([compositeHash]);
     return true;
   }

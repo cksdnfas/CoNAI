@@ -414,13 +414,14 @@ test('trusted extensions preserve package, caller, explicit approval and externa
       assert.equal(artifactMedia.resolvePluginArtifactMedia(preview.token).absolutePath, libraryFile)
       assert.throws(() => artifactMedia.issuePluginArtifactMedia(connected.id, { artifactId: artifact.artifact_id }, bob))
       main.db.prepare("UPDATE media_items SET postprocess_status='pending' WHERE composite_hash=?").run(libraryHash)
-      assert.throws(() => artifactMedia.resolvePluginArtifactMedia(preview.token), /없거나/)
-      await assert.rejects(projectHost.resolvePluginWorkspaceMedia(libraryGrant.token), /사용할 수 없는/)
+      assert.equal(artifactMedia.resolvePluginArtifactMedia(preview.token).absolutePath, libraryFile)
+      assert.equal((await projectHost.resolvePluginWorkspaceMedia(libraryGrant.token)).filePath, libraryFile)
       main.db.prepare("UPDATE media_items SET postprocess_status='ready' WHERE composite_hash=?").run(libraryHash)
       const { RatingScoreModel } = await import('../src/models/RatingScore')
       const tier = RatingScoreModel.getAllTiers().find(item => item.min_score <= 1 && (item.max_score === null || item.max_score > 1))!
       try {
         RatingScoreModel.updateTier(tier.id, { feed_visibility: 'hide' })
+        assert.throws(() => artifactMedia.resolvePluginArtifactMedia(preview.token), /없거나/)
         await assert.rejects(projectHost.resolvePluginWorkspaceMedia(libraryGrant.token), /숨긴 미디어/)
       } finally { RatingScoreModel.updateTier(tier.id, { feed_visibility: tier.feed_visibility }) }
       main.db.prepare('DELETE FROM image_groups WHERE group_id=? AND composite_hash=?').run(groupId, libraryHash)

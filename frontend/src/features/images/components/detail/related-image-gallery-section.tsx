@@ -9,6 +9,7 @@ import { useImageViewModal } from '@/features/images/components/detail/image-vie
 import { prepareImageSourceState } from '@/features/images/image-source-navigation'
 import { useI18n } from '@/i18n'
 import { ImageListItem } from '@/features/images/components/image-list/image-list-item'
+import { useImageFeedSafety } from '@/features/images/components/image-list/use-image-feed-safety'
 import type { ImageRecord } from '@/types/image'
 import type { RelatedImageCardAspectRatio } from '@conai/shared'
 
@@ -57,9 +58,10 @@ export function RelatedImageGallerySection({
   const location = useLocation()
   const { t } = useI18n()
   const imageViewModal = useImageViewModal()
+  const safety = useImageFeedSafety({ items })
   const itemCompositeHashes = useMemo(
-    () => items.map((item) => item.composite_hash).filter((value): value is string => typeof value === 'string' && value.length > 0),
-    [items],
+    () => safety.visibleItems.map((item) => item.composite_hash).filter((value): value is string => typeof value === 'string' && value.length > 0),
+    [safety.visibleItems],
   )
   const cardAspectRatioValue = useMemo(() => getRelatedImageCardAspectRatioValue(cardAspectRatio), [cardAspectRatio])
 
@@ -120,22 +122,28 @@ export function RelatedImageGallerySection({
         </Alert>
       ) : null}
 
-      {!isLoading && !errorMessage && items.length > 0 ? (
+      {!isLoading && !errorMessage && safety.visibleItems.length > 0 ? (
         <div className="related-image-gallery-grid" style={gridStyle}>
-          {items.map((relatedImage) => (
+          {safety.visibleItems.map((relatedImage) => (
             <ImageListItem
               key={String(relatedImage.composite_hash ?? relatedImage.id)}
               image={relatedImage}
               href={relatedImage.composite_hash ? `/images/${relatedImage.composite_hash}` : undefined}
               gridItemAspectRatio={cardAspectRatioValue}
               onActivate={handleActivate}
-              renderPersistentOverlay={renderItemPersistentOverlay?.(relatedImage)}
+              blurPreview={safety.shouldBlurItemPreview(relatedImage)}
+              renderPersistentOverlay={(
+                <>
+                  {safety.renderItemPersistentOverlay(relatedImage)}
+                  {renderItemPersistentOverlay?.(relatedImage)}
+                </>
+              )}
             />
           ))}
         </div>
       ) : null}
 
-      {!isLoading && !errorMessage && items.length === 0 && emptyMessage ? (
+      {!isLoading && !errorMessage && safety.visibleItems.length === 0 && emptyMessage ? (
         <EmptyState size="compact" icon={SearchX} title={emptyMessage} />
       ) : null}
     </section>

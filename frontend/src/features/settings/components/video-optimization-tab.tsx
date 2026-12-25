@@ -41,7 +41,10 @@ export function VideoOptimizationTab({
     <RowGroup
       data-settings-group="video-optimization"
       className="scroll-mt-36"
-      heading={<>{t({ ko: '영상 저장', en: 'Video saving' })} <FieldInfo>{t({ ko: 'H.264 MP4로 저장하고, 원본 크기는 유지해. 원본은 따로 남기지 않아.', en: 'Save as H.264 MP4, keep the original dimensions, and do not keep a separate original copy.' })}</FieldInfo></>}
+      heading={<>{t({ ko: '영상 저장', en: 'Video saving' })} <FieldInfo>{t({
+        ko: '업로드하거나 생성한 영상은 원본을 보존하고 백그라운드에서 H.264 MP4 재생본을 만들어. 백업에서 가져오는 영상만 저장할 때 변환해.',
+        en: 'CoNAI keeps the originals of uploaded and generated videos and creates H.264 MP4 playback copies in the background. Only videos imported from backups are converted on save.',
+      })}</FieldInfo></>}
       actions={<SectionDirtyBadge dirty={hasChanges} />}
     >
       {videoOptimizationDraft ? (

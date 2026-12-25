@@ -62,7 +62,7 @@ test('group downloads preserve membership, file contents and independent request
     return result
   }
 
-  await t.test('selected exports fetch only selected member metadata and still apply visibility and readiness', async (t) => {
+  await t.test('selected exports load only selected members, include pending originals and exclude hidden ratings', async (t) => {
     const load = MediaMetadataModel.findByHashesWithFiles.bind(MediaMetadataModel)
     let loaded = 0
     t.mock.method(MediaMetadataModel, 'findByHashesWithFiles', (hashes: string[]) => { loaded += hashes.length; return load(hashes) })
@@ -75,7 +75,8 @@ test('group downloads preserve membership, file contents and independent request
     t.mock.method(ImageSafetyService, 'buildVisibleScoreCondition', (field: string) => `(${field} IS NULL OR ${field} < 90)`)
     db.prepare('UPDATE media_items SET rating_score = 99 WHERE composite_hash = ?').run(hash(3))
     const filtered = await track({ ...base, compositeHashes: [hash(1), hash(2), hash(3)] })
-    assert.equal(filtered.fileCount, 1)
+    assert.equal(filtered.fileCount, 2)
+    assert.deepEqual(new AdmZip(filtered.zipPath).getEntries().map((entry) => entry.getData().toString()).sort(), ['image-1', 'image-2'])
     db.prepare("UPDATE media_items SET postprocess_status = 'ready', rating_score = NULL").run()
     t.diagnostic('1004 group members, 2 selected members: 2 metadata records requested')
   })

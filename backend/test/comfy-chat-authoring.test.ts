@@ -411,7 +411,9 @@ test('comfy chat authoring: seed rule, check_comfy_workflow, editor operations',
     assert.equal((await fetch(mediaUrl, { headers: { 'If-None-Match': mediaResponse.headers.get('etag')! } })).status, 304)
     const libraryMediaUrl = `http://127.0.0.1:${proxyAddress.port}${saved.members[1].media_url}`
     db.prepare("UPDATE media_items SET postprocess_status = 'pending' WHERE composite_hash = ?").run(hash)
-    assert.equal((await fetch(libraryMediaUrl)).status, 404, 'library processing visibility is enforced')
+    const pendingMedia = await fetch(libraryMediaUrl)
+    assert.equal(pendingMedia.status, 200)
+    assert.deepEqual(Buffer.from(await pendingMedia.arrayBuffer()), source)
     db.prepare("UPDATE media_items SET postprocess_status = 'ready' WHERE composite_hash = ?").run(hash)
     const libraryMedia = await fetch(libraryMediaUrl)
     assert.equal(libraryMedia.status, 200)

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import type { GenerationQueueJobRecord } from '@/lib/api-image-generation-types'
-import type { ChatGenerationFinishedEventPayload, ChatGenerationUpdatedEventPayload, GraphExecutionEventPayload, GraphExecutionProgressEventPayload, HistoryRecordEventPayload, QueueJobEventPayload, QueueJobProgressEventPayload, RuntimeEventEnvelope, RuntimeJobHintPayload } from '@/lib/runtime-events-types'
+import type { ChatGenerationFinishedEventPayload, ChatGenerationUpdatedEventPayload, GraphExecutionEventPayload, GraphExecutionProgressEventPayload, HistoryRecordEventPayload, MediaChangedEventPayload, QueueJobEventPayload, QueueJobProgressEventPayload, RuntimeEventEnvelope, RuntimeJobHintPayload } from '@/lib/runtime-events-types'
+import { refreshLibraryLists } from '@/features/images/library-list-refresh'
 import { refreshChatGenerationQueries, refreshRuntimeQueryKeys, type ChatGenerationRefresh } from './chat-generation-query-updates'
 import type { CharactersChangedEventPayload, ChatThreadUpdatedEventPayload } from '@conai/shared'
 import { AUDIO_QUERY_KEY } from '@/lib/api-audio'
@@ -56,6 +57,9 @@ const PLUGINS_QUERY_KEY_PREFIX = PLUGINS_QUERY_KEY[0]
 const CHAT_ROUTINES_QUERY_KEY_PREFIX = CHAT_ROUTINES_QUERY_KEY[0]
 /** Debounce slot for an audio-only `files.changed`: the file-store queries whose key holds 'audio'. */
 const FILE_STORE_AUDIO_REFRESH = 'file-store:audio'
+const LIBRARY_LIST_PREFIXES = new Set<unknown>([
+  'home-images', 'group-images', 'images-search', 'group-cover-images', 'group-detail', 'group-file-counts',
+])
 
 type QueueListResponse = { success: boolean; records: GenerationQueueJobRecord[]; total: number }
 
@@ -190,6 +194,7 @@ export function useRuntimeEventQueryBridge() {
   const pendingProgressByJobIdRef = useRef(new Map<number, QueueJobProgressEventPayload>())
   const progressFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingPostChangesRef = useRef(new Map<number, string>())
+  const pendingMediaChangesRef = useRef({ hashes: new Set<string>(), allHashes: false, listChanged: false })
   const pendingAudioScopesRef = useRef(new Map<string, string>())
   const pendingCharacterChangesRef = useRef({ folderIds: new Set<number>(), settingIds: new Set<number>(), profileIds: new Set<number>() })
   const pendingGraphProgressIdsRef = useRef(new Set<number>())
@@ -231,6 +236,18 @@ export function useRuntimeEventQueryBridge() {
           flushGeneration()
           return
         }
+        if (prefix === 'library-media-refresh') {
+          const { hashes, allHashes, listChanged } = pendingMediaChangesRef.current
+          pendingMediaChangesRef.current = { hashes: new Set(), allHashes: false, listChanged: false }
+          if (listChanged) void refreshLibraryLists(queryClient, [], { keepOpen: true })
+          void queryClient.invalidateQueries({
+            refetchType: 'active',
+            predicate: ({ queryKey }) => queryKey[0] === 'image-detail'
+              ? allHashes || hashes.has(String(queryKey[1]))
+              : listChanged && LIBRARY_LIST_PREFIXES.has(queryKey[0]),
+          })
+          return
+        }
         const changes = prefix === POSTS_QUERY_KEY ? new Map(pendingPostChangesRef.current) : null
         if (changes) pendingPostChangesRef.current.clear()
         const audioScopes = prefix === AUDIO_QUERY_KEY ? new Map(pendingAudioScopesRef.current) : null
@@ -260,7 +277,7 @@ export function useRuntimeEventQueryBridge() {
           if (audioScopes?.size && !audioScopes.has('*')) {
             const kind = queryKey[1]
             if (kind === 'candidate') return audioScopes.has(String((state.data as { group_id?: string } | undefined)?.group_id))
-            if (kind === 'projects' || (kind === 'groups' && queryKey[2] === 'search')) return true
+            if (kind === 'projects' || kind === 'board' || (kind === 'groups' && queryKey[2] === 'search')) return true
             if (kind === 'groups' || kind === 'folders') return [...audioScopes.values()].includes(String(queryKey[2]))
             if (['group', 'orders', 'candidates', 'deleted-takes', 'chat-pending', 'comments'].includes(String(kind))) return audioScopes.has(String(queryKey[2]))
             return false
@@ -416,6 +433,20 @@ export function useRuntimeEventQueryBridge() {
         scheduleInvalidate([AUDIO_QUERY_KEY], 400)
         return
       }
+      case 'media.changed': {
+        const payload = envelope.payload as MediaChangedEventPayload
+        if (!Array.isArray(payload?.hashes)) return
+        const pending = pendingMediaChangesRef.current
+        pending.listChanged ||= payload.listChanged === true
+        if (!payload.hashes.length) {
+          pending.allHashes = true
+          pending.hashes.clear()
+        } else if (!pending.allHashes) {
+          for (const hash of payload.hashes) pending.hashes.add(hash)
+        }
+        scheduleInvalidate(['library-media-refresh'], 400)
+        return
+      }
       case 'files.changed': {
         const { action, ids } = envelope.payload as { action?: string; ids?: unknown }
         const playing = audioQueue.state.track
@@ -476,6 +507,9 @@ export function useRuntimeEventQueryBridge() {
       AUDIO_QUERY_KEY,
       HISTORY_QUERY_KEY_PREFIX,
       'image-detail',
+      ...LIBRARY_LIST_PREFIXES,
+      'home-images-total',
+      'groups-hierarchy-all',
       'codex-chat-history',
       'codex-chat-thread',
       'codex-chat-task',

@@ -338,7 +338,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 
 | Tool | 용도 | 도구 범위 |
 | --- | --- | --- |
-| `upload_image` | base64 이미지·영상 `data_url`을 라이브러리에 추가(웹 업로드와 같은 형식 허용 목록·시그니처·디코딩 검사). 이름과 그룹 ID/경로 선택 가능. 새 항목은 후처리가 끝날 때까지 `processing`이라 `get_image_metadata`·`get_media_download`는 잠시 뒤 다시 호출 | `organize` |
+| `upload_image` | base64 이미지·영상 `data_url`을 라이브러리에 추가(웹 업로드와 같은 형식 허용 목록·시그니처·디코딩 검사). 이름과 그룹 ID/경로 선택 가능. 등록 직후 `get_image_metadata`·`get_media_download`를 바로 호출할 수 있으며, `status: 'processing'`일 때는 메타데이터 추출과 자동 태깅이 백그라운드에서 이어짐 | `organize` |
 | `update_image_metadata` | 정지 이미지의 프롬프트·네거티브·모델·스텝·샘플러 수정(`null`은 지우기). `revision_conflict`가 나면 `get_image_metadata`로 다시 읽고 수정 | `organize` |
 | `tag_images` | 라이브러리 항목(`composite_hashes`)과 파일함 파일(`file_ids`)을 합쳐 최대 100개 자동 태깅. 항목별 태그 수·상위 태그 10개·등급과 실패 반환 (전체 신뢰도 맵은 `get_image_metadata`). 파일은 수정 권한이 필요하고 등급이 제한된 항목은 태그 대신 `rating_restricted: true` | `organize` |
 | `delete_images` | 사용자가 명시적으로 요청한 이미지·영상 최대 500개를 휴지통으로 이동. 복원용 `recycleBinEntries` 반환. 삭제 보호(휴지통)가 꺼져 있으면 거부 | `delete` |

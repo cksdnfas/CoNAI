@@ -28,6 +28,7 @@ import { fileTaggingKey, mediaTaggingState, runMediaTagging, runningMediaTagging
 import { MetadataExtractor } from './metadata';
 import { yieldToEventLoop } from './maintenance/libraryBatch';
 import { QueryCacheService } from './QueryCacheService';
+import { publishRuntimeEvent } from './runtime-events/runtimeEventBus';
 import { settingsService } from './settingsService';
 import { SystemMaintenanceLockService } from './systemMaintenanceLockService';
 import { VideoProcessor } from './videoProcessor';
@@ -369,6 +370,10 @@ function runTagging(target: TaggingTarget, tasks: TaggingTasks, priority: AiWork
     // Both leave rows outside the library alone.
     if (analysis.style?.length) saveMediaStyleVector(target.compositeHash, analysis.style);
     MediaPostprocessVisibilityService.finishAutoTagging(target.compositeHash);
+    if (getUserSettingsDb().prepare(`SELECT 1 FROM stored_file_entries
+      WHERE id = ? AND composite_hash = ? AND chat_owner_key IS NULL AND deleted_at IS NULL`).get(target.id, target.compositeHash)) {
+      publishRuntimeEvent({ name: 'files.changed', topic: 'files', visibility: 'all', payload: { action: 'tag', ids: [target.id] } });
+    }
     return { success: true, artist: tasks.kaloscope };
   });
 }

@@ -1,6 +1,6 @@
 import { db } from '../../database/init';
 import { ImageSafetyService } from '../../services/imageSafetyService';
-import { MediaPostprocessVisibilityService } from '../../services/mediaPostprocessVisibilityService';
+import { hasPostprocessStatusColumn, MediaPostprocessVisibilityService } from '../../services/mediaPostprocessVisibilityService';
 import type { FileType } from '../../types/image';
 import { buildInGroupsSql } from '../../utils/groupExclusion';
 import { sqlSortDirection } from '../../utils/sqlSort';
@@ -24,18 +24,10 @@ export interface MediaVisibilityGuardRecord {
   postprocess_status?: string | null;
 }
 
-// Older databases created the column through an ALTER that never ran, so mirror the
-// probe MediaPostprocessVisibilityService already does instead of hard-coding it.
-let visibilityGuardColumnsCache: string | undefined;
 function getVisibilityGuardColumns(): string {
-  if (visibilityGuardColumnsCache === undefined) {
-    const hasPostprocessStatus = MediaPostprocessVisibilityService.buildReadyCondition('mm') !== '1 = 1';
-    visibilityGuardColumnsCache = hasPostprocessStatus
-      ? 'composite_hash, thumbnail_path, rating_score, postprocess_status'
-      : 'composite_hash, thumbnail_path, rating_score';
-  }
-
-  return visibilityGuardColumnsCache;
+  return hasPostprocessStatusColumn()
+    ? 'composite_hash, thumbnail_path, rating_score, postprocess_status'
+    : 'composite_hash, thumbnail_path, rating_score';
 }
 
 const ACTIVE_FILE_WITH_METADATA_SELECT = `
@@ -94,6 +86,7 @@ const COMPACT_METADATA_COLUMNS = `
     mm.height,
     mm.thumbnail_path,
     mm.rating_score,
+    mm.postprocess_status,
     mm.first_seen_date,
     mm.metadata_updated_date`;
 
@@ -265,7 +258,7 @@ export class MediaMetadataFileQueries {
   }
 
   /**
-   * Count every visible, post-processed media row that still has an active file.
+   * Count every visible media row that still has an active file.
    *
    * Exposed on its own so the route layer can serve the home feed total from
    * QueryCacheService and keep it off the first-page critical path.

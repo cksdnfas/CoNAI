@@ -1,5 +1,6 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type ChangeEvent } from 'react'
+import { refreshLibraryLists } from '@/features/images/library-list-refresh'
 import { useI18n } from '@/i18n'
 import { formatFileSize } from '@/lib/format-size'
 import {
@@ -64,6 +65,7 @@ export function useUploadPageUploadFlow({
   showSnackbar: (input: { message: string; tone: 'info' | 'error' }) => void
 }) {
   const { t, formatNumber } = useI18n()
+  const queryClient = useQueryClient()
   const [uploadFiles, setUploadFiles] = useState<File[]>([])
   const [uploadResult, setUploadResult] = useState<UploadBatchResult | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -206,6 +208,7 @@ export function useUploadPageUploadFlow({
             },
           }, imageSaveOptions)
           uploaded.push(...result.uploaded)
+          if (result.uploaded.length > 0 && batch !== batches.at(-1)) void refreshLibraryLists(queryClient, [])
           failed.push(...result.failed)
           result.succeededIndexes.forEach((index) => {
             const file = batch[index]
@@ -245,6 +248,7 @@ export function useUploadPageUploadFlow({
         failed_count: failed.length,
       }
       setUploadResult(result)
+      if (uploaded.length > 0) void refreshLibraryLists(queryClient, [])
       updateProgress({ phase: 'done', processedFiles: sendableFileCount, percent: 100 })
 
       if (result.successful === 0 && firstRequestError) {

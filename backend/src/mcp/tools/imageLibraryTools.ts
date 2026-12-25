@@ -69,7 +69,7 @@ function imageSummary(context: McpRequestContext, image: ImageMetadataRecord) {
 export function registerImageLibraryTools(server: McpServer, context: McpRequestContext): void {
   server.registerTool(
     'upload_image',
-    { description: 'Save media to the library; requires content.edit. Returns hash, status and optional download. If processing, retry get_image_metadata/get_media_download, not upload; temporary not-found is expected. Invalid format: supply a supported image/video data URL.', inputSchema: z.object({
+    { description: 'Save a supported image or video data URL to the library. Requires content.edit. Returns hash, status and optional download. You can query and download permitted media immediately. A status of "processing" means metadata extraction and automatic tagging run in the background.', inputSchema: z.object({
       data_url: z.string().regex(/^data:(?:image|video)\/[a-z0-9.+-]+;base64,[\s\S]+$/i).describe('Base64 image/* or video/* data URL; request security enforces the 50 MiB decoded media limit'),
       name: z.string().trim().min(1).regex(/^[^\\/:*?"<>|\u0000-\u001f\u007f]+$/).optional().describe('Optional filename, normalized by the library filename helper; the extension is chosen from the MIME type'),
       group_id: z.number().int().positive().optional().describe('Existing custom image group ID; omit both group fields to leave the upload ungrouped'),
@@ -82,7 +82,7 @@ export function registerImageLibraryTools(server: McpServer, context: McpRequest
         const groupId = resolveMcpTargetGroup(group_id, group_path) ?? null;
         const compositeHash = await saveMediaBytesToLibrary({ ...media, name, groupId });
         const metadata = MediaMetadataModel.findByHash(compositeHash);
-        const status = MediaPostprocessVisibilityService.isReadyRecord(metadata) ? 'ready' : 'processing';
+        const status = MediaPostprocessVisibilityService.isPostprocessSettled(metadata) ? 'ready' : 'processing';
         const canDownload = context.baseUrl && metadata && !ImageSafetyService.isHidden(metadata.rating_score)
           && await mediaWithinContextRating(context, compositeHash);
         const download = canDownload
@@ -94,7 +94,7 @@ export function registerImageLibraryTools(server: McpServer, context: McpRequest
           status,
           download,
           ...(status === 'processing' ? {
-            next_step: 'Background processing is still running. Retry get_image_metadata and get_media_download shortly; a temporary not found response is not an upload failure. Do not re-upload.',
+            next_step: 'Use get_image_metadata or get_media_download now. Metadata and automatic tags may still be incomplete. Do not re-upload.',
           } : {}),
         });
       } catch (error) {

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import sharp from 'sharp';
+import type { HistoryRecordEventPayload } from '@conai/shared';
 
 test('generated previews precede enrichment and video copies preserve the original identity', { timeout: 60_000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'conai-generated-media-'));
@@ -23,7 +24,7 @@ test('generated previews precede enrichment and video copies preserve the origin
   t.mock.method(settingsService, 'loadSettings', () => ({ ...settings,
     tagger: { ...settings.tagger, enabled: false },
     kaloscope: { ...settings.kaloscope, enabled: false },
-    videoOptimization: { ...settings.videoOptimization, enabled: true, applyToGeneratedOutputs: true },
+    videoOptimization: { ...settings.videoOptimization, enabled: true, applyToGeneratedOutputs: true, applyToUpload: true },
   }));
   const { BackgroundQueueService } = await import('../src/services/backgroundQueue');
   const { MetadataExtractor } = await import('../src/services/metadata');
@@ -53,7 +54,7 @@ test('generated previews precede enrichment and video copies preserve the origin
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   });
 
-  await t.test('history and thumbnail exist while metadata is blocked, hashing runs once, and readiness emits a refresh', async () => {
+  await t.test('history and thumbnail are immediately visible, hashing runs once, and registration and enrichment both emit refreshes', async () => {
     let release!: () => void;
     const barrier = new Promise<void>((resolve) => { release = resolve; });
     let started = false;
@@ -73,14 +74,21 @@ test('generated previews precede enrichment and video copies preserve the origin
       assert.equal(record.postprocess_status, 'pending');
       assert.ok(record.actual_composite_hash);
       assert.equal(hashes.mock.callCount(), 1);
-      assert.equal(MediaMetadataFileQueries.findByHashWithFile(record.actual_composite_hash!), null);
-      const preview = MediaMetadataFileQueries.findByHashWithFile(record.actual_composite_hash!, { includePending: true });
+      const hash = record.actual_composite_hash;
+      const preview = MediaMetadataFileQueries.findByHashWithFile(hash);
+      assert.equal(preview?.postprocess_status, 'pending');
       assert.ok(preview.thumbnail_path);
-      const eventCount = events.length;
+      const assertRefresh = async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        const batch = events.splice(0);
+        assert.deepEqual(batch.find((event) => event.name === 'media.changed')?.payload, { hashes: [hash], listChanged: true });
+        assert.ok(batch.some(({ name, payload }) => name === 'history.record.status' && (payload as HistoryRecordEventPayload).composite_hash === hash));
+      };
+      await assertRefresh();
       release();
       await waitFor(() => !BackgroundQueueService.getQueueStatus().processing);
-      assert.ok(MediaMetadataFileQueries.findByHashWithFile(record.actual_composite_hash!));
-      assert.ok(events.slice(eventCount).some((event) => event.name === 'history.record.status'));
+      assert.equal(MediaMetadataFileQueries.findByHashWithFile(hash)?.postprocess_status, 'ready');
+      await assertRefresh();
     } finally {
       release();
       await waitFor(() => !BackgroundQueueService.getQueueStatus().processing);
@@ -89,9 +97,9 @@ test('generated previews precede enrichment and video copies preserve the origin
     }
   });
 
-  await t.test('optimization is detached, leased, and never replaces the canonical original', async () => {
-    const hash = 'b8'.repeat(32);
-    const original = path.join(root, 'uploads', 'original.mp4');
+  const checkOptimization = async (source: 'generated' | 'upload') => {
+    const hash = (source === 'generated' ? 'b8' : 'b9').repeat(32);
+    const original = path.join(root, 'uploads', `${source}.mp4`);
     fs.writeFileSync(original, Buffer.alloc(128, 1));
     const folder = main.db.prepare('SELECT id FROM watched_folders LIMIT 1').get() as { id: number };
     main.db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash);
@@ -109,18 +117,20 @@ test('generated previews precede enrichment and video copies preserve the origin
     });
     const state = () => main.db.prepare('SELECT status FROM generated_video_optimizations WHERE composite_hash = ?').get(hash) as { status: string };
     try {
-      await optimization.enqueue(hash, original);
+      await optimization.enqueue(hash, original, source);
       await waitFor(() => started);
       assert.equal(state().status, 'processing');
       assert.equal(optimization.getPlaybackPath(hash), null);
       assert.deepEqual(fs.readFileSync(original), Buffer.alloc(128, 1));
       release();
       await waitFor(() => state().status === 'completed');
-      assert.ok(optimization.getPlaybackPath(hash));
+      const playback = optimization.getPlaybackPath(hash);
+      assert.ok(playback);
+      assert.deepEqual(fs.readFileSync(playback), Buffer.alloc(32, 2));
       assert.equal(optimization.playbackUrl(hash, '/owner/file'), '/owner/file?variant=optimized');
       assert.deepEqual(fs.readFileSync(original), Buffer.alloc(128, 1));
       assert.equal((main.db.prepare('SELECT composite_hash FROM image_files WHERE original_file_path = ?').get(original) as { composite_hash: string }).composite_hash, hash);
-      await optimization.enqueue(hash, original);
+      await optimization.enqueue(hash, original, source);
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(transcode.mock.callCount(), 1, 're-registering does not transcode the same media again');
     } finally {
@@ -128,7 +138,9 @@ test('generated previews precede enrichment and video copies preserve the origin
       await waitFor(() => state().status !== 'processing');
       transcode.mock.restore();
     }
-  });
+  };
+  await t.test('optimization is detached, leased, and never replaces the generated original', () => checkOptimization('generated'));
+  await t.test('upload optimization creates a playback copy and preserves the uploaded original', () => checkOptimization('upload'));
 
   await t.test('an interrupted video job resumes and encoding failure never removes its original', async () => {
     const hash = 'c9'.repeat(32);

@@ -5,10 +5,7 @@ import sharp from 'sharp';
 import ffmpegPath from 'ffmpeg-static';
 import { MediaProcessError, runMediaProcess } from '../utils/mediaProcess';
 const ffprobeStatic = require('ffprobe-static');
-import { settingsService } from './settingsService';
-import { VideoOptimizationService } from './videoOptimizationService';
-import { copyFileWithHash, generateBufferHash, generateFileHash } from '../utils/fileHash';
-import { randomUUID } from 'crypto';
+import { copyFileWithHash, generateBufferHash } from '../utils/fileHash';
 import { getDateFolder, normalizeRelativePath } from '../utils/mediaStoragePaths';
 import { exclusiveWrites, writeMediaFileWithUniqueName } from '../utils/mediaFileNames';
 
@@ -291,102 +288,52 @@ export class VideoProcessor {
    * - 브라우저 네이티브 컨트롤 제공
    */
 
-  /**
-   * 메인 동영상 처리 함수
-   * 메타데이터 추출 후 원본 비디오를 썸네일로 사용 (HTML5 <video> 재생)
-   */
+  /** 라이브러리 업로드는 등록 단계에서 영상 정보를 추출하므로 원본만 저장한다. */
   static async processVideo(
     file: Express.Multer.File,
     baseUploadPath: string,
-    thumbnailOptions?: ThumbnailOptions
+    options?: ThumbnailOptions & { skipMetadata?: boolean }
   ): Promise<ProcessedVideo> {
     let tempFilePath: string | undefined;
     let storedFilePath: string | undefined;
 
     try {
-      // FFmpeg 사용 가능 확인 (메타데이터 추출용)
-      const ffmpegAvailable = await this.checkFFmpegAvailable();
-      if (!ffmpegAvailable) {
+      if (!options?.skipMetadata && !await this.checkFFmpegAvailable()) {
         throw new Error('FFmpeg is not available. Please install FFmpeg to process videos.');
       }
 
-      const videoOptimizationSettings = settingsService.loadSettings().videoOptimization;
-      const shouldOptimizeVideo = videoOptimizationSettings.enabled && videoOptimizationSettings.applyToUpload;
-
-      const sourceExtension = path.extname(file.originalname) || '.mp4';
-
-      // 폴더 구조 생성 (videos/YYYY-MM-DD/Origin/)
       const folders = await this.createUploadFolders(baseUploadPath);
-
-      // Stored by the upload-name pattern (settings › 파일 이름) with the extension of what is kept: `.mp4` when an
-      // optimized encode replaces the source. The write never replaces an existing file.
-      const place = (extension: string, write: (target: string) => Promise<void>) => writeMediaFileWithUniqueName(
-        { directory: folders.originFolder, extension, kind: 'upload', originalName: file.originalname }, write);
-      // Only the optimizer's staging folder comes from this; the stored name is chosen by `place`.
-      const targetBasePath = path.join(folders.originFolder, 'upload');
-      let finalPath = '';
-      // Known while the bytes pass through unchanged; an optimized file is hashed after it is written.
-      let fileHash: string | null = null;
-
-      // diskStorage: 임시 파일 사용 또는 memoryStorage 버퍼 임시 저장
+      const destination = {
+        directory: folders.originFolder,
+        extension: path.extname(file.originalname) || '.mp4',
+        kind: 'upload',
+        originalName: file.originalname,
+      } as const;
+      let fileHash!: string;
       if (file.path) {
         tempFilePath = file.path;
-        if (shouldOptimizeVideo) {
-          const optimizationResult = await VideoOptimizationService.persistWithFallback(file.path, targetBasePath, sourceExtension, {
-            crf: videoOptimizationSettings.crf,
-            audioBitrateKbps: videoOptimizationSettings.audioBitrateKbps,
-            logLabel: 'upload',
-          }, place);
-          finalPath = optimizationResult.outputPath;
-          storedFilePath = finalPath;
-        } else {
-          const sourcePath = file.path;
-          finalPath = await place(sourceExtension, async (target) => {
-            fileHash = await copyFileWithHash(sourcePath, target, { flags: 'wx' });
-          });
-          storedFilePath = finalPath;
-        }
+        storedFilePath = await writeMediaFileWithUniqueName(destination, async (target) => {
+          fileHash = await copyFileWithHash(file.path, target, { flags: 'wx' });
+        });
       } else if (file.buffer) {
-        if (shouldOptimizeVideo) {
-          const stagedInputPath = path.join(folders.originFolder, `.conai-${randomUUID()}.source${sourceExtension}`);
-          tempFilePath = stagedInputPath;
-          await fs.promises.writeFile(stagedInputPath, file.buffer);
-          const optimizationResult = await VideoOptimizationService.persistWithFallback(stagedInputPath, targetBasePath, sourceExtension, {
-            crf: videoOptimizationSettings.crf,
-            audioBitrateKbps: videoOptimizationSettings.audioBitrateKbps,
-            logLabel: 'upload',
-          }, place);
-          finalPath = optimizationResult.outputPath;
-          storedFilePath = finalPath;
-        } else {
-          finalPath = await place(sourceExtension, exclusiveWrites.bytes(file.buffer));
-          storedFilePath = finalPath;
-          fileHash = generateBufferHash(file.buffer);
-        }
+        storedFilePath = await writeMediaFileWithUniqueName(destination, exclusiveWrites.bytes(file.buffer));
+        fileHash = generateBufferHash(file.buffer);
       } else {
         throw new Error('No file data available (neither path nor buffer)');
       }
 
-      // 메타데이터 추출
-      console.log('📊 Extracting video metadata...');
-      const metadata = await this.extractMetadata(finalPath);
-      console.log(`✅ Video metadata: ${metadata.duration}s, ${metadata.width}x${metadata.height}, ${metadata.video_codec}`);
-
-      // MD5 파일 해시 생성
-      console.log('🔐 Generating file hash...');
-      fileHash ??= await generateFileHash(finalPath);
-      console.log(`✅ File hash: ${fileHash}`);
-
-      const finalStat = await fs.promises.stat(finalPath);
-
-      // 메타데이터 업데이트
+      const metadata: VideoMetadata = options?.skipMetadata
+        ? {
+          width: 0, height: 0, duration: 0, fps: 0, bitrate: 0,
+          video_codec: 'unknown', audio_codec: null, format: 'unknown', extractedAt: new Date().toISOString(),
+        }
+        : await this.extractMetadata(storedFilePath);
       metadata.thumbnail_type = 'video-original';
-
-      const finalFilename = path.basename(finalPath);
-      const relativeOriginal = normalizeRelativePath(finalPath, baseUploadPath);
+      const finalStat = await fs.promises.stat(storedFilePath);
+      const relativeOriginal = normalizeRelativePath(storedFilePath, baseUploadPath);
 
       return {
-        filename: finalFilename,
+        filename: path.basename(storedFilePath),
         originalPath: relativeOriginal,
         thumbnailPath: relativeOriginal, // 썸네일 = 저장된 비디오 경로
         width: metadata.width,

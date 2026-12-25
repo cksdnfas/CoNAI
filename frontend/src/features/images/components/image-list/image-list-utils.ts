@@ -46,7 +46,7 @@ export function getImageListPreviewUrl(image: ImageRecord): string | null {
     }
 
     if (image.composite_hash) {
-      return withPluginLendWindow(`/api/images/${image.composite_hash}/file`)
+      return withPluginLendWindow(image.image_url || `/api/images/${image.composite_hash}/file`)
     }
 
     return image.image_url || image.thumbnail_url || null

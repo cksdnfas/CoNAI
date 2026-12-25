@@ -48,6 +48,13 @@ function getImageFeedSafetyKey(image: ImageRecord) {
   return String(image.composite_hash ?? image.id)
 }
 
+type ImageFeedSafetyEntry = {
+  score: ImageRecord['rating_score']
+  postprocessStatus: string | null
+  isProcessing: boolean
+  safety: ResolvedImageFeedSafety
+}
+
 /** Reuse the same feed safety resolution across Home and Group image lists. */
 export function useImageFeedSafety({
   items,
@@ -87,20 +94,23 @@ export function useImageFeedSafety({
   // "객체"를 재사용해야 아래 오버레이 캐시가 identity 비교만으로 기존 엘리먼트를 유지할 수 있다.
   const safetyCacheRef = useRef<{
     tiers: RatingTierRecord[] | null | undefined
-    entries: Map<string, { score: number | null | undefined; safety: ResolvedImageFeedSafety }>
+    entries: Map<string, ImageFeedSafetyEntry>
   }>({ tiers: undefined, entries: new Map() })
 
   const itemSafetyById = useMemo(() => {
     const cache = safetyCacheRef.current
-    const previousEntries = cache.tiers === ratingTiersQuery.data ? cache.entries : new Map()
-    const nextEntries = new Map<string, { score: number | null | undefined; safety: ResolvedImageFeedSafety }>()
+    const previousEntries = cache.tiers === ratingTiersQuery.data ? cache.entries : undefined
+    const nextEntries = new Map<string, ImageFeedSafetyEntry>()
     const safetyById = new Map<string, ResolvedImageFeedSafety>()
     for (const image of items) {
       const key = getImageFeedSafetyKey(image)
-      const cached = nextEntries.get(key) ?? previousEntries.get(key)
+      const cached = nextEntries.get(key) ?? previousEntries?.get(key)
+      const postprocessStatus = image.postprocess_status ?? null
+      const isProcessing = Boolean(image.is_processing)
       const entry = cached && cached.score === image.rating_score
+        && cached.postprocessStatus === postprocessStatus && cached.isProcessing === isProcessing
         ? cached
-        : { score: image.rating_score, safety: resolveImageFeedSafety(image, ratingTiersQuery.data) }
+        : { score: image.rating_score, postprocessStatus, isProcessing, safety: resolveImageFeedSafety(image, ratingTiersQuery.data) }
       nextEntries.set(key, entry)
       safetyById.set(key, entry.safety)
     }

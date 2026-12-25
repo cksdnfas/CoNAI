@@ -80,7 +80,7 @@ function buildBaseImageWithFileView(image: any) {
     ? `?v=${encodeURIComponent(image.metadata_updated_date)}`
     : '';
 
-  return {
+  const base = {
     ...image,
     id: image.file_id || image.id,
     is_processing: isProcessing,
@@ -92,13 +92,14 @@ function buildBaseImageWithFileView(image: any) {
       : `${imageMediaBaseUrl}/file`,
     groups: image.groups || [],
   };
+  if (image.composite_hash && image.mime_type?.startsWith('video/')) {
+    base.image_url = GeneratedVideoOptimizationService.playbackUrl(image.composite_hash, base.image_url);
+  }
+  return base;
 }
 
 export function enrichImageWithFileView(image: any) {
   const base = buildBaseImageWithFileView(image);
-  if (image.composite_hash && image.mime_type?.startsWith('video/')) {
-    base.image_url = GeneratedVideoOptimizationService.playbackUrl(image.composite_hash, base.image_url);
-  }
   const enriched = {
     ...base,
 
@@ -162,6 +163,7 @@ export function enrichCompactImageWithFileView(image: any) {
     height: image.height,
     thumbnail_path: image.thumbnail_path,
     rating_score: image.rating_score,
+    postprocess_status: image.postprocess_status ?? null,
     first_seen_date: image.first_seen_date,
     metadata_updated_date: image.metadata_updated_date,
     file_id: image.file_id,

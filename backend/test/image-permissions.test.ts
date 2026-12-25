@@ -522,7 +522,7 @@ test('permissions: independent pages, features, migration, grants, scopes and ro
     const other = addHistory(adminId)
     assert.equal(await status(`/api/generation-history/${own}`, accountId), 200)
     for (const suffix of ['', '/file', '/thumbnail', '/image']) assert.equal(await status(`/api/generation-history/${other}${suffix}`, accountId), 403, suffix)
-    // An owner preview is available before public metadata/tagging finishes; no gallery access is widened.
+    // History ownership and library read access are independent of metadata and tagging progress.
     const hash = 'a7'.repeat(24)
     const originalPath = path.join(root, 'uploads', 'permission.png')
     const previewFolder = main.db.prepare('SELECT id FROM watched_folders LIMIT 1').get() as { id: number }
@@ -535,13 +535,21 @@ test('permissions: independent pages, features, migration, grants, scopes and ro
       assert.equal(await status(`/api/generation-history/${own}${suffix}`, accountId), 200, `owner pending ${suffix}`)
       assert.equal(await status(`/api/generation-history/${own}${suffix}`, adminId), 200, `admin pending ${suffix}`)
     }
-    for (const suffix of ['', '/file', '/thumbnail']) assert.equal(await status(`/api/images/${hash}${suffix}`, accountId), 404, `public pending ${suffix}`)
     const { HistoryQueryRepository } = await import('../src/repositories/history/HistoryQueryRepository')
     const { MediaMetadataFileQueries } = await import('../src/models/Image/MediaMetadataFileQueries')
     const { findImagesByGroupQuery } = await import('../src/models/GroupImageQueries')
     const previewGroupId = Number(main.db.prepare("INSERT INTO groups (name) VALUES ('pending-preview-test')").run().lastInsertRowid)
     main.db.prepare('INSERT INTO image_groups (group_id, composite_hash) VALUES (?, ?)').run(previewGroupId, hash)
     const { MediaPostprocessVisibilityService: visibility } = await import('../src/services/mediaPostprocessVisibilityService')
+    const assertLibraryAccess = async (expected: 'pending' | 'ready' | 'failed') => {
+      const media = MediaMetadataFileQueries.findByHashWithFile(hash)
+      assert.equal(media?.postprocess_status, expected)
+      assert.equal(visibility.isPostprocessSettled(media), expected === 'ready')
+      assert.equal(findImagesByGroupQuery(previewGroupId).total, 1)
+      for (const suffix of ['', '/file', '/thumbnail']) {
+        assert.equal(await status(`/api/images/${hash}${suffix}`, accountId), 200, `library ${expected} ${suffix}`)
+      }
+    }
     const { settingsService } = await import('../src/services/settingsService')
     const settings = settingsService.loadSettings()
     const settingsMock = t.mock.method(settingsService, 'loadSettings', () => ({ ...settings,
@@ -550,27 +558,23 @@ test('permissions: independent pages, features, migration, grants, scopes and ro
     }))
     try {
       assert.equal(HistoryQueryRepository.findAllWithMetadata({ ids: [own] })[0].actual_composite_hash, hash)
-      assert.equal(MediaMetadataFileQueries.findByHashWithFile(hash), null)
-      assert.equal(findImagesByGroupQuery(previewGroupId).total, 0)
+      await assertLibraryAccess('pending')
       assert.equal(visibility.markReadyIfNoPendingImmediateWork(hash), false)
       main.db.prepare('UPDATE media_items SET auto_tags = ? WHERE composite_hash = ?').run(JSON.stringify({ tagger: { status: 'success' } }), hash)
       assert.equal(visibility.markReadyIfNoPendingImmediateWork(hash), false, 'tagging must not release unfinished metadata')
       assert.equal(visibility.markReadyRowsWithoutPendingImmediateWork(), 0, 'scheduler release must respect metadata too')
       visibility.finishMetadataExtraction(hash, 'completed')
       assert.equal(visibility.markReadyIfNoPendingImmediateWork(hash), true)
-      assert.equal(await status(`/api/images/${hash}`, accountId), 200)
-      assert.equal(await status(`/api/images/${hash}/thumbnail`, accountId), 200)
-      assert.equal(findImagesByGroupQuery(previewGroupId).total, 1)
+      await assertLibraryAccess('ready')
       visibility.finishMetadataExtraction(hash, 'failed')
       assert.equal(await status(`/api/generation-history/${own}/image`, accountId), 200, 'enrichment failure preserves the owner result')
-      assert.equal(await status(`/api/images/${hash}`, accountId), 404, 'failed enrichment stays out of public views')
-      assert.equal(findImagesByGroupQuery(previewGroupId).total, 0)
+      await assertLibraryAccess('failed')
       assert.equal(HistoryQueryRepository.findById(own)?.generation_status, 'completed')
       visibility.finishMetadataExtraction(hash, 'completed')
       main.db.prepare('UPDATE media_items SET auto_tags = ? WHERE composite_hash = ?').run(JSON.stringify({ tagger: { status: 'failed' } }), hash)
-      assert.equal(visibility.markReadyIfNoPendingImmediateWork(hash), false, 'failed rating/tag extraction is not public readiness')
+      assert.equal(visibility.markReadyIfNoPendingImmediateWork(hash), false, 'failed rating/tag extraction leaves enrichment unsettled')
       assert.equal(await status(`/api/generation-history/${own}/thumbnail`, accountId), 200)
-      assert.equal(findImagesByGroupQuery(previewGroupId).total, 0)
+      await assertLibraryAccess('failed')
     } finally {
       settingsMock.mock.restore()
       main.db.prepare('DELETE FROM groups WHERE id = ?').run(previewGroupId)

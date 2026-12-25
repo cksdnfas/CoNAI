@@ -226,6 +226,7 @@ export function findImagesByGroupQuery(
       im.height,
       im.thumbnail_path,
       im.rating_score,
+      im.postprocess_status,
       im.first_seen_date,
       im.metadata_updated_date,
       if.id as id,
@@ -324,7 +325,7 @@ export type GroupVisibleImageCounts = {
  * Uses the same membership source and filters as the in-group list count
  * (`findImagesByGroupQuery` with includeChildren and no collection filter), so
  * tree/card counts match the total shown inside the group. Visibility rules are
- * global (rating tiers, postprocess state), not per requester.
+ * global (rating tiers), not per requester.
  * Visibility is resolved once per membership (materialized) before fanning out to
  * ancestors; the rest scales with memberships x group depth (~150ms for 120k
  * memberships / 400 groups in a synthetic test). `ancestry` uses UNION so a

@@ -268,13 +268,13 @@ function oldGroupPage(db: Database.Database, group: number, page: number, limit:
   const params = collectionType ? [group, collectionType] : [group]
   return db.prepare(`
     ${cte}
-    SELECT COALESCE(im.composite_hash, ig.composite_hash) as composite_hash, im.width, im.height, im.thumbnail_path, im.rating_score,
+    SELECT COALESCE(im.composite_hash, ig.composite_hash) as composite_hash, im.width, im.height, im.thumbnail_path, im.rating_score, im.postprocess_status,
       im.first_seen_date, im.metadata_updated_date, if.id as id, if.original_file_path, if.file_status, if.file_type, if.file_size,
       if.mime_type, if.scan_date, ig.collection_type, ig.order_index as cursor_order_index, ig.added_date as cursor_added_date
     FROM ${from}
     LEFT JOIN media_metadata im ON ig.composite_hash = im.composite_hash
     LEFT JOIN image_files if ON if.id = (SELECT MIN(if2.id) FROM image_files if2 WHERE if2.composite_hash = ig.composite_hash AND if2.file_status = 'active')
-    ${where} AND 1=1 AND COALESCE(im.postprocess_status, 'ready') = 'ready'
+    ${where}
     GROUP BY ig.composite_hash
     ORDER BY ig.order_index ASC, ig.added_date DESC, ig.composite_hash ASC
     LIMIT ? OFFSET ?
@@ -317,7 +317,7 @@ test('folder pages return exactly what the former per-column subqueries returned
     (SELECT original_file_path FROM image_files WHERE composite_hash = m.composite_hash AND file_status = 'active' LIMIT 1) as original_file_path
     FROM auto_folder_group_images afgi
     INNER JOIN media_metadata m ON afgi.composite_hash = m.composite_hash
-    WHERE afgi.group_id = ? AND COALESCE(m.postprocess_status, 'ready') = 'ready'
+    WHERE afgi.group_id = ?
     ORDER BY m.first_seen_date DESC, m.composite_hash DESC
     LIMIT ? OFFSET ?
   `).all(folder, limit, (page - 1) * limit)
@@ -387,13 +387,12 @@ test('model and LoRA suggestions filter the cached list exactly like LOWER(...) 
   const { MediaMetadataModel } = await import('../src/models/Image/MediaMetadataModel')
   const { buildSqlContainsPattern, SQL_LIKE_ESCAPE_CLAUSE } = await import('../src/utils/sqlLike')
   AggregateCache.clearAll()
-  const ready = "COALESCE(media_metadata.postprocess_status, 'ready') = 'ready'"
   for (const query of ['', 'alpha', 'ALPHA', 'ü', 'Ü', '%_', 'v', 'zzz']) {
     const normalized = query.trim().toLowerCase()
     const filter = normalized ? `AND LOWER(model_name) LIKE ?${SQL_LIKE_ESCAPE_CLAUSE}` : ''
     const expected = db.prepare(`
       SELECT model_name as value, COUNT(*) as count FROM media_metadata
-      WHERE model_name IS NOT NULL AND TRIM(model_name) != '' AND ${ready} ${filter}
+      WHERE model_name IS NOT NULL AND TRIM(model_name) != '' ${filter}
       GROUP BY model_name ORDER BY count DESC, model_name ASC LIMIT ?
     `).all(...(normalized ? [buildSqlContainsPattern(normalized)] : []), 3)
     assert.deepEqual(MediaMetadataModel.searchModelSuggestions(query, 3), expected, `model "${query}"`)
@@ -405,8 +404,7 @@ test('model and LoRA suggestions filter the cached list exactly like LOWER(...) 
       SELECT TRIM(CAST(lora_item.value AS TEXT)) as value, COUNT(*) as count
       FROM media_metadata AS metadata
       JOIN json_each(CASE WHEN json_valid(metadata.lora_models) = 1 THEN metadata.lora_models ELSE '[]' END) AS lora_item
-      WHERE metadata.lora_models IS NOT NULL AND TRIM(CAST(lora_item.value AS TEXT)) != ''
-        AND COALESCE(metadata.postprocess_status, 'ready') = 'ready' ${filter}
+      WHERE metadata.lora_models IS NOT NULL AND TRIM(CAST(lora_item.value AS TEXT)) != '' ${filter}
       GROUP BY TRIM(CAST(lora_item.value AS TEXT)) ORDER BY count DESC, value ASC LIMIT ?
     `).all(...(normalized ? [buildSqlContainsPattern(normalized)] : []), 4)
     assert.deepEqual(MediaMetadataModel.searchLoraSuggestions(query, 4), expected, `lora "${query}"`)

@@ -14,6 +14,7 @@ export type RuntimeEventTopic =
   | 'workspaces'
   | 'plugins'
   | 'files'
+  | 'media'
   | 'audio'
   | 'characters'
 
@@ -42,6 +43,7 @@ export type RuntimeEventName =
   | 'plugin.server.changed'
   | 'chat.routine.changed'
   | 'files.changed'
+  | 'media.changed'
   | 'audio.changed'
   | 'characters.changed'
 
@@ -55,6 +57,7 @@ export const RUNTIME_EVENT_TOPICS: readonly RuntimeEventTopic[] = [
   'workspaces',
   'plugins',
   'files',
+  'media',
   'audio',
   'characters',
 ]
@@ -71,6 +74,7 @@ export const RUNTIME_EVENT_TOPIC_PERMISSIONS: Record<RuntimeEventTopic, string |
   workspaces: 'content.read',
   plugins: null,
   files: 'content.read',
+  media: 'content.read',
   audio: 'content.read',
   characters: 'content.read',
 }
@@ -197,6 +201,12 @@ export interface GraphExecutionEventPayload {
 /** A node of one execution started, finished or failed: only that run's progress card refetches. */
 export interface GraphExecutionProgressEventPayload {
   execution_id: number
+}
+
+export interface MediaChangedEventPayload {
+  /** An empty array signals a batch too large to enumerate. */
+  hashes: string[]
+  listChanged?: boolean
 }
 
 /** Character library folders or settings changed (images and expressions included): views refetch only these ids. */

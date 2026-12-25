@@ -49,6 +49,7 @@ const RUNTIME_EVENT_NAMES: readonly RuntimeEventName[] = [
   'plugin.server.changed',
   'chat.routine.changed',
   'files.changed',
+  'media.changed',
   'characters.changed',
 ]
 

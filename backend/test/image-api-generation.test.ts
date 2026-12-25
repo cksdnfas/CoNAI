@@ -247,7 +247,7 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
     }
     const [ready, pending, hidden, traced] = made
     main.db.prepare("UPDATE media_items SET postprocess_status = 'ready'").run()
-    // Both turn unviewable after the run: the history still names them.
+    // The history retains both references. Only the hidden rating blocks access.
     main.db.prepare("UPDATE media_items SET postprocess_status = 'pending' WHERE composite_hash = ?").run(pending)
     RatingScoreModel.createTier({ tier_name: '테스트 숨김', min_score: 10000, max_score: null, tier_order: -100, color: '#000000', feed_visibility: 'hide' })
     main.db.prepare('UPDATE media_items SET rating_score = 20000 WHERE composite_hash = ?').run(hidden)
@@ -255,7 +255,7 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
     const metadata = HistoryQueryRepository.findLatestImageApiMetadata(traced)
     const kept = JSON.parse(String(metadata)).image_api_references.map((reference: { source_composite_hash?: string }) => reference.source_composite_hash)
     assert.deepEqual(kept, [ready, pending, hidden, ready, undefined], 'the run kept every library reference')
-    assert.deepEqual(listVisibleImageApiReferenceHashes(metadata), [ready])
+    assert.deepEqual(listVisibleImageApiReferenceHashes(metadata), [ready, pending])
     assert.deepEqual(listVisibleImageApiReferenceHashes(JSON.stringify({ image_api_references: [{ source_composite_hash: 'e'.repeat(48) }, { sha256: 'x' }] })), [], 'a hash the library lacks is dropped')
     assert.deepEqual(listVisibleImageApiReferenceHashes('{broken'), [])
 
@@ -268,7 +268,7 @@ test('image API jobs run through the queue for both providers', { timeout: 60_00
       response.on('data', (chunk) => { text += chunk })
       response.on('end', () => resolve(text))
     }).on('error', reject))
-    assert.deepEqual(JSON.parse(body).data.reference_hashes, [ready])
+    assert.deepEqual(JSON.parse(body).data.reference_hashes, [ready, pending])
     const sha256 = crypto.createHash('sha256').update(png).digest('hex')
     assert.equal(body.includes('private-') || body.includes(sha256), false, 'labels and byte hashes stay on the server')
   })
