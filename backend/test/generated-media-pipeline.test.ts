@@ -218,6 +218,64 @@ test('generated previews precede enrichment and video copies preserve the origin
     }
   });
 
+  await t.test('a RecycleBin restore rebuilds the removed playback copy without another registration', async () => {
+    const { DeletionService } = await import('../src/services/deletionService');
+    const { SystemFolderService } = await import('../src/services/systemFolderService');
+    const hash = 'ca'.repeat(16);
+    const original = path.join(root, 'uploads', 'restored.mp4');
+    fs.writeFileSync(original, Buffer.alloc(128, 5));
+    const folder = main.db.prepare('SELECT id FROM watched_folders LIMIT 1').get() as { id: number };
+    main.db.prepare('INSERT INTO media_items (composite_hash) VALUES (?)').run(hash);
+    main.db.prepare(`INSERT INTO image_files (composite_hash, original_file_path, folder_id, file_size, file_type, mime_type, file_status)
+      VALUES (?, ?, ?, 128, 'video', 'video/mp4', 'active')`).run(hash, original, folder.id);
+    const transcode = t.mock.method(VideoOptimizationService, 'transcodeToMp4', async (_source: string, target: string) => {
+      await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      await fs.promises.writeFile(target, Buffer.alloc(32, 6));
+      return { outputPath: target, fileSize: 32, mimeType: 'video/mp4' };
+    });
+    const status = () => main.db.prepare('SELECT status FROM generated_video_optimizations WHERE composite_hash = ?').pluck().get(hash);
+    // Counted by source: starting the worker also picks up the job the shutdown test left queued.
+    const transcodes = () => transcode.mock.calls.filter((call) => call.arguments[0] === original).length;
+    try {
+      optimization.start();
+      await optimization.enqueue(hash, original);
+      await waitFor(() => status() === 'completed');
+      const removed = optimization.getPlaybackPath(hash);
+      assert.ok(removed);
+      const entries = await DeletionService.deleteImageWithRestoreEntries(hash);
+      assert.equal(entries.length, 1);
+      assert.equal(fs.existsSync(removed), false);
+      assert.equal(status(), undefined);
+      // A read while the media is in the bin caches "no copy"; the restore must not keep serving it.
+      assert.equal(optimization.getPlaybackPath(hash), null);
+
+      const { done, failed } = await SystemFolderService.restore(entries, 'fail');
+      assert.deepEqual(failed, []);
+      assert.equal(done[0].warning, undefined);
+      await waitFor(() => status() === 'completed');
+      const rebuilt = optimization.getPlaybackPath(hash);
+      assert.ok(rebuilt);
+      assert.deepEqual(fs.readFileSync(rebuilt), Buffer.alloc(32, 6));
+      assert.equal(transcodes(), 2);
+
+      // A copy that could not be removed keeps its completed row: the restore serves it at once, without a new transcode.
+      const unlink = fs.promises.unlink;
+      const locked = t.mock.method(fs.promises, 'unlink', async (target: fs.PathLike) => {
+        if (target === rebuilt) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+        return unlink(target);
+      });
+      const keptEntries = await DeletionService.deleteImageWithRestoreEntries(hash).finally(() => locked.mock.restore());
+      assert.equal(optimization.getPlaybackPath(hash), null);
+      assert.deepEqual((await SystemFolderService.restore(keptEntries, 'fail')).failed, []);
+      assert.equal(status(), 'completed');
+      assert.equal(optimization.getPlaybackPath(hash), rebuilt);
+      assert.equal(transcodes(), 2);
+    } finally {
+      await optimization.stopAndDrain();
+      transcode.mock.restore();
+    }
+  });
+
   await t.test('a generated video the background batch registers mid-ingest completes as that existing item', async () => {
     const { BackgroundProcessorService } = await import('../src/services/backgroundProcessorService');
     const { VideoProcessor } = await import('../src/services/videoProcessor');

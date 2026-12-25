@@ -13,6 +13,8 @@ type ExistingBuiltinModuleRow = {
 
 /** Seed built-in system-native workflow modules that should always be available. */
 export function ensureBuiltinSystemModules(db: Database.Database): void {
+  // One timestamp for the whole seed: a second boundary mid-loop would reorder modules listed by created_date.
+  const now = db.prepare("SELECT datetime('now')").pluck().get() as string;
   // Load candidate rows once; per-definition table scans made seeding O(N^2) in module count.
   const existingRows = db.prepare(`
     SELECT id, name, category, engine_type, authoring_source, internal_fixed_values, external_key
@@ -77,15 +79,15 @@ export function ensureBuiltinSystemModules(db: Database.Database): void {
       ui_schema = ?,
       color = ?,
       external_key = ?,
-      updated_date = CURRENT_TIMESTAMP
+      updated_date = ?
     WHERE id = ?
   `);
   const insertModule = db.prepare(`
     INSERT INTO module_definitions (
       name, description, engine_type, authoring_source, category,
       template_defaults, exposed_inputs, output_ports, internal_fixed_values, ui_schema,
-      version, is_active, color, external_key
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      version, is_active, color, external_key, created_date, updated_date
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(name) DO UPDATE SET
       description = excluded.description,
       engine_type = excluded.engine_type,
@@ -100,7 +102,7 @@ export function ensureBuiltinSystemModules(db: Database.Database): void {
       is_active = excluded.is_active,
       color = excluded.color,
       external_key = excluded.external_key,
-      updated_date = CURRENT_TIMESTAMP
+      updated_date = excluded.updated_date
   `);
 
   /** Upsert one built-in module using operation_key as the stable identity. */
@@ -131,6 +133,7 @@ export function ensureBuiltinSystemModules(db: Database.Database): void {
         JSON.stringify(uiSchema),
         color,
         stableExternalKey,
+        now,
         existing.id,
       );
       return;
@@ -151,8 +154,10 @@ export function ensureBuiltinSystemModules(db: Database.Database): void {
       1,
       color,
       stableExternalKey,
+      now,
+      now,
     );
   };
 
-  seedBuiltinSystemModuleDefinitions(upsertBuiltinModule);
+  db.transaction(() => { seedBuiltinSystemModuleDefinitions(upsertBuiltinModule); })();
 }

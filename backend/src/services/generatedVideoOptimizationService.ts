@@ -21,6 +21,7 @@ type OptimizationJob = {
 /** Originals remain canonical. A durable, leased job builds an optional playback copy. */
 export class GeneratedVideoOptimizationService {
   private static activeDrain: Promise<void> | undefined;
+  private static started = false;
   private static stopped = false;
   private static retryTimer: ReturnType<typeof setTimeout> | undefined;
   private static shutdownController: AbortController | null = null;
@@ -32,12 +33,14 @@ export class GeneratedVideoOptimizationService {
   private static playbackCacheDb?: typeof db;
 
   static start(): void {
+    this.started = true;
     this.stopped = false;
     if (this.shutdownController?.signal.aborted) this.shutdownController = null;
     this.kick();
   }
 
   static async stopAndDrain(): Promise<void> {
+    this.started = false;
     this.stopped = true;
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
@@ -55,6 +58,14 @@ export class GeneratedVideoOptimizationService {
       VALUES (?, ?, ?, ?, ?, ?)`).run(compositeHash, resolvedPath, stat.size, stat.mtimeMs, settings.crf, settings.audioBitrateKbps);
     this.playbackCache.delete(compositeHash);
     // Yield until registration/history publication has returned to the caller.
+    setImmediate(() => this.kick());
+  }
+
+  /** A RecycleBin restore puts rows back outside enqueue(), and no poll would find them. */
+  static onRestored(compositeHash: string, shouldWake: boolean): void {
+    // A read while the media was in the bin may have cached "no copy".
+    this.playbackCache.delete(compositeHash);
+    if (!shouldWake || !this.started || this.stopped || !settingsService.loadSettings().videoOptimization.enabled) return;
     setImmediate(() => this.kick());
   }
 

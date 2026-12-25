@@ -249,7 +249,7 @@ export class ModuleDefinitionModel {
     if (activeOnly) {
       query += ' WHERE is_active = 1'
     }
-    query += ' ORDER BY created_date DESC'
+    query += ' ORDER BY created_date DESC, id ASC'
 
     return db.prepare(query).all() as ModuleDefinitionRecord[]
   }

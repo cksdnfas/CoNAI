@@ -318,6 +318,7 @@ export class DeletionService {
   static restoreLibraryEntry(data: string, restoredTo: string): void {
     const snapshot = JSON.parse(data) as LibraryRestoreData;
     const { metadata, file, groups, folderGroups } = snapshot;
+    let restoredOptimizationStatus: string | undefined;
     db.transaction(() => {
       if (!MediaMetadataModel.findByHash(metadata.composite_hash)) {
         MediaMetadataModel.create(metadata);
@@ -343,11 +344,12 @@ export class DeletionService {
         : snapshot.videoOptimization;
       const original = resolveUploadsPath(file.original_file_path);
       if (optimization && path.resolve(optimization.source_path) === path.resolve(original)) {
-        db.prepare(`INSERT OR IGNORE INTO generated_video_optimizations
+        const { changes } = db.prepare(`INSERT OR IGNORE INTO generated_video_optimizations
           (composite_hash, source_path, source_size, source_mtime, crf, audio_bitrate, status, output_path, attempts, lease_until, last_error)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(metadata.composite_hash, restoredTo, optimization.source_size, optimization.source_mtime, optimization.crf, optimization.audio_bitrate,
             optimization.status, optimization.output_path, optimization.attempts, optimization.lease_until, optimization.last_error);
+        if (changes > 0) restoredOptimizationStatus = optimization.status;
       }
       const addGroup = db.prepare(`INSERT OR IGNORE INTO image_groups
         (group_id, composite_hash, added_date, order_index, collection_type, auto_collected_date)
@@ -363,6 +365,10 @@ export class DeletionService {
         SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM auto_folder_groups WHERE id = ?)`);
       for (const group of folderGroups) addFolderGroup.run(group.group_id, metadata.composite_hash, group.added_date, group.group_id);
     })();
+    // Before the query caches below, so a refill computes the playback URL from the restored row.
+    if (restoredOptimizationStatus) {
+      GeneratedVideoOptimizationService.onRestored(metadata.composite_hash, restoredOptimizationStatus === 'pending' || restoredOptimizationStatus === 'processing');
+    }
     QueryCacheService.invalidateImageCache(metadata.composite_hash, true);
     // History lives in user.db, outside this transaction; a lost card must not undo the restored media.
     if (snapshot.history?.length) {
