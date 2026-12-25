@@ -25,6 +25,8 @@ const EXCLUDED_TABLES = new Set([
   'chat_request_captures',
   'stored_file_entries',
   'chat_file_attachments',
+  // Active hashes are already in message content. Keep scanning chat_message_alternatives.payload for hidden replies.
+  'chat_message_media_refs',
 ]);
 
 export interface UserMediaReferenceScanHooks {

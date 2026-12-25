@@ -1,10 +1,10 @@
-import { CHAT_PROFILE_DEFAULTS } from '@conai/shared'
+import { CHAT_PROFILE_DEFAULTS, type ChatMessageRouting } from '@conai/shared'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
 import { withFileStoreWrites } from '../fileStoreWriteTransaction'
 import { OwnedLorebookStore } from './chatLorebookFiles'
 import { parseBlockEdits } from './chatBlockState'
 import { renderSummary, type ChatSummarySegment } from './chatMemory'
-import { CodexChatStore, parseMessageRouting, type ChatBranchPurpose, type CodexChatThreadRecord } from './codexChatStore'
+import { CodexChatStore, insertMessageAlternatives, parseMessageRouting, readMessageAlternatives, type ChatBranchPurpose, type CodexChatThreadRecord } from './codexChatStore'
 import type { ChatContextMeta } from './llmChatContext'
 
 const BRANCH_TITLE_SUFFIX = ' (분기)'
@@ -15,7 +15,7 @@ const COPIED_THREAD_COLUMNS = ['account_id', 'engine', 'profile_id', 'kind', 'co
   'max_tokens', 'chat_model_slot_id', 'chat_model', 'flag_ids', 'user_profile_id', 'group_chain_limit', 'group_window_limit', 'lorebook_ids', 'lore_auto_save', 'lore_record_book_id', 'linked_files'] as const
 
 const COPIED_MESSAGE_COLUMNS = ['role', 'content', 'display_content', 'tool_calls', 'status', 'error', 'speaker_profile_id', 'flags', 'finish_reason',
-  'media_attachments', 'alternatives', 'active_alternative', 'context_meta', 'created_date', 'tool_directive'] as const
+  'media_attachments', 'active_alternative', 'context_meta', 'created_date', 'tool_directive'] as const
 
 /**
  * A new chat holding `thread` up to and including `untilMessageId`: the messages (with their variants, files and
@@ -34,24 +34,32 @@ export function branchChatThread(thread: CodexChatThreadRecord, untilMessageId: 
 
     // Messages in order, so the copies keep it; ids map old → new for everything that points at a message.
     const ids = new Map<number, number>()
-    const rows = db.prepare(`SELECT id, routing, ${COPIED_MESSAGE_COLUMNS.join(', ')},
+    const rows = db.prepare(`SELECT id, routing, alternatives, ${COPIED_MESSAGE_COLUMNS.join(', ')},
       EXISTS(SELECT 1 FROM chat_file_attachments a WHERE a.message_id = m.id) AS has_files
       FROM codex_chat_messages m WHERE thread_id = ? AND id <= ? ORDER BY id`)
-      .all(thread.id, untilMessageId) as Array<Record<string, unknown> & { id: number; routing: string | null }>
+      .all(thread.id, untilMessageId) as Array<Record<string, unknown> & { id: number; routing: string | null; alternatives: string | null }>
+    const alternatives = readMessageAlternatives(rows)
     const insert = db.prepare(`INSERT INTO codex_chat_messages (thread_id, ${COPIED_MESSAGE_COLUMNS.join(', ')}) VALUES (?, ${COPIED_MESSAGE_COLUMNS.map(() => '?').join(', ')})`)
     for (const row of rows) {
       ids.set(row.id, Number(insert.run(branchId, ...COPIED_MESSAGE_COLUMNS.map((column) => row[column])).lastInsertRowid))
     }
     const setRouting = db.prepare('UPDATE codex_chat_messages SET routing = ? WHERE id = ?')
     const copyFiles = db.prepare('INSERT INTO chat_file_attachments (message_id, file_id) SELECT ?, file_id FROM chat_file_attachments WHERE message_id = ?')
+    const replyIds = new Set<string>()
+    const remapRouting = (routing: ChatMessageRouting) => {
+      if (routing.replyId) replyIds.add(routing.replyId)
+      if (!routing.replyTo) return
+      const quoted = ids.get(routing.replyTo.messageId)
+      routing.replyTo = quoted ? { ...routing.replyTo, messageId: quoted } : { ...routing.replyTo, excerpt: '', media: undefined, unavailable: true }
+    }
     for (const row of rows) {
       const copyId = ids.get(row.id) as number
       const routing = parseMessageRouting(row.routing)
       if (routing) {
-        const quoted = routing.replyTo ? ids.get(routing.replyTo.messageId) : undefined
-        if (routing.replyTo) routing.replyTo = quoted ? { ...routing.replyTo, messageId: quoted } : { ...routing.replyTo, excerpt: '', media: undefined, unavailable: true }
+        remapRouting(routing)
         setRouting.run(JSON.stringify(routing), copyId)
       }
+      for (const alternative of alternatives.get(row.id) ?? []) if (alternative?.routing) remapRouting(alternative.routing)
       if (row.has_files) copyFiles.run(copyId, row.id)
     }
 
@@ -67,14 +75,6 @@ export function branchChatThread(thread: CodexChatThreadRecord, untilMessageId: 
     if (edits.length > 0) db.prepare('UPDATE codex_chat_threads SET block_edits = ? WHERE id = ?').run(JSON.stringify(edits), branchId)
 
     const sourceBook = OwnedLorebookStore.chatBookOf(thread.id)
-    const replyIds = new Set<string>()
-    for (const row of rows) {
-      const routing = parseMessageRouting(row.routing)
-      if (routing?.replyId) replyIds.add(routing.replyId)
-      try {
-        for (const alternative of JSON.parse(typeof row.alternatives === 'string' ? row.alternatives : '[]') as Array<{ routing?: { replyId?: string } }>) if (alternative.routing?.replyId) replyIds.add(alternative.routing.replyId)
-      } catch { /* Legacy malformed variants cannot identify a source. */ }
-    }
     const entries = sourceBook?.entries.filter((entry) => purpose === 'preserve' || !entry.source || replyIds.has(entry.source.replyId)) ?? []
     const branchBook = sourceBook && entries.length ? OwnedLorebookStore.copyChatBookEntries(sourceBook, branchId, entries) : null
 
@@ -107,23 +107,15 @@ export function branchChatThread(thread: CodexChatThreadRecord, untilMessageId: 
         return JSON.stringify(meta)
       } catch { return value }
     }
-    const setMeta = db.prepare('UPDATE codex_chat_messages SET context_meta = ?, alternatives = ? WHERE id = ?')
+    const setMeta = db.prepare('UPDATE codex_chat_messages SET context_meta = ? WHERE id = ?')
     for (const row of rows) {
-      if (!row.context_meta && !row.alternatives) continue
-      let alternatives = row.alternatives
-      try {
-        const parsed = typeof alternatives === 'string' ? JSON.parse(alternatives) as Array<{ context_meta?: string | null }> : null
-        if (Array.isArray(parsed)) {
-          let changed = false
-          for (const alternative of parsed) if (alternative.context_meta) {
-            const next = remapMeta(alternative.context_meta) as string
-            if (next !== alternative.context_meta) { alternative.context_meta = next; changed = true }
-          }
-          if (changed) alternatives = JSON.stringify(parsed)
-        }
-      } catch { /* Keep older malformed variants as they were. */ }
+      const copyId = ids.get(row.id)!
       const meta = remapMeta(row.context_meta)
-      if (meta !== row.context_meta || alternatives !== row.alternatives) setMeta.run(meta, alternatives, ids.get(row.id))
+      if (meta !== row.context_meta) setMeta.run(meta, copyId)
+      const variants = alternatives.get(row.id)
+      if (!variants) continue
+      for (const variant of variants) if (variant?.context_meta) variant.context_meta = remapMeta(variant.context_meta) as string
+      insertMessageAlternatives(copyId, variants)
     }
     const copied = db.prepare('SELECT * FROM chat_summary_segments WHERE thread_id = ?').all(branchId) as ChatSummarySegment[]
     const covered = copied.reduce<number | null>((max, segment) => (max === null || segment.until_message_id > max ? segment.until_message_id : max), null)

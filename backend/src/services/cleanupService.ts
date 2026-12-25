@@ -3,28 +3,11 @@ import { HistoryQueryRepository } from '../repositories/history/HistoryQueryRepo
 import type { GenerationHistoryRecord, GenerationStatus } from '../types/generationHistory';
 import { HistoryCommandService } from './historyCommandService';
 import { GenerationQueueModel } from '../models/GenerationQueue';
-import { getUserSettingsDb } from '../database/userSettingsDb';
+import { maybeTruncateAllWals } from '../database/walMaintenance';
 import { externalizeStoredQueuePayloads } from './generation-queue/queueInputStore';
 import { requestGenerationResultRetentionPrune } from './generationResultRetentionService';
 import { pruneDeletedWorkflowInputAssets } from './workflowInputAssetStore';
 import { pruneKnowledgeEvaluationEvidence } from './posts/knowledge/knowledgeEvaluation';
-
-/** Reclaim the file space only when the backfill freed enough to be worth a full rewrite of user.db. */
-const QUEUE_PAYLOAD_VACUUM_THRESHOLD_BYTES = 256 * 1024 * 1024;
-/** Startup also compacts user.db when at least half of it is free pages and that is worth a rewrite. */
-const USER_DB_FREELIST_VACUUM_RATIO = 0.5;
-const USER_DB_FREELIST_VACUUM_MIN_BYTES = 16 * 1024 * 1024;
-
-/** True when user.db is mostly empty pages (pruned payloads and history) and VACUUM would give back a real amount. */
-function userDbMostlyFreePages(): boolean {
-  const userDb = getUserSettingsDb();
-  const pageSize = Number(userDb.pragma('page_size', { simple: true }));
-  const pageCount = Number(userDb.pragma('page_count', { simple: true }));
-  const freePages = Number(userDb.pragma('freelist_count', { simple: true }));
-  return pageCount > 0
-    && freePages / pageCount >= USER_DB_FREELIST_VACUUM_RATIO
-    && freePages * pageSize >= USER_DB_FREELIST_VACUUM_MIN_BYTES;
-}
 
 export interface CleanupDetail {
   id: number;
@@ -78,11 +61,9 @@ export class CleanupService {
   private static workflowInputCleanupInProgress = false;
 
   /**
-   * Move inline base64 inputs still sitting in stored queue payloads to the queue input store, then
-   * give the freed pages back to the file system when the backlog was large or user.db is mostly free pages
-   * (the free-page gate is false again right after a VACUUM, so it does not repeat every start). Runs once per start; after
-   * the first pass it finds nothing and only costs the scan. Startup awaits this before serving: its VACUUM must
-   * not run under traffic, and the dispatcher must read rewritten payloads.
+   * Move inline base64 inputs still sitting in stored queue payloads to the queue input store. Runs once per start;
+   * after the first pass it finds nothing and only costs the scan. Startup runs this before serving because the
+   * dispatcher must read rewritten payloads. Freed pages stay in user.db until the database compaction job runs.
    */
   static externalizeQueuePayloadInputs(): void {
     try {
@@ -90,13 +71,7 @@ export class CleanupService {
       if (report.rewritten > 0) {
         console.log(`🧹 Generation queue payload inputs externalized: ${report.rewritten} rows rewritten, ${(report.savedBytes / 1048576).toFixed(1)}MB freed${report.skipped > 0 ? `, ${report.skipped} unreadable rows skipped` : ''}`);
       }
-      if (report.savedBytes >= QUEUE_PAYLOAD_VACUUM_THRESHOLD_BYTES || userDbMostlyFreePages()) {
-        const startedAt = Date.now();
-        console.log('🧹 Compacting user.db (VACUUM) to reclaim the freed space...');
-        getUserSettingsDb().exec('VACUUM');
-        getUserSettingsDb().pragma('wal_checkpoint(TRUNCATE)');
-        console.log(`🧹 user.db compacted in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
-      }
+      maybeTruncateAllWals('queue-payload-externalize');
     } catch (error) {
       console.warn('⚠️  Generation queue payload externalization failed:', error instanceof Error ? error.message : error);
     }
@@ -421,6 +396,7 @@ export class CleanupService {
       console.warn('⚠️  Failed to run periodic generation history cleanup:', error instanceof Error ? error.message : error);
     } finally {
       this.cleanupInProgress = false;
+      maybeTruncateAllWals('periodic-cleanup');
     }
   }
 }

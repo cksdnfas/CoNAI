@@ -429,9 +429,9 @@ export function initializeKnowledgeEvaluationRuntime():void {
       if(!context.replyId) return;
       let reply=db().prepare(`SELECT status FROM codex_chat_messages WHERE thread_id=? AND json_valid(routing) AND json_extract(routing,'$.replyId')=? ORDER BY id DESC LIMIT 1`)
         .get(context.threadId,context.replyId) as {status:string}|undefined;
-      if(!reply) reply=db().prepare(`SELECT json_extract(a.value,'$.status') AS status FROM codex_chat_messages m,
-        json_each(CASE WHEN json_valid(m.alternatives) THEN m.alternatives ELSE '[]' END) a WHERE m.thread_id=? AND json_valid(a.value)
-        AND json_extract(a.value,'$.routing.replyId')=? ORDER BY m.id DESC LIMIT 1`).get(context.threadId,context.replyId) as {status:string}|undefined;
+      if(!reply) reply=db().prepare(`SELECT json_extract(a.payload,'$.status') AS status FROM codex_chat_messages m
+        JOIN chat_message_alternatives a ON a.message_id=m.id WHERE m.thread_id=? AND json_valid(a.payload)
+        AND json_extract(a.payload,'$.routing.replyId')=? ORDER BY m.id DESC LIMIT 1`).get(context.threadId,context.replyId) as {status:string}|undefined;
       if(!reply) return; // Order adapters with no stored reply call finish explicitly.
       const thread=db().prepare('SELECT account_id FROM codex_chat_threads WHERE id=?').get(context.threadId) as {account_id:number|null}|undefined;
       if(!thread) return;

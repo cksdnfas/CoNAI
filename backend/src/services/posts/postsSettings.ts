@@ -2,11 +2,10 @@ import fs from 'fs';
 import path from 'path';
 import { DEFAULT_POSTS_SETTINGS, DEFAULT_POSTS_KNOWLEDGE_SETTINGS, POSTS_SAFETY_LIMITS, type PostListLayout, type PostsSafetySettings, type PostsSettings, type PostsKnowledgeSettings, type PostsTopicEvaluationSettings } from '@conai/shared';
 import { runtimePaths } from '../../config/runtimePaths';
-import { writeJsonFileAtomic } from '../../utils/jsonFile';
 import { getUserSettingsDb } from '../../database/userSettingsDb';
 import type Database from 'better-sqlite3';
 
-const POSTS_SETTINGS_FILE_PATH = path.join(runtimePaths.basePath, 'config', 'posts.json');
+const LEGACY_POSTS_SETTINGS_FILE_PATH = path.join(runtimePaths.basePath, 'config', 'posts.json');
 const LAYOUTS: readonly PostListLayout[] = ['feed', 'cards', 'sns'];
 
 function clampInt(value: unknown, limit: { min: number; max: number }, fallback: number) {
@@ -60,55 +59,54 @@ export function normalizePostsSettings(value: unknown, fallback: PostsSettings =
   };
 }
 
-let cached: PostsSettings | null = null;
-let cachedStamp: string | null = null;
-function readPostsSettingsFile(): PostsSettings {
+/** The pre-database settings file: read once to seed user.db, never written. */
+function readLegacyPostsSettings(): PostsSettings {
   let stored: unknown = null;
-  try { stored = JSON.parse(fs.readFileSync(POSTS_SETTINGS_FILE_PATH, 'utf8')); } catch { /* first run */ }
+  try { stored = JSON.parse(fs.readFileSync(LEGACY_POSTS_SETTINGS_FILE_PATH, 'utf8')); } catch (error) {
+    // An unreadable file must not seed defaults: the seed runs once, so the stored settings would be lost for good.
+    if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   return normalizePostsSettings(stored);
+}
+
+/** posts_knowledge_model alone holds the judge model, because model removal updates it directly. */
+function splitJudgeModel(settings: PostsSettings) {
+  const { judgeSlotId, judgeProvider, judgeModel, ...knowledge } = settings.knowledge;
+  return { settingsJson: JSON.stringify({ ...settings, knowledge }), model: [judgeSlotId, judgeProvider, judgeModel] };
 }
 
 /** Called only by schema initialization, never by a settings read under a read transaction. */
 export function migratePostsKnowledgeModel(db: Database.Database): void {
-  if (db.prepare('SELECT 1 FROM posts_knowledge_model WHERE id = 1').get()) return;
-  const knowledge = readPostsSettingsFile().knowledge;
-  db.prepare('INSERT INTO posts_knowledge_model(id, model_slot_id, provider_name, model) VALUES(1, ?, ?, ?)')
-    .run(knowledge.judgeSlotId, knowledge.judgeProvider, knowledge.judgeModel);
-}
-
-function settingsStamp(): string | null {
-  try {
-    const stat = fs.statSync(POSTS_SETTINGS_FILE_PATH);
-    return [stat.mtimeMs,stat.ctimeMs,stat.size].join(':');
-  } catch { return null; }
+  if (db.prepare('SELECT 1 FROM posts_settings s JOIN posts_knowledge_model m ON m.id = s.id WHERE s.id = 1').get()) return;
+  const { settingsJson, model } = splitJudgeModel(readLegacyPostsSettings());
+  db.transaction(() => {
+    db.prepare('INSERT OR IGNORE INTO posts_settings(id, settings_json) VALUES(1, ?)').run(settingsJson);
+    // Installations that already moved the model keep their row.
+    db.prepare('INSERT OR IGNORE INTO posts_knowledge_model(id, model_slot_id, provider_name, model) VALUES(1, ?, ?, ?)').run(...model);
+  })();
 }
 
 export function loadPostsSettings(): PostsSettings {
-  const stamp = settingsStamp();
-  if (!cached || stamp !== cachedStamp) {
-    cached = readPostsSettingsFile();
-    cachedStamp = stamp;
-  }
-  const db = getUserSettingsDb();
-  const model = db.prepare('SELECT model_slot_id, provider_name, model FROM posts_knowledge_model WHERE id = 1').get() as
-    { model_slot_id: number | null; provider_name: string | null; model: string | null };
-  return { ...structuredClone(cached), knowledge: { ...cached.knowledge,
-    judgeSlotId: model.model_slot_id, judgeProvider: model.provider_name, judgeModel: model.model } };
+  const row = getUserSettingsDb().prepare(`SELECT s.settings_json, m.model_slot_id, m.provider_name, m.model
+    FROM posts_settings s JOIN posts_knowledge_model m ON m.id = s.id WHERE s.id = 1`).get() as
+    { settings_json: string; model_slot_id: number | null; provider_name: string | null; model: string | null };
+  const settings = normalizePostsSettings(JSON.parse(row.settings_json));
+  return { ...settings, knowledge: { ...settings.knowledge,
+    judgeSlotId: row.model_slot_id, judgeProvider: row.provider_name, judgeModel: row.model } };
 }
 
 /** Merge a partial patch (safety merges field by field) and save. */
 export function updatePostsSettings(patch: unknown): PostsSettings {
-  const current = loadPostsSettings();
-  const input = patch && typeof patch === 'object' ? patch as Record<string, unknown> : {};
-  const merged = { ...current, ...input, safety: { ...current.safety, ...(input.safety && typeof input.safety === 'object' ? input.safety : {}) },
-    knowledge: { ...current.knowledge, ...(input.knowledge && typeof input.knowledge === 'object' ? input.knowledge : {}) },
-    topicEvaluation: { ...current.topicEvaluation, ...(input.topicEvaluation && typeof input.topicEvaluation === 'object' ? input.topicEvaluation : {}) } };
-  const next = normalizePostsSettings(merged, current);
-  const { judgeSlotId, judgeProvider, judgeModel, ...knowledge } = next.knowledge;
-  writeJsonFileAtomic(POSTS_SETTINGS_FILE_PATH, { ...next, knowledge });
-  getUserSettingsDb().prepare('UPDATE posts_knowledge_model SET model_slot_id = ?, provider_name = ?, model = ? WHERE id = 1')
-    .run(judgeSlotId, judgeProvider, judgeModel);
-  cached = next;
-  cachedStamp = settingsStamp();
-  return loadPostsSettings();
+  const db = getUserSettingsDb();
+  return db.transaction(() => {
+    const current = loadPostsSettings();
+    const input = patch && typeof patch === 'object' ? patch as Record<string, unknown> : {};
+    const merged = { ...current, ...input, safety: { ...current.safety, ...(input.safety && typeof input.safety === 'object' ? input.safety : {}) },
+      knowledge: { ...current.knowledge, ...(input.knowledge && typeof input.knowledge === 'object' ? input.knowledge : {}) },
+      topicEvaluation: { ...current.topicEvaluation, ...(input.topicEvaluation && typeof input.topicEvaluation === 'object' ? input.topicEvaluation : {}) } };
+    const { settingsJson, model } = splitJudgeModel(normalizePostsSettings(merged, current));
+    db.prepare('UPDATE posts_settings SET settings_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1').run(settingsJson);
+    db.prepare('UPDATE posts_knowledge_model SET model_slot_id = ?, provider_name = ?, model = ? WHERE id = 1').run(...model);
+    return loadPostsSettings();
+  }).immediate();
 }

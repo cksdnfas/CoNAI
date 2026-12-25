@@ -1,5 +1,4 @@
 import { ensureChatAssetSchema } from './chatAssetSchema';
-import { ensureCharacterLibrarySchema } from './characterLibrarySchema';
 import { ensureArtStyleSchema } from './artStyleSchema';
 import { chatProfileOrderSql } from '../services/codex-chat/chatProfileOrder';
 import Database from 'better-sqlite3';
@@ -36,7 +35,6 @@ export const LEGACY_SUMMARY_PLOT_SQL = `INSERT INTO chat_summary_segments (threa
 
 /** Bootstrap core user-settings tables, indexes, and simple column backfills. */
 export function createUserSettingsSchema(db: Database.Database): void {
-  ensureCharacterLibrarySchema(db);
   ensureArtStyleSchema(db);
   db.exec(`CREATE TABLE IF NOT EXISTS chat_profile_folders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -53,9 +51,13 @@ export function createUserSettingsSchema(db: Database.Database): void {
     name TEXT PRIMARY KEY,
     completed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`);
-  // Model references belong to the same transaction as model removal; other posts settings remain in posts.json.
+  // The judge model has its own table: model removal updates it in its own transaction.
   db.exec(`CREATE TABLE IF NOT EXISTS posts_knowledge_model (
     id INTEGER PRIMARY KEY CHECK(id = 1), model_slot_id INTEGER, provider_name TEXT, model TEXT
+  );
+  CREATE TABLE IF NOT EXISTS posts_settings (
+    id INTEGER PRIMARY KEY CHECK(id = 1), settings_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`);
   migratePostsKnowledgeModel(db);
 
@@ -1401,50 +1403,53 @@ export function createUserSettingsSchema(db: Database.Database): void {
   // A run used to leave rows in four more tables (every node output, logs, wiring). Carry what the final-result nodes
   // produced onto the run rows, then drop them. These are leaf tables: dropping them touches no other table's rows.
   const tableExists = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
-  if (tableExists('graph_execution_final_results') && tableExists('graph_execution_artifacts')) {
-    const legacyResults = db.prepare(`
-      SELECT fr.execution_id, fr.final_node_id, fr.source_node_id, fr.source_port_key, fr.artifact_type, ga.storage_path, ga.metadata
-      FROM graph_execution_final_results fr
-      INNER JOIN graph_execution_artifacts ga ON ga.id = fr.source_artifact_id
-      INNER JOIN graph_executions ge ON ge.id = fr.execution_id
-      WHERE ge.outputs IS NULL
-      ORDER BY fr.id
-    `).all() as Array<{ execution_id: number; final_node_id: string; source_node_id: string; source_port_key: string; artifact_type: string; storage_path: string | null; metadata: string | null }>;
-    const outputsByExecution = new Map<number, Array<Record<string, unknown>>>();
-    for (const row of legacyResults) {
-      let metadata: Record<string, unknown> = {};
-      try {
-        const parsed = row.metadata ? JSON.parse(row.metadata) as unknown : null;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metadata = parsed as Record<string, unknown>;
-      } catch {
-        // Not JSON: the result carries no hash or value.
+  // One transaction: a failure part-way must not leave a table dropped before its results were carried over.
+  db.transaction(() => {
+    if (tableExists('graph_execution_final_results') && tableExists('graph_execution_artifacts')) {
+      const legacyResults = db.prepare(`
+        SELECT fr.execution_id, fr.final_node_id, fr.source_node_id, fr.source_port_key, fr.artifact_type, ga.storage_path, ga.metadata
+        FROM graph_execution_final_results fr
+        INNER JOIN graph_execution_artifacts ga ON ga.id = fr.source_artifact_id
+        INNER JOIN graph_executions ge ON ge.id = fr.execution_id
+        WHERE ge.outputs IS NULL
+        ORDER BY fr.id
+      `).all() as Array<{ execution_id: number; final_node_id: string; source_node_id: string; source_port_key: string; artifact_type: string; storage_path: string | null; metadata: string | null }>;
+      const outputsByExecution = new Map<number, Array<Record<string, unknown>>>();
+      for (const row of legacyResults) {
+        let metadata: Record<string, unknown> = {};
+        try {
+          const parsed = row.metadata ? JSON.parse(row.metadata) as unknown : null;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metadata = parsed as Record<string, unknown>;
+        } catch {
+          // Not JSON: the result carries no hash or value.
+        }
+        const compositeHash = ['actualCompositeHash', 'actual_composite_hash', 'compositeHash', 'composite_hash']
+          .map((key) => metadata[key])
+          .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+        const output: Record<string, unknown> = {
+          node_id: row.final_node_id,
+          source_node_id: row.source_node_id,
+          source_port_key: row.source_port_key,
+          type: row.artifact_type,
+        };
+        if (compositeHash) output.composite_hash = compositeHash.trim();
+        else if (row.storage_path) output.error = 'This kind of file is not kept after the run';
+        else output.value = metadata.value;
+        outputsByExecution.set(row.execution_id, [...(outputsByExecution.get(row.execution_id) ?? []), output]);
       }
-      const compositeHash = ['actualCompositeHash', 'actual_composite_hash', 'compositeHash', 'composite_hash']
-        .map((key) => metadata[key])
-        .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
-      const output: Record<string, unknown> = {
-        node_id: row.final_node_id,
-        source_node_id: row.source_node_id,
-        source_port_key: row.source_port_key,
-        type: row.artifact_type,
-      };
-      if (compositeHash) output.composite_hash = compositeHash.trim();
-      else if (row.storage_path) output.error = 'This kind of file is not kept after the run';
-      else output.value = metadata.value;
-      outputsByExecution.set(row.execution_id, [...(outputsByExecution.get(row.execution_id) ?? []), output]);
+      if (outputsByExecution.size > 0) {
+        console.log(`  Migrating graph_executions: carrying over final results of ${outputsByExecution.size} runs`);
+        const setOutputs = db.prepare('UPDATE graph_executions SET outputs = ? WHERE id = ?');
+        for (const [executionId, outputs] of outputsByExecution) setOutputs.run(JSON.stringify(outputs), executionId);
+      }
     }
-    if (outputsByExecution.size > 0) {
-      console.log(`  Migrating graph_executions: carrying over final results of ${outputsByExecution.size} runs`);
-      const setOutputs = db.prepare('UPDATE graph_executions SET outputs = ? WHERE id = ?');
-      for (const [executionId, outputs] of outputsByExecution) setOutputs.run(JSON.stringify(outputs), executionId);
+    for (const table of ['graph_execution_final_results', 'graph_execution_node_io', 'graph_execution_logs', 'graph_execution_artifacts']) {
+      if (tableExists(table)) {
+        console.log(`  Migrating: dropping ${table}`);
+        db.exec(`DROP TABLE ${table}`);
+      }
     }
-  }
-  for (const table of ['graph_execution_final_results', 'graph_execution_node_io', 'graph_execution_logs', 'graph_execution_artifacts']) {
-    if (tableExists(table)) {
-      console.log(`  Migrating: dropping ${table}`);
-      db.exec(`DROP TABLE ${table}`);
-    }
-  }
+  })();
 
   // Migrate graph_workflow_schedules table
   if (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='graph_workflow_schedules'").get() && !hasColumn('graph_workflow_schedules', 'failure_policy')) {
@@ -1624,8 +1629,9 @@ export function createUserSettingsSchema(db: Database.Database): void {
 
   indexes.forEach(sql => db.exec(sql));
 
-  // Insert default language setting
+  // Also creates the character library. It runs once per boot, here: its profile index needs the columns added above.
   ensureChatAssetSchema(db);
+  // Insert default language setting
   db.prepare(`INSERT OR IGNORE INTO user_preferences (key, value) VALUES (?, ?)`)
     .run('language', 'ko');
 

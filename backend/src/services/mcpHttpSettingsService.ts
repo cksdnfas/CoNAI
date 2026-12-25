@@ -145,6 +145,11 @@ function normalizeSettings(value: unknown): StoredMcpHttpSettings {
   };
 }
 
+function readFileStamp(): string | null {
+  const stat = fs.statSync(MCP_HTTP_SETTINGS_FILE_PATH, { bigint: true, throwIfNoEntry: false });
+  return stat ? `${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}` : null;
+}
+
 function publicSettings(settings: StoredMcpHttpSettings): McpHttpSettings {
   return {
     enabled: settings.enabled,
@@ -155,6 +160,7 @@ function publicSettings(settings: StoredMcpHttpSettings): McpHttpSettings {
 
 class McpHttpSettingsService {
   private settings: StoredMcpHttpSettings | null = null;
+  private fileStamp: string | null = null;
 
   private saveSettings(settings: StoredMcpHttpSettings): McpHttpSettings {
     writeJsonFileAtomic(MCP_HTTP_SETTINGS_FILE_PATH, settings, { mode: 0o600 });
@@ -166,15 +172,18 @@ class McpHttpSettingsService {
     }
 
     this.settings = settings;
+    this.fileStamp = readFileStamp();
     return publicSettings(settings);
   }
 
   private loadStoredSettings(): StoredMcpHttpSettings {
-    if (this.settings) {
+    // Taken before the read, so a write landing in between is picked up by the next call.
+    const stamp = readFileStamp();
+    if (this.settings && stamp !== null && stamp === this.fileStamp) {
       return this.settings;
     }
 
-    if (!fs.existsSync(MCP_HTTP_SETTINGS_FILE_PATH)) {
+    if (stamp === null) {
       this.saveSettings(createDefaultSettings());
       return this.settings!;
     }
@@ -186,9 +195,16 @@ class McpHttpSettingsService {
         this.saveSettings(normalizedSettings);
       } else {
         this.settings = normalizedSettings;
+        this.fileStamp = stamp;
       }
       return this.settings!;
     } catch (error) {
+      if (this.settings) {
+        // A half-saved manual edit must not replace every key with defaults: keep the last good settings.
+        console.error('[MCP] Failed to reload HTTP settings; keeping the previous ones:', error);
+        if (error instanceof SyntaxError) this.fileStamp = stamp;
+        return this.settings;
+      }
       console.error('[MCP] Failed to load HTTP settings; disabling the endpoint:', error);
       this.saveSettings(createDefaultSettings());
       return this.settings!;

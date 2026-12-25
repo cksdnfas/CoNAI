@@ -252,7 +252,7 @@ let registerAgain = false;
 
 /**
  * Link every stored picture and video that has no media row, trash and chats included, one at a time: files from before
- * migration 048, and any whose own registration failed. Then the storage they used to have goes away.
+ * migration 048, and any whose own registration failed. The next boot drops empty legacy storage.
  */
 export async function registerStoredMedia(): Promise<void> {
   registerAgain = true;
@@ -285,22 +285,11 @@ export async function registerStoredMedia(): Promise<void> {
         if (!db.open) return;
       }
     }
-    dropLegacyMeta();
   } catch (error) {
     if (db.open) console.warn('[StoredFileMedia] Background registration stopped:', error instanceof Error ? error.message : error);
   } finally {
     registerPass = false;
   }
-}
-
-/** Once every saved tag and score sits on a media row. A file that could not be read keeps its own until it can. */
-function dropLegacyMeta() {
-  const user = getUserSettingsDb();
-  if (!hasLegacyMeta() || user.prepare(`SELECT 1 FROM stored_file_entries e LEFT JOIN stored_file_media_meta m ON m.file_id = e.id
-    WHERE e.rating_score IS NOT NULL OR m.auto_tags IS NOT NULL LIMIT 1`).get()) return;
-  user.transaction(() => user.exec(`DROP TRIGGER IF EXISTS stored_file_media_meta_reset;
-    DROP TABLE stored_file_media_meta;
-    ALTER TABLE stored_file_entries DROP COLUMN rating_score;`)).immediate();
 }
 
 export const savedAutoTags = (fileId: string) => storedMedia(fileId)?.auto_tags ?? null;

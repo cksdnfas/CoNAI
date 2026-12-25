@@ -1,8 +1,5 @@
 import crypto from 'crypto'
-import fs from 'fs'
-import path from 'path'
 import { getAuthDb } from '../../database/authDb'
-import { runtimePaths } from '../../config/runtimePaths'
 import type { McpRequestContext } from '../../mcp/context'
 import { mcpHttpSettingsService } from '../mcpHttpSettingsService'
 
@@ -41,13 +38,9 @@ export const isPluginPublicQueueImageGrant = (value: unknown): boolean =>
 export const isGraphQueueImageGrant = (value: unknown): boolean =>
   !!value && typeof value === 'object' && (value as { kind?: unknown }).kind === 'graph'
 
-/** Read the key file, not the per-process settings cache: API and queue workers can be separate processes. */
+/** The key's current permission group, which must still allow reading content. */
 export function requireCurrentMcpKeyImagePermission(keyId: string): string {
-  const settings = JSON.parse(fs.readFileSync(path.join(runtimePaths.basePath, 'config', 'mcp-http.json'), 'utf8')) as {
-    keys?: Array<{ id?: unknown; groupKey?: unknown }>
-  }
-  const key = Array.isArray(settings.keys) ? settings.keys.find((item) => item.id === keyId) : undefined
-  const groupKey = typeof key?.groupKey === 'string' ? key.groupKey.trim() : ''
+  const groupKey = mcpHttpSettingsService.loadSettings().keys.find((key) => key.id === keyId)?.groupKey
   if (!groupKey) throw new Error('MCP key authorization is no longer valid')
   const allowed = getAuthDb().prepare(`
     WITH RECURSIVE inherited(id, parent_group_id) AS (

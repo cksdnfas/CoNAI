@@ -1,4 +1,3 @@
-import type Database from 'better-sqlite3'
 import type { ChatAttentionItem } from '@conai/shared'
 import { CHAT_TASK_DEFAULT_BUDGET, CHAT_TASK_LIMITS, type ChatExecutionContext, type ChatRoutineRouting, type ChatTask, type ChatTaskAssignee, type ChatTaskBudget, type ChatTaskRouting, type ChatTaskStatus, type ChatTaskStep, type ChatTaskSummary, type ChatTaskWait } from '@conai/shared'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
@@ -22,47 +21,9 @@ export type ChatSendOptions = { task?: ChatTaskRouting; routine?: ChatRoutineRou
 
 type TaskRow = { id: number; thread_id: number; goal: string; steps: string; status: ChatTaskStatus; wait: ChatTaskWait | null; wait_ids: string | null; reason: string | null; budget: string; used: string; progress: string | null; stalled: number; active_since: string | null; waiting_since: string | null; created_at: string; updated_at: string }
 
-const ensured = new WeakSet<Database.Database>()
 const LIVE: ChatTaskStatus[] = ['awaiting_plan', 'running', 'waiting', 'paused']
-// Use the same constant predicate in each read so SQLite can select the partial index.
+// Keep this predicate in sync with idx_chat_tasks_live in userSettingsMigrations.
 const LIVE_SQL = `status IN ('${LIVE.join("', '")}')`
-/** Created on first use like chat_proposals; the statements are idempotent. */
-function table() {
-  const db = getUserSettingsDb()
-  if (!ensured.has(db)) {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS chat_tasks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        thread_id INTEGER NOT NULL,
-        goal TEXT NOT NULL,
-        steps TEXT NOT NULL,
-        status TEXT NOT NULL,
-        wait TEXT,
-        wait_ids TEXT,
-        reason TEXT,
-        budget TEXT NOT NULL,
-        used TEXT NOT NULL,
-        progress TEXT,
-        stalled INTEGER NOT NULL DEFAULT 0,
-        active_since TEXT,
-        waiting_since TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-      CREATE INDEX IF NOT EXISTS idx_chat_tasks_thread ON chat_tasks (thread_id, id);
-      CREATE INDEX IF NOT EXISTS idx_chat_tasks_live ON chat_tasks (thread_id, id) WHERE ${LIVE_SQL};
-      CREATE INDEX IF NOT EXISTS idx_chat_tasks_wait ON chat_tasks (wait) WHERE status = 'waiting';
-      CREATE INDEX IF NOT EXISTS idx_chat_tasks_attention ON chat_tasks (id)
-        WHERE status IN ('awaiting_plan', 'failed') OR (status = 'waiting' AND wait = 'approval');
-    `)
-    const columns = (db.prepare('PRAGMA table_info(chat_tasks)').all() as Array<{ name: string }>).map((column) => column.name)
-    if (!columns.includes('active_since')) db.exec('ALTER TABLE chat_tasks ADD COLUMN active_since TEXT')
-    if (!columns.includes('wait_ids')) db.exec('ALTER TABLE chat_tasks ADD COLUMN wait_ids TEXT')
-    if (!columns.includes('waiting_since')) db.exec('ALTER TABLE chat_tasks ADD COLUMN waiting_since TEXT')
-    ensured.add(db)
-  }
-  return db
-}
 
 const parse = <T>(value: string | null, fallback: T): T => { try { return value ? JSON.parse(value) as T : fallback } catch { return fallback } }
 function toTask(row: TaskRow): ChatTask {
@@ -84,13 +45,13 @@ export const ChatTaskStore = {
     const limit = (value: unknown, max: number, fallback: number) => Number.isSafeInteger(value) && (value as number) > 0 ? Math.min(value as number, max) : fallback
     if (budget?.tokens !== undefined && (!Number.isSafeInteger(budget.tokens) || budget.tokens <= 0 || budget.tokens > CHAT_TASK_LIMITS.tokens)) throw new Error('토큰 예산은 작업 최대 한도 이내의 양의 정수여야 해.')
     const cleanBudget = { continuations: limit(budget?.continuations, CHAT_TASK_LIMITS.continuations, CHAT_TASK_DEFAULT_BUDGET.continuations), images: limit(budget?.images, CHAT_TASK_LIMITS.images, CHAT_TASK_DEFAULT_BUDGET.images), ...(budget?.tokens === undefined ? {} : { tokens: budget.tokens }) }
-    const id = Number(table().prepare('INSERT INTO chat_tasks (thread_id, goal, steps, status, budget, used) VALUES (?, ?, ?, ?, ?, ?)').run(threadId, cleanGoal, JSON.stringify(cleanSteps), 'awaiting_plan', JSON.stringify(cleanBudget), JSON.stringify({ continuations: 0, images: 0 })).lastInsertRowid)
+    const id = Number(getUserSettingsDb().prepare('INSERT INTO chat_tasks (thread_id, goal, steps, status, budget, used) VALUES (?, ?, ?, ?, ?, ?)').run(threadId, cleanGoal, JSON.stringify(cleanSteps), 'awaiting_plan', JSON.stringify(cleanBudget), JSON.stringify({ continuations: 0, images: 0 })).lastInsertRowid)
     const task = ChatTaskStore.find(id)!
     announce(task)
     return task
   },
   find(id: number): ChatTask | null {
-    const row = table().prepare('SELECT * FROM chat_tasks WHERE id = ?').get(id) as TaskRow | undefined
+    const row = getUserSettingsDb().prepare('SELECT * FROM chat_tasks WHERE id = ?').get(id) as TaskRow | undefined
     return row ? toTask(row) : null
   },
   requireActive(id: number): ChatTask {
@@ -100,14 +61,14 @@ export const ChatTaskStore = {
   },
   /** The chat's task that is not finished yet, if any. */
   live(threadId: number): ChatTask | null {
-    const row = table().prepare(`SELECT * FROM chat_tasks WHERE thread_id = ? AND ${LIVE_SQL} ORDER BY id DESC LIMIT 1`).get(threadId) as TaskRow | undefined
+    const row = getUserSettingsDb().prepare(`SELECT * FROM chat_tasks WHERE thread_id = ? AND ${LIVE_SQL} ORDER BY id DESC LIMIT 1`).get(threadId) as TaskRow | undefined
     return row ? toTask(row) : null
   },
   /** The unfinished task of each listed chat, for the progress ring in chat lists (plans not approved yet are left out). */
   summaries(threadIds: number[]): Map<number, ChatTaskSummary> {
     const result = new Map<number, ChatTaskSummary>()
     if (!threadIds.length) return result
-    const rows = table().prepare(`
+    const rows = getUserSettingsDb().prepare(`
       SELECT thread_id, status, wait, steps FROM chat_tasks
       WHERE ${LIVE_SQL} AND status <> 'awaiting_plan' AND thread_id IN (SELECT value FROM json_each(?))
       ORDER BY thread_id, id
@@ -122,7 +83,7 @@ export const ChatTaskStore = {
   /** A later task supersedes the failure even when it has already finished. */
   attention(accountId: number | null, before: number) {
     // Start with the sparse attention index, otherwise SQLite walks every task in the account's rooms.
-    const rows = table().prepare(`
+    const rows = getUserSettingsDb().prepare(`
       SELECT a.id, a.thread_id AS threadId, a.goal AS title,
         CASE WHEN a.status = 'failed' THEN 'task_failure' ELSE 'approval' END AS kind,
         substr(COALESCE(NULLIF(a.reason, ''), t.title), 1, 180) AS detail
@@ -136,7 +97,7 @@ export const ChatTaskStore = {
   },
   /** The newest task of the chat, finished or not (for the progress card). */
   latest(threadId: number): ChatTask | null {
-    const row = table().prepare('SELECT * FROM chat_tasks WHERE thread_id = ? ORDER BY id DESC LIMIT 1').get(threadId) as TaskRow | undefined
+    const row = getUserSettingsDb().prepare('SELECT * FROM chat_tasks WHERE thread_id = ? ORDER BY id DESC LIMIT 1').get(threadId) as TaskRow | undefined
     return row ? toTask(row) : null
   },
   update(id: number, patch: Partial<Pick<ChatTask, 'steps' | 'status' | 'wait' | 'waitIds' | 'reason' | 'used' | 'budget'>>): ChatTask | null {
@@ -147,7 +108,7 @@ export const ChatTaskStore = {
     if (current.used.tokens !== undefined) next.used = { ...next.used, tokens: Math.max(current.used.tokens, next.used.tokens ?? 0) }
     // Time spent waiting (for a card, a job, the person or the page) is not active time: leaving a wait moves the
     // active-time start on by the time waited. The CASE reads the row as it was before this update.
-    table().prepare(`UPDATE chat_tasks SET steps = ?, status = ?, wait = ?, wait_ids = ?, reason = ?, used = ?, budget = ?,
+    getUserSettingsDb().prepare(`UPDATE chat_tasks SET steps = ?, status = ?, wait = ?, wait_ids = ?, reason = ?, used = ?, budget = ?,
       active_since = CASE WHEN status = 'waiting' AND ? <> 'waiting' AND waiting_since IS NOT NULL
         THEN datetime(julianday(COALESCE(active_since, created_at)) + julianday('now') - julianday(waiting_since)) ELSE active_since END,
       waiting_since = CASE WHEN ? = 'waiting' THEN COALESCE(waiting_since, datetime('now')) END,
@@ -159,31 +120,31 @@ export const ChatTaskStore = {
   },
   /** Remembers the step state at a continuation; returns how many continuations in a row changed nothing. `peek` answers what marking would count without recording it. */
   markProgress(id: number, peek = false): number {
-    const row = table().prepare('SELECT steps, progress, stalled FROM chat_tasks WHERE id = ?').get(id) as Pick<TaskRow, 'steps' | 'progress' | 'stalled'> | undefined
+    const row = getUserSettingsDb().prepare('SELECT steps, progress, stalled FROM chat_tasks WHERE id = ?').get(id) as Pick<TaskRow, 'steps' | 'progress' | 'stalled'> | undefined
     if (!row) return 0
     const stalled = row.progress === row.steps ? row.stalled + 1 : 0
-    if (!peek) table().prepare('UPDATE chat_tasks SET progress = ?, stalled = ? WHERE id = ?').run(row.steps, stalled, id)
+    if (!peek) getUserSettingsDb().prepare('UPDATE chat_tasks SET progress = ?, stalled = ? WHERE id = ?').run(row.steps, stalled, id)
     return stalled
   },
   /** The task (re)starts running now: the active-time limit counts from here. */
   markActive(id: number) {
-    table().prepare("UPDATE chat_tasks SET active_since = datetime('now'), stalled = 0 WHERE id = ?").run(id)
+    getUserSettingsDb().prepare("UPDATE chat_tasks SET active_since = datetime('now'), stalled = 0 WHERE id = ?").run(id)
   },
   /** How long the task has been running since it was approved or last resumed, its waits left out (see update). */
   activeMs(id: number) {
-    const row = table().prepare('SELECT active_since, created_at FROM chat_tasks WHERE id = ?').get(id) as Pick<TaskRow, 'active_since' | 'created_at'> | undefined
+    const row = getUserSettingsDb().prepare('SELECT active_since, created_at FROM chat_tasks WHERE id = ?').get(id) as Pick<TaskRow, 'active_since' | 'created_at'> | undefined
     const since = row?.active_since ?? row?.created_at
     return since ? Date.now() - Date.parse(`${since.replace(' ', 'T')}Z`) : 0
   },
   deleteForThread(threadId: number) {
-    return table().prepare('DELETE FROM chat_tasks WHERE thread_id = ?').run(threadId).changes
+    return getUserSettingsDb().prepare('DELETE FROM chat_tasks WHERE thread_id = ?').run(threadId).changes
   },
 }
 
 /** `runtimeIds`: runtime jobs (a plugin task such as a Video Canvas chain, a media edit), which no chat link names, so they are
  *  always explicit; omitted `ids` still select this reply's own targets, which may then be none. */
 function waitTargetIds(task: ChatTask, wait: 'approval' | 'job', replyId: string | undefined, ids?: number[], runtimeIds?: string[]) {
-  const db = table()
+  const db = getUserSettingsDb()
   const selected = ids ?? (((wait === 'approval'
     ? db.prepare("SELECT id FROM chat_proposals WHERE thread_id = ? AND reply_id = ? AND kind <> 'task_plan'").all(task.threadId, replyId ?? '')
     : db.prepare('SELECT job_id AS id FROM chat_generation_links WHERE thread_id = ? AND reply_id = ?').all(task.threadId, replyId ?? '')) as Array<{ id: number }>).map((row) => row.id))
@@ -211,9 +172,9 @@ function reconcileWait(taskId: number) {
   const numbers = JSON.stringify(ids.filter((id) => typeof id === 'number'))
   const runtime = JSON.stringify(ids.filter((id) => typeof id === 'string'))
   const rows = (task.wait === 'approval'
-    ? table().prepare('SELECT id, (saved = 1 OR dismissed = 1) AS ready FROM chat_proposals WHERE thread_id = ? AND id IN (SELECT value FROM json_each(?))').all(task.threadId, numbers)
-    : [...table().prepare("SELECT id, status IN ('completed', 'failed', 'cancelled') AS ready FROM generation_queue_jobs WHERE id IN (SELECT value FROM json_each(?))").all(numbers),
-      ...table().prepare("SELECT job_id AS id, status IN ('completed', 'failed', 'cancelled') AS ready FROM runtime_jobs WHERE job_id IN (SELECT value FROM json_each(?))").all(runtime)]) as Array<{ id: number | string; ready: number }>
+    ? getUserSettingsDb().prepare('SELECT id, (saved = 1 OR dismissed = 1) AS ready FROM chat_proposals WHERE thread_id = ? AND id IN (SELECT value FROM json_each(?))').all(task.threadId, numbers)
+    : [...getUserSettingsDb().prepare("SELECT id, status IN ('completed', 'failed', 'cancelled') AS ready FROM generation_queue_jobs WHERE id IN (SELECT value FROM json_each(?))").all(numbers),
+      ...getUserSettingsDb().prepare("SELECT job_id AS id, status IN ('completed', 'failed', 'cancelled') AS ready FROM runtime_jobs WHERE job_id IN (SELECT value FROM json_each(?))").all(runtime)]) as Array<{ id: number | string; ready: number }>
   if (!ids.length || rows.length !== ids.length) return ChatTaskStore.update(task.id, { status: 'paused', reason: '대기 대상을 확인할 수 없어 멈췄어. 실제 결과를 확인한 뒤 재개해줘.' })
   if (rows.some((row) => !row.ready)) return task
   const resumed = ChatTaskStore.update(task.id, { status: 'running', reason: null })
@@ -315,7 +276,7 @@ let stopped = false
 
 /** Reconciles every card and job wait; returns how many still wait. */
 function reconcileWaits() {
-  const rows = table().prepare("SELECT id FROM chat_tasks WHERE status = 'waiting' AND wait IN ('approval', 'job')").all() as Array<{ id: number }>
+  const rows = getUserSettingsDb().prepare("SELECT id FROM chat_tasks WHERE status = 'waiting' AND wait IN ('approval', 'job')").all() as Array<{ id: number }>
   return rows.filter((row) => reconcileWait(row.id)?.status === 'waiting').length
 }
 
@@ -354,7 +315,7 @@ export const ChatTaskRunner = {
   started: false,
   recover() {
     // Never replay an interrupted turn; waits can recover from durable outcomes without replaying their effects.
-    table().prepare("UPDATE chat_tasks SET status = 'paused', reason = '서버가 다시 시작돼서 멈췄어.', wait = NULL, wait_ids = NULL WHERE status = 'running'").run()
+    getUserSettingsDb().prepare("UPDATE chat_tasks SET status = 'paused', reason = '서버가 다시 시작돼서 멈췄어.', wait = NULL, wait_ids = NULL WHERE status = 'running'").run()
     if (reconcileWaits() > 0) watchWaits()
   },
 
@@ -389,7 +350,7 @@ export const ChatTaskRunner = {
       if (record.name !== 'queue.job.status' && record.name !== 'job.status') return
       const payload = record.payload as { job_id?: number | string; status?: string }
       if (!['completed', 'failed', 'cancelled'].includes(payload?.status ?? '') || typeof payload?.job_id !== (record.name === 'job.status' ? 'string' : 'number')) return
-      const rows = table().prepare(`SELECT id FROM chat_tasks WHERE status = 'waiting' AND wait = 'job'
+      const rows = getUserSettingsDb().prepare(`SELECT id FROM chat_tasks WHERE status = 'waiting' AND wait = 'job'
         AND EXISTS (SELECT 1 FROM json_each(chat_tasks.wait_ids) WHERE value = ?)`).all(payload.job_id) as Array<{ id: number }>
       for (const row of rows) reconcileWait(row.id)
     }))

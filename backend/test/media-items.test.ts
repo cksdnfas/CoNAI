@@ -9,6 +9,7 @@ import sharp from 'sharp'
 import { runtimePaths } from '../src/config/runtimePaths'
 import { closeDatabase, db, initializeDatabase } from '../src/database/init'
 import { closeUserSettingsDb, getUserSettingsDb, initializeUserSettingsDb } from '../src/database/userSettingsDb'
+import { runUserSettingsMigrations } from '../src/database/userSettingsMigrations'
 import { MediaMetadataModel } from '../src/models/Image/MediaMetadataModel'
 import { DataRematchService } from '../src/services/dataRematchService'
 import { chatAttachmentOwner, FileStoreService } from '../src/services/fileStoreService'
@@ -135,7 +136,7 @@ test('formats the library does not take are identified by their bytes', async ()
   assert.equal(await ensureStoredMedia(store('notes.txt', Buffer.from('text')).id), null)
 })
 
-test('the background pass merges tags kept per file, then drops their storage', async () => {
+test('the background pass merges per-file tags and scores, and the next boot drops their empty storage', async () => {
   const file = store('older.png', await picture('#336699'))
   const seen = store('older-tagged.png', await picture('#996633'))
   const known = (await ensureStoredMedia(seen.id))!.composite_hash
@@ -152,11 +153,19 @@ test('the background pass merges tags kept per file, then drops their storage', 
   await registerStoredMedia()
   const merged = storedMedia(file.id)!
   assert.deepEqual([Object.keys(JSON.parse(merged.auto_tags!)).sort(), merged.rating_score], [['tagger', 'version'], 7])
+  assert.equal(JSON.parse(merged.auto_tags!).tagger.general.sky, 0.8)
   assert.deepEqual([storedMedia(seen.id)!.auto_tags, storedMedia(seen.id)!.rating_score], [TAGS, 1], 'tags already on the row win')
-  assert.equal(userDb.prepare("SELECT COUNT(*) FROM main.sqlite_master WHERE name LIKE 'stored_file_media_meta%'").pluck().get(), 0)
-  assert.ok(!(userDb.pragma('table_info(stored_file_entries)') as Array<{ name: string }>).some((column) => column.name === 'rating_score'))
+  assert.equal(userDb.prepare('SELECT 1 FROM stored_file_media_meta LIMIT 1').get(), undefined)
+  assert.equal(userDb.prepare('SELECT 1 FROM stored_file_entries WHERE rating_score IS NOT NULL LIMIT 1').get(), undefined)
+
+  const assertLegacyStorageRemoved = () => {
+    assert.equal(userDb.prepare("SELECT 1 FROM main.sqlite_master WHERE name IN ('stored_file_media_meta', 'stored_file_media_meta_reset')").get(), undefined)
+    assert.equal(userDb.prepare("SELECT 1 FROM pragma_table_info('stored_file_entries') WHERE name = 'rating_score'").get(), undefined)
+  }
+  runUserSettingsMigrations(userDb)
+  assertLegacyStorageRemoved()
   ensureFileStoreSchema(userDb)
-  assert.equal(userDb.prepare("SELECT COUNT(*) FROM main.sqlite_master WHERE name = 'stored_file_media_meta'").pluck().get(), 0, 'it stays gone')
+  assertLegacyStorageRemoved()
 })
 
 test('an attachment shares the row but only its owner reaches the file', async () => {

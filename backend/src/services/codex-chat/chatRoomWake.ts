@@ -1,4 +1,3 @@
-import type Database from 'better-sqlite3'
 import type { ChatAutomationRoomKind, ChatRoutineRouting } from '@conai/shared'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
 import type { McpRequester } from '../../mcp/context'
@@ -131,26 +130,6 @@ export function wakeReplyText(result: ChatWakeResult) {
     .join('\n\n')
 }
 
-const ensured = new WeakSet<Database.Database>()
-/** Rooms an automation made for itself, one per (account, key); created on first use like chat_tasks. */
-function roomsTable() {
-  const db = getUserSettingsDb()
-  if (!ensured.has(db)) {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS chat_automation_rooms (
-        account_key TEXT NOT NULL,
-        room_key TEXT NOT NULL,
-        thread_id INTEGER NOT NULL,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        PRIMARY KEY (account_key, room_key)
-      );
-      CREATE INDEX IF NOT EXISTS idx_chat_automation_rooms_thread ON chat_automation_rooms(thread_id);
-    `)
-    ensured.add(db)
-  }
-  return db
-}
-
 const accountKey = (accountId: number | null) => (accountId === null ? 'bootstrap' : String(accountId))
 
 /**
@@ -161,7 +140,7 @@ export async function ensureAutomationRoom(requester: McpRequester, profileId: n
   const existing = findAutomationRoom(requester, profileId, key)
   if (existing) return existing
   const { CodexChatError, CodexChatService } = await import('./codexChatService')
-  const db = roomsTable()
+  const db = getUserSettingsDb()
   return db.transaction(() => {
     // Another wake may have claimed this key while the service loaded. The room and its link commit together.
     const claimed = findAutomationRoom(requester, profileId, key)
@@ -178,7 +157,7 @@ export async function ensureAutomationRoom(requester: McpRequester, profileId: n
 }
 /** Read-only lookup: a stale queued execution must not recreate a forgotten room. */
 export function findAutomationRoom(requester: McpRequester, profileId: number, key: string) {
-  const row = roomsTable().prepare('SELECT thread_id FROM chat_automation_rooms WHERE account_key=? AND room_key=?')
+  const row = getUserSettingsDb().prepare('SELECT thread_id FROM chat_automation_rooms WHERE account_key=? AND room_key=?')
     .get(accountKey(requester.accountId), key) as { thread_id: number } | undefined
   const thread = row ? CodexChatStore.findThread(row.thread_id, requester.accountId) : undefined
   return thread?.kind === 'direct' && thread.profile_id === profileId ? thread : undefined
@@ -186,17 +165,17 @@ export function findAutomationRoom(requester: McpRequester, profileId: number, k
 
 /** Forget an automation's room link (the room itself stays, as an ordinary chat). */
 export function forgetAutomationRoom(accountId: number | null, key: string) {
-  roomsTable().prepare('DELETE FROM chat_automation_rooms WHERE account_key = ? AND room_key = ?').run(accountKey(accountId), key)
+  getUserSettingsDb().prepare('DELETE FROM chat_automation_rooms WHERE account_key = ? AND room_key = ?').run(accountKey(accountId), key)
 }
 /** Internal exact-key inventory for an account; public callers must further restrict their namespace. */
 export function automationRooms(accountId: number | null) {
-  return roomsTable().prepare('SELECT room_key, thread_id FROM chat_automation_rooms WHERE account_key=?')
+  return getUserSettingsDb().prepare('SELECT room_key, thread_id FROM chat_automation_rooms WHERE account_key=?')
     .all(accountKey(accountId)) as Array<{ room_key: string; thread_id: number }>
 }
 
 /** Directory sections and the default room are account-wide, even on a filtered page. */
 export function chatDirectoryInfo(accountId: number | null, options: { paged: boolean; bootstrap?: boolean }) {
-  const db = roomsTable()
+  const db = getUserSettingsDb()
   const owner = { accountId, key: accountKey(accountId) }
   const automated = `EXISTS (SELECT 1 FROM chat_automation_rooms a WHERE a.thread_id = t.id AND a.account_key = @key)`
   const directory = options.paged ? db.prepare(`
@@ -215,7 +194,7 @@ export function chatDirectoryInfo(accountId: number | null, options: { paged: bo
 /** The account's rooms an automation made for itself, by thread, with what made them (the chat list files them apart). */
 export function automationRoomKinds(accountId: number | null, threadIds?: number[]): Map<number, ChatAutomationRoomKind> {
   // Keep the short page on the outside of the join so SQLite looks up links by thread.
-  const rows = threadIds ? roomsTable().prepare(`
+  const rows = threadIds ? getUserSettingsDb().prepare(`
     SELECT a.room_key, a.thread_id FROM json_each(?) ids CROSS JOIN chat_automation_rooms a
     WHERE a.thread_id = ids.value AND a.account_key = ?
   `).iterate(JSON.stringify(threadIds), accountKey(accountId)) as Iterable<{ room_key: string; thread_id: number }> : automationRooms(accountId)
@@ -226,12 +205,12 @@ export function automationRoomKinds(accountId: number | null, threadIds?: number
 
 /** Also used at the proposal persistence boundary, without trusting model-supplied context flags. */
 export function isAgentRoom(threadId: number) {
-  return !!roomsTable().prepare("SELECT 1 FROM chat_automation_rooms WHERE thread_id = ? AND room_key LIKE 'agent:%'").get(threadId)
+  return !!getUserSettingsDb().prepare("SELECT 1 FROM chat_automation_rooms WHERE thread_id = ? AND room_key LIKE 'agent:%'").get(threadId)
 }
 
 /** The persistent board destination, including between runs when BoardCallRooms is not bound. */
 export function isBoardRoom(threadId: number) {
-  return !!roomsTable().prepare("SELECT 1 FROM chat_automation_rooms WHERE thread_id = ? AND room_key LIKE 'posts:board:%'").get(threadId)
+  return !!getUserSettingsDb().prepare("SELECT 1 FROM chat_automation_rooms WHERE thread_id = ? AND room_key LIKE 'posts:board:%'").get(threadId)
 }
 
 /** A chat's notification default when the owner never switched it: plugin and agent rooms stay quiet, every other chat notifies. */
@@ -241,7 +220,7 @@ export function chatNotifyDefault(kind: ChatAutomationRoomKind | null | undefine
 
 /** The shell badge counts unread replies of unarchived chats whose notifications are on (chatNotifyDefault unless switched). */
 export function chatUnreadCount(accountId: number | null) {
-  return (roomsTable().prepare(`
+  return (getUserSettingsDb().prepare(`
     SELECT COUNT(m.id) AS count FROM codex_chat_threads t
     JOIN codex_chat_messages m ON m.thread_id = t.id AND m.role = 'assistant'
       AND m.id > COALESCE(t.last_read_message_id, 0)

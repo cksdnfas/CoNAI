@@ -7,6 +7,8 @@ import { test } from 'node:test'
 import Database from 'better-sqlite3'
 import { attachSearchDatabase, SEARCH_DB_PATH } from '../src/database/searchDb'
 import { attachVectorDatabase, VECTOR_DB_PATH } from '../src/database/vectorDb'
+import { closeUserSettingsDb, getUserSettingsDb, initializeUserSettingsDb } from '../src/database/userSettingsDb'
+import { maybeTruncateAllWals } from '../src/database/walMaintenance'
 import { closeAuthDb, getAuthDb, initializeAuthDb } from '../src/database/authDb'
 import { openFileStoreJournal, recoverFileStoreJournal } from '../src/services/fileStoreJournal'
 import { fileStoreJournalPath, storedFilePath } from '../src/services/fileStorePaths'
@@ -72,6 +74,40 @@ for (const { file, schema, table, attach } of derived) {
     try { assert.equal(check.prepare(`SELECT note FROM ${table}`).pluck().get(), 'keep') } finally { check.close() }
   })
 }
+
+test('WAL maintenance skips closed databases and small WALs, and truncates each large WAL on its own', (t) => {
+  const previousThreshold = process.env.SQLITE_WAL_TRUNCATE_THRESHOLD_MB
+  process.env.SQLITE_WAL_TRUNCATE_THRESHOLD_MB = '1'
+  t.after(() => {
+    closeUserSettingsDb()
+    if (previousThreshold === undefined) delete process.env.SQLITE_WAL_TRUNCATE_THRESHOLD_MB
+    else process.env.SQLITE_WAL_TRUNCATE_THRESHOLD_MB = previousThreshold
+  })
+  const closed = maybeTruncateAllWals('test')
+  assert.deepEqual([closed.user.checked, closed.vectors.checked], [false, false])
+
+  for (const { file } of derived) removeDatabase(file)
+  initializeUserSettingsDb()
+  const db = getUserSettingsDb()
+  db.pragma('wal_checkpoint(TRUNCATE)')
+  const small = maybeTruncateAllWals('test')
+  for (const result of [small.user, small.vectors]) assert.deepEqual([result.checked, result.attempted], [true, false])
+
+  const grow = (schema: string) => db.exec(`CREATE TABLE ${schema}.wal_filler AS SELECT randomblob(2097152) AS data`)
+  grow('vector_db')
+  const vectorsOnly = maybeTruncateAllWals('test')
+  assert.deepEqual([vectorsOnly.user.attempted, vectorsOnly.vectors.attempted, vectorsOnly.vectors.busy], [false, true, false])
+  assert.ok(vectorsOnly.vectors.beforeBytes > 1048576)
+  assert.equal(vectorsOnly.vectors.afterBytes, 0)
+
+  // The vectors attempt must not use up user.db's own interval.
+  grow('main')
+  const user = maybeTruncateAllWals('test').user
+  assert.deepEqual([user.attempted, user.busy, user.afterBytes], [true, false, 0])
+
+  db.exec('DETACH DATABASE vector_db')
+  assert.equal(maybeTruncateAllWals('test').vectors.checked, false)
+})
 
 test('file-store journal recovery skips OS metadata files and still refuses anything else', () => {
   const db = connect()

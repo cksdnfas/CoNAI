@@ -1,4 +1,3 @@
-import type Database from 'better-sqlite3'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ChatAgentCallStatus, ChatAgentOnDone, ChatExecutionContext } from '@conai/shared'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
@@ -29,35 +28,6 @@ type AgentCall = {
   publish_failed: number; private_attachments: number
 }
 
-const ensured = new WeakSet<Database.Database>()
-function table() {
-  const db = getUserSettingsDb()
-  if (!ensured.has(db)) {
-    db.exec(`CREATE TABLE IF NOT EXISTS chat_agent_calls (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, account_key TEXT NOT NULL,
-      caller_thread_id INTEGER NOT NULL, caller_profile_id INTEGER NOT NULL,
-      agent_profile_id INTEGER NOT NULL, agent_thread_id INTEGER, agent_after_message_id INTEGER NOT NULL DEFAULT 0,
-      agent_name TEXT NOT NULL, caller_name TEXT NOT NULL, instruction TEXT NOT NULL,
-      on_done TEXT NOT NULL CHECK(on_done IN ('notify','react')),
-      status TEXT NOT NULL CHECK(status IN ('running','completed','failed','cancelled')),
-      error TEXT, result_message_id INTEGER, finished_at TEXT, expires_at TEXT,
-      created_at TEXT NOT NULL, reaction_state TEXT NOT NULL DEFAULT 'pending',
-      reaction_attempts INTEGER NOT NULL DEFAULT 0, log_file_id TEXT, publish_failed INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS chat_agent_calls_caller ON chat_agent_calls(caller_thread_id, status);
-    CREATE INDEX IF NOT EXISTS chat_agent_calls_expiry ON chat_agent_calls(expires_at);
-    CREATE INDEX IF NOT EXISTS chat_agent_calls_state ON chat_agent_calls(status, reaction_state);`)
-    if (!(db.prepare('PRAGMA table_info(chat_agent_calls)').all() as Array<{ name: string }>).some(column => column.name === 'publish_failed')) {
-      db.exec('ALTER TABLE chat_agent_calls ADD COLUMN publish_failed INTEGER NOT NULL DEFAULT 0')
-    }
-    if (!(db.prepare('PRAGMA table_info(chat_agent_calls)').all() as Array<{ name: string }>).some(column => column.name === 'private_attachments')) {
-      db.exec('ALTER TABLE chat_agent_calls ADD COLUMN private_attachments INTEGER NOT NULL DEFAULT 0')
-    }
-    // A first use inside a surrounding transaction can be rolled back along with CREATE TABLE.
-    if (!db.inTransaction) ensured.add(db)
-  }
-  return db
-}
 const accountIdOf = (call: AgentCall) => call.account_key === 'bootstrap' ? null : Number(call.account_key)
 const roomKey = (id: number) => `agent:${id}`
 const running = new Map<number, AbortController>()
@@ -68,7 +38,7 @@ const processing = new Map<number, { promise: Promise<void>; controller: AbortCo
 const pendingTranslations = new Map<number, string>()
 /** How often a call admitted while automation is paused looks at the switch again (as often as routines poll). */
 const PAUSED_RECHECK_MS = 15_000
-function find(id: number) { return table().prepare('SELECT * FROM chat_agent_calls WHERE id = ?').get(id) as AgentCall | undefined }
+function find(id: number) { return getUserSettingsDb().prepare('SELECT * FROM chat_agent_calls WHERE id = ?').get(id) as AgentCall | undefined }
 function warn(id: number, error: unknown) { console.warn(`[chat-agent] ${id}:`, error instanceof Error ? error.message : error) }
 
 /** The owner of the bound room, never a caller-supplied account or the agent profile's author. */
@@ -124,7 +94,7 @@ export function callChatAgent(requester: McpRequester, chat: ChatExecutionContex
   if (input.onDone !== undefined && input.onDone !== 'notify' && input.onDone !== 'react') throw new Error('on_done must be notify or react.')
   const caller = ChatProfileStore.find(chat.profileId)
   if (!caller) throw new Error('호출한 프로필을 찾을 수 없어.')
-  const id = Number(table().prepare(`INSERT INTO chat_agent_calls
+  const id = Number(getUserSettingsDb().prepare(`INSERT INTO chat_agent_calls
     (account_key, caller_thread_id, caller_profile_id, agent_profile_id, agent_name, caller_name, instruction, on_done, status, created_at, private_attachments)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`).run(requester.accountId === null ? 'bootstrap' : String(requester.accountId),
     chat.threadId, chat.profileId, agent.id, agent.name, caller.name, instruction, input.onDone ?? 'notify', new Date().toISOString(), Number(hasPrivateAttachmentContext(chat.threadId))).lastInsertRowid)
@@ -142,7 +112,7 @@ function repliesOf(call: AgentCall) {
 function moveResultLinks(call: AgentCall, messageId: number) {
   if (call.agent_thread_id === null) return
   const replyId = `agent-result:${call.id}`
-  const db = table()
+  const db = getUserSettingsDb()
   db.transaction(() => {
     db.prepare('UPDATE chat_generation_links SET thread_id = ?, reply_id = ?, message_id = ?, reaction_target = 0 WHERE thread_id = ?')
       .run(call.caller_thread_id, replyId, messageId, call.agent_thread_id)
@@ -178,7 +148,7 @@ async function publishInRoom(call: AgentCall, signal: AbortSignal) {
   signal.throwIfAborted()
   // Human sends can still win during translation. Reuse the paid result until publication commits.
   pendingTranslations.set(call.id, displayed)
-  const db = table()
+  const db = getUserSettingsDb()
   const savedId = db.transaction(() => {
     const current = find(call.id)
     if (!current || current.status !== call.status || current.result_message_id !== null || !CodexChatStore.findThread(call.caller_thread_id, accountIdOf(call))) return null
@@ -208,7 +178,7 @@ async function publishInRoom(call: AgentCall, signal: AbortSignal) {
 
 function finish(id: number, status: 'completed' | 'failed', error: string | null) {
   const now = Date.now()
-  table().prepare(`UPDATE chat_agent_calls SET status = ?, error = ?, finished_at = ?, expires_at = ?
+  getUserSettingsDb().prepare(`UPDATE chat_agent_calls SET status = ?, error = ?, finished_at = ?, expires_at = ?
     WHERE id = ? AND status = 'running'`).run(status, error?.slice(0, 1000) ?? null, new Date(now).toISOString(), new Date(now + 3_600_000).toISOString(), id)
   const call = find(id)
   if (call) void processCall(call).catch(error => warn(id, error))
@@ -224,7 +194,7 @@ async function execute(id: number, requester: McpRequester, chat: ChatExecutionC
     requireAgent(requester, chat, call.agent_profile_id)
     const room = await ensureAutomationRoom(requester, call.agent_profile_id, roomKey(id), `${call.agent_name} · 에이전트 #${id}`)
     if (call.private_attachments) markPrivateAttachmentContext(room.id)
-    table().prepare('UPDATE chat_agent_calls SET agent_thread_id = ?, agent_after_message_id = ? WHERE id = ?')
+    getUserSettingsDb().prepare('UPDATE chat_agent_calls SET agent_thread_id = ?, agent_after_message_id = ? WHERE id = ?')
       .run(room.id, CodexChatStore.latestMessageId(room.id) ?? 0, id)
     signal.throwIfAborted()
     handedAttachments(requester, chat.threadId, fileIds)
@@ -234,7 +204,7 @@ async function execute(id: number, requester: McpRequester, chat: ChatExecutionC
     const failure = wakeFailure(result, '에이전트가 작업을 완료하지 못했어.')
     if (failure !== null) throw new Error(failure)
     // An after-preset still has to enqueue its job before we can transfer its durable references.
-    while (table().prepare("SELECT 1 FROM chat_deferred_generations WHERE thread_id = ? AND state IN ('pending','writing') LIMIT 1").get(room.id)) {
+    while (getUserSettingsDb().prepare("SELECT 1 FROM chat_deferred_generations WHERE thread_id = ? AND state IN ('pending','writing') LIMIT 1").get(room.id)) {
       await delay(1000, undefined, { signal })
     }
     signal.throwIfAborted()
@@ -248,7 +218,7 @@ async function execute(id: number, requester: McpRequester, chat: ChatExecutionC
 
 /** Called at the shared deletion boundary, covering both direct and group callers. */
 export function cancelAgentCallsForThread(threadId: number) {
-  const db = table()
+  const db = getUserSettingsDb()
   const calls = db.prepare("SELECT * FROM chat_agent_calls WHERE caller_thread_id = ? AND (status = 'running' OR reaction_state != 'done')").all(threadId) as AgentCall[]
   const now = Date.now()
   for (const call of calls) {
@@ -270,7 +240,7 @@ async function react(call: AgentCall, now = Date.now()) {
   if (call.on_done !== 'react' || call.reaction_state !== 'pending' || call.result_message_id === null || reacting.has(call.id)) return
   // The stop-everything switch: the wake stays pending and the sweep delivers it once the switch is off.
   if (AutomationSwitch.isPaused()) return
-  const db = table()
+  const db = getUserSettingsDb()
   // Check terminal queue state rather than thumbnail placeholders (a partially completed batch may have both).
   const result = CodexChatStore.findMessage(call.caller_thread_id, call.result_message_id)
   const linked = db.prepare('SELECT job_id FROM chat_generation_links WHERE thread_id = ? AND reply_id = ?')
@@ -302,7 +272,7 @@ async function react(call: AgentCall, now = Date.now()) {
 
 /** Generation jobs the agent queued still run under its room and this call's binding (see requireQueuedChatGenerationAccess). */
 function hasUnfinishedJobs(call: AgentCall) {
-  return Boolean(table().prepare(`SELECT 1 FROM chat_generation_links l JOIN generation_queue_jobs j ON j.id = l.job_id
+  return Boolean(getUserSettingsDb().prepare(`SELECT 1 FROM chat_generation_links l JOIN generation_queue_jobs j ON j.id = l.job_id
     WHERE ((l.thread_id = ? AND l.reply_id = ?) OR l.thread_id = ?) AND j.status NOT IN ('completed','failed','cancelled') LIMIT 1`)
     .get(call.caller_thread_id, `agent-result:${call.id}`, call.agent_thread_id))
 }
@@ -328,7 +298,7 @@ async function cleanup(call: AgentCall) {
       // Only typed result metadata: raw output/arguments can contain setup prompts or system text.
       tools: tools.map(({ output: _output, summary: _summary, ...tool }) => tool), toolsTruncated,
     }, null, 2))
-    table().prepare('UPDATE chat_agent_calls SET log_file_id = ? WHERE id = ?').run(file.id, call.id)
+    getUserSettingsDb().prepare('UPDATE chat_agent_calls SET log_file_id = ? WHERE id = ?').run(file.id, call.id)
   }
   if (call.agent_thread_id !== null && CodexChatStore.findThread(call.agent_thread_id, accountId)) {
     const { CodexChatService } = await import('./codexChatService')
@@ -339,9 +309,9 @@ async function cleanup(call: AgentCall) {
   // A reaction not delivered yet (a busy room, the paused switch) keeps only the call's record;
   // its durable job links and result already live in the caller room.
   if (call.on_done === 'react' && call.reaction_state !== 'done') {
-    table().prepare('UPDATE chat_agent_calls SET agent_thread_id = NULL WHERE id = ?').run(call.id)
+    getUserSettingsDb().prepare('UPDATE chat_agent_calls SET agent_thread_id = NULL WHERE id = ?').run(call.id)
   } else {
-    table().prepare('DELETE FROM chat_agent_calls WHERE id = ?').run(call.id)
+    getUserSettingsDb().prepare('DELETE FROM chat_agent_calls WHERE id = ?').run(call.id)
   }
 }
 
@@ -358,7 +328,7 @@ function processCall(row: AgentCall, now = new Date()): Promise<void> {
         if (controller.signal.aborted) return
         if (!row.expires_at || now.getTime() < Date.parse(row.expires_at) + 60 * 60_000) throw error
         const reason = `결과 게시 재시도 기한 만료: ${error instanceof Error ? error.message : String(error)}`
-        table().prepare("UPDATE chat_agent_calls SET status = 'failed', publish_failed = 1, error = ?, reaction_state = 'done' WHERE id = ?")
+        getUserSettingsDb().prepare("UPDATE chat_agent_calls SET status = 'failed', publish_failed = 1, error = ?, reaction_state = 'done' WHERE id = ?")
           .run([reason, row.error].filter(Boolean).join('\n').slice(0, 1000), row.id)
         pendingTranslations.delete(row.id)
         warn(row.id, error)
@@ -383,14 +353,14 @@ export const ChatAgentRunner = {
       // Reply close can precede the engine's idle marker; yield until its completion stack has unwound.
       setImmediate(() => {
         if (!timer) return
-        const calls = table().prepare("SELECT * FROM chat_agent_calls WHERE caller_thread_id = ? AND status IN ('completed','failed') AND result_message_id IS NULL")
+        const calls = getUserSettingsDb().prepare("SELECT * FROM chat_agent_calls WHERE caller_thread_id = ? AND status IN ('completed','failed') AND result_message_id IS NULL")
           .all(threadId) as AgentCall[]
         for (const call of calls) void processCall(call).catch(error => warn(call.id, error))
       })
     })
     // A started reaction is at-most-once across restart. Unstarted/busy reactions can still be delivered.
-    table().prepare("UPDATE chat_agent_calls SET reaction_state = 'done' WHERE reaction_state = 'running'").run()
-    const interrupted = table().prepare("SELECT id FROM chat_agent_calls WHERE status = 'running'").all() as Array<{ id: number }>
+    getUserSettingsDb().prepare("UPDATE chat_agent_calls SET reaction_state = 'done' WHERE reaction_state = 'running'").run()
+    const interrupted = getUserSettingsDb().prepare("SELECT id FROM chat_agent_calls WHERE status = 'running'").all() as Array<{ id: number }>
     for (const { id } of interrupted) {
       try { finish(id, 'failed', '서버 재시작으로 중단') } catch (error) { warn(id, error) }
     }
@@ -408,7 +378,7 @@ export const ChatAgentRunner = {
     for (const entry of processing.values()) entry.controller.abort()
   },
   async poll(now = new Date()) {
-    const rows = table().prepare(`SELECT * FROM chat_agent_calls WHERE status != 'running'
+    const rows = getUserSettingsDb().prepare(`SELECT * FROM chat_agent_calls WHERE status != 'running'
       AND (result_message_id IS NULL OR (on_done = 'react' AND reaction_state = 'pending') OR expires_at <= ?) ORDER BY id`).all(now.toISOString()) as AgentCall[]
     await Promise.all(rows.map(row => processCall(row, now)))
   },

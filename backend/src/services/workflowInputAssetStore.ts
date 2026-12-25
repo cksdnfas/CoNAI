@@ -128,7 +128,7 @@ export async function storeGraphQueueInputFile(filePath: string, input: { fileNa
 /** Remove copies made by storeWorkflowInputAssetCopy that no queue job claimed (a build that failed before enqueueing). */
 export function discardUnclaimedWorkflowInputAssetCopies(refs: ReadonlyArray<Pick<WorkflowInputAssetRef, 'id'>>) {
   if (!refs.length) return;
-  const db = ensureWorkflowInputAssetRefs();
+  const db = getUserSettingsDb();
   const isReferenced = db.prepare('SELECT 1 FROM workflow_input_asset_job_refs WHERE asset_id = ? LIMIT 1');
   db.transaction(() => {
     for (const ref of refs) {
@@ -171,20 +171,6 @@ export function collectWorkflowInputAssetRefs(value: unknown): WorkflowInputAsse
   return [...refs.values()];
 }
 
-function ensureWorkflowInputAssetRefs() {
-  const db = getUserSettingsDb();
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS workflow_input_asset_job_refs (
-      job_id INTEGER NOT NULL REFERENCES generation_queue_jobs(id) ON DELETE CASCADE,
-      asset_id TEXT NOT NULL,
-      PRIMARY KEY (job_id, asset_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_workflow_input_asset_job_refs_asset
-      ON workflow_input_asset_job_refs(asset_id);
-  `);
-  return db;
-}
-
 function graphCopyOwner(file: string): number | null {
   try {
     const owner = Number(fs.readFileSync(`${file}.graph`, 'utf8'));
@@ -198,7 +184,7 @@ function graphCopyOwner(file: string): number | null {
 /** Discard only graph-owned copies without a committed job, including candidates from payload compaction. */
 export function releaseUnclaimedGraphInputs(refs: ReadonlyArray<Pick<WorkflowInputAssetRef, 'id'>>) {
   if (!refs.length) return;
-  const db = ensureWorkflowInputAssetRefs();
+  const db = getUserSettingsDb();
   const isReferenced = db.prepare('SELECT 1 FROM workflow_input_asset_job_refs WHERE asset_id = ? LIMIT 1');
   db.transaction(() => {
     for (const ref of refs) {
@@ -216,7 +202,7 @@ export function releaseUnclaimedGraphInputs(refs: ReadonlyArray<Pick<WorkflowInp
 /** Claim refs in the queue job's creation transaction. Missing files must not create broken jobs. */
 export function registerWorkflowInputAssetRefs(jobId: number, refs: WorkflowInputAssetRef[], requireFiles = true) {
   if (!refs.length) return;
-  const db = ensureWorkflowInputAssetRefs();
+  const db = getUserSettingsDb();
   const insert = db.prepare('INSERT OR IGNORE INTO workflow_input_asset_job_refs (job_id, asset_id) VALUES (?, ?)');
   for (const ref of refs) {
     if (requireFiles && !resolveWorkflowInputAssetFilePath(ref)) {
@@ -231,7 +217,7 @@ export function registerWorkflowInputAssetRefs(jobId: number, refs: WorkflowInpu
 /** Return detached claims for post-commit collection; retained jobs and browser drafts keep their files. */
 export function releaseWorkflowInputAssetRefs(jobIds: number[]) {
   if (!jobIds.length) return [];
-  const db = ensureWorkflowInputAssetRefs();
+  const db = getUserSettingsDb();
   return db.transaction(() => {
     const candidates = new Set<string>();
     for (const chunk of chunkSqliteValues(jobIds)) {
@@ -260,7 +246,7 @@ const backfilledDatabases = new WeakSet<object>();
 
 /** Register pre-existing jobs in small batches before the first collection in this process. */
 async function backfillWorkflowInputAssetRefs() {
-  const db = ensureWorkflowInputAssetRefs();
+  const db = getUserSettingsDb();
   if (backfilledDatabases.has(db)) return;
   let cursor = 0;
   const page = db.prepare('SELECT id FROM generation_queue_jobs WHERE id > ? ORDER BY id LIMIT 32');
@@ -302,7 +288,7 @@ export async function pruneDeletedWorkflowInputAssets(now = Date.now()) {
     throw error;
   }
 
-  const db = ensureWorkflowInputAssetRefs();
+  const db = getUserSettingsDb();
   const isReferenced = db.prepare('SELECT 1 FROM workflow_input_asset_job_refs WHERE asset_id = ? LIMIT 1');
   const hasLiveGraph = db.prepare("SELECT 1 FROM graph_executions WHERE status IN ('queued', 'running') LIMIT 1");
   const hasLiveOwner = db.prepare("SELECT 1 FROM graph_executions WHERE id = ? AND status IN ('queued', 'running') LIMIT 1");

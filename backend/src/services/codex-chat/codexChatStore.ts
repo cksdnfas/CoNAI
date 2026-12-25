@@ -312,14 +312,61 @@ function parseAlternatives(value: string | null): ChatMessageAlternative[] {
   }
 }
 
+export function insertMessageAlternatives(messageId: number, alternatives: ChatMessageAlternative[], start = 0) {
+  if (!alternatives.length) return
+  const insert = getUserSettingsDb().prepare('INSERT INTO chat_message_alternatives (message_id, alt_index, payload) VALUES (?, ?, ?)')
+  alternatives.forEach((alternative, index) => insert.run(messageId, start + index, JSON.stringify(alternative)))
+}
+
+export function readMessageAlternatives(rows: Array<Pick<StoredMessageRow, 'id' | 'alternatives'>>) {
+  const result = new Map<number, ChatMessageAlternative[]>()
+  const entries = getUserSettingsDb().prepare(`SELECT message_id, alt_index, payload FROM chat_message_alternatives
+    WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY message_id, alt_index`)
+    .iterate(JSON.stringify(rows.map(row => row.id))) as Iterable<{ message_id: number; alt_index: number; payload: string }>
+  for (const { message_id, alt_index, payload } of entries) {
+    const alternatives = result.get(message_id) ?? []
+    alternatives[alt_index] = JSON.parse(payload)
+    result.set(message_id, alternatives)
+  }
+  for (const row of rows) {
+    if (row.alternatives && !result.has(row.id)) result.set(row.id, parseAlternatives(row.alternatives))
+  }
+  return result
+}
+
+function updateActiveAlternative(messageId: number, changes: Partial<ChatMessageAlternative>) {
+  const db = getUserSettingsDb()
+  const row = db.prepare(`SELECT a.alt_index, a.payload FROM codex_chat_messages m JOIN chat_message_alternatives a
+    ON a.message_id = m.id AND a.alt_index = m.active_alternative WHERE m.id = ?`)
+    .get(messageId) as { alt_index: number; payload: string } | undefined
+  if (row) db.prepare('UPDATE chat_message_alternatives SET payload = ? WHERE message_id = ? AND alt_index = ?')
+    .run(JSON.stringify({ ...JSON.parse(row.payload), ...changes }), messageId, row.alt_index)
+}
+
+function writeMessageRouting(threadId: number, messageId: number, routing: ChatMessageRouting | null) {
+  const db = getUserSettingsDb()
+  const updated = db.prepare('UPDATE codex_chat_messages SET routing = ? WHERE thread_id = ? AND id = ?').run(routing ? JSON.stringify(routing) : null, threadId, messageId)
+  if (updated.changes && routing?.replyId) db.prepare('UPDATE chat_generation_links SET message_id = ? WHERE thread_id = ? AND reply_id = ?').run(messageId, threadId, routing.replyId)
+  return updated.changes
+}
+
+function activateAlternative(threadId: number, messageId: number, index: number, alternative: ChatMessageAlternative) {
+  getUserSettingsDb().prepare(`UPDATE codex_chat_messages SET active_alternative = ?, content = ?, display_content = ?, tool_calls = ?,
+    status = ?, error = ?, finish_reason = ?, context_meta = ? WHERE id = ?`)
+    .run(index, alternative.content, alternative.display_content ?? null, JSON.stringify(alternative.tool_calls), alternative.status, alternative.error, alternative.finish_reason ?? null, alternative.context_meta ?? null, messageId)
+  invalidateContext(threadId, messageId)
+  if (alternative.routing !== undefined) writeMessageRouting(threadId, messageId, alternative.routing)
+}
+
 /** Hydrate only the selected rows; a quoted message outside a page is still available in this thread. */
-function readMessageRows(threadId: number, rows: StoredMessageRow[]): CodexChatMessageRecord[] {
+function readMessageRows(threadId: number, rows: StoredMessageRow[], includeAlternatives = true): CodexChatMessageRecord[] {
   if (rows.length === 0) return []
+  const alternatives = includeAlternatives ? readMessageAlternatives(rows) : undefined
   const attachments = FileStoreService.attachmentsForThread(threadId, { fromId: rows[0].id, untilId: rows[rows.length - 1].id })
   const ids = new Set(rows.map((row) => row.id))
   const parsed = rows.map(({ media_attachments, routing, tool_directive, ...row }) => ({
     ...row, routing: parseMessageRouting(routing), mediaAttachments: parseChatMediaAttachments(media_attachments),
-    tool_calls: parseToolCalls(row.tool_calls), alternatives: parseAlternatives(row.alternatives),
+    tool_calls: parseToolCalls(row.tool_calls), alternatives: alternatives?.get(row.id) ?? [],
     flags: parseFlagSnapshots(row.flags), attachments: attachments.get(row.id) ?? [],
     toolDirective: (() => { try { return readToolDirectiveSnapshot(JSON.parse(tool_directive || 'null')) } catch { return undefined } })(),
   }))
@@ -677,10 +724,8 @@ export const CodexChatStore = {
       ChatSummaryStore.clear(threadId)
       ChatProposalStore.deleteForThread(threadId)
       forgetThreadFileChanges(threadId)
-      // chat_tasks is created on first use (see chatTasks.ts); deleted here without importing the task runner.
-      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_tasks'").get()) db.prepare('DELETE FROM chat_tasks WHERE thread_id = ?').run(threadId)
-      // chat_automation_rooms likewise (see chatRoomWake.ts): an automation remakes its room when it next needs one.
-      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_automation_rooms'").get()) db.prepare('DELETE FROM chat_automation_rooms WHERE thread_id = ?').run(threadId)
+      db.prepare('DELETE FROM chat_tasks WHERE thread_id = ?').run(threadId)
+      db.prepare('DELETE FROM chat_automation_rooms WHERE thread_id = ?').run(threadId)
       // Its branches stay, as chats of their own.
       db.prepare('UPDATE codex_chat_threads SET branched_from_thread_id = NULL, branched_at_message_id = NULL WHERE branched_from_thread_id = ?').run(threadId)
       db.prepare('DELETE FROM codex_chat_threads WHERE id = ?').run(threadId)
@@ -743,7 +788,7 @@ export const CodexChatStore = {
     const rows = db.prepare(`SELECT ${CONTEXT_MESSAGE_COLUMNS} FROM codex_chat_messages
       WHERE thread_id = ? AND id != ? AND id <= ? AND id > ? AND id < ? ORDER BY id`)
       .all(...args, next?.id ?? Number.MAX_SAFE_INTEGER) as StoredMessageRow[]
-    return readMessageRows(source.threadId, rows)
+    return readMessageRows(source.threadId, rows, false)
   },
 
   /** Requested turns/range plus the exact recent suffix needed by lore/judges and the last user's flags.
@@ -767,7 +812,7 @@ export const CodexChatStore = {
       .get(...args, from) as { id: number } | undefined)?.id ?? 0
     const rows = db.prepare(`SELECT ${CONTEXT_MESSAGE_COLUMNS} FROM codex_chat_messages WHERE thread_id = ? AND id != ? AND id <= ? AND id >= ? ORDER BY id`)
       .all(...args, from) as StoredMessageRow[]
-    return readMessageRows(source.threadId, rows)
+    return readMessageRows(source.threadId, rows, false)
   },
 
   /** Positions, not bodies: quote neighbours retain the same turn boundaries outside a request window. */
@@ -910,7 +955,10 @@ export const CodexChatStore = {
     if (messageIds.some(id => !Number.isSafeInteger(id) || id < 1)) throw new Error('Invalid message ID')
     const db = getUserSettingsDb()
     const deleted = db.transaction(() => {
-      const find = db.prepare('SELECT routing, alternatives FROM codex_chat_messages WHERE thread_id = ? AND id = ?')
+      const rows = db.prepare(`SELECT id, routing, alternatives FROM codex_chat_messages
+        WHERE thread_id = ? AND id IN (SELECT value FROM json_each(?))`)
+        .all(threadId, JSON.stringify(messageIds)) as Array<Pick<StoredMessageRow, 'id' | 'routing' | 'alternatives'>>
+      const alternatives = readMessageAlternatives(rows)
       const attachments = db.prepare('DELETE FROM chat_file_attachments WHERE message_id = ?')
       const remove = db.prepare('DELETE FROM codex_chat_messages WHERE thread_id = ? AND id = ?')
       const replyCleanup = ['chat_generation_links', 'chat_generation_reactions', 'chat_deferred_generations', 'chat_judge_runs']
@@ -918,10 +966,8 @@ export const CodexChatStore = {
       const judgeMessages = db.prepare('DELETE FROM chat_judge_runs WHERE thread_id = ? AND message_id = ?')
       const removed = new Set<number>()
       let first = Infinity
-      for (const id of new Set(messageIds)) {
-        const row = find.get(threadId, id) as { routing: string | null; alternatives: string | null } | undefined
-        if (!row) continue
-        const replyIds = new Set([parseMessageRouting(row.routing)?.replyId, ...parseAlternatives(row.alternatives).map(alternative => alternative.routing?.replyId)])
+      for (const { id, routing } of rows) {
+        const replyIds = new Set([parseMessageRouting(routing)?.replyId, ...(alternatives.get(id) ?? []).map(alternative => alternative?.routing?.replyId)])
         for (const replyId of replyIds) {
           if (!replyId) continue
           ChatProposalStore.deleteForReply(threadId, replyId)
@@ -958,7 +1004,13 @@ export const CodexChatStore = {
 
   /** The model's (English) text of a user message translated after it was stored; the reader keeps their own words. */
   setUserMessageTranslation(threadId: number, messageId: number, content: string, displayContent: string | null, flags?: ChatFlagSnapshot[], error: string | null = null) {
-    getUserSettingsDb().prepare("UPDATE codex_chat_messages SET content = ?, display_content = COALESCE(?, display_content), flags = COALESCE(?, flags), error = ? WHERE thread_id = ? AND id = ? AND role = 'user'").run(content, displayContent, flags ? JSON.stringify(flags) : null, error, threadId, messageId)
+    const db = getUserSettingsDb()
+    db.transaction(() => {
+      const row = db.prepare(`UPDATE codex_chat_messages SET content = ?, display_content = COALESCE(?, display_content), flags = COALESCE(?, flags), error = ?
+        WHERE thread_id = ? AND id = ? AND role = 'user' RETURNING display_content`)
+        .get(content, displayContent, flags ? JSON.stringify(flags) : null, error, threadId, messageId) as { display_content: string | null } | undefined
+      if (row) updateActiveAlternative(messageId, { content, display_content: row.display_content, error })
+    }).immediate()
     notifySemanticChange('message')
   },
 
@@ -967,6 +1019,7 @@ export const CodexChatStore = {
     db.transaction(() => {
       const updated = db.prepare("UPDATE codex_chat_messages SET content = ?, display_content = ?, flags = COALESCE(?, flags), error = ? WHERE thread_id = ? AND id = ? AND role = 'user'").run(content, displayContent, flags ? JSON.stringify(flags) : null, error, threadId, messageId)
       if (!updated.changes) throw new Error('User message not found')
+      updateActiveAlternative(messageId, { content, display_content: displayContent, error })
       removeMessagesAfter(threadId, messageId)
       invalidateContext(threadId, messageId, true)
     }).immediate()
@@ -980,12 +1033,10 @@ export const CodexChatStore = {
   editAssistantMessage(threadId: number, messageId: number, content: string) {
     const db = getUserSettingsDb()
     db.transaction(() => {
-      const row = db.prepare("SELECT alternatives, active_alternative FROM codex_chat_messages WHERE thread_id = ? AND id = ? AND role = 'assistant'").get(threadId, messageId) as { alternatives: string | null; active_alternative: number } | undefined
-      if (!row) throw new Error('Assistant message not found')
-      const alternatives = parseAlternatives(row.alternatives)
-      if (alternatives[row.active_alternative]) alternatives[row.active_alternative] = { ...alternatives[row.active_alternative], content, display_content: null }
-      db.prepare('UPDATE codex_chat_messages SET content = ?, display_content = NULL, alternatives = ? WHERE id = ?')
-        .run(content, alternatives.length > 0 ? JSON.stringify(alternatives) : null, messageId)
+      const updated = db.prepare("UPDATE codex_chat_messages SET content = ?, display_content = NULL WHERE thread_id = ? AND id = ? AND role = 'assistant'")
+        .run(content, threadId, messageId)
+      if (!updated.changes) throw new Error('Assistant message not found')
+      updateActiveAlternative(messageId, { content, display_content: null })
       invalidateContext(threadId, messageId)
     }).immediate()
     notifySemanticChange('message')
@@ -999,14 +1050,12 @@ export const CodexChatStore = {
   appendToReply(threadId: number, messageId: number, expected: string, suffix: string) {
     const db = getUserSettingsDb()
     const accountId = db.transaction(() => {
-      const row = db.prepare("SELECT m.content, m.display_content, m.alternatives, m.active_alternative, t.account_id FROM codex_chat_messages m JOIN codex_chat_threads t ON t.id = m.thread_id WHERE m.thread_id = ? AND m.id = ? AND m.role = 'assistant'").get(threadId, messageId) as { content: string; display_content: string | null; alternatives: string | null; active_alternative: number; account_id: number | null } | undefined
+      const row = db.prepare("SELECT m.content, m.display_content, t.account_id FROM codex_chat_messages m JOIN codex_chat_threads t ON t.id = m.thread_id WHERE m.thread_id = ? AND m.id = ? AND m.role = 'assistant'").get(threadId, messageId) as { content: string; display_content: string | null; account_id: number | null } | undefined
       if (!row || row.content !== expected) return undefined
       const content = `${row.content.trimEnd()}${suffix}`
       const display = row.display_content === null ? null : `${row.display_content.trimEnd()}${suffix}`
-      const alternatives = parseAlternatives(row.alternatives)
-      if (alternatives[row.active_alternative]) alternatives[row.active_alternative] = { ...alternatives[row.active_alternative], content, display_content: display }
-      db.prepare('UPDATE codex_chat_messages SET content = ?, display_content = ?, alternatives = ? WHERE id = ?')
-        .run(content, display, alternatives.length > 0 ? JSON.stringify(alternatives) : null, messageId)
+      db.prepare('UPDATE codex_chat_messages SET content = ?, display_content = ? WHERE id = ?').run(content, display, messageId)
+      updateActiveAlternative(messageId, { content, display_content: display })
       return row.account_id
     }).immediate()
     if (accountId === undefined) return false
@@ -1035,13 +1084,15 @@ export const CodexChatStore = {
     db.transaction(() => {
       const row = db.prepare("SELECT * FROM codex_chat_messages WHERE thread_id = ? AND id = ? AND role = 'assistant'").get(threadId, messageId) as StoredMessageRow | undefined
       if (!row) throw new Error('Assistant message not found')
-      const alternatives = parseAlternatives(row.alternatives)
-      if (!alternatives.length) alternatives.push({ content: row.content, display_content: row.display_content ?? null, tool_calls: parseToolCalls(row.tool_calls), created_at: row.created_date, status: row.status, error: row.error, finish_reason: row.finish_reason ?? null, routing: parseMessageRouting(row.routing), context_meta: row.context_meta ?? null })
-      alternatives.push(alternative)
-      db.prepare(`UPDATE codex_chat_messages SET alternatives = ?, active_alternative = ?, content = ?, display_content = ?, tool_calls = ?, status = ?, error = ?, finish_reason = ?, context_meta = ? WHERE id = ?`)
-        .run(JSON.stringify(alternatives), alternatives.length - 1, alternative.content, alternative.display_content ?? null, JSON.stringify(alternative.tool_calls), alternative.status, alternative.error, alternative.finish_reason ?? null, alternative.context_meta ?? null, messageId)
-      invalidateContext(threadId, messageId)
-      if (alternative.routing !== undefined) CodexChatStore.setMessageRouting(threadId, messageId, alternative.routing)
+      const last = db.prepare('SELECT MAX(alt_index) FROM chat_message_alternatives WHERE message_id = ?').pluck().get(messageId) as number | null
+      const index = (last ?? 0) + 1
+      if (last === null) {
+        insertMessageAlternatives(messageId, [{
+          content: row.content, display_content: row.display_content ?? null, tool_calls: parseToolCalls(row.tool_calls), created_at: row.created_date,
+          status: row.status, error: row.error, finish_reason: row.finish_reason ?? null, routing: parseMessageRouting(row.routing), context_meta: row.context_meta ?? null,
+        }, alternative])
+      } else insertMessageAlternatives(messageId, [alternative], index)
+      activateAlternative(threadId, messageId, index, alternative)
     }).immediate()
     notifySemanticChange('message')
   },
@@ -1049,13 +1100,11 @@ export const CodexChatStore = {
   selectAlternative(threadId: number, messageId: number, index: number) {
     const db = getUserSettingsDb()
     db.transaction(() => {
-      const row = db.prepare("SELECT * FROM codex_chat_messages WHERE thread_id = ? AND id = ? AND role = 'assistant'").get(threadId, messageId) as StoredMessageRow | undefined
-      const alternative = row ? parseAlternatives(row.alternatives)[index] : undefined
-      if (!alternative) throw new Error('Alternative not found')
-      db.prepare('UPDATE codex_chat_messages SET active_alternative = ?, content = ?, display_content = ?, tool_calls = ?, status = ?, error = ?, finish_reason = ?, context_meta = ? WHERE id = ?')
-        .run(index, alternative.content, alternative.display_content ?? null, JSON.stringify(alternative.tool_calls), alternative.status, alternative.error, alternative.finish_reason ?? null, alternative.context_meta ?? null, messageId)
-      invalidateContext(threadId, messageId)
-      CodexChatStore.setMessageRouting(threadId, messageId, alternative.routing ?? null)
+      const payload = db.prepare(`SELECT a.payload FROM codex_chat_messages m JOIN chat_message_alternatives a ON a.message_id = m.id
+        WHERE m.thread_id = ? AND m.id = ? AND m.role = 'assistant' AND a.alt_index = ?`).pluck().get(threadId, messageId, index) as string | undefined
+      if (!payload) throw new Error('Alternative not found')
+      const alternative = JSON.parse(payload) as ChatMessageAlternative
+      activateAlternative(threadId, messageId, index, { routing: null, ...alternative })
     }).immediate()
     notifySemanticChange('message')
   },
@@ -1081,19 +1130,16 @@ export const CodexChatStore = {
     const db = getUserSettingsDb()
     const json = JSON.stringify(meta)
     db.transaction(() => {
-      const row = db.prepare('SELECT alternatives, active_alternative FROM codex_chat_messages WHERE id = ?').get(messageId) as { alternatives: string | null; active_alternative: number } | undefined
-      if (!row) return
-      const alternatives = parseAlternatives(row.alternatives)
-      if (alternatives[row.active_alternative]) alternatives[row.active_alternative] = { ...alternatives[row.active_alternative], context_meta: json }
-      db.prepare('UPDATE codex_chat_messages SET context_meta = ?, alternatives = ? WHERE id = ?').run(json, alternatives.length > 0 ? JSON.stringify(alternatives) : row.alternatives, messageId)
+      db.prepare('UPDATE codex_chat_messages SET context_meta = ? WHERE id = ?').run(json, messageId)
+      updateActiveAlternative(messageId, { context_meta: json })
     })()
     return json
   },
 
   setMessageRouting(threadId: number, messageId: number, routing: ChatMessageRouting | null) {
-    const db = getUserSettingsDb()
-    db.prepare('UPDATE codex_chat_messages SET routing = ? WHERE thread_id = ? AND id = ?').run(routing ? JSON.stringify(routing) : null, threadId, messageId)
-    if (routing?.replyId) db.prepare('UPDATE chat_generation_links SET message_id = ? WHERE thread_id = ? AND reply_id = ?').run(messageId, threadId, routing.replyId)
+    getUserSettingsDb().transaction(() => {
+      if (writeMessageRouting(threadId, messageId, routing)) updateActiveAlternative(messageId, { routing })
+    }).immediate()
   },
 
   /**
@@ -1103,16 +1149,11 @@ export const CodexChatStore = {
   ensureReplyId(threadId: number, messageId: number, newId: () => string) {
     const db = getUserSettingsDb()
     return db.transaction(() => {
-      const row = db.prepare("SELECT routing, alternatives, active_alternative FROM codex_chat_messages WHERE thread_id = ? AND id = ? AND role = 'assistant'").get(threadId, messageId) as { routing: string | null; alternatives: string | null; active_alternative: number } | undefined
+      const row = db.prepare("SELECT routing FROM codex_chat_messages WHERE thread_id = ? AND id = ? AND role = 'assistant'").get(threadId, messageId) as { routing: string | null } | undefined
       if (!row) throw new Error('Assistant message not found')
       const routing = parseMessageRouting(row.routing)
       if (routing?.replyId) return routing.replyId
       const next: ChatMessageRouting = { ...(routing ?? { replyTo: null, recipients: ['user'] }), replyId: newId() }
-      const alternatives = parseAlternatives(row.alternatives)
-      if (alternatives[row.active_alternative]) {
-        alternatives[row.active_alternative] = { ...alternatives[row.active_alternative], routing: next }
-        db.prepare('UPDATE codex_chat_messages SET alternatives = ? WHERE id = ?').run(JSON.stringify(alternatives), messageId)
-      }
       CodexChatStore.setMessageRouting(threadId, messageId, next)
       return next.replyId as string
     }).immediate()
@@ -1125,15 +1166,20 @@ export const CodexChatStore = {
   appendReplyToolCalls(threadId: number, messageId: number, replyId: string, calls: CodexChatToolCall[]) {
     const db = getUserSettingsDb()
     const accountId = db.transaction(() => {
-      const row = db.prepare("SELECT m.routing, m.tool_calls, m.alternatives, m.active_alternative, t.account_id FROM codex_chat_messages m JOIN codex_chat_threads t ON t.id = m.thread_id WHERE m.thread_id = ? AND m.id = ? AND m.role = 'assistant'").get(threadId, messageId) as { routing: string | null; tool_calls: string | null; alternatives: string | null; active_alternative: number; account_id: number | null } | undefined
+      const row = db.prepare("SELECT m.routing, m.tool_calls, m.active_alternative, t.account_id FROM codex_chat_messages m JOIN codex_chat_threads t ON t.id = m.thread_id WHERE m.thread_id = ? AND m.id = ? AND m.role = 'assistant'").get(threadId, messageId) as { routing: string | null; tool_calls: string | null; active_alternative: number; account_id: number | null } | undefined
       if (!row) return undefined
-      const alternatives = parseAlternatives(row.alternatives)
       const shown = parseMessageRouting(row.routing)?.replyId === replyId
-      const index = shown ? row.active_alternative : alternatives.findIndex((alternative) => alternative.routing?.replyId === replyId)
-      if (!shown && index < 0) return undefined
-      if (alternatives[index]) alternatives[index] = { ...alternatives[index], tool_calls: [...alternatives[index].tool_calls, ...calls] }
+      const target = db.prepare(`SELECT alt_index, payload FROM chat_message_alternatives WHERE message_id = ? AND
+        ${shown ? 'alt_index = ?' : "json_valid(payload) AND json_extract(payload, '$.routing.replyId') = ? ORDER BY alt_index LIMIT 1"}`)
+        .get(messageId, shown ? row.active_alternative : replyId) as { alt_index: number; payload: string } | undefined
+      if (!shown && !target) return undefined
+      if (target) {
+        const alternative = JSON.parse(target.payload) as ChatMessageAlternative
+        alternative.tool_calls.push(...calls)
+        db.prepare('UPDATE chat_message_alternatives SET payload = ? WHERE message_id = ? AND alt_index = ?')
+          .run(JSON.stringify(alternative), messageId, target.alt_index)
+      }
       if (shown) db.prepare('UPDATE codex_chat_messages SET tool_calls = ? WHERE id = ?').run(JSON.stringify([...parseToolCalls(row.tool_calls), ...calls]), messageId)
-      if (alternatives.length > 0) db.prepare('UPDATE codex_chat_messages SET alternatives = ? WHERE id = ?').run(JSON.stringify(alternatives), messageId)
       return row.account_id
     }).immediate()
     if (accountId === undefined) return false
@@ -1166,7 +1212,7 @@ export const CodexChatStore = {
         message.role === 'user' && message.toolDirective ? JSON.stringify(message.toolDirective) : null,
       )
       for (const file of attachments) db.prepare('INSERT INTO chat_file_attachments (message_id, file_id) VALUES (?, ?)').run(result.lastInsertRowid, file.id)
-      if (message.routing) CodexChatStore.setMessageRouting(message.thread_id, Number(result.lastInsertRowid), message.routing)
+      if (message.routing) writeMessageRouting(message.thread_id, Number(result.lastInsertRowid), message.routing)
       CodexChatStore.touchThread(message.thread_id)
       // Writing a message means the owner has seen everything before it.
       if (message.role === 'user') CodexChatStore.markRead(message.thread_id, Number(result.lastInsertRowid))

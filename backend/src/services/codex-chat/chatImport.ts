@@ -10,7 +10,7 @@ import { OwnedLorebookStore, parsePinnedMemories, pinnedMemoryEntries } from './
 import { describeLinkedFiles, LinkedFileStore, normalizeLinkedFiles } from './chatLinkedFiles'
 import { renderSummary, type ChatSummarySegment } from './chatMemory'
 import { ChatProfileStore } from './chatProfiles'
-import { CodexChatStore, parseMessageRouting } from './codexChatStore'
+import { CodexChatStore, insertMessageAlternatives, parseMessageRouting, type ChatMessageAlternative } from './codexChatStore'
 import { validateChatMediaAttachments } from './chatMediaAttachments'
 import { MEDIA_HASH_PATTERN } from './chatMediaLinks'
 import { validateChatAttachments } from './chatAttachments'
@@ -38,7 +38,7 @@ const object = (value: unknown): Json => (value && typeof value === 'object' && 
 const textOf = (value: unknown, limit = MAX_TEXT) => (typeof value === 'string' ? value.slice(0, limit) : '')
 const nullableText = (value: unknown, limit = MAX_TEXT) => (typeof value === 'string' ? value.slice(0, limit) : null)
 const intOrNull = (value: unknown, min: number, max: number) => (typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max ? value : null)
-const STATUSES = new Set(['completed', 'failed', 'interrupted'])
+const importStatus = (value: unknown): ChatMessageAlternative['status'] => value === 'failed' || value === 'interrupted' ? value : 'completed'
 
 /**
  * A tool call as it is kept: what ran, its short summary, and the library images it showed that this viewer may see
@@ -188,7 +188,7 @@ export function importChatThread(requester: McpRequester, raw: Buffer, target: C
     if (file.privateAttachments === true) markPrivateAttachmentContext(created.id)
     const ids = new Map<number, number>()
     const insert = db.prepare(`INSERT INTO codex_chat_messages (thread_id, role, content, display_content, tool_calls, status, error, flags, finish_reason,
-      media_attachments, alternatives, active_alternative, created_date, speaker_profile_id, tool_directive) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      media_attachments, active_alternative, created_date, speaker_profile_id, tool_directive) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     const attach = db.prepare('INSERT INTO chat_file_attachments (message_id, file_id) VALUES (?, ?)')
     let droppedFiles = 0
     let droppedToolOutputs = 0
@@ -204,7 +204,7 @@ export function importChatThread(requester: McpRequester, raw: Buffer, target: C
         display_content: nullableText(alternative.display_content),
         tool_calls: importToolCalls(alternative.tool_calls, visible),
         created_at: textOf(alternative.created_at, 40),
-        status: STATUSES.has(alternative.status as string) ? alternative.status : 'completed',
+        status: importStatus(alternative.status),
         error: nullableText(alternative.error, 2000),
         finish_reason: nullableText(alternative.finish_reason, 40),
       })) : []
@@ -213,13 +213,14 @@ export function importChatThread(requester: McpRequester, raw: Buffer, target: C
         .flatMap((item) => (typeof item.compositeHash === 'string' && MEDIA_HASH_PATTERN.test(item.compositeHash) && visible(item.compositeHash) ? mediaOf(item.compositeHash) ?? [] : [])) : []
       const copyId = Number(insert.run(
         created.id, role, textOf(message.content), nullableText(message.display_content), toolCalls.length ? JSON.stringify(toolCalls) : null,
-        STATUSES.has(message.status as string) ? message.status : 'completed', nullableText(message.error, 2000),
+        importStatus(message.status), nullableText(message.error, 2000),
         Array.isArray(message.flags) ? JSON.stringify(message.flags.slice(0, 20)) : null, nullableText(message.finish_reason, 40),
-        media.length ? JSON.stringify(media) : null, alternatives.length ? JSON.stringify(alternatives) : null, active,
+        media.length ? JSON.stringify(media) : null, active,
         typeof message.created_date === 'string' && /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d/.test(message.created_date) ? message.created_date.slice(0, 30) : new Date().toISOString().replace('T', ' ').slice(0, 19),
         role === 'assistant' && typeof message.speaker_profile_id === 'number' ? profileIds.get(message.speaker_profile_id) ?? null : null,
         role === 'user' ? JSON.stringify(readToolDirectiveSnapshot(message.toolDirective) ?? null) : null,
       ).lastInsertRowid)
+      insertMessageAlternatives(copyId, alternatives)
       ids.set(oldId, copyId)
       for (const file of Array.isArray(message.attachments) ? message.attachments.slice(0, 20).map(object) : []) {
         if (ownsFile(file.id)) attach.run(copyId, file.id)

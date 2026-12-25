@@ -2,7 +2,6 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { runtimePaths } from '../config/runtimePaths';
-import { ensureRecycleBinSchema } from '../database/recycleBinSchema';
 import { getUserSettingsDb } from '../database/userSettingsDb';
 import { normalizeFilename } from './pathResolver';
 import { chunkSqliteValues, SQLITE_BIND_BATCH_SIZE, sqliteInPlaceholders } from './sqliteBatch';
@@ -112,21 +111,10 @@ async function writeToFreeBinPath(filePath: string, write: (source: string, targ
   throw new Error('Could not reserve a unique RecycleBin file name');
 }
 
-let recycleBinSchemaDb: unknown = null;
-
-function recycleBinDb() {
-  const db = getUserSettingsDb();
-  if (recycleBinSchemaDb !== db) {
-    ensureRecycleBinSchema(db);
-    recycleBinSchemaDb = db;
-  }
-  return db;
-}
-
 /** Best effort: a file that reached the RecycleBin stays there even when its origin cannot be recorded. */
 function recordOrigin(binPath: string, originalPath: string, size: number, source: RecycleBinSource | null) {
   try {
-    recycleBinDb().prepare(`INSERT OR REPLACE INTO recycle_bin_entries (bin_name, original_path, size, source)
+    getUserSettingsDb().prepare(`INSERT OR REPLACE INTO recycle_bin_entries (bin_name, original_path, size, source)
       VALUES (?, ?, ?, ?)`).run(path.basename(binPath), path.resolve(originalPath), size, source);
   } catch (error) {
     console.warn('⚠️ Could not record the RecycleBin origin:', error instanceof Error ? error.message : error);
@@ -148,7 +136,7 @@ function parseCompanions(value: unknown): string[] {
 
 /** Remember files deleted along with `binName` (merged with any already recorded); the primary entry must exist. */
 export function recordRecycleBinCompanions(binName: string, companionBinNames: readonly string[]): void {
-  const db = recycleBinDb();
+  const db = getUserSettingsDb();
   db.transaction(() => {
     const row = db.prepare('SELECT companions FROM recycle_bin_entries WHERE bin_name = ?').get(binName) as { companions: string | null } | undefined;
     if (!row) throw new Error('Could not save the files deleted together with this RecycleBin entry');
@@ -159,7 +147,7 @@ export function recordRecycleBinCompanions(binName: string, companionBinNames: r
 
 /** Library undo data is required, unlike best-effort origins for older callers. */
 export function recordLibraryRestoreData(binName: string, data: string): void {
-  const result = recycleBinDb().prepare('UPDATE recycle_bin_entries SET library_restore_data = ? WHERE bin_name = ?').run(data, binName);
+  const result = getUserSettingsDb().prepare('UPDATE recycle_bin_entries SET library_restore_data = ? WHERE bin_name = ?').run(data, binName);
   if (result.changes !== 1) throw new Error('Could not save library restore data');
 }
 
@@ -167,7 +155,7 @@ export function recordLibraryRestoreData(binName: string, data: string): void {
 export function readRecycleBinOrigins(binNames: readonly string[]): Map<string, RecycleBinOrigin> {
   const result = new Map<string, RecycleBinOrigin>();
   if (binNames.length === 0) return result;
-  const db = recycleBinDb();
+  const db = getUserSettingsDb();
   for (const page of chunkSqliteValues(binNames)) {
     const rows = db.prepare(`SELECT bin_name AS binName, original_path AS originalPath, size, source,
       replace(deleted_at, ' ', 'T') || 'Z' AS deletedAt, companions FROM recycle_bin_entries WHERE bin_name IN (${sqliteInPlaceholders(page)})`)
@@ -179,19 +167,19 @@ export function readRecycleBinOrigins(binNames: readonly string[]): Map<string, 
 
 /** Potentially large; only the library item currently being restored needs its snapshot. */
 export function readLibraryRestoreData(name: string): string | null {
-  return (recycleBinDb().prepare('SELECT library_restore_data FROM recycle_bin_entries WHERE bin_name = ?').pluck().get(name) as string | null | undefined) ?? null;
+  return (getUserSettingsDb().prepare('SELECT library_restore_data FROM recycle_bin_entries WHERE bin_name = ?').pluck().get(name) as string | null | undefined) ?? null;
 }
 
 /** Missing-origin cleanup may have run while a failed strict restore had the file out of the bin. */
 export function reinstateLibraryOrigin(origin: RecycleBinOrigin, data: string): void {
-  recycleBinDb().prepare(`INSERT OR IGNORE INTO recycle_bin_entries (bin_name, original_path, size, source, deleted_at, library_restore_data, companions)
+  getUserSettingsDb().prepare(`INSERT OR IGNORE INTO recycle_bin_entries (bin_name, original_path, size, source, deleted_at, library_restore_data, companions)
     VALUES (?, ?, ?, ?, datetime(?), ?, ?)`).run(origin.binName, origin.originalPath, origin.size, origin.source, origin.deletedAt, data,
     origin.companions.length ? JSON.stringify(origin.companions) : null);
 }
 
 export function forgetRecycleBinOrigins(binNames: readonly string[]): void {
   if (binNames.length === 0) return;
-  const db = recycleBinDb();
+  const db = getUserSettingsDb();
   db.transaction(() => {
     for (const page of chunkSqliteValues(binNames)) {
       db.prepare(`DELETE FROM recycle_bin_entries WHERE bin_name IN (${sqliteInPlaceholders(page)})`).run(...page);
@@ -204,7 +192,7 @@ export function forgetRecycleBinOrigins(binNames: readonly string[]): void {
  * now, so a file moved in while the bin was being emptied keeps its origin.
  */
 export async function forgetMissingRecycleBinOrigins(directory: string, listedNames: ReadonlySet<string>, hooks: { throwIfCancelled?: () => void; yield?: () => Promise<void> } = {}): Promise<void> {
-  const db = recycleBinDb();
+  const db = getUserSettingsDb();
   const nextPage = db.prepare('SELECT bin_name FROM recycle_bin_entries WHERE bin_name > ? ORDER BY bin_name LIMIT ?').pluck();
   let after = '';
   for (;;) {

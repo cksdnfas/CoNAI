@@ -1,4 +1,3 @@
-import type Database from 'better-sqlite3'
 import type { ChatFileChange } from '@conai/shared'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
 import { FileStoreRevisions } from '../fileStoreRevisions'
@@ -13,29 +12,6 @@ import type { CodexChatMessageRecord } from './codexChatStore'
  * it has now is kept as a version too); a file the reply made is removed, but only while nobody changed it since.
  */
 
-const ensured = new WeakSet<Database.Database>()
-function db() {
-  const database = getUserSettingsDb()
-  if (!ensured.has(database)) {
-    database.exec(`
-      CREATE TABLE IF NOT EXISTS chat_file_changes (
-        thread_id INTEGER NOT NULL,
-        reply_id TEXT NOT NULL,
-        file_id TEXT NOT NULL,
-        owner_key TEXT NOT NULL,
-        name TEXT NOT NULL,
-        created INTEGER NOT NULL DEFAULT 0,
-        undone_at TEXT,
-        changed_at TEXT NOT NULL DEFAULT (datetime('now')),
-        PRIMARY KEY (thread_id, reply_id, file_id)
-      );
-    `)
-    // A first use inside a surrounding transaction can be rolled back along with CREATE TABLE.
-    if (!database.inTransaction) ensured.add(database)
-  }
-  return database
-}
-
 type ChangeRow = { thread_id: number; reply_id: string; file_id: string; owner_key: string; name: string; created: number; undone_at: string | null }
 
 export class ChatFileChangeError extends Error {
@@ -45,7 +21,7 @@ export class ChatFileChangeError extends Error {
 // The first write of a reply decides whether it made the file; later writes in the same reply keep that.
 FileStoreService.onTextWrite(({ owner, entry, source, created }) => {
   if (source.via !== 'chat' || source.threadId === undefined || !source.replyId) return
-  db().prepare(`INSERT INTO chat_file_changes (thread_id, reply_id, file_id, owner_key, name, created) VALUES (?, ?, ?, ?, ?, ?)
+  getUserSettingsDb().prepare(`INSERT INTO chat_file_changes (thread_id, reply_id, file_id, owner_key, name, created) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(thread_id, reply_id, file_id) DO UPDATE SET name = excluded.name, undone_at = NULL, changed_at = datetime('now')`)
     .run(source.threadId, source.replyId, entry.id, owner, entry.name, created ? 1 : 0)
 })
@@ -94,7 +70,7 @@ export function attachFileChanges(messages: CodexChatMessageRecord[]): CodexChat
   if (replyIdsByThread.size === 0) return messages
   const byReply = new Map<string, ChatFileChange[]>()
   const parentPaths = new Map<string, string | null>()
-  const database = db()
+  const database = getUserSettingsDb()
   for (const [threadId, replyIdSet] of replyIdsByThread) {
     const replyIds = [...replyIdSet]
     for (let start = 0; start < replyIds.length; start += REPLY_LOOKUP_CHUNK_SIZE) {
@@ -130,7 +106,7 @@ export function undoFileChange(params: FileUndo): ChatFileChange {
 
 function undoRecordedWrite(params: FileUndo): ChatFileChange {
   const owner = fileOwnerKey(params.accountId)
-  const row = db().prepare('SELECT * FROM chat_file_changes WHERE thread_id = ? AND reply_id = ? AND file_id = ? AND owner_key = ?')
+  const row = getUserSettingsDb().prepare('SELECT * FROM chat_file_changes WHERE thread_id = ? AND reply_id = ? AND file_id = ? AND owner_key = ?')
     .get(params.threadId, params.replyId, params.fileId, owner) as ChangeRow | undefined
   if (!row) throw new ChatFileChangeError('이 답변이 고친 파일이 아니야.', 404)
   if (row.undone_at) throw new ChatFileChangeError('이미 되돌렸어.', 409)
@@ -158,13 +134,13 @@ function undoRecordedWrite(params: FileUndo): ChatFileChange {
       throw error
     }
   }
-  db().prepare("UPDATE chat_file_changes SET undone_at = datetime('now') WHERE thread_id = ? AND reply_id = ? AND file_id = ?").run(params.threadId, params.replyId, params.fileId)
+  getUserSettingsDb().prepare("UPDATE chat_file_changes SET undone_at = datetime('now') WHERE thread_id = ? AND reply_id = ? AND file_id = ?").run(params.threadId, params.replyId, params.fileId)
   return view({ ...row, undone_at: 'now' })
 }
 
 /** Transfer a temporary room's file chips and undo lineage to its durable result reply. */
 export function moveThreadFileChanges(fromThreadId: number, threadId: number, replyId: string) {
-  const database = db()
+  const database = getUserSettingsDb()
   database.transaction(() => {
     const files = database.prepare('SELECT DISTINCT file_id FROM chat_file_changes WHERE thread_id = ?').all(fromThreadId) as Array<{ file_id: string }>
     // Several replies can touch the same file. Keep the first creation/undo boundary, as ordinary reply writes do.
@@ -180,10 +156,10 @@ export function moveThreadFileChanges(fromThreadId: number, threadId: number, re
 
 /** A deleted chat lets go of its rows. */
 export function forgetThreadFileChanges(threadId: number) {
-  db().prepare('DELETE FROM chat_file_changes WHERE thread_id = ?').run(threadId)
+  getUserSettingsDb().prepare('DELETE FROM chat_file_changes WHERE thread_id = ?').run(threadId)
 }
 
 /** Forget a deleted reply's chips, not the files or their revision history. */
 export function forgetReplyFileChanges(threadId: number, replyId: string) {
-  db().prepare('DELETE FROM chat_file_changes WHERE thread_id = ? AND reply_id = ?').run(threadId, replyId)
+  getUserSettingsDb().prepare('DELETE FROM chat_file_changes WHERE thread_id = ? AND reply_id = ?').run(threadId, replyId)
 }

@@ -1,4 +1,3 @@
-import type Database from 'better-sqlite3'
 import type { ChatAttentionItem } from '@conai/shared'
 import { CHAT_ROUTINE_LIMITS, type ChatRoutine, type ChatRoutineInput, type ChatRoutineLastResult, type ChatRoutineScheduleType, type ChatRoutineStatus, type ChatRoutineTarget } from '@conai/shared'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
@@ -24,48 +23,6 @@ type RoutineRow = {
   last_error: string | null; fail_streak: number; created_at: string; updated_at: string
 }
 
-const ensured = new WeakSet<Database.Database>()
-/** Created on first use like chat_tasks; the statements are idempotent. */
-function table() {
-  const db = getUserSettingsDb()
-  if (!ensured.has(db)) {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS chat_routines (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        account_id INTEGER,
-        target TEXT NOT NULL,
-        profile_id INTEGER,
-        thread_id INTEGER,
-        message TEXT NOT NULL,
-        schedule_type TEXT NOT NULL,
-        run_at TEXT,
-        interval_minutes INTEGER,
-        daily_time TEXT,
-        timezone TEXT NOT NULL,
-        chain_limit INTEGER,
-        max_run_count INTEGER,
-        run_count INTEGER NOT NULL DEFAULT 0,
-        status TEXT NOT NULL,
-        stop_reason TEXT,
-        next_run_at TEXT,
-        last_run_at TEXT,
-        last_result TEXT,
-        last_error TEXT,
-        fail_streak INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-      CREATE INDEX IF NOT EXISTS idx_chat_routines_due ON chat_routines (status, next_run_at);
-      CREATE INDEX IF NOT EXISTS idx_chat_routines_thread ON chat_routines (thread_id);
-      CREATE INDEX IF NOT EXISTS idx_chat_routines_failed ON chat_routines (id)
-        WHERE status = 'error_stopped' OR last_result = 'failed';
-    `)
-    ensured.add(db)
-  }
-  return db
-}
-
 function toRoutine(row: RoutineRow): ChatRoutine {
   return {
     id: row.id, name: row.name, accountId: row.account_id, target: row.target, profileId: row.profile_id, threadId: row.thread_id,
@@ -88,7 +45,7 @@ type RoutinePatch = Partial<Pick<RoutineRow, 'name' | 'account_id' | 'target' | 
 function patchRoutine(id: number, patch: RoutinePatch) {
   const keys = (Object.keys(patch) as Array<keyof RoutinePatch>).filter((key) => patch[key] !== undefined)
   if (!keys.length) return
-  table().prepare(`UPDATE chat_routines SET ${keys.map((key) => `${key} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...keys.map((key) => patch[key] ?? null), id)
+  getUserSettingsDb().prepare(`UPDATE chat_routines SET ${keys.map((key) => `${key} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...keys.map((key) => patch[key] ?? null), id)
   announceRoutine(id, patch.thread_id !== undefined || patch.status === 'completed' || patch.status === 'active')
 }
 
@@ -96,7 +53,7 @@ export const ChatRoutineStore = {
   /** One account's routines; `'all'` lists everyone's (administrators). */
   list(accountId: number | null | 'all', threadId?: number) {
     type Target = { profileName: string | null; roomTitle: string | null; roomKind: 'direct' | 'group' | null; roomProfileId: number | null }
-    const rows = table().prepare(`
+    const rows = getUserSettingsDb().prepare(`
       SELECT r.*, p.name AS profileName, t.title AS roomTitle, t.kind AS roomKind, t.profile_id AS roomProfileId
       FROM chat_routines r
       LEFT JOIN llm_chat_profiles p ON p.id = r.profile_id
@@ -107,12 +64,12 @@ export const ChatRoutineStore = {
     return Array.from(rows, row => ({ ...toRoutine(row), profileName: row.profileName, roomTitle: row.roomTitle, roomKind: row.roomKind, roomProfileId: row.roomProfileId }))
   },
   find(id: number) {
-    const row = table().prepare('SELECT * FROM chat_routines WHERE id = ?').get(id) as RoutineRow | undefined
+    const row = getUserSettingsDb().prepare('SELECT * FROM chat_routines WHERE id = ?').get(id) as RoutineRow | undefined
     return row ? toRoutine(row) : null
   },
   due(nowIso: string) {
     // Snapshot timings before the poll advances them. Only fire() needs the instruction and target.
-    return table().prepare(`
+    return getUserSettingsDb().prepare(`
       SELECT id, schedule_type AS scheduleType, interval_minutes AS intervalMinutes, daily_time AS dailyTime,
         timezone, next_run_at AS nextRunAt
       FROM chat_routines WHERE status = 'active' AND next_run_at <= ? ORDER BY next_run_at, id
@@ -121,12 +78,12 @@ export const ChatRoutineStore = {
   /** Only the marker for rooms on the administrator's current chat page. */
   markedThreads(threadIds: number[]) {
     if (!threadIds.length) return new Set<number>()
-    const ids = table().prepare(`SELECT DISTINCT thread_id FROM chat_routines WHERE status <> 'completed'
+    const ids = getUserSettingsDb().prepare(`SELECT DISTINCT thread_id FROM chat_routines WHERE status <> 'completed'
       AND thread_id IN (SELECT value FROM json_each(?))`).pluck().all(JSON.stringify(threadIds)) as number[]
     return new Set(ids)
   },
   failures(before: number) {
-    const rows = table().prepare(`
+    const rows = getUserSettingsDb().prepare(`
       SELECT id, name AS title, 'routine_failure' AS kind, substr(COALESCE(last_error, stop_reason), 1, 180) AS detail
       FROM chat_routines WHERE id < ? AND (status = 'error_stopped' OR last_result = 'failed')
       ORDER BY id DESC LIMIT 21
@@ -136,7 +93,7 @@ export const ChatRoutineStore = {
   /** A group's representative profile does not own its routines. Only link rooms the requester can open. */
   forProfile(profileId: number, accountId: number | null, before: number) {
     const pageSize = 50
-    const rows = table().prepare(`
+    const rows = getUserSettingsDb().prepare(`
       SELECT r.id, r.name, r.status, r.schedule_type AS scheduleType, r.run_at AS runAt,
         r.daily_time AS dailyTime, r.timezone, r.interval_minutes AS intervalMinutes,
         r.run_count AS runCount, r.max_run_count AS maxRunCount, r.next_run_at AS nextRunAt,
@@ -153,7 +110,7 @@ export const ChatRoutineStore = {
   },
   create(values: RoutinePatch & Pick<RoutineRow, 'name' | 'target' | 'message' | 'schedule_type' | 'timezone' | 'status'>) {
     const keys = Object.keys(values) as Array<keyof RoutinePatch>
-    const info = table().prepare(`INSERT INTO chat_routines (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`).run(...keys.map((key) => values[key] ?? null))
+    const info = getUserSettingsDb().prepare(`INSERT INTO chat_routines (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`).run(...keys.map((key) => values[key] ?? null))
     const id = Number(info.lastInsertRowid)
     announceRoutine(id, values.thread_id != null)
     return ChatRoutineStore.find(id) as ChatRoutine
@@ -165,7 +122,7 @@ export const ChatRoutineStore = {
   delete(id: number) {
     const routine = ChatRoutineStore.find(id)
     if (!routine) return false
-    table().prepare('DELETE FROM chat_routines WHERE id = ?').run(id)
+    getUserSettingsDb().prepare('DELETE FROM chat_routines WHERE id = ?').run(id)
     if (routine.target === 'dedicated') forgetAutomationRoom(routine.accountId, roomKey(id))
     announceRoutine(id, routine.threadId !== null)
     return true
@@ -247,7 +204,7 @@ const running = new Map<number, { controller: AbortController; finished: Promise
  * the run already did. Any other routine stops after FAIL_LIMIT failures in a row.
  */
 function recordFailure(routine: ChatRoutine, message: string, startedAt: string | undefined, manual: boolean) {
-  const failStreak = ((table().prepare('SELECT fail_streak FROM chat_routines WHERE id = ?').get(routine.id) as { fail_streak: number } | undefined)?.fail_streak ?? 0) + 1
+  const failStreak = ((getUserSettingsDb().prepare('SELECT fail_streak FROM chat_routines WHERE id = ?').get(routine.id) as { fail_streak: number } | undefined)?.fail_streak ?? 0) + 1
   const onceFailed = routine.scheduleType === 'once' && !manual
   const stopped = onceFailed || failStreak >= FAIL_LIMIT
   return ChatRoutineStore.update(routine.id, {
@@ -343,7 +300,7 @@ export const ChatRoutineRunner = {
    * already have done work or cost.
    */
   recover() {
-    const rows = table().prepare("SELECT * FROM chat_routines WHERE status = 'active' AND schedule_type = 'once' AND next_run_at IS NULL").all() as RoutineRow[]
+    const rows = getUserSettingsDb().prepare("SELECT * FROM chat_routines WHERE status = 'active' AND schedule_type = 'once' AND next_run_at IS NULL").all() as RoutineRow[]
     for (const routine of rows.map(toRoutine)) {
       if (!running.has(routine.id)) recordFailure(routine, RESTART_INTERRUPTED, undefined, false)
     }

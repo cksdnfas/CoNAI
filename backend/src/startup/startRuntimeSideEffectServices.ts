@@ -7,10 +7,12 @@ import { GenerationQueueService } from '../services/generationQueueService'
 let watcherStartupPromise: Promise<void> | null = null
 let watcherStartupController: AbortController | null = null
 let storedMediaBackfillTimer: NodeJS.Timeout | undefined
+let legacyAssetMigrationTimer: NodeJS.Timeout | undefined
 
-/** Cancel detached watcher startup before shutdown drains watcher registries, and the stored media backfill still to come. */
+/** Cancel detached watcher startup and pending media migrations before shutdown. */
 export function cancelRuntimeWatcherStartup(): void {
   clearTimeout(storedMediaBackfillTimer)
+  clearTimeout(legacyAssetMigrationTimer)
   watcherStartupController?.abort(new Error('Runtime watcher startup cancelled for shutdown'))
 }
 
@@ -138,7 +140,7 @@ export async function startRuntimeSideEffectServices(isSafeSmokeMode: boolean) {
   }
 
   // Old chat card copies move into the image library once the boot-time scan load has passed.
-  setTimeout(() => {
+  legacyAssetMigrationTimer = setTimeout(() => {
     import('../services/codex-chat/chatCardAssets')
       .then(({ migrateLegacyChatAssets }) => migrateLegacyChatAssets())
       .catch((error) => console.warn('⚠️  Failed to move chat card images into the library:', error instanceof Error ? error.message : error))

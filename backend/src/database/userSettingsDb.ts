@@ -6,6 +6,7 @@ import { attachMainImagesDatabase, ensureApiGenerationHistoryTable, USER_DB_PATH
 import { attachSearchDatabase } from './searchDb';
 import { attachVectorDatabase } from './vectorDb';
 import { ensureUserSettingsCompatibility } from './userSettingsCompatibility';
+import { runUserSettingsMigrations } from './userSettingsMigrations';
 import { createUserSettingsSchema } from './userSettingsSchema';
 import { configureSqliteConnection } from './sqlitePragmas';
 import { openFileStoreJournal } from '../services/fileStoreJournal';
@@ -43,6 +44,7 @@ export function initializeUserSettingsDb(): void {
     openFileStoreJournal(userSettingsDb);
     createUserSettingsSchema(userSettingsDb);
     ensureUserSettingsCompatibility(userSettingsDb);
+    runUserSettingsMigrations(userSettingsDb);
     attachMainImagesDatabase(userSettingsDb);
     attachSearchDatabase(userSettingsDb);
     attachVectorDatabase(userSettingsDb);

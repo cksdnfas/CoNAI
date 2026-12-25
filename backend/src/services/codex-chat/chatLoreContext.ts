@@ -196,9 +196,9 @@ export function threadLoreUsage(thread: RequestThread, books: Array<{ id: number
       if (!replies.has(source.threadId)) {
         const messages = db.prepare(`SELECT m.id, json_extract(CASE WHEN json_valid(m.routing) THEN m.routing ELSE '{}' END, '$.replyId') AS reply_id
           FROM codex_chat_messages m JOIN codex_chat_threads t ON t.id = m.thread_id WHERE t.id = ? AND t.account_id IS ? AND m.role = 'assistant'
-          UNION ALL SELECT m.id, json_extract(a.value, '$.routing.replyId') AS reply_id
-          FROM codex_chat_messages m JOIN codex_chat_threads t ON t.id = m.thread_id, json_each(CASE WHEN json_valid(m.alternatives) THEN m.alternatives ELSE '[]' END) a
-          WHERE t.id = ? AND t.account_id IS ? AND m.role = 'assistant' AND a.type = 'object'`).all(source.threadId, thread.account_id, source.threadId, thread.account_id) as Array<{ id: number; reply_id: string | null }>
+          UNION ALL SELECT m.id, json_extract(a.payload, '$.routing.replyId') AS reply_id
+          FROM codex_chat_messages m JOIN codex_chat_threads t ON t.id = m.thread_id JOIN chat_message_alternatives a ON a.message_id = m.id
+          WHERE t.id = ? AND t.account_id IS ? AND m.role = 'assistant' AND json_valid(a.payload)`).all(source.threadId, thread.account_id, source.threadId, thread.account_id) as Array<{ id: number; reply_id: string | null }>
         const byReply = new Map<string, number>()
         for (const message of messages) if (message.reply_id) byReply.set(message.reply_id, message.id)
         replies.set(source.threadId, byReply)

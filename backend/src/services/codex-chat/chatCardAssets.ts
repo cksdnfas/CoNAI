@@ -308,10 +308,12 @@ const PROFILE_TEXT_COLUMNS = ['system_prompt', 'greeting', 'prompt_sections', 'a
 export function rewriteStoredMessages(saved: Map<string, string>, rewrite: (text: string) => string = (text) => rewriteMediaLinks(text, saved)) {
   if (saved.size === 0) return 0
   const db = getUserSettingsDb()
-  let changed = 0
+  const keys = JSON.stringify([...saved.keys()])
+  const changed = new Set<number>()
   db.transaction(() => {
-    const rows = db.prepare('SELECT id, content, alternatives FROM codex_chat_messages WHERE ' + [...saved.keys()].map(() => 'instr(content, ?) > 0 OR instr(COALESCE(alternatives, \'\'), ?) > 0').join(' OR '))
-      .all(...[...saved.keys()].flatMap((key) => [key, key])) as Array<{ id: number; content: string; alternatives: string | null }>
+    const rows = db.prepare(`SELECT id, content, alternatives FROM codex_chat_messages
+      WHERE EXISTS (SELECT 1 FROM json_each(?) k WHERE instr(content, k.value) OR instr(alternatives, k.value))`)
+      .all(keys) as Array<{ id: number; content: string; alternatives: string | null }>
     const update = db.prepare('UPDATE codex_chat_messages SET content = ?, alternatives = ? WHERE id = ?')
     for (const row of rows) {
       let alternatives = row.alternatives
@@ -324,10 +326,22 @@ export function rewriteStoredMessages(saved: Map<string, string>, rewrite: (text
         }
       }
       update.run(rewrite(row.content), alternatives, row.id)
-      changed += 1
+      changed.add(row.id)
+    }
+    const variants = db.prepare(`SELECT message_id, alt_index, payload FROM chat_message_alternatives
+      WHERE EXISTS (SELECT 1 FROM json_each(?) k WHERE instr(payload, k.value)) AND json_valid(payload)`)
+      .all(keys) as Array<{ message_id: number; alt_index: number; payload: string }>
+    const updateVariant = db.prepare('UPDATE chat_message_alternatives SET payload = ? WHERE message_id = ? AND alt_index = ?')
+    for (const row of variants) {
+      const variant = JSON.parse(row.payload)
+      if (typeof variant?.content !== 'string') continue
+      const content = rewrite(variant.content)
+      if (content === variant.content) continue
+      updateVariant.run(JSON.stringify({ ...variant, content }), row.message_id, row.alt_index)
+      changed.add(row.message_id)
     }
   })()
-  return changed
+  return changed.size
 }
 
 export type ChatMediaInfo = {
@@ -375,14 +389,17 @@ export function chatMediaUsage(compositeHashes: string[]) {
   const needles = hashes.map((hash) => `media:${hash}.`)
   if (needles.length === 0) return { profiles: [] as string[], messages: 0 }
   const db = getUserSettingsDb()
-  const profileMatch = PROFILE_TEXT_COLUMNS.flatMap((column) => needles.map(() => `instr(COALESCE(${column}, ''), ?) > 0`)).join(' OR ')
-  const assetMatch = ['avatar_hash', 'background_hash', 'reference_hash'].map((column) => `${column} IN (${hashes.map(() => '?').join(',')})`).join(' OR ')
-  const profiles = (db.prepare(`SELECT name FROM llm_chat_profiles WHERE ${profileMatch} OR ${assetMatch} ORDER BY name`).all(...PROFILE_TEXT_COLUMNS.flatMap(() => needles), ...hashes, ...hashes, ...hashes) as Array<{ name: string }>).map((row) => row.name)
-  const settings = db.prepare(`SELECT name FROM character_settings WHERE reference_hash IN (${hashes.map(() => '?').join(',')}) OR avatar_hash IN (${hashes.map(() => '?').join(',')})
+  const marks = hashes.map(() => '?').join(',')
+  const profileMatch = PROFILE_TEXT_COLUMNS.map((column) => `instr(${column}, needle.value) > 0`).join(' OR ')
+  const assetMatch = ['avatar_hash', 'background_hash', 'reference_hash'].map((column) => `${column} IN (${marks})`).join(' OR ')
+  const profiles = (db.prepare(`SELECT name FROM llm_chat_profiles WHERE EXISTS (SELECT 1 FROM json_each(?) needle WHERE ${profileMatch})
+    OR ${assetMatch} ORDER BY name`).all(JSON.stringify(needles), ...hashes, ...hashes, ...hashes) as Array<{ name: string }>).map((row) => row.name)
+  const settings = db.prepare(`SELECT name FROM character_settings WHERE reference_hash IN (${marks}) OR avatar_hash IN (${marks})
     OR EXISTS (SELECT 1 FROM json_each(character_settings.reference_images) entry WHERE json_extract(entry.value, '$.hash') IN (SELECT value FROM json_each(?)))
     ORDER BY name`).all(...hashes, ...hashes, JSON.stringify(hashes)) as Array<{ name: string }>
   profiles.push(...settings.map((setting) => `캐릭터 라이브러리 / ${setting.name}`))
-  const messages = (db.prepare(`SELECT COUNT(*) AS count FROM codex_chat_messages WHERE ${needles.map(() => 'instr(content, ?) > 0').join(' OR ')}`).get(...needles) as { count: number }).count
+  const messages = (db.prepare(`SELECT COUNT(DISTINCT r.message_id) AS count FROM chat_message_media_refs r
+    JOIN codex_chat_messages m ON m.id = r.message_id WHERE r.composite_hash IN (${marks})`).get(...hashes) as { count: number }).count
   return { profiles, messages }
 }
 
@@ -397,7 +414,8 @@ export async function migrateLegacyChatAssets() {
   const profileColumns = PROFILE_TEXT_COLUMNS.filter((column) => (db.prepare('SELECT 1 FROM pragma_table_info(\'llm_chat_profiles\') WHERE name = ?').get(column)))
   const profiles = db.prepare(`SELECT id, name, ${profileColumns.join(', ')} FROM llm_chat_profiles WHERE ${profileColumns.map((column) => `instr(COALESCE(${column}, ''), 'chat-asset:') > 0`).join(' OR ')}`)
     .all() as Array<Record<string, string | number | null>>
-  const messageRows = db.prepare("SELECT content, alternatives FROM codex_chat_messages WHERE instr(content, 'chat-asset:') > 0 OR instr(COALESCE(alternatives, ''), 'chat-asset:') > 0").all() as Array<{ content: string; alternatives: string | null }>
+  const messageRows = db.prepare(`SELECT content, alternatives FROM codex_chat_messages WHERE instr(content, 'chat-asset:') > 0 OR instr(alternatives, 'chat-asset:') > 0
+    UNION ALL SELECT payload, NULL FROM chat_message_alternatives WHERE instr(payload, 'chat-asset:') > 0`).iterate() as Iterable<{ content: string; alternatives: string | null }>
   const names = new Set<string>()
   const collect = (value: unknown) => { if (typeof value === 'string') for (const match of value.matchAll(LEGACY_ASSET_LINK)) names.add(match[1]) }
   for (const row of profiles) profileColumns.forEach((column) => collect(row[column]))

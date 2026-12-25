@@ -8,35 +8,7 @@ type Checkpoint = { fingerprint: string; through: number; state: Record<string, 
 
 // The database connection owns its cache; closed/reopened databases cannot reuse another database's thread IDs.
 const checkpoints = new WeakMap<ReturnType<typeof getUserSettingsDb>, Map<string, Checkpoint>>()
-const initialized = new WeakSet<ReturnType<typeof getUserSettingsDb>>()
 const CHECKPOINT_LIMIT = 200
-
-/** Separate from context_revision: a judge fence must not invalidate a paid summary or the transcript window. */
-function ensureBlockHistoryRevision(db: ReturnType<typeof getUserSettingsDb>) {
-  if (initialized.has(db)) return
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS chat_block_history_revisions (
-      thread_id INTEGER PRIMARY KEY REFERENCES codex_chat_threads(id) ON DELETE CASCADE,
-      revision INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TRIGGER IF NOT EXISTS chat_block_history_update
-    AFTER UPDATE OF content, role, speaker_profile_id ON codex_chat_messages
-    WHEN (OLD.role = 'assistant' OR NEW.role = 'assistant')
-      AND (OLD.content IS NOT NEW.content OR OLD.role IS NOT NEW.role OR OLD.speaker_profile_id IS NOT NEW.speaker_profile_id)
-    BEGIN
-      INSERT INTO chat_block_history_revisions(thread_id, revision) VALUES (NEW.thread_id, 1)
-      ON CONFLICT(thread_id) DO UPDATE SET revision = revision + 1;
-    END;
-    CREATE TRIGGER IF NOT EXISTS chat_block_history_delete
-    AFTER DELETE ON codex_chat_messages
-    WHEN OLD.role = 'assistant' AND EXISTS (SELECT 1 FROM codex_chat_threads WHERE id = OLD.thread_id)
-    BEGIN
-      INSERT INTO chat_block_history_revisions(thread_id, revision) VALUES (OLD.thread_id, 1)
-      ON CONFLICT(thread_id) DO UPDATE SET revision = revision + 1;
-    END;
-  `)
-  initialized.add(db)
-}
 
 /**
  * Fold a historical snapshot, advancing only over new messages while the revision, edits and block definition match.
@@ -53,7 +25,6 @@ export function threadBlockState(profile: ChatProfile, blockEdits: string | null
   // Never publish an uncommitted state as a checkpoint: a rollback can reuse message IDs and revisions.
   if (db.inTransaction) return full()
 
-  ensureBlockHistoryRevision(db)
   return db.transaction(() => {
     const version = CodexChatStore.blockHistoryVersion(source.threadId, source.untilMessageId)
     if (!version) return full()
