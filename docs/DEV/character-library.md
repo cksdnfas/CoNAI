@@ -23,6 +23,7 @@
 
 - 참고 이미지 갤러리는 설정 쓰기에서 `references`·`referenceCategories` 전체 목록을 리비전과 함께 저장한다. 해시는 중복될 수 없고 분류는 null이거나 그 쓰기가 남기는 분류여야 하며, 분류를 지우면 그 이미지는 미분류가 된다. 새로 들어온 해시만 라이브러리 존재를 검사하므로 이미 지워진 저장 이미지가 다른 쓰기를 막지 않는다. 이미지는 설정의 자산 그룹에 넣으며 갤러리에서 빼도 지우지 않는다. 목록 요약의 `referenceCount`·`expressionCount`는 쪽 단위로 일괄 계산한다. 카탈로그 경로는 `content.edit`로 사전 샘플을 서버에서 수집해 미분류로 덧붙이고, 기준 이미지가 없을 때만 첫 이미지를 기준으로 정한다. 묶음 ZIP은 version 1을 유지하며 갤러리 필드가 없는 예전 묶음도 가져온다.
 - 생성 폼의 `CharacterSettingLoadButton`과 `character_setting.insert`(`referenceHashes`)는 기준 이미지와 갤러리 이미지(`characterSettingImages`)를 고른다. NAI 캐릭터 레퍼런스만 여러 장(첫 장은 선택한 줄, 나머지는 새 줄)이고 Codex·ComfyUI는 한 장이다. 자산 생성·워크플로우 노드는 계속 기준 이미지 한 장만 읽는다.
+- 생성 이미지 첨부 창(`AttachModal`)의 `LibraryItemImageSource`는 단독 선택 창과 `CharacterSettingPickerContent`·`ArtStylePickerContent`를 공유해 별도 창 없이 캐릭터·스타일 탭에서 고른다. 이미지가 한 장이면 바로 적용하고, 여러 장이면 같은 탭에서 한 장을 고르거나 기존 폴더·배지·검색 상태로 돌아갈 수 있다.
 - 설정 수정은 `revision`을 요구하며 오래된 쓰기는 409 `revision_conflict`, 같은 위치 이름 중복은 409 `name_conflict`다. 폴더 이동은 순환과 형제 이름 중복을 검사한다. 편집기의 `use-character-setting-editor.ts`는 리비전 충돌 후 최신값과 초안을 합쳐 겹치지 않을 때 한 번만 재시도한다.
 - 프로필은 설정 하나에 연결한다. 미연결은 기존 로컬 외형, 동기화는 설정의 태그·기준 이미지·아바타/크롭·표정을 읽고 편집, 분리는 원본 ID를 기억하는 로컬 사본이다. 동기화 편집은 설정을 먼저 저장하며 해결되지 않은 충돌이면 프로필 저장을 중단한다. 배경은 항상 프로필 소유다.
 - 분리·해제 초안의 표정은 저장 전까지 원본 그룹을 읽기 전용으로 표시하고, 그룹이 없거나 조회할 수 없으면 안내로 대체한다. `chat-profile-editor-modal.tsx`의 `ensureProfile`이 연결 변경을 먼저 저장한 뒤 라이브러리 저장·프로필 소유 생성을 진행한다. `detachedCharacterFields`는 표정 그룹 연결 10개 초과 시 직접 분리/해제를 거부하되 설정 삭제 옵션은 이를 막지 않는다.
