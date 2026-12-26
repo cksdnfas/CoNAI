@@ -51,7 +51,7 @@ test('automation routines: run-as schedules, timing, chat wakes, routines and no
   const { GroupChatService } = await import('../src/services/codex-chat/groupChatService')
   const { wakeChatRoom, ensureAutomationRoom, ChatWakeBusyError } = await import('../src/services/codex-chat/chatRoomWake')
   const { withChatRoomTurn, isChatRoomReserved, waitForChatRoomTurnSlot } = await import('../src/services/codex-chat/chatRoomQueue')
-  const { ChatRoutineStore, ChatRoutineRunner, normalizeChatRoutineInput } = await import('../src/services/codex-chat/chatRoutines')
+  const { ChatRoutineStore, ChatRoutineRunner, normalizeChatRoutineInput, saveChatRoutine, setChatRoutineActive } = await import('../src/services/codex-chat/chatRoutines')
   const { ExternalApiProvider } = await import('../src/models/ExternalApiProvider')
   const { ComfyUIServerModel } = await import('../src/models/ComfyUIServer')
   const { GenerationQueueModel } = await import('../src/models/GenerationQueue')
@@ -307,10 +307,90 @@ test('automation routines: run-as schedules, timing, chat wakes, routines and no
   })
 
   // ---- Chat routines -------------------------------------------------------------------------------------------------
+  await t.test('admin pages and MCP seek by id, while the legacy list and editor keep complete instructions', async (sub) => {
+    const router = (await import('../src/routes/chat-routines.routes')).default
+    const { chatRoutineSummaries } = await import('../src/services/codex-chat/chatAutomationProposals')
+    const threadId = CodexChatStore.createThread(1, 'Paged routines', 'llm', mina.id)
+    const message = '긴 지시문 '.repeat(650) + '마지막 문장'
+    const ids = Array.from({ length: 51 }, (_, index) => saveChatRoutine(null, {
+      name: `Routine ${index}`, message, scheduleType: 'daily', dailyTime: '09:00', active: false,
+      ...(index === 0 ? { target: 'room', threadId } : { target: 'dedicated', profileId: mina.id }),
+    }, 1).id)
+    sub.after(() => { for (const id of ids) ChatRoutineStore.delete(id) })
+    const request = (url: string, query: Record<string, unknown> = {}, accountId = 1, edit?: { revision: string; body?: unknown; method?: 'POST' | 'DELETE' }) =>
+      new Promise<{ status: number; body: any }>((resolve, reject) => {
+        let status = 200
+        const res = { status(code: number) { status = code; return this }, json(body: unknown) { resolve({ status, body }) } }
+        router({ url, query, method: edit ? edit.method ?? 'PUT' : 'GET', session: { authenticated: true, accountId },
+          headers: edit ? { 'if-match': edit.revision } : {}, body: edit?.body } as any, res as any, reject)
+      })
+    await withAuthConfigured(async () => {
+      const all = await request('/')
+      const first = await request('/page')
+      assert.equal(all.status, 200)
+      assert.equal(first.status, 200)
+      const page = first.body.data
+      const rowId = (item: { id: number }) => item.id
+      assert.deepEqual(all.body.data.map(rowId), ids)
+      assert.ok(all.body.data.every((item: { message: string }) => item.message === message))
+      assert.deepEqual((await request('/', { threadId: String(threadId) })).body.data, [all.body.data[0]])
+      assert.equal(page.total, ids.length)
+      assert.equal(page.hasActive, false)
+      assert.equal(page.previousBefore, null)
+      assert.equal(page.nextAfter, ids[49])
+      assert.equal(page.items.length, 50)
+      assert.ok(page.items.every((item: Record<string, unknown>) => !('message' in item) && !('messagePreview' in item)))
+      const preview = (await request('/page', { preview: '1', after: String(page.nextAfter) })).body.data.items[0]
+      assert.equal(preview.messagePreview, message.slice(0, 121))
+      assert.equal(preview.messageHash, settings.semanticTextHash(message))
+      assert.ok(!('message' in preview))
+      const fullBytes = Buffer.byteLength(JSON.stringify(all.body))
+      const pageBytes = Buffer.byteLength(JSON.stringify(first.body))
+      assert.ok(pageBytes < fullBytes)
+      sub.diagnostic(`HTTP JSON UTF-8: full ${ids.length} x ${message.length} chars = ${fullBytes} B, first page ${page.items.length} = ${pageBytes} B`)
+      const last = (await request('/page', { after: String(page.nextAfter) })).body.data
+      assert.deepEqual([...page.items, ...last.items].map(rowId), ids)
+      assert.equal(last.nextAfter, null)
+      assert.equal((await request(`/${ids[0]}`)).body.data.threadId, threadId)
+      assert.deepEqual((await request('/page', { before: String(last.previousBefore) })).body.data, page)
+      const listed = chatRoutineSummaries()
+      assert.equal(listed.length, 50)
+      assert.deepEqual([...listed, ...chatRoutineSummaries({ after: listed[49].id })].map(rowId), ids)
+      const path = `/${ids[50]}`
+      const detail = (await request(path)).body.data
+      assert.equal(detail.message, message)
+      assert.equal(chatRoutineSummaries({ id: ids[50] })[0].revision, detail.revision)
+      assert.equal((await request('/page', {}, 2)).status, 403)
+      assert.equal((await request(path, {}, 2)).status, 403)
+      assert.equal((await request('/1e2')).status, 400)
+      for (const query of [{ after: ['1', '2'] }, { before: '0' }, { after: '9007199254740992' }, { after: '1', before: '3' }, { preview: 'true' }, { limit: '51' }]) {
+        assert.equal((await request('/page', query)).status, 400)
+      }
+      const edit = { revision: detail.revision, body: { ...detail, name: 'Saved', active: false } }
+      assert.equal((await request(path, {}, 1, edit)).status, 200)
+      assert.equal(ChatRoutineStore.find(detail.id)?.message, message)
+      assert.equal((await request(path, {}, 1, edit)).status, 409)
+      // A different tab can change the instruction after page-check but before the final HTTP request.
+      const reviewed = (await request(path)).body.data.revision
+      const changed = ChatRoutineStore.update(detail.id, { message: message + '!' })
+      for (const action of ['run', 'pause', 'resume']) {
+        assert.equal((await request(`${path}/${action}`, {}, 1, { method: 'POST', revision: reviewed })).status, 409, action)
+      }
+      assert.equal((await request(path, {}, 1, { ...edit, revision: reviewed })).status, 409)
+      assert.equal((await request(path, {}, 1, { method: 'DELETE', revision: reviewed })).status, 409)
+      assert.deepEqual(ChatRoutineStore.find(detail.id), changed)
+      const current = (await request(path)).body.data.revision
+      assert.equal((await request(path, {}, 1, { method: 'DELETE', revision: current })).status, 200)
+      assert.equal((await request(path)).status, 404)
+      assert.equal((await request(path, {}, 1, edit)).status, 404)
+      assert.equal((await request('/page')).body.data.nextAfter, null)
+    })
+  })
+
   await t.test('manual runs skip an active group, scheduled repeats wait for its completion', async (s) => {
     const room = GroupChatService.create(admin, { profileIds: [mina.id, rui.id], representativeId: rui.id, userProfileId: null })
     const routine = ChatRoutineStore.create({ ...normalizeChatRoutineInput({ name: 'Group', target: 'room', threadId: room.id,
-      message: 'Check in.', scheduleType: 'interval', intervalMinutes: 5, chainLimit: 0 }, 1), status: 'active' })
+      message: 'Check in.', scheduleType: 'interval', intervalMinutes: 5, chainLimit: 0, maxRunCount: 1 }, 1), status: 'active' })
     const finished = Promise.withResolvers<void>()
     const waiting = Promise.withResolvers<void>()
     let busy = true
@@ -327,6 +407,8 @@ test('automation routines: run-as schedules, timing, chat wakes, routines and no
     finished.resolve()
     assert.equal((await scheduled)?.lastResult, 'ok')
     assert.equal(ChatRoutineStore.find(routine.id)?.runCount, 1)
+    assert.equal(ChatRoutineStore.find(routine.id)?.status, 'completed')
+    assert.equal(ChatRoutineRunner.fire(routine.id), null)
     ChatRoutineStore.delete(routine.id)
   })
 
@@ -396,6 +478,38 @@ test('automation routines: run-as schedules, timing, chat wakes, routines and no
     assert.equal(stopped.nextRunAt, null)
   })
 
+  await t.test('a failed last repeat exhausts the schedule but still allows a manual run', async () => {
+    const off = ChatProfileStore.create({ name: 'Repeat off', engine: 'llm', providerName: 'test', model: 'off', isEnabled: false })
+    const threadId = CodexChatStore.createThread(1, 'repeat failure', 'llm', off.id)
+    const input = { name: 'Limited', target: 'room', threadId, message: 'm', scheduleType: 'interval', intervalMinutes: 5, active: true }
+    const { id, nextRunAt } = saveChatRoutine(null, { ...input, maxRunCount: 1 }, 1)
+    const due = new Date(nextRunAt!)
+    await ChatRoutineRunner.poll(due)
+    for (let attempt = 0; attempt < 200 && ChatRoutineRunner.isRunning(id); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+    const failed = ChatRoutineStore.find(id)!
+    assert.equal(failed.runCount, 1)
+    assert.equal(failed.lastResult, 'failed')
+    assert.ok(failed.lastError && failed.stopReason?.includes(failed.lastError))
+    assert.equal(failed.status, 'error_stopped')
+    assert.equal(failed.nextRunAt, null)
+    const nextInterval = new Date(due.getTime() + 5 * 60_000)
+    await ChatRoutineRunner.poll(nextInterval)
+    assert.equal(ChatRoutineStore.find(id)?.runCount, 1)
+    assert.throws(() => saveChatRoutine(id, { ...input, maxRunCount: 1 }, 1), /최대 실행 횟수/)
+    assert.throws(() => saveChatRoutine(id, input, 1), /최대 실행 횟수/)
+    assert.throws(() => setChatRoutineActive(id, true), /최대 실행 횟수/)
+
+    // Older servers left exhausted routines active with the next time already set.
+    ChatRoutineStore.update(id, { status: 'active', next_run_at: nextInterval.toISOString(), stop_reason: null })
+    await ChatRoutineRunner.poll(nextInterval)
+    assert.equal(ChatRoutineRunner.isRunning(id), false)
+    const stopped = ChatRoutineStore.find(id)!
+    assert.deepEqual([stopped.status, stopped.runCount, stopped.nextRunAt, stopped.lastError], ['error_stopped', 1, null, failed.lastError])
+    assert.equal((await ChatRoutineRunner.fire(id, { manual: true }))?.runCount, 2)
+    assert.equal(saveChatRoutine(id, { ...input, maxRunCount: 3 }, 1).status, 'active')
+    ChatRoutineStore.delete(id)
+  })
+
   await t.test('a failed scheduled one-time routine stops for explicit recovery', async (sub) => {
     const off = ChatProfileStore.create({ name: 'Once off', engine: 'llm', providerName: 'test', model: 'off', isEnabled: false })
     const room = CodexChatStore.createThread(1, 'once failure', 'llm', off.id)
@@ -443,6 +557,39 @@ test('automation routines: run-as schedules, timing, chat wakes, routines and no
     await (GraphWorkflowScheduleService as any).pollDueSchedules()
     assert.notEqual(GraphWorkflowScheduleModel.findById(schedule)!.last_execution_id ?? null, null)
     ChatRoutineStore.delete(routine.id)
+  })
+
+  await t.test('the stop-everything route takes only true or false and announces each actual change to every signed-in account', async () => {
+    const { AutomationSwitch } = await import('../src/services/automationSwitch')
+    const { RuntimeEventBroadcaster } = await import('../src/services/runtime-events/runtimeEventBroadcaster')
+    const router = (await import('../src/routes/chat-routines.routes')).default as any
+    const route = router.stack.find((layer: any) => layer.route?.path === '/switch' && layer.route.methods.put).route
+    const put = (body: unknown) => {
+      let status = 200
+      let data: any
+      const res = { status(code: number) { status = code; return this }, json(value: unknown) { data = value; return this } }
+      route.stack[route.stack.length - 1].handle({ body }, res)
+      return { status, paused: data.data?.paused }
+    }
+    const frames: string[] = []
+    const stream = RuntimeEventBroadcaster.register({
+      res: { write: (chunk: string) => frames.push(chunk), end() {} } as any,
+      accountId: 2, isAdmin: false, topics: ['graph-schedule'], resumeCursor: null, revalidateAccess: () => ({ ok: true }),
+    })
+    const announced = () => frames.filter((frame) => frame.includes('event: automation.switch.changed')).map((frame) => JSON.parse(frame.split('data: ')[1]).payload)
+    try {
+      assert.deepEqual(put({ paused: true }), { status: 200, paused: true })
+      for (const body of [undefined, {}, { paused: null }, { paused: 'false' }, { paused: 0 }, { paused: [] }]) assert.equal(put(body).status, 400)
+      assert.equal(AutomationSwitch.isPaused(), true)
+      assert.deepEqual(put({ paused: true }), { status: 200, paused: true })
+      assert.deepEqual(announced(), [{ paused: true }])
+      assert.deepEqual(put({ paused: false }), { status: 200, paused: false })
+      assert.deepEqual(announced(), [{ paused: true }, { paused: false }])
+    } finally {
+      AutomationSwitch.setPaused(false)
+      stream.close()
+      RuntimeEventBroadcaster.shutdown()
+    }
   })
 
   await t.test('shutdown holds new routines and drains an interrupted wake before allowing a restart', async (sub) => {

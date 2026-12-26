@@ -15,12 +15,13 @@ import { CHAT_WORKSPACE_PATHS } from '@/features/codex-chat/chat-admin-location'
 import { UnreadCount } from '@/features/codex-chat/chat-unread-count'
 import { useHomeSearchToggle } from '@/features/home/components/home-search-ui'
 import { useOpenPage } from '@/features/item-tools/use-open-page'
+import { useConfirmedExit } from '@/features/settings/use-unsaved-settings-guard'
 import { useI18n } from '@/i18n'
 import { logoutLocalAccount } from '@/lib/api-auth'
 import { formatShortcut } from '@/lib/keyboard-shortcut'
 import { hasAuthPermission } from './auth-permissions'
 import { LanguageTabs } from './language-switch'
-import { AUTH_STATUS_QUERY_KEY, useAuthStatusQuery } from './use-auth-status-query'
+import { AUTH_STATUS_QUERY_KEY, replaceAuthSession, useAuthStatusQuery } from './use-auth-status-query'
 
 type HeaderAccountMenuProps = {
   /** Narrow headers fold the search key into this menu. */
@@ -36,6 +37,7 @@ type HeaderAccountMenuProps = {
 export function HeaderAccountMenu({ foldedSearch = false, foldedChat = false }: HeaderAccountMenuProps) {
   const location = useLocation()
   const navigate = useNavigate()
+  const { confirmExit, exitTo } = useConfirmedExit()
   const queryClient = useQueryClient()
   const { showSnackbar, closeSnackbar } = useSnackbar()
   const { t } = useI18n()
@@ -72,9 +74,7 @@ export function HeaderAccountMenu({ foldedSearch = false, foldedChat = false }: 
   const logoutMutation = useMutation({
     mutationFn: logoutLocalAccount,
     onSuccess: async () => {
-      await queryClient.cancelQueries()
-      queryClient.clear()
-      queryClient.setQueryData(AUTH_STATUS_QUERY_KEY, {
+      await replaceAuthSession(queryClient, {
         hasCredentials: true,
         authenticated: false,
         username: null,
@@ -84,11 +84,13 @@ export function HeaderAccountMenu({ foldedSearch = false, foldedChat = false }: 
         groupKeys: ['anonymous'],
         permissionKeys: [],
       })
-      await queryClient.invalidateQueries({ queryKey: AUTH_STATUS_QUERY_KEY })
+      // The server's anonymous permissions follow in the background; leaving the page does not wait for them.
+      void queryClient.invalidateQueries({ queryKey: AUTH_STATUS_QUERY_KEY })
       closeMenu()
       closeSnackbar()
       showSnackbar({ message: t('headerAccountMenu.signedOut'), tone: 'info' })
-      navigate('/login', { replace: true })
+      // Leave before the route guards hear of the sign-out, or they redirect to /login?next= or /access instead.
+      exitTo('/login', () => void navigate('/login', { replace: true, flushSync: true }))
     },
     onError: (error) => {
       showSnackbar({
@@ -97,6 +99,11 @@ export function HeaderAccountMenu({ foldedSearch = false, foldedChat = false }: 
       })
     },
   })
+
+  // Asked before the request: once the server has signed out, staying on the draft is no longer possible.
+  const signOut = async () => {
+    if (await confirmExit(location, '/login')) logoutMutation.mutate()
+  }
 
   if (!authStatus) {
     return null
@@ -217,7 +224,7 @@ export function HeaderAccountMenu({ foldedSearch = false, foldedChat = false }: 
               icon={LogOut}
               label={logoutMutation.isPending ? t('headerAccountMenu.signingOut') : t('headerAccountMenu.signOut')}
               disabled={logoutMutation.isPending}
-              onClick={() => logoutMutation.mutate()}
+              onClick={() => void signOut()}
             />
           ) : null}
         </div>

@@ -23,20 +23,20 @@ import { useWorkflowReservationsChatPage } from './use-workflow-reservations-cha
 import { getActiveScheduledExecutions, isActiveReservationExecution, sortWorkflowReservationSchedules } from './workflow-reservations-ui'
 import { LoadingState } from '@/components/ui/loading-state'
 import { Badge } from '@/components/ui/badge'
-import { AUTOMATION_SWITCH_QUERY_KEY, getAutomationSwitch } from '@/lib/api-chat-routines'
+import { useAutomationSwitch } from '@/lib/api-chat-routines'
 import { ErrorState } from '@/components/ui/error-state'
 
 /** Render the dedicated workflow reservation page inside image generation. */
 export function WorkflowReservationsPanel() {
   const { showSnackbar } = useSnackbar()
   const { t, formatNumber } = useI18n()
-  const automationSwitchQuery = useQuery({ queryKey: AUTOMATION_SWITCH_QUERY_KEY, queryFn: getAutomationSwitch, staleTime: 30_000 })
   const confirm = useConfirm()
   const covers = useWorkflowCovers()
   const [isMutatingSchedules, setIsMutatingSchedules] = useState(false)
   const [isSavingScheduleEditor, setIsSavingScheduleEditor] = useState(false)
   // SSE 가 살아 있으면 폴링을 끄고, 끊기면 아래 2초 폴링이 그대로 되살아난다.
-  const { status: runtimeStreamStatus } = useRuntimeEventStream()
+  const { status: runtimeStreamStatus, isLive } = useRuntimeEventStream()
+  const automationSwitchQuery = useAutomationSwitch(isLive)
 
   // WF-2: 예약 탭은 browse-content 전체 덤프 대신 예약 전용 경량 스냅샷을 폴링한다.
   const reservationsQuery = useQuery({

@@ -75,7 +75,6 @@ export async function retryGenerationHistoryRecords({
   try {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['image-generation-queue'] }),
-      queryClient.invalidateQueries({ queryKey: ['image-generation-queue-stats'] }),
       refreshHistory({ watchForNewRows: true }),
     ])
   } catch (error) {

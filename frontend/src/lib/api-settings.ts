@@ -82,6 +82,9 @@ export async function getRuntimeWorkflowSettings() {
   return result.data
 }
 
+/** Server-wide default language, public to every account. */
+export const RUNTIME_LANGUAGE_SETTINGS_QUERY_KEY = ['runtime-language-settings'] as const
+
 export async function getRuntimeLanguageSettings() {
   const result = await requestJson<ApiResponse<{ general: Pick<AppSettings['general'], 'language'> }>>('/api/runtime-settings/language')
   if (!result.success || !result.data) throw new Error('Failed to load UI language')

@@ -43,6 +43,7 @@ export type RuntimeEventName =
   | 'plugin.draft.changed'
   | 'plugin.server.changed'
   | 'chat.routine.changed'
+  | 'automation.switch.changed'
   | 'files.changed'
   | 'media.changed'
   | 'audio.changed'
@@ -70,7 +71,7 @@ export const RUNTIME_EVENT_TOPIC_PERMISSIONS: Record<RuntimeEventTopic, string |
   'generation-queue': null,
   'runtime-job': null,
   'generation-history': 'content.read',
-  // Anyone may run a workflow: run states reach only their runner, schedule events carry ids only.
+  // Anyone may run a workflow: run states reach only their runner, schedule events carry ids or the stop-everything state only.
   'graph-schedule': null,
   'graph-execution': null,
   posts: 'content.read',
@@ -192,6 +193,11 @@ export interface GraphScheduleEventPayload {
   stop_reason_code: string | null
 }
 
+/** The stop-everything switch was flipped. Signed-in accounts may read it, so it carries nothing but the state. */
+export interface AutomationSwitchChangedEventPayload {
+  paused: boolean
+}
+
 export interface GraphExecutionEventPayload {
   execution_id: number
   graph_workflow_id: number
@@ -210,6 +216,8 @@ export interface MediaChangedEventPayload {
   /** An empty array signals a batch too large to enumerate. */
   hashes: string[]
   listChanged?: boolean
+  /** Only the playback copies of `hashes` became ready: loaded lists swap those addresses instead of refetching. */
+  playbackOnly?: boolean
 }
 
 /** Character library folders or settings changed (images and expressions included): views refetch only these ids. */

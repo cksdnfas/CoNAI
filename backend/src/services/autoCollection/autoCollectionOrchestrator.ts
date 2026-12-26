@@ -12,7 +12,6 @@ import type { AutoCollectCondition, AutoCollectResult, ComplexFilter } from '@co
 import { MediaMetadataModel } from '../../models/Image/MediaMetadataModel';
 import { ComplexFilterService } from '../complexFilterService';
 import { checkImageMatchesConditions } from './conditionEvaluator';
-import { EvaluableImage } from './types';
 import { maybeTruncateImagesWal } from '../../database/walMaintenance';
 import { db } from '../../database/init';
 import { LIBRARY_BATCH_SIZE, pageBoundary, type LibraryBatchHooks } from '../maintenance/libraryBatch';

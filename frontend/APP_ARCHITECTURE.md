@@ -13,11 +13,20 @@
 `ThemeProvider` (applies the saved appearance settings as CSS variables) → `TooltipProvider` → `SnackbarProvider` →
 `ConfirmProvider` (`useConfirm()`).
 
+These providers stay mounted through sign-in and sign-out. Both switch accounts with `replaceAuthSession`
+(`features/auth/use-auth-status-query.ts`), which drops every cache but three watched queries: the auth status and the public
+shared settings (`GLOBAL_APPEARANCE_QUERY_KEY`, `RUNTIME_LANGUAGE_SETTINGS_QUERY_KEY`), which are read again. The SSE bridge connects and the
+shared theme and default language apply right after the switch without a reload. Keep account data out of that list.
+Do not call `queryClient.clear()` here: it leaves these providers on dead queries.
+Regression: `test/runtime-event-queries.test.ts`, which also covers signing out over an unsaved draft.
+
 The app shell also mounts `ChatPageProvider` → `CodexChatProvider`: page registration and the chat dock share the
 current screen state. Inside it, `ItemTransferProvider` (copies between the file store and the library) wraps
 `ImageViewModalProvider`. See `components/layout/app-shell.tsx`; these providers are not global route-independent providers.
 
 ## Routes (`src/app/router.tsx`, pages lazy-loaded in `src/app/lazy-routes.tsx`)
+
+The app root and `/dev/ui` use `RouteFallback` as their `HydrateFallback` while initial `route.lazy` modules load. Page-level `Suspense` uses the same component.
 | Path | Feature folder | Permission |
 |---|---|---|
 | `/login` | `features/auth` | public |
@@ -59,6 +68,10 @@ The queue badge uses `/api/generation-queue/active-summary` even when the newest
 Where the header folds search into the account menu (`useHeaderKeys`), the gallery toolbar shows a search key with the applied filter count (`HomeSearchToolbarKey`) that opens the same drawer. The library search drawer dismisses suggestions on an outside `click`. Collapsing the list on `pointerdown` moves the search, filter and history controls before the pointer is released.
 
 The skip link focuses the current main region without changing the router hash. A mobile sidebar keeps its opener for the entire open interval. `openDialogs()` excludes closed and inert surfaces so the top dialog owns Escape and background shortcuts resume on close.
+
+The `use-overlay-back-close` module registers its `popstate` listener before `createHashRouter`. A direct hash edit creates an entry without `idx`. The listener gives it the next index and a fresh `key` so the single draft blocker can undo and replay the move. `trackHashHistory` follows router writes before the app shell renders. Overlays share the page index and skip their own close prompt during a guarded move.
+
+While a POP is blocked, automatic steps past closed dialogs pause. Once the router rolls back, Stay returns to the open dialog or the page beneath a closed dialog. Leave lets the router replay the original move.
 
 `useOverlayBackClose` adds one history entry per open overlay after React's effect replay. Closing from the UI consumes only its own `popstate` event, and an overlay that opens in the same update adds its entry after that event. Chromium calls `window`'s `popstate` listeners in the order they were added (capture or not), so the hook's module marks the event with a listener of its own; jsdom does not show this. An immediate browser Back still reaches the next open overlay. `entryName` gives the entry a fixed name for a screen that is up again when its page comes back or reloads: it takes up the entry it left there. The phone-width `/chat` uses it (`chat-thread`), so back from a chat opened out of the list returns to the list; a chat reached by a link has no list behind it and adds no entry. `onReopen` shows that screen again when browser forward returns to its entry. Every other entry is worthless once its overlay is gone (forward after a close, back from a page opened over the overlay), so `useOverlayHistory`, used once in the app shell, steps over it, and it names the entry of an open overlay again after a link to the current page replaced the history state. Code that navigates to the page that is open already uses `replace`, as links do: a second entry for the same address makes one back press do nothing. On mobile, the audio task drawer waits for the requested group so switching tasks never opens the previous drawer in between.
 
@@ -110,8 +123,9 @@ server editors are available directly on generation screens as well as Settings,
 - `src/lib/` — API clients (`api-*.ts`), query client, appearance/theme system, formatting utilities.
 - `src/types/` — frontend-only view types.
 
-Dirty open `Modal`s use `lib/use-unload-guard.ts` for the browser reload/tab-close warning. The unsaved-settings
-provider reuses it alongside the shared navigation blocker. `lib/use-debounced-persist.ts` writes a stable owner's
+Dirty open `Modal`s use `lib/use-unload-guard.ts` for the browser reload/tab-close warning. On a POP to another page index,
+the shared blocker uses the open dialog's warning if no page guard applies. Back within the same index keeps the dialog's
+own close confirmation. Routed dialogs with `closeOnBack={false}` keep their page guards. `lib/use-debounced-persist.ts` writes a stable owner's
 draft after a delay and flushes pending edits on owner change or unmount.
 
 ## Character library
@@ -224,6 +238,7 @@ tab and its ComfyUI workflow in this browser (`rememberGenerationTab`, `lastGene
   대화 and 내 설정 only. `chat-workspace-screens.tsx` switches 프리셋 / 표시 블록 / 로어북 inside 자원 and redirects its
   legacy routines tab to `/chat/routines`; the character page redirects legacy profile links to `/chat/profiles`.
   The shared `chatPagePermission` map gives the management paths `page.settings.view`, `/chat/mine` `page.chat.view`.
+- `ChatSettingsRoutines` keeps one 50-row page under the `chat-routines` query prefix. SSE refreshes the visible page. Without SSE, any active routine keeps the 10-second fallback. The connected assistant gets previews and `routinePage` bounds and moves with `settings.routine_page`. Row edits and `?routine=<id>` load a separate snapshot until close. Existing routine actions send the reviewed or auto-approved `nativeRevision` as `If-Match`, including for IDs outside the visible page. Only edits fetch the instruction again and recheck the page before saving.
 - `chatPageActionAllowed` allows `profile.*` on `/chat/profiles` (and, as before, `/settings`); `resource.*`, `lorebook.*`, `block.*`
   additionally on `/chat/resources`. `settings.routine` / `settings.automation_switch` also work on `/chat/routines`,
   `settings.user_profile` / `settings.flag` on `/chat/mine`. `settings.judge_filter` and `settings.default_model` / `default_judge` /
@@ -307,7 +322,8 @@ Unsaved-change guards register through `useUnsavedSettingsGuard` (`features/sett
 Its provider in the app shell owns the app's only `useBlocker`, because React Router consults just the last registered
 blocker; never call `useBlocker` elsewhere. Pass `true` to also guard query changes, or a stable
 `(current, next) => boolean` for a narrower scope (the workflows tab). Page editors use `useEditorPageGuard` (same
-file), which wraps it and lets the editor's own navigation after a save or delete through (`allowNavigation`); their
+file), which wraps it and lets the editor's own navigation after a save or delete through (`allowNavigation`). Sign-out
+uses `useConfirmedExit` (same file): it asks before the request and passes only its own move to `/login`. Page editors'
 Ctrl/⌘ S goes through `usePageSaveShortcut` (`lib/keyboard-shortcut.ts`).
 
 `npm run typecheck`, `npx eslint .`, `npm run build` (run in `frontend/`).

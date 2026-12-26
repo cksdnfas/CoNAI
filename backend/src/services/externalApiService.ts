@@ -10,8 +10,6 @@ import { verifyToken as verifyNaiToken } from '../utils/nai/auth';
 export class ExternalApiService {
   private static readonly ALGORITHM = 'aes-256-gcm';
   private static readonly IV_LENGTH = 16;
-  private static readonly AUTH_TAG_LENGTH = 16;
-  private static readonly SALT_LENGTH = 32;
   private static readonly DEFAULT_ENCRYPTION_SECRET = 'comfyui-image-manager-default-secret-key-change-this';
 
   /**

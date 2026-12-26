@@ -65,7 +65,7 @@ Codex 프로젝트 홈과 Claude·Pi 프로젝트 세션은 기존 일반 채팅
 
 `feed_visibility = 'hide'`인 등급이 하나라도 있으면 [resolveImageFeedSafety](../../frontend/src/features/images/components/image-list/image-rating-safety.tsx)가 미평가 항목의 처리 중(`pending`) 또는 실패(`failed`) 상태에서 목록 미리보기만 임시로 흐리게 표시한다. 이때도 원본은 열 수 있다. 판정이 끝나면 `media.changed` SSE를 받아 열린 화면을 유지한 채 갱신한다. 숨김 등급으로 판정된 항목은 목록에서 제외하고 원본 요청에 403을 반환한다.
 
-[VideoProcessor.processVideo](../../backend/src/services/videoProcessor.ts)는 업로드 영상을 동기 인코딩 없이 원본 그대로 저장한다. [업로드 라우트](../../backend/src/routes/images/upload.routes.ts)는 등록 후 `GeneratedVideoOptimizationService.enqueue(hash, path, 'upload')`를 호출한다. `videoOptimization.enabled`와 `applyToUpload`가 켜져 있으면 [생성 영상과 같은 큐](../../backend/src/services/generatedVideoOptimizationService.ts)에서 H.264 MP4 재생본을 만들고 원본보다 작을 때만 `/api/images/:hash/file?variant=optimized`로 제공한다.
+[VideoProcessor.processVideo](../../backend/src/services/videoProcessor.ts)는 업로드 영상을 동기 인코딩 없이 원본 그대로 저장한다. [업로드 라우트](../../backend/src/routes/images/upload.routes.ts)는 등록 후 `GeneratedVideoOptimizationService.enqueue(hash, path, 'upload')`를 호출한다. `videoOptimization.enabled`와 `applyToUpload`가 켜져 있으면 [생성 영상과 같은 큐](../../backend/src/services/generatedVideoOptimizationService.ts)에서 H.264 MP4 재생본을 만들고 원본보다 작을 때만 `/api/images/:hash/file?variant=optimized`로 제공한다. 완료 알림은 `media.changed`의 `{ hashes, listChanged: true, playbackOnly: true }`다. 화면은 불러온 갤러리·그룹·표지 캐시에서 해당 해시의 재생 주소만 바꾸고 상세와 생성 기록만 다시 읽는다. 같은 배치에 다른 변경이 섞이거나 100건을 넘으면 `playbackOnly`를 빼서 목록 전체를 동기화한다.
 
 ### 항목 도구
 

@@ -37,6 +37,29 @@ export type ChatRoutine = {
   updatedAt: string
 }
 
+export type ChatRoutineView = ChatRoutine & {
+  running: boolean
+  profileName: string | null
+  roomTitle: string | null
+  roomKind: 'direct' | 'group' | null
+  roomProfileId: number | null
+  accountName: string | null
+}
+
+/** Only a detail read supplies the instruction used to edit a routine. */
+export type ChatRoutineSummary = Omit<ChatRoutineView, 'message' | 'createdAt' | 'lastRunAt'> & {
+  messagePreview?: string
+  messageHash?: string
+}
+export type ChatRoutineCursor = { after: number } | { before: number }
+export type ChatRoutinePage = {
+  items: ChatRoutineSummary[]
+  total: number
+  hasActive: boolean
+  previousBefore: number | null
+  nextAfter: number | null
+}
+
 export type ChatRoutineInput = {
   name: string
   target: ChatRoutineTarget

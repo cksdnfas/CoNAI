@@ -103,7 +103,7 @@ export default defineConfig([
           {
             pattern: '^(Button|IconButton|Input|Textarea|Select|Switch|NumberStepperInput)$',
             // Exact marker class names (the plugin notes that on each run; that is the intent).
-            allow: ['layout', 'truncate', 'line-clamp-*', 'whitespace-*', 'break-*', 'tabular-nums', 'nodrag', 'nopan', 'nowheel', 'nokey'],
+            allow: ['layout', 'truncate', 'line-clamp-*', 'whitespace-*', 'break-*', 'tabular-nums', 'nodrag', 'nopan'],
             message: 'Interaction markers are permitted for graph/editor controls; presentation belongs to {{component}} variant/size/mono props. Use aria-invalid for invalid fields.',
           },
         ],

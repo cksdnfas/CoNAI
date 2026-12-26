@@ -1,5 +1,5 @@
 import { PERMISSION_CATALOG } from '@conai/shared';
-import { Router, type Request, type RequestHandler, type Response } from 'express';
+import { Router, type RequestHandler, type Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import fs from 'fs';
 import { AuthCredentials } from '../models/AuthCredentials';

@@ -145,6 +145,7 @@ function Modal({ open, title, description, status, actions, headerContent, leadi
   const sheet = size === 'sm' || size === 'md'
   const { t } = useI18n()
   const confirm = useOptionalConfirm()
+  const discardMessage = t({ ko: '이 창에서 저장하지 않은 변경이 사라져.', en: 'Unsaved changes in this dialog will be lost.' })
   const contentRef = useRef<HTMLDivElement | null>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const pendingEscapeRef = useRef<KeyboardEvent | null>(null)
@@ -169,6 +170,7 @@ function Modal({ open, title, description, status, actions, headerContent, leadi
     askingRef.current = true
     void confirm({
       title: t({ ko: '저장 안 한 변경이 있어', en: 'You have unsaved changes' }),
+      description: discardMessage,
       confirmLabel: t({ ko: '버리기', en: 'Discard' }),
       cancelLabel: t({ ko: '계속 편집', en: 'Keep editing' }),
       tone: 'destructive',
@@ -176,10 +178,13 @@ function Modal({ open, title, description, status, actions, headerContent, leadi
       askingRef.current = false
       if (discard) onCloseRef.current()
     })
-  }, [confirm, t])
+  }, [confirm, discardMessage, t])
 
   // A declined back-close stays open; the hook re-pushes its history entry.
-  useOverlayBackClose({ open, onClose: requestClose, enabled: closeOnBack })
+  useOverlayBackClose({
+    open, onClose: requestClose, enabled: closeOnBack,
+    draft: dirty ? { message: discardMessage, discard: onClose } : undefined,
+  })
   // Reloading or closing the tab over unsaved edits asks as well.
   useUnloadGuard(open && dirty)
 

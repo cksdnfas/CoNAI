@@ -34,7 +34,7 @@ const router = Router();
  */
 router.post('/:id/generate', requireAuth, asyncHandler(async (req: Request, res: Response) => {
   const id = parseInt(routeParam(req.params.id));
-  const { prompt_data, server_id, groupId, group_path, source_image, imageSaveOptions } = req.body as {
+  const { prompt_data, server_id, groupId, group_path, imageSaveOptions } = req.body as {
     prompt_data?: Record<string, any>;
     server_id?: number;
     groupId?: string | number;
@@ -161,8 +161,6 @@ router.post('/:id/generate', requireAuth, asyncHandler(async (req: Request, res:
 
     // 백그라운드에서 이미지 생성 프로세스 실행
     (async () => {
-      const startTime = Date.now();
-
       try {
         console.log(`📤 Sending to ComfyUI: ${apiEndpoint}`);
 

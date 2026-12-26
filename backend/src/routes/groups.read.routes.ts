@@ -5,7 +5,7 @@ import { GroupModel, ImageGroupModel } from '../models/Group';
 import { GroupDownloadService, DownloadType, CaptionMode } from '../services/groupDownloadService';
 import { PAGINATION, errorResponse, successResponse, validateId } from '@conai/shared';
 import { asyncHandler, cancellableAsyncHandler } from '../middleware/asyncHandler';
-import { enrichCompactImageWithFileView, enrichImageRecord, enrichImageWithFileView } from './images/utils';
+import { enrichCompactImageWithFileView, enrichImageRecord } from './images/utils';
 import { pipeFileToResponse } from './images/query-file-response-helpers';
 import { parsePositiveIntegerQuery } from './routeValidation';
 import { normalizeIdPage } from '../utils/idPage';

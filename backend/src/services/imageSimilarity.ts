@@ -330,18 +330,6 @@ export class ImageSimilarityService {
   }
 
   /**
-   * 16진수를 이진 문자열로 변환
-   */
-  private static hexToBinary(hex: string): string {
-    let binary = '';
-    for (let i = 0; i < hex.length; i++) {
-      const bin = parseInt(hex[i], 16).toString(2);
-      binary += bin.padStart(4, '0');
-    }
-    return binary;
-  }
-
-  /**
    * 색상 히스토그램 직렬화 (media_image_features.color_histogram BLOB)
    *
    * Bins are pixel counts over the 32x32 sample divided by 1024, so they are stored losslessly as deflated uint16

@@ -8,7 +8,7 @@ import type { ImageSearchParamsInput } from '../../models/Image/ImageSearchHelpe
 import { ImageSafetyService } from '../../services/imageSafetyService';
 import { MediaPostprocessVisibilityService } from '../../services/mediaPostprocessVisibilityService';
 import type { ImageFileRecord, ImageListResponse, ImageMetadataRecord } from '../../types/image';
-import { enrichCompactImageWithFileView, enrichImageWithFileView } from './utils';
+import { enrichCompactImageWithFileView } from './utils';
 
 type ImageListData = NonNullable<ImageListResponse['data']>;
 type ImageListItem = ReturnType<typeof enrichCompactImageWithFileView>;

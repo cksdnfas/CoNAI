@@ -1,4 +1,3 @@
-import fs from 'fs';
 import path from 'path';
 import type { Request, Response } from 'express';
 import { errorResponse } from '@conai/shared';

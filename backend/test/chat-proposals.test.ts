@@ -784,12 +784,24 @@ test('chat proposals: configure scope, setup tools, storage, read-time attachmen
       assert.ok(!GraphWorkflowScheduleModel.findById(schedule.id))
 
       // Chat routines: the routine editor's save and switch, bound to the routine's settings.
-      const routineCard = await call('propose_automation', { target: 'chat_routine', operation: 'create', fields: { name: 'Morning', message: 'Say hi', target: 'dedicated', profileId: profile.id, scheduleType: 'daily', dailyTime: '09:00', active: false } })
+      const message = 'Say hi. '.repeat(100) + 'First ending'
+      const routineCard = await call('propose_automation', { target: 'chat_routine', operation: 'create', fields: { name: 'Morning', message, target: 'dedicated', profileId: profile.id, scheduleType: 'daily', dailyTime: '09:00', active: false } })
       applyAutomationProposal(admin, routineCard.proposalId)
       const routine = ChatRoutineStore.list('all').find((row) => row.name === 'Morning')!
       assert.equal(routine.status, 'paused')
       const listedRoutine = (await call('list_chat_routines', {})).find((row: { id: number }) => row.id === routine.id)
-      const toggle = await call('propose_automation', { target: 'chat_routine', operation: 'toggle', id: routine.id, active: true, expected_revision: listedRoutine.revision })
+      assert.ok(listedRoutine.message.length < message.length)
+      const change = { target: 'chat_routine', operation: 'update', id: routine.id, fields: { maxRunCount: 3 } }
+      const staleRoutine = await call('propose_automation', { ...change, expected_revision: listedRoutine.revision })
+      const revised = message.replace('First ending', 'New ending')
+      ChatRoutineStore.update(routine.id, { message: revised })
+      assert.throws(() => applyAutomationProposal(admin, staleRoutine.proposalId), status(409), 'a change beyond the preview also invalidates review')
+      const [detail] = await call('list_chat_routines', { id: routine.id })
+      assert.equal(detail.message, revised)
+      applyAutomationProposal(admin, (await call('propose_automation', { ...change, expected_revision: detail.revision })).proposalId)
+      assert.equal(ChatRoutineStore.find(routine.id)?.message, revised)
+      const [current] = await call('list_chat_routines', { id: routine.id })
+      const toggle = await call('propose_automation', { target: 'chat_routine', operation: 'toggle', id: routine.id, active: true, expected_revision: current.revision })
       const retitle = await call('propose_automation', { target: 'chat_routine', operation: 'update', id: routine.id, fields: { name: 'Evening' } })
       applyAutomationProposal(admin, toggle.proposalId)
       assert.equal(ChatRoutineStore.find(routine.id)?.status, 'active')
@@ -1452,7 +1464,7 @@ test('chat proposals: configure scope, setup tools, storage, read-time attachmen
     assert.deepEqual(ChatProfileStore.find(profile.id)!.skillIds, [], 'deleting a skill unlinks it')
   })
 
-  await t.test('saved route: admin + owned thread, id rules, 404', async () => {
+  await t.test('saved route: admin + owned thread, id rules, 404', async (sub) => {
     const express = (await import('express')).default
     const router = (await import('../src/routes/chat-proposals.routes')).default
     const app = express()
@@ -1507,6 +1519,39 @@ test('chat proposals: configure scope, setup tools, storage, read-time attachmen
     } finally { clock.mock.restore() }
     assert.equal((await post(proposed.id, binding, 'page-check')).status, 409, 'no duplicate apply')
     assert.equal((await post(proposed.id, { ...binding, undo: true }, 'page-check')).status, 200)
+
+    await sub.test('an off-page routine card rejects a changed instruction tail or a deleted target without a page refresh', async (review) => {
+      const { ChatRoutineStore, chatRoutineRevision, saveChatRoutine } = await import('../src/services/codex-chat/chatRoutines')
+      const routine = saveChatRoutine(null, { name: 'Off page', message: 'a'.repeat(600) + 'old', target: 'dedicated', profileId: pageProfile.id, scheduleType: 'daily', dailyTime: '09:00', active: false }, null)
+      const snapshot = normalizeChatPageSnapshot({
+        ...page, connectionId: 'routine-review-connection', path: '/chat/routines', kind: 'settings', resourceId: 'chat-routines',
+        fields: [], revision: 'same-page-revision', data: { routines: [] },
+        actions: [{ id: 'settings.routine', label: 'Routine', description: '', effect: 'save', schema: {
+          type: 'object', properties: { id: { type: 'number' }, operation: { type: 'string' }, name: { type: 'string' } }, required: ['operation'],
+        } }],
+      })
+      const context: ChatExecutionContext = { threadId: pageThreadId, profileId: pageProfile.id, kind: 'direct', replyId: 'routine-review', page: snapshot }
+      const close = registerChatReply(context, review.signal, () => ({ replyTo: null, recipients: ['user'] }))
+      const bridge = await openChatMcpBridge({ accountId: null, accountType: 'admin' }, ['read', 'configure'], null, { chatContext: context })
+      const propose = (args: Record<string, unknown>) => bridge.call('propose_page_action', { actionId: 'settings.routine', arguments: args })
+      try {
+        const result = await propose({ operation: 'save', id: routine.id, name: 'Edited' })
+        assert.ok(!result.isError, JSON.stringify(result.content))
+        const card = (result.structuredContent as { proposal: import('@conai/shared').ChatProposal }).proposal
+        assert.ok(card.kind === 'page_action')
+        assert.equal(card.nativeRevision, chatRoutineRevision(routine))
+        const { instanceId, connectionId, revision } = snapshot
+        const check = () => post(card.id, { instanceId, connectionId, revision }, 'page-check')
+        assert.equal((await check()).status, 200)
+        ChatRoutineStore.update(routine.id, { message: routine.message.slice(0, -3) + 'new' })
+        assert.equal((await check()).status, 409)
+        ChatRoutineStore.delete(routine.id)
+        assert.equal((await check()).status, 409)
+        assert.ok((await propose({ operation: 'run', id: routine.id })).isError)
+        assert.ok((await propose({ operation: 'run' })).isError)
+      } finally { close(); await bridge.close() }
+    })
+
     const transaction = applyChatWorkflowOperations(emptyWorkflow, workflowModules, createGraph)
     ChatProfileStore.update(workflowProfile.id, { mcpEnabled: false, toolAllowlist: [] })
     const unreportedPage = { ...workflowPage, connectionId: 'never-reported-workflow-card' }

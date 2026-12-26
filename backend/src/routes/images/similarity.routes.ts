@@ -12,7 +12,6 @@ import { isAdminRequest, getRequesterAccountId } from '../requester-session-help
 import { SIMILARITY_THRESHOLDS } from '../../types/similarity';
 import { successResponse, errorResponse, PAGINATION } from '@conai/shared';
 import { db } from '../../database/init';
-import { sendRouteBadRequest } from '../routeValidation';
 import {
   ensureImageFieldOrBlock,
   enrichDuplicateGroups,

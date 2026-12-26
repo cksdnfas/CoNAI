@@ -343,8 +343,9 @@ function switchTab(tab, topic, reload = false) {
     if (state.routinePages.length) state.routines = null
     state.routinePages = []
     state.nextBefore = null
+    // Subscribing first: a change made during the first read is not missed.
+    if (pc.profile) unsubscribeRoutines = followRoutines()
     ready = refreshRoutines()
-    if (pc.profile) unsubscribeRoutines = api.events.on('chat.routine.changed', () => void refreshRoutines())
   }
   if (tab === 'guide') renderGuide(topic ?? state.topic)
   publishSnapshot()
@@ -1542,6 +1543,25 @@ async function refreshRoutines() {
   setBusyMark($('btn-routines-refresh'), false)
   renderRoutines()
   publishSnapshot()
+}
+
+/** Reads the open page again when a routine or the stop-everything switch changes, and after a gap in the event stream. */
+function followRoutines() {
+  let down = false
+  let caughtUp = false
+  const follow = ({ name, status }) => {
+    if (name === 'error') return
+    if (name === 'connection') {
+      if (status !== 'live') down = true
+      if (!down || status !== 'live') return
+      // The first connection sends no resync; a reconnect sends one right after this, already covered by this read.
+      down = false
+      caughtUp = true
+    } else if (name === 'resync' && caughtUp) return
+    void refreshRoutines()
+  }
+  const stops = ['chat.routine.changed', 'automation.switch.changed', 'connection', 'resync'].map((name) => api.events.on(name, follow))
+  return () => stops.forEach((stop) => stop())
 }
 
 /** Another page of routines: the old rows make room at once. */

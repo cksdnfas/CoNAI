@@ -9,7 +9,6 @@ import { RatingScoreService } from './ratingScoreService';
 import {
   AUTO_TAG_CHARACTER_JSON_PATHS,
   AUTO_TAG_GENERAL_JSON_PATHS,
-  AUTO_TAG_MODEL_JSON_PATHS,
   buildAutoTagExistsForPaths,
   buildAutoTagModelExpr,
   buildAutoTagRatingExpr,

@@ -36,10 +36,6 @@ export function isClaudeReasoningEffort(value: unknown): value is ClaudeReasonin
   return typeof value === 'string' && (CLAUDE_REASONING_EFFORTS as readonly string[]).includes(value)
 }
 
-function optionalString(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value.trim() : null
-}
-
 function optionalPositiveNumber(value: unknown) {
   const number = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN
   return Number.isFinite(number) && number > 0 ? number : null

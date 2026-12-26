@@ -349,7 +349,7 @@ const WallpaperRuntimePageLazy = lazy(async () => {
   return { default: module.WallpaperRuntimePage }
 })
 
-function RouteFallback() {
+export function RouteFallback() {
   return <div className="min-h-[40vh] rounded-sm bg-surface-low animate-pulse" />
 }
 

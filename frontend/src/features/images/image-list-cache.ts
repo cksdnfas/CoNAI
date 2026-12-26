@@ -96,6 +96,92 @@ export async function refreshRatedImageListCaches(queryClient: QueryClient, rati
   await refreshDependentQueries(queryClient, false)
 }
 
+/** The same address as the server's `playbackUrl`, keeping its other parameters (a plugin window's). */
+function withPlaybackCopy(image: ImageRecord, hashes: ReadonlySet<string>): ImageRecord {
+  if (!image?.composite_hash || !hashes.has(image.composite_hash)) return image
+  const [address, query] = image.image_url?.split('?') ?? []
+  if (address !== `/api/images/${image.composite_hash}/file` || new URLSearchParams(query).has('variant')) return image
+  return { ...image, image_url: `${image.image_url}${query === undefined ? '?' : '&'}variant=optimized` }
+}
+
+/** `items.map(update)` that copies the array only once an item really changes. */
+function mapChanged<T>(items: T[], update: (item: T) => T): T[] {
+  let next: T[] | undefined
+  items.forEach((item, index) => {
+    const updated = update(item)
+    if (updated !== item) (next ??= [...items])[index] = updated
+  })
+  return next ?? items
+}
+
+function swapPlaybackCopies(query: Query, hashes: ReadonlySet<string>) {
+  const data = query.state.data as ImageRecord | ImageRecord[] | InfiniteData<ImageListCachePage> | undefined
+  const swapImage = (image: ImageRecord) => withPlaybackCopy(image, hashes)
+  let next = data
+  if (Array.isArray(data)) {
+    next = mapChanged(data, swapImage)
+  } else if (data && 'pages' in data) {
+    const pages = mapChanged(data.pages, page => {
+      if (!Array.isArray(page?.images)) return page
+      const images = mapChanged(page.images, swapImage)
+      return images === page.images ? page : { ...page, images }
+    })
+    if (pages !== data.pages) next = { ...data, pages }
+  } else if (data && query.queryKey[0] === 'image-detail') {
+    next = swapImage(data as ImageRecord)
+  }
+  // setQueryData would clear a stale mark and renew the read time; this changes the data alone.
+  if (next !== data) query.setState({ data: next })
+}
+
+/** Addresses one unfinished read may owe before its list is simply read again. */
+const MAX_PENDING_PLAYBACK_COPIES = 500
+
+/**
+ * Points the loaded Home/Group tiles, covers and details at finished playback copies without reading any list again.
+ * A read already under way may answer with (or fall back to) the old address: one cache subscription, held only while
+ * such reads exist, swaps their collected hashes once when each settles.
+ */
+export function createPlaybackCopyUpdater(queryClient: QueryClient) {
+  const cache = queryClient.getQueryCache()
+  /** null: too many hashes to keep, so the list is read again after the current read. */
+  const reading = new Map<Query, Set<string> | null>()
+  let unsubscribe: (() => void) | undefined
+
+  const clear = () => {
+    reading.clear()
+    unsubscribe?.()
+    unsubscribe = undefined
+  }
+
+  const settle = (query: Query, removed: boolean) => {
+    const hashes = reading.get(query)
+    if (hashes === undefined || (!removed && query.state.fetchStatus !== 'idle')) return
+    reading.delete(query)
+    if (!reading.size) clear()
+    if (removed) return
+    if (hashes) swapPlaybackCopies(query, hashes)
+    // Wait for the finishing read to leave the query before starting another on it.
+    else queueMicrotask(() => { void queryClient.invalidateQueries({ predicate: candidate => candidate === query }) })
+  }
+
+  const applyPlaybackCopies = (hashes: ReadonlySet<string>) => {
+    for (const query of cache.findAll({ predicate: query => (isGallery(query) && !isFilterTotal(query)) || query.queryKey[0] === 'group-cover-images'
+      || (query.queryKey[0] === 'image-detail' && hashes.has(String(query.queryKey[1]))) })) {
+      swapPlaybackCopies(query, hashes)
+      if (query.state.fetchStatus === 'idle') continue
+      const pending = reading.get(query)
+      if (pending === null) continue
+      const merged = pending ?? new Set<string>()
+      hashes.forEach(hash => merged.add(hash))
+      reading.set(query, merged.size > MAX_PENDING_PLAYBACK_COPIES ? null : merged)
+    }
+    if (reading.size) unsubscribe ??= cache.subscribe(({ type, query }) => settle(query, type === 'removed'))
+  }
+
+  return { applyPlaybackCopies, clear }
+}
+
 /** Keep failed items selected and visible. An older server with a partial result cannot identify them reliably. */
 export async function removeBulkDeletedImagesFromListCaches(queryClient: QueryClient, hashes: readonly string[], result: {
   failed: number; failedHashes?: readonly string[]; recycleBinEntries: readonly string[]

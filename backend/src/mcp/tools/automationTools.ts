@@ -13,10 +13,13 @@ export function registerAutomationTools(server: McpServer, context: McpRequestCo
     try { return textResult(workflowScheduleSummaries(workflow_id)) } catch (error) { return errorResult(error) }
   })
   server.registerTool('list_chat_routines', {
-    description: 'List chat routines (administrators): target character or room, schedule, active status, next run, last result and revision for propose_automation.',
-    inputSchema: z.object({}),
-  }, async () => {
-    try { return textResult(chatRoutineSummaries()) } catch (error) { return errorResult(error) }
+    description: 'Admin chat routines with revision for propose_automation. Array in ascending id order, up to 50. On 50 rows or truncated output, continue with after = last complete id. List messages are previews. Use id alone for the full instruction. Propose only changed fields.',
+    inputSchema: z.object({
+      after: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+      id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+    }).strict().refine(({ after, id }) => after === undefined || id === undefined, 'Use after or id, not both.'),
+  }, async (args) => {
+    try { return textResult(chatRoutineSummaries(args)) } catch (error) { return errorResult(error) }
   })
   if (!context.chatContext) return
   server.registerTool('propose_automation', {

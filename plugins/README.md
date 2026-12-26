@@ -19,6 +19,10 @@ This directory contains the shared SDK and four installable development examples
 
 Agent PC 1.2 uses the host's admin-only `GET /api/chat-routines/profiles/:profileId` for schedules. It returns `data: { items, nextBefore, paused }`. Each page contains up to 50 newest-first summaries for dedicated and direct rooms. Pass `?before=<nextBefore>` for the next page. A null cursor ends the list. Group rooms and instructions are omitted. Only the requesting account's rooms have a non-null `threadId`. The original list endpoint is unchanged.
 
+On updated hosts, administrators can use `GET /api/chat-routines/page` for `data: { items, total, hasActive, previousBefore, nextAfter }`. Rows are in ascending ID order, up to 50 per request. Pass a non-null cursor as `before` or `after` (exclusive positive IDs, one at a time). Only `preview=1` includes `messagePreview` and `messageHash`. Read `GET /api/chat-routines/:id` for the full instruction and `revision`. The optional `If-Match` header checks that revision on PUT, DELETE and POST to `/:id/pause`, `/:id/resume` or `/:id/run`. A mismatch returns 409 before any change or run. Page actions use the revision captured at proposal or auto-approval. The SDK and full array reads at `GET /api/chat-routines` with or without `threadId` are unchanged.
+
+For repeating routines, both successful and failed runs count toward `maxRunCount`. At the limit, the host clears `nextRunAt` and rejects activation. Manual runs remain available. Omit `maxRunCount` on edit to keep the limit or send `null` to remove it.
+
 Use `api.navigation.open('/chat/routines?newProfile=42')` to preselect a profile or `api.navigation.open('/chat/routines?routine=7')` to edit a routine. Both links open the existing editor without saving or running anything. This requires the updated host and leaves the SDK and assistant approval rules unchanged. The plugin's `agent-pc.select_instance` action accepts `tab: 'routines'` and a help `topic` in addition to the previous views.
 
 Build an example with `node scripts/build-plugin.mjs text-editor`, then upload `build-output/plugins/text-editor.zip` at `/#/extensions` and enable it as an administrator.
@@ -379,14 +383,16 @@ const settings = await api.storage.get('preferences'); // { key, value, revision
 await api.storage.set('preferences', { zoom: 2 }, settings.revision);
 // api.storage.delete(key, revision); stale revisions return HTTP 409.
 const unsubscribe = api.events.on('files.changed', event => refreshVisibleFiles(event.payload)); // payload { action: 'write'|'rename'|'move'|'delete'|'audio'|'tag', ids }
-// 'media.changed' sends { hashes, listChanged? } to readers. An empty hashes array signals a large batch.
+// 'media.changed' sends { hashes, listChanged?, playbackOnly? } to readers. An empty hashes array signals a large batch.
+// playbackOnly: true means only those videos' playback copies became ready: list membership, order and counts are unchanged.
+// 'automation.switch.changed' sends { paused } when the stop-everything switch flips; re-read GET /api/chat-routines/switch after 'resync'.
 // 'job.status', 'audio.changed', 'posts.changed', queue/history/workflow events, 'resync', 'connection', or '*'.
 await api.navigation.open('/files'); // native navigation and unsaved-draft guard; an image page opened this way goes back to this plugin page
 ```
 
 A page this account cannot open is refused with 403 and the plugin stays on screen. `api.supports('navigation.images')` (library item pages, `/images/<hash>`), `api.supports('navigation.files')` (`/files`) and `api.supports('navigation.chat')` (`openChat`) are true only for accounts that can open them: leave the button out otherwise, as viewers of a shared page usually have none of them. `api.supports('account.edit')` is the account's own editing right, never the one a shared page lends: check it before a profile run that saves, because its tools use the account's own rights.
 
-Storage is scoped to plugin + account, retained across package updates, removed on uninstall, and limited to 256 keys / 1 MiB per account with 64 KiB per value. It needs no server module. Use file/project APIs for documents and large assets. Events share the app's SSE connection and account/topic filtering, including authorized chat and page-command events. Re-query relevant visible data after `resync` rather than treating events as full records.
+Storage is scoped to plugin + account, retained across package updates, removed on uninstall, and limited to 256 keys / 1 MiB per account with 64 KiB per value. It needs no server module. Use file/project APIs for documents and large assets. Events share the app's SSE connection and account/topic filtering, including authorized chat and page-command events. Re-query relevant visible data after `resync` rather than treating events as full records. The host also asks about a page's reported unsaved draft before signing out. This needs no SDK change.
 
 SDK calls accept `{ signal, timeoutMs }` (`request`'s third argument, `server`'s second, app call/run's fourth). Omitted/zero SDK timeout means no bridge deadline; positive values select the caller's deadline within the JavaScript timer range. Page requests/streams have no plugin-specific concurrency quota. Rebundle this SDK to remove older client-side limits. Closing a page, aborting a request or reaching its chosen timeout cancels request-owned HTTP/MCP work; server handlers receive `{ signal }`. Handler-owned I/O must use it. Durable jobs use explicit job cancellation and are never silently replayed. Already committed effects cannot be undone by aborting a response. Errors preserve `message`, `status`, `code` and `name`; `api.host.features` / `api.supports(name)` identify host capabilities.
 
@@ -499,6 +505,8 @@ Screens with block layouts (the generation tabs, the public workflow page, sprit
 - **Actions** (up to 8) are icon buttons (plugin icon, `label` as tooltip) in the Generate bar of the listed surfaces. A click sends the screen's form fields to the server module's `generation.action` hook, so actions need `server.entry`. The hook returns `{ message?, fill? }` within 30 seconds: `message` (≤ 500 characters) appears as a notice and `fill` goes through the same field checks as `api.page.fill`. It runs as the account that clicked; the button is disabled while Generate is busy.
 
 Two more hooks report every generation queue job (any service, any caller, including chat and graph runs) without holding it up: `generation.queued` gets `{ jobId, service, status, workflowId, account }` when a job is queued, and `generation.finished` gets the same plus `failureCode` and `history: [{ id, compositeHash }]` when it completes, fails or is cancelled (images may still be post-processing then; `compositeHash` can be null). They run as the job's requester, ten seconds at most, and failures are only logged.
+
+The host checks an idle generation queue every 30 seconds. Enqueue, completion and cancellation wake the dispatcher immediately. Shutdown aborts ComfyUI capacity checks and background recovery requests. On restart, the host rechecks unconfirmed cancellations and checks capacity again before assigning work. The queue hooks keep the same payloads.
 
 `plugins/generation-helper` is a working example: snippets inserted into the prompt from a block, a tag-tidying button and a per-account tally kept by the queue hooks.
 

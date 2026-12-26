@@ -45,11 +45,12 @@ function assertSafeSqlAlias(alias: string): void {
 }
 
 export class MediaPostprocessVisibilityService {
-  private static pendingMediaChanges?: { hashes: Set<string> | null; listChanged: boolean };
+  private static pendingMediaChanges?: { hashes: Set<string> | null; listChanged: boolean; playbackOnly: boolean };
 
-  static notifyLibraryMediaChanged(hashes: Iterable<string>, options: { listChanged?: boolean } = {}): void {
-    const batch = this.pendingMediaChanges ?? { hashes: new Set<string>(), listChanged: false };
+  static notifyLibraryMediaChanged(hashes: Iterable<string>, options: { listChanged?: boolean; playbackOnly?: boolean } = {}): void {
+    const batch = this.pendingMediaChanges ?? { hashes: new Set<string>(), listChanged: false, playbackOnly: true };
     batch.listChanged ||= options.listChanged === true;
+    batch.playbackOnly &&= options.playbackOnly === true;
     if (batch.hashes) {
       for (const hash of hashes) {
         batch.hashes.add(hash);
@@ -63,7 +64,11 @@ export class MediaPostprocessVisibilityService {
     this.pendingMediaChanges = batch;
     setImmediate(() => {
       this.pendingMediaChanges = undefined;
-      const payload: MediaChangedEventPayload = { hashes: batch.hashes ? [...batch.hashes] : [], listChanged: batch.listChanged };
+      const payload: MediaChangedEventPayload = {
+        hashes: batch.hashes ? [...batch.hashes] : [],
+        listChanged: batch.listChanged,
+        ...(batch.hashes && batch.playbackOnly ? { playbackOnly: true } : {}),
+      };
       publishRuntimeEvent({ name: 'media.changed', topic: 'media', visibility: 'all', payload });
     });
   }

@@ -1,7 +1,6 @@
 import { db } from '../database/init';
 import {
   PromptGroupRecord,
-  NegativePromptGroupRecord,
   PromptGroupData,
   PromptGroupWithPrompts,
   GroupImportData

@@ -36,7 +36,7 @@ export class ComfyUIWorkflowParser {
 
     try {
       // Iterate through workflow nodes
-      for (const [nodeId, node] of Object.entries(workflow)) {
+      for (const node of Object.values(workflow)) {
         if (!node || typeof node !== 'object') continue;
         const nodeData = node as any;
 
@@ -111,12 +111,12 @@ export class ComfyUIWorkflowParser {
       const substitutedWorkflow = JSON.parse(JSON.stringify(workflow));
 
       // Apply substitutions
-      for (const [nodeId, node] of Object.entries(substitutedWorkflow)) {
+      for (const node of Object.values(substitutedWorkflow)) {
         if (!node || typeof node !== 'object') continue;
         const nodeData = node as any;
 
         if (nodeData.inputs && typeof nodeData.inputs === 'object') {
-          for (const [inputKey, inputValue] of Object.entries(nodeData.inputs)) {
+          for (const inputKey of Object.keys(nodeData.inputs)) {
             // Check if this input should be substituted
             if (promptData.hasOwnProperty(inputKey)) {
               nodeData.inputs[inputKey] = promptData[inputKey];

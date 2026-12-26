@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { db, migrationManager, initializeDatabase } from './init';
+import { db, initializeDatabase } from './init';
 
 // Initialize database and run migrations
 (async () => {

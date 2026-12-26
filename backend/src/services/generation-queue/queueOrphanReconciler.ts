@@ -50,11 +50,13 @@ function describeCancelResult(result: ComfyUICancelPromptResult) {
 /**
  * CC-2: ComfyUI 보상 취소.
  * prompt id 가 없어도 PJ-3 마커로 `/queue` 를 역매칭해 pending 삭제 / running interrupt 를 시도한다.
- * 성공하면 `cancel_confirmed`, 전부 실패하면 `orphan_unresolved` 로 남겨 주기 reconciler 가 이어받는다.
+ * 성공하면 `cancel_confirmed`, 전부 실패하면 `orphan_unresolved`로 기록한다.
+ * 종료로 복구 요청이 중단되면 미확인 건은 다음 기동 때 조회할 수 있도록 기존 상태를 유지한다.
  */
 export async function compensateComfySubmit(
   jobId: number,
   options: CompensateComfySubmitOptions = {},
+  signal?: AbortSignal,
 ): Promise<'cancel_confirmed' | 'cancel_unsupported' | 'orphan_unresolved' | 'not_found'> {
   // PAYLOAD-1: 보상 취소도 라우팅/핸들 컬럼만 본다.
   const latest = GenerationQueueModel.findListRecordById(jobId)
@@ -81,7 +83,7 @@ export async function compensateComfySubmit(
 
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
-      const result = await comfyService.cancelPrompt(providerJobId ?? '', { queueJobId: jobId })
+      const result = await comfyService.cancelPrompt(providerJobId ?? '', { queueJobId: jobId, signal })
       if (result.deleted || result.interrupted) {
         GenerationQueueModel.markProviderSubmitState(jobId, 'cancel_confirmed', {
           providerCancelState: describeCancelResult(result),
@@ -91,6 +93,7 @@ export async function compensateComfySubmit(
         return 'cancel_confirmed'
       }
 
+      signal?.throwIfAborted()
       if (attempt === attempts - 1) {
         // 큐에서 안 보인다는 것은 이미 끝났거나 애초에 접수되지 않았다는 뜻이다.
         // 상류 부작용을 단정할 수 없으므로 미해결 orphan 으로 남긴다.
@@ -100,6 +103,7 @@ export async function compensateComfySubmit(
         return 'orphan_unresolved'
       }
     } catch (error) {
+      if (signal?.aborted) throw error
       if (attempt === attempts - 1) {
         GenerationQueueModel.markProviderSubmitState(jobId, 'orphan_unresolved', {
           providerCancelState: `error: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300),
@@ -140,9 +144,9 @@ export function markNaiSubmitAmbiguous(jobId: number) {
   GenerationQueueModel.markProviderSubmitState(jobId, 'orphan_unresolved', { providerCancelState: 'nai_unsupported' })
 }
 
-async function reconcileOneCandidate(candidate: GenerationQueueReconcileCandidate) {
+async function reconcileOneCandidate(candidate: GenerationQueueReconcileCandidate, signal?: AbortSignal) {
   if (candidate.service_type === 'comfyui') {
-    await compensateComfySubmit(candidate.id, { attempts: 1 })
+    await compensateComfySubmit(candidate.id, { attempts: 1 }, signal)
     return
   }
 
@@ -169,7 +173,7 @@ async function reconcileOneCandidate(candidate: GenerationQueueReconcileCandidat
  * Phase 2 기동/주기 reconcile.
  * 이 정리가 돌아야 R5(상류 orphan 때문에 `is_idle` 이 계속 false → 큐 정지)가 풀린다.
  */
-export async function reconcileOrphanedProviderJobs(limit = 25) {
+export async function reconcileOrphanedProviderJobs(limit = 25, signal?: AbortSignal) {
   const candidates = GenerationQueueModel.findOrphanReconcileCandidates(limit)
   if (candidates.length === 0) {
     return { scanned: 0, reconciled: 0 }
@@ -177,14 +181,17 @@ export async function reconcileOrphanedProviderJobs(limit = 25) {
 
   let reconciled = 0
   for (const candidate of candidates) {
+    // Finish recording the current cancellation, but leave further requests for the next startup.
+    if (signal?.aborted) break
     try {
       const before = candidate.provider_submit_state ?? 'none'
-      await reconcileOneCandidate(candidate)
+      await reconcileOneCandidate(candidate, signal)
       const after = GenerationQueueModel.readCancelState(candidate.id)?.providerSubmitState ?? 'none'
       if (after !== before) {
         reconciled += 1
       }
     } catch (error) {
+      if (signal?.aborted && error === signal.reason) break
       console.warn(`⚠️ Failed to reconcile orphaned upstream work for queue job ${candidate.id}:`, error)
     }
   }

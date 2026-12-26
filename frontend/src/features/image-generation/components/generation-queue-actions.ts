@@ -12,10 +12,7 @@ type GenerationQueueMutationResult = {
  * `onHistoryRefresh`; other history surfaces follow the runtime `history.record.*` events.
  */
 export async function refreshGenerationQueueViews(queryClient: QueryClient, onHistoryRefresh: () => void) {
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: ['image-generation-queue'] }),
-    queryClient.invalidateQueries({ queryKey: ['image-generation-queue-stats'] }),
-  ])
+  await queryClient.invalidateQueries({ queryKey: ['image-generation-queue'] })
 
   onHistoryRefresh()
 }

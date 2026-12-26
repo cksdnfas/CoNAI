@@ -155,7 +155,7 @@ router.post('/providers', asyncHandler(async (req: Request, res: Response) => {
     return;
   }
 
-  const providerId = ExternalApiProvider.create(input);
+  ExternalApiProvider.create(input);
   const provider = ExternalApiProvider.findByName(input.provider_name);
 
   res.status(201).json({

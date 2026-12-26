@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import type { GenerationQueueJobRecord } from '@/lib/api-image-generation-types'
 import type { ChatGenerationFinishedEventPayload, ChatGenerationUpdatedEventPayload, GraphExecutionEventPayload, GraphExecutionProgressEventPayload, HistoryRecordEventPayload, MediaChangedEventPayload, QueueJobEventPayload, QueueJobProgressEventPayload, RuntimeEventEnvelope, RuntimeJobHintPayload } from '@/lib/runtime-events-types'
+import { createPlaybackCopyUpdater } from '@/features/images/image-list-cache'
 import { refreshLibraryLists } from '@/features/images/library-list-refresh'
 import { refreshChatGenerationQueries, refreshRuntimeQueryKeys, type ChatGenerationRefresh } from './chat-generation-query-updates'
 import type { CharactersChangedEventPayload, ChatThreadUpdatedEventPayload } from '@conai/shared'
@@ -10,7 +11,7 @@ import { FILES_QUERY_KEY } from '@/lib/api-files'
 import { audioQueue } from '@/features/files/audio-queue'
 import { CHARACTER_LIBRARY_QUERY_KEY, invalidateCharacterLibrary } from '@/lib/api-character-library'
 import { chatTaskQueryKey, invalidateChatProfileViews, type CodexChatThreadDetail } from '@/lib/api-codex-chat'
-import { CHAT_ROUTINES_QUERY_KEY, CHAT_TASK_ATTENTION_KEY } from '@/lib/api-chat-routines'
+import { AUTOMATION_SWITCH_QUERY_KEY, CHAT_ROUTINES_QUERY_KEY, CHAT_TASK_ATTENTION_KEY, refreshAutomationSwitch } from '@/lib/api-chat-routines'
 import { PLUGINS_QUERY_KEY } from '@/lib/api-plugins'
 import { PLUGIN_DRAFT_QUERY_ROOT, PLUGIN_DRAFTS_QUERY_KEY, pluginDraftQueryKey } from '@/lib/api-plugin-authoring'
 import { POSTS_QUERY_KEY, invalidatePostScopes } from '@/lib/api-posts'
@@ -58,7 +59,7 @@ const CHAT_ROUTINES_QUERY_KEY_PREFIX = CHAT_ROUTINES_QUERY_KEY[0]
 /** Debounce slot for an audio-only `files.changed`: the file-store queries whose key holds 'audio'. */
 const FILE_STORE_AUDIO_REFRESH = 'file-store:audio'
 const LIBRARY_LIST_PREFIXES = new Set<unknown>([
-  'home-images', 'group-images', 'images-search', 'group-cover-images', 'group-detail', 'group-file-counts',
+  'home-images', 'group-images', 'group-cover-images', 'group-detail', 'group-file-counts',
 ])
 
 type QueueListResponse = { success: boolean; records: GenerationQueueJobRecord[]; total: number }
@@ -194,7 +195,8 @@ export function useRuntimeEventQueryBridge() {
   const pendingProgressByJobIdRef = useRef(new Map<number, QueueJobProgressEventPayload>())
   const progressFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingPostChangesRef = useRef(new Map<number, string>())
-  const pendingMediaChangesRef = useRef({ hashes: new Set<string>(), allHashes: false, listChanged: false })
+  const pendingMediaChangesRef = useRef({ hashes: new Set<string>(), playback: new Set<string>(), allHashes: false, listChanged: false })
+  const playbackCopies = useMemo(() => createPlaybackCopyUpdater(queryClient), [queryClient])
   const pendingAudioScopesRef = useRef(new Map<string, string>())
   const pendingCharacterChangesRef = useRef({ folderIds: new Set<number>(), settingIds: new Set<number>(), profileIds: new Set<number>() })
   const pendingGraphProgressIdsRef = useRef(new Set<number>())
@@ -237,8 +239,9 @@ export function useRuntimeEventQueryBridge() {
           return
         }
         if (prefix === 'library-media-refresh') {
-          const { hashes, allHashes, listChanged } = pendingMediaChangesRef.current
-          pendingMediaChangesRef.current = { hashes: new Set(), allHashes: false, listChanged: false }
+          const { hashes, playback, allHashes, listChanged } = pendingMediaChangesRef.current
+          pendingMediaChangesRef.current = { hashes: new Set(), playback: new Set(), allHashes: false, listChanged: false }
+          if (playback.size) playbackCopies.applyPlaybackCopies(playback)
           if (listChanged) void refreshLibraryLists(queryClient, [], { keepOpen: true })
           void queryClient.invalidateQueries({
             refetchType: 'active',
@@ -288,7 +291,7 @@ export function useRuntimeEventQueryBridge() {
 
       timers.set(prefix, { timer, firstRequestedAt })
     })
-  }, [queryClient, flushGeneration])
+  }, [queryClient, flushGeneration, playbackCopies])
 
   const scheduleGeneration = useCallback((entry: ChatGenerationRefresh) => {
     pendingGenerationRef.current.set(JSON.stringify(entry), entry)
@@ -320,6 +323,8 @@ export function useRuntimeEventQueryBridge() {
       pendingGeneration.clear()
     }
   }, [])
+
+  useEffect(() => () => playbackCopies.clear(), [playbackCopies])
 
   const applyEnvelope = useCallback((envelope: RuntimeEventEnvelope) => {
     switch (envelope.name) {
@@ -437,7 +442,9 @@ export function useRuntimeEventQueryBridge() {
         const payload = envelope.payload as MediaChangedEventPayload
         if (!Array.isArray(payload?.hashes)) return
         const pending = pendingMediaChangesRef.current
-        pending.listChanged ||= payload.listChanged === true
+        // Without the hashes, or from an older server, a finished playback copy is an ordinary list change.
+        if (payload.playbackOnly === true && payload.hashes.length) payload.hashes.forEach((hash) => pending.playback.add(hash))
+        else pending.listChanged ||= payload.listChanged === true
         if (!payload.hashes.length) {
           pending.allHashes = true
           pending.hashes.clear()
@@ -486,6 +493,10 @@ export function useRuntimeEventQueryBridge() {
         if ((envelope.payload as { threadsChanged?: boolean })?.threadsChanged) void scheduleChatDirectoryRefresh(queryClient)
         return
       }
+      case 'automation.switch.changed': {
+        void refreshAutomationSwitch(queryClient)
+        return
+      }
       case 'job.status': {
         // 힌트에는 진행률 수치가 없다(정본은 `GET /api/jobs/:jobId`). 해당 잡 쿼리만 무효화한다.
         const payload = envelope.payload as RuntimeJobHintPayload
@@ -526,6 +537,7 @@ export function useRuntimeEventQueryBridge() {
       PLUGIN_DRAFT_QUERY_ROOT,
       PLUGIN_DRAFTS_QUERY_KEY[0],
       CHAT_ROUTINES_QUERY_KEY_PREFIX,
+      AUTOMATION_SWITCH_QUERY_KEY[0],
       'workspaces',
       'file-store',
       'workspace-binding',

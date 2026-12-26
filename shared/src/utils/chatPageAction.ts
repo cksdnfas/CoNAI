@@ -211,7 +211,7 @@ const nativeActionScopes = {
   'settings.chat_options': 'configure', 'settings.default_model': 'configure', 'settings.default_judge': 'configure', 'settings.llm_preset': 'configure', 'settings.mcp_server': 'configure', 'settings.mcp_server_draft': null,
   'settings.usage_period': null, 'settings.judge_filter': null,
   'settings.content_topic': 'configure',
-  'settings.user_profile': null, 'settings.flag': null, 'settings.routine': 'configure', 'settings.automation_switch': 'configure',
+  'settings.user_profile': null, 'settings.flag': null, 'settings.routine': 'configure', 'settings.routine_page': 'configure', 'settings.automation_switch': 'configure',
 } satisfies Record<string, McpHttpScope | null>
 /** Native adapters can only declare IDs present in the shared permission contract. */
 export type NativeChatPageActionId = keyof typeof nativeActionScopes
@@ -242,6 +242,8 @@ const VIEW_ACTIONS = new Set(['page.send_item', 'page.settings_open', 'page_sett
 /** View operations that stay inside the open editor, so unsaved changes there do not block them. */
 const IN_PLACE_VIEW_ACTIONS = new Set(['page.settings_open', 'comfy.check', 'profile.section', 'library.select', 'resource.open', 'audio.filter', 'audio.select', 'sprite.select', 'wallpaper.select', 'audio.search', 'sprite.download_zip', 'upload.download', 'posts.layout', 'posts.body_at', 'files.select', 'files.new_folder', 'files.rename', 'files.move', 'files.doc_at', 'settings.ai_runtime_check', 'settings.usage_period', 'settings.judge_filter', 'wallpaper.open_dialog'])
 COMMIT_ACTIONS.add('workspace.create')
+VIEW_ACTIONS.add('settings.routine_page')
+IN_PLACE_VIEW_ACTIONS.add('settings.routine_page')
 for (const id of ['audio.library_workspace', 'audio.library_open', 'audio.library_preview']) VIEW_ACTIONS.add(id)
 for (const id of ['audio.library_select', 'audio.library_rename', 'audio.library_move']) { VIEW_ACTIONS.add(id); IN_PLACE_VIEW_ACTIONS.add(id) }
 for (const id of ['audio.library_name_save', 'audio.library_move_save']) DIRECT_ACTIONS.add(id)
@@ -341,7 +343,7 @@ export function chatPageActionAllowed(path: string, id: string): boolean {
   if (id.startsWith('library.')) return path === '/'
   if (id.startsWith('files.')) return path === '/files'
   if (id.startsWith('resource.') || id.startsWith('lorebook.') || id.startsWith('block.') || id.startsWith('skill.')) return path === '/settings' || path === '/chat/profiles' || path === '/chat/resources'
-  if (id === 'settings.routine' || id === 'settings.automation_switch') return path === '/settings' || path === '/chat/routines'
+  if (id === 'settings.routine' || id === 'settings.routine_page' || id === 'settings.automation_switch') return path === '/settings' || path === '/chat/routines'
   if (id === 'settings.judge_filter') return path === '/settings'
   if (id === 'settings.user_profile' || id === 'settings.flag') return path === '/settings' || path === '/chat/mine'
   if (id.startsWith('settings.')) return path === '/settings'

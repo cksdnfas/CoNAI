@@ -141,6 +141,7 @@ export type ComfySubmitPromptOptions = {
 };
 
 export type ComfyCancelPromptOptions = {
+  signal?: AbortSignal;
   /** prompt id 가 유실됐거나 큐 항목과 어긋날 때 쓰는 CoNAI 잡 마커 */
   queueJobId?: number | null;
 };
@@ -673,7 +674,9 @@ export class ComfyUIService {
     }
 
     try {
-      const entries = await this.getQueueEntries();
+      const signal = options?.signal;
+      const entries = await this.getQueueEntries(undefined, signal);
+      signal?.throwIfAborted();
       // GEN-6 불변식: prompt id 또는 우리 마커로 "확실히 우리 잡"임을 입증한 항목만 건드린다.
       const matchesOurJob = (entry: ComfyUIQueueEntry) =>
         (normalizedPromptId.length > 0 && entry.promptId === normalizedPromptId)
@@ -703,7 +706,7 @@ export class ComfyUIService {
       if (matchedPending && resolvedPromptId) {
         await this.axiosInstance.post('/queue', {
           delete: [resolvedPromptId],
-        }, { timeout: CANCEL_REQUEST_TIMEOUT_MS });
+        }, { timeout: CANCEL_REQUEST_TIMEOUT_MS, signal });
         deleted = true;
       }
 
@@ -711,7 +714,7 @@ export class ComfyUIService {
       if (matchedRunning) {
         // ComfyUI that knows `prompt_id` interrupts only that prompt, so a job that started meanwhile survives;
         // older servers ignore the body and interrupt whatever runs.
-        await this.axiosInstance.post('/interrupt', runningMatch.promptId ? { prompt_id: runningMatch.promptId } : {}, { timeout: CANCEL_REQUEST_TIMEOUT_MS });
+        await this.axiosInstance.post('/interrupt', runningMatch.promptId ? { prompt_id: runningMatch.promptId } : {}, { timeout: CANCEL_REQUEST_TIMEOUT_MS, signal });
         interrupted = true;
       }
 
@@ -726,6 +729,7 @@ export class ComfyUIService {
         runningIdsUnresolved,
       };
     } catch (error) {
+      options?.signal?.throwIfAborted();
       throw new Error(`ComfyUI prompt cancellation error: ${resolveAxiosErrorMessage(error)}`);
     }
   }
@@ -776,9 +780,9 @@ export class ComfyUIService {
   /**
    * Read the current upstream ComfyUI queue state.
    */
-  async getQueueState(timeout: number = 5000): Promise<ComfyUIQueueState> {
+  async getQueueState(timeout: number = 5000, signal?: AbortSignal): Promise<ComfyUIQueueState> {
     try {
-      const response = await this.axiosInstance.get<ComfyUIQueueResponse>('/queue', { timeout });
+      const response = await this.axiosInstance.get<ComfyUIQueueResponse>('/queue', { timeout, signal });
       return buildComfyUIQueueState(response.data);
     } catch (error) {
       throw new Error(`ComfyUI queue API error: ${resolveAxiosErrorMessage(error)}`);
@@ -788,9 +792,9 @@ export class ComfyUIService {
   /**
    * Read upstream queue entries with their CoNAI job markers so a lost prompt id can still be matched.
    */
-  async getQueueEntries(timeout: number = 5000): Promise<ComfyUIQueueEntries> {
+  async getQueueEntries(timeout: number = 5000, signal?: AbortSignal): Promise<ComfyUIQueueEntries> {
     try {
-      const response = await this.axiosInstance.get<ComfyUIQueueResponse>('/queue', { timeout });
+      const response = await this.axiosInstance.get<ComfyUIQueueResponse>('/queue', { timeout, signal });
       return extractComfyQueueEntries(response.data);
     } catch (error) {
       throw new Error(`ComfyUI queue API error: ${resolveAxiosErrorMessage(error)}`);
@@ -800,7 +804,7 @@ export class ComfyUIService {
   /**
    * Combine reachability and queue occupancy into one runtime status payload.
    */
-  async getRuntimeStatus(serverMeta?: ComfyRuntimeStatusMeta): Promise<ComfyUIServerRuntimeStatus> {
+  async getRuntimeStatus(serverMeta?: ComfyRuntimeStatusMeta, signal?: AbortSignal): Promise<ComfyUIServerRuntimeStatus> {
     const startedAt = Date.now();
     const observedAt = new Date().toISOString();
     const backendType = serverMeta?.backend_type ?? this.backendType;
@@ -831,7 +835,7 @@ export class ComfyUIService {
     }
 
     try {
-      const queueState = await this.getQueueState();
+      const queueState = await this.getQueueState(undefined, signal);
       return buildQueueRuntimeStatus({
         ...runtimeStatusInput,
         queueState,

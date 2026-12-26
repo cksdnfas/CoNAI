@@ -4,7 +4,7 @@
  * Based on NAI-Tag-Viewer parsing logic
  */
 
-import { AIMetadata, LoRAModel, ModelReference } from '../types';
+import { AIMetadata, ModelReference } from '../types';
 
 export class WebUIParser {
   /**

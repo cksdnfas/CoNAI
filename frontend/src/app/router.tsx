@@ -1,5 +1,6 @@
 import { Navigate, createHashRouter, useLocation, useSearchParams, type RouteObject } from 'react-router-dom'
 import { RouteErrorBoundary } from '@/app/route-error-boundary'
+import { trackHashHistory } from '@/components/ui/use-overlay-back-close'
 import { hasAuthPermission } from '@/features/auth/auth-permissions'
 import { ProtectedAppShell } from '@/features/auth/protected-app-shell'
 import { RequireAuthPermission } from '@/features/auth/require-auth-permission'
@@ -20,6 +21,7 @@ import {
   WildcardRoute,
   NotFoundRoute,
   PromptRoute,
+  RouteFallback,
   SettingsRoute,
   FilesRoute,
   SpriteRoute,
@@ -78,6 +80,7 @@ const devRoutes: RouteObject[] = import.meta.env.DEV
   ? [
       {
         path: '/dev/ui',
+        HydrateFallback: RouteFallback,
         lazy: async () => {
           const module = await import('@/features/dev-ui-catalog/ui-catalog-page')
           return { Component: module.UiCatalogPage }
@@ -103,6 +106,7 @@ export const appRouter = createHashRouter([
   {
     path: '/',
     element: <ProtectedAppShell />,
+    HydrateFallback: RouteFallback,
     errorElement: <RouteErrorBoundary />,
     children: [
       {
@@ -234,3 +238,5 @@ export const appRouter = createHashRouter([
     ],
   },
 ])
+
+trackHashHistory(appRouter)

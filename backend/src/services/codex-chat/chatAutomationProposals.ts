@@ -8,11 +8,10 @@ import type { GraphWorkflowScheduleRecord } from '../../types/moduleGraph'
 import { GraphRunInputError } from '../graph-workflow-executor/graphRunRules'
 import { createGraphWorkflowSchedule, resumeGraphWorkflowSchedule, updateGraphWorkflowSchedule, type ScheduleMutationResult } from '../graphWorkflowScheduleMutations'
 import { GraphWorkflowScheduleService } from '../graphWorkflowScheduleService'
-import { nativeEditRevision } from '../nativeEditRevision'
 import { ComfyInputValidationError } from '../prepareComfyPromptData'
 import { ChatProposalApplyError, ChatProposalStore, openProposalOfKind, requireProposalActionRight } from './chatProposals'
 import { requireActiveChatReply } from './chatReplyRegistry'
-import { ChatRoutineRunner, ChatRoutineStore, deleteChatRoutine, normalizeChatRoutineInput, saveChatRoutine, setChatRoutineActive } from './chatRoutines'
+import { ChatRoutineRunner, ChatRoutineStore, chatRoutineRevision, deleteChatRoutine, normalizeChatRoutineInput, saveChatRoutine, setChatRoutineActive } from './chatRoutines'
 import { CodexChatError } from './codexChatService'
 
 /**
@@ -64,12 +63,6 @@ function scheduleView(schedule: GraphWorkflowScheduleRecord): Record<string, unk
   return { ...schedule, input_values: inputValues, max_run_count: schedule.max_run_count ?? -1 }
 }
 
-/** The routine settings a reviewed change is bound to (not its run bookkeeping, which moves on every run). */
-function routineRevision(routine: ChatRoutine) {
-  const { name, accountId, target, profileId, threadId, message, scheduleType, runAt, intervalMinutes, dailyTime, timezone, chainLimit, maxRunCount, status } = routine
-  return nativeEditRevision({ name, accountId, target, profileId, threadId: target === 'room' ? threadId : null, message, scheduleType, runAt, intervalMinutes, dailyTime, timezone, chainLimit, maxRunCount, status })
-}
-
 /** The editor's whole body for a routine, which saves complete routines. */
 function routineBody(routine: ChatRoutine) {
   const { name, message, target, profileId, threadId, scheduleType, runAt, intervalMinutes, dailyTime, timezone, chainLimit, maxRunCount } = routine
@@ -97,12 +90,12 @@ export function workflowScheduleSummaries(workflowId?: number) {
 }
 
 /** list_chat_routines: the routine list (administrators), with the revision a change is bound to. */
-export function chatRoutineSummaries() {
-  return ChatRoutineStore.list('all').map((routine) => ({
-    ...routineBody(routine), id: routine.id, message: clip(routine.message, 500), status: routine.status, running: ChatRoutineRunner.isRunning(routine.id),
+export function chatRoutineSummaries(range: { after?: number; id?: number } = {}) {
+  return ChatRoutineStore.list('all', undefined, range).map((routine) => ({
+    ...routineBody(routine), id: routine.id, message: range.id === undefined ? clip(routine.message, 500) : routine.message, status: routine.status, running: ChatRoutineRunner.isRunning(routine.id),
     profileName: routine.profileName, roomTitle: routine.roomTitle,
     nextRunAt: routine.nextRunAt, runCount: routine.runCount, lastRunAt: routine.lastRunAt, lastResult: routine.lastResult,
-    lastError: clip(routine.lastError, 200), stopReason: routine.stopReason, accountId: routine.accountId, revision: routineRevision(routine),
+    lastError: clip(routine.lastError, 200), stopReason: routine.stopReason, accountId: routine.accountId, revision: chatRoutineRevision(routine),
   }))
 }
 
@@ -142,7 +135,7 @@ export function buildAutomationProposal(input: AutomationProposalInput, requeste
   if (requester && !isRequesterAdmin(requester)) throw fail('Chat routines are managed by administrators.', 403)
   const routine = input.id === undefined ? null : ChatRoutineStore.find(input.id)
   if (input.id !== undefined && !routine) throw fail(`Routine ${input.id} not found.`, 404)
-  const revision = routine ? routineRevision(routine) : null
+  const revision = routine ? chatRoutineRevision(routine) : null
   if (input.expected_revision !== undefined && input.expected_revision !== revision) throw fail('The routine changed since you listed it. List it again and propose from the current values.', 409)
   let body: Record<string, unknown> | null = null
   if (takesFields) {
@@ -216,7 +209,7 @@ function applyRoutine(requester: McpRequester, proposal: ChatAutomationProposal)
     if (proposal.operation === 'create') return saveChatRoutine(null, proposal.input ?? {}, requester.accountId).id
     const routine = ChatRoutineStore.find(id!)
     if (!routine) throw fail('루틴을 찾을 수 없어.', 404)
-    if (routineRevision(routine) !== proposal.revision) throw fail('제안 이후 루틴이 바뀌었어. 새로 읽고 다시 제안해줘.', 409)
+    if (chatRoutineRevision(routine) !== proposal.revision) throw fail('제안 이후 루틴이 바뀌었어. 새로 읽고 다시 제안해줘.', 409)
     if (proposal.operation === 'update') {
       // The editor saves whole routines: the reviewed fields over the routine as it is now (the same as when proposed).
       saveChatRoutine(id!, { ...routineBody(routine), ...proposal.input }, requester.accountId)

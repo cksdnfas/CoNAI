@@ -1,9 +1,7 @@
 import { db } from '../../database/init';
 import { AutoTagSearchParams } from '../../types/autoTag';
 import { AutoTagSearchService } from '../../services/autoTagSearchService';
-import { ImageWithFileView } from '../../types/image';
 import {
-  appendPositivePromptSearchCondition,
   buildImageSearchFilterParts,
   mapGroupedImageRows,
   type ImageSearchParamsInput,

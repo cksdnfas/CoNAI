@@ -1,6 +1,6 @@
 import { db } from '../database/init';
 import type { Database } from 'better-sqlite3';
-import { GroupRecord, ImageGroupRecord, GroupCreateData, GroupUpdateData, GroupWithStats, AutoCollectCondition } from '@conai/shared';
+import { GroupRecord, ImageGroupRecord, GroupCreateData, GroupUpdateData, GroupWithStats } from '@conai/shared';
 import { ImageMetadataRecord, ImageWithFileView } from '../types/image';
 import { buildUpdateQuery, filterDefined, sqlLiteral } from '../utils/dynamicUpdate';
 import { getGroupHierarchyService } from '../services/groupHierarchyService';

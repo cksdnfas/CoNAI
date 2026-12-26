@@ -9,7 +9,7 @@ import {
   type RuntimeJobProgressPatch,
   type RuntimeJobRecord,
 } from '../../types/runtimeJob'
-import { RuntimeJobConflictError, RuntimeJobStore } from './runtimeJobStore'
+import { RuntimeJobStore } from './runtimeJobStore'
 
 /**
  * 잡 실행 계층.

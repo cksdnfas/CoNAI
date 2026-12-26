@@ -85,3 +85,166 @@ test('a settings slot preserves a conflicting draft and adopts the new revision 
     dom.window.close()
   }
 })
+
+test('guarded hash navigation restores the right history entry for open and closed dialogs', { timeout: 10_000 }, async (t) => {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/#/access', pretendToBeVisual: true })
+  const { window } = dom
+  t.after(() => window.close())
+  const { document, location, history } = window
+  const globals = {
+    window, document, HTMLElement: window.HTMLElement, HTMLInputElement: window.HTMLInputElement, Element: window.Element,
+    Node: window.Node, NodeFilter: window.NodeFilter, MutationObserver: window.MutationObserver, CustomEvent: window.CustomEvent,
+    getComputedStyle: window.getComputedStyle.bind(window), IS_REACT_ACT_ENVIRONMENT: true,
+  }
+  const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value })
+  const { createHashRouter, RouterProvider, Outlet } = await import('react-router-dom')
+  const { I18nProvider } = await import('../src/i18n')
+  const { ConfirmProvider } = await import('../src/components/ui/confirm-dialog')
+  const { Modal } = await import('../src/components/ui/modal')
+  const { TooltipProvider } = await import('../src/components/ui/tooltip')
+  const { UnsavedSettingsGuardProvider, useEditorPageGuard } = await import('../src/features/settings/use-unsaved-settings-guard')
+  const { trackHashHistory, useOverlayHistory } = await import('../src/components/ui/use-overlay-back-close')
+  function Shell() {
+    useOverlayHistory()
+    return <UnsavedSettingsGuardProvider><Outlet /></UnsavedSettingsGuardProvider>
+  }
+  function Editor() {
+    const [name, setName] = React.useState<string | null>(null)
+    if (name === null) return <button id="edit" onClick={() => setName('')}>루틴 추가</button>
+    return <Modal open title="루틴 추가" size="lg" dirty={!!name} onClose={() => setName(null)}>
+      <input id="draft" value={name} onInput={event => setName(event.currentTarget.value)} />
+    </Modal>
+  }
+  function Post() {
+    const [title, setTitle] = React.useState('')
+    const [open, setOpen] = React.useState(false)
+    useEditorPageGuard(!!title, '글을 저장하지 않았습니다.', true)
+    return <>
+      <input id="draft" value={title} onInput={event => setTitle(event.currentTarget.value)} />
+      <button id="edit" onClick={() => setOpen(true)}>게시물 넣기</button>
+      {open && <Modal open title="게시물 넣기" size="lg" onClose={() => setOpen(false)} />}
+    </>
+  }
+  const router = createHashRouter([{ path: '/', element: <Shell />, children: [
+    { path: 'posts', element: <Post /> },
+    { path: 'chat/routines', element: <Editor /> }, { path: 'access', element: <p>Access</p> },
+  ] }])
+  const unsubscribe = trackHashHistory(router)
+  const client = new QueryClient()
+  client.setQueryData(['runtime-language-settings'], { general: { language: 'ko' } })
+  const root = createRoot(document.getElementById('root')!)
+  const nextPop = () => new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }))
+  const move = (navigate: () => void, blocked = false) => act(async () => {
+    const origin = router.state.location.pathname
+    const pop = nextPop()
+    navigate()
+    await pop
+    if (blocked) {
+      if (history.state?.__conaiOverlayBackClose) await nextPop() // Forward crosses the closed dialog first.
+      assert.equal(router.state.location.pathname, origin)
+      await nextPop() // React Router returns to the draft before the user answers.
+    }
+  })
+  const typeDraft = async (text: string) => {
+    const draft = document.querySelector<HTMLInputElement>('#draft')!
+    draft.value = text
+    await act(async () => { draft.dispatchEvent(new window.Event('input', { bubbles: true })) })
+    return draft
+  }
+  const backPastDialog = async () => {
+    await move(() => history.back())
+    if (history.state?.__conaiOverlayBackClose) await act(nextPop)
+  }
+  const dialogs = () => document.querySelectorAll('[data-slot="confirm-dialog"]')
+  const answer = (label: string) => {
+    assert.equal(dialogs().length, 1)
+    const button = [...dialogs()[0].querySelectorAll('button')].find(node => node.textContent === label)
+    assert.ok(button)
+    button.click()
+  }
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><I18nProvider><TooltipProvider><ConfirmProvider>
+      <RouterProvider router={router} />
+    </ConfirmProvider></TooltipProvider></I18nProvider></QueryClientProvider>))
+    await act(() => router.navigate('/chat/routines'))
+    const destination = '#/access?from=routines'
+    const changeHash = () => { location.hash = destination }
+    await move(changeHash)
+    assert.equal(router.state.location.pathname, '/access')
+    assert.equal(dialogs().length, 0)
+    await move(() => history.back())
+    const edit = () => act(async () => document.getElementById('edit')!.click())
+    await edit()
+    await move(() => history.back())
+    assert.equal(location.hash, '#/chat/routines', 'Back only closed the overlay')
+    await edit()
+    const draft = await typeDraft('typed title')
+    await move(changeHash, true)
+    await act(async () => answer('머무르기'))
+    assert.equal(dialogs().length, 0)
+    assert.equal(location.hash, '#/chat/routines')
+    assert.equal(document.getElementById('draft'), draft)
+
+    // The dialog and its page share idx 1. React Router's rollback from /access lands on the page.
+    const opening = history.state.__conaiOverlayBackClose
+    assert.ok(opening)
+    await move(() => history.go(-2), true)
+    await move(() => answer('머무르기'))
+    assert.equal(history.state.__conaiOverlayBackClose, opening)
+    await move(() => history.back())
+    await act(async () => answer('계속 편집'))
+    assert.equal(document.querySelector<HTMLInputElement>('#draft')?.value, 'typed title')
+    await move(() => history.go(-2), true)
+    await move(() => answer('나가기'))
+    assert.equal(location.hash, '#/access')
+    await move(() => history.forward())
+    await edit()
+    await typeDraft('another routine')
+    await move(changeHash, true)
+    await move(() => answer('나가기'))
+    assert.equal(dialogs().length, 0)
+    assert.equal(location.hash, destination)
+    assert.equal(router.state.location.pathname + router.state.location.search, destination.slice(1))
+    await backPastDialog()
+    assert.equal(location.hash, '#/chat/routines')
+    assert.ok(document.getElementById('edit'))
+    await move(() => history.forward())
+    if (location.hash !== destination) await act(nextPop)
+    assert.equal(location.hash, destination)
+
+    // Forward passes a discarded picker. Stay must return past it without automatically retrying Forward.
+    await act(() => router.navigate('/posts?edit=new'))
+    await typeDraft('first post')
+    await edit()
+    await move(changeHash, true)
+    await move(() => answer('나가기'))
+    await backPastDialog()
+    await typeDraft('second post')
+    let pops = 0
+    window.addEventListener('popstate', () => { pops++ })
+    await move(() => history.forward(), true)
+    await move(() => answer('머무르기'))
+    assert.equal(pops, 4)
+    assert.equal(dialogs().length, 0)
+    assert.equal(location.hash, '#/posts?edit=new')
+    assert.equal(history.state.__conaiOverlayBackClose, undefined)
+    assert.equal(document.querySelector<HTMLInputElement>('#draft')?.value, 'second post')
+    await move(() => history.forward(), true)
+    await move(() => answer('나가기'))
+    assert.equal(pops, 8)
+    assert.equal(location.hash, destination)
+    assert.equal(dialogs().length, 0)
+    await backPastDialog()
+    assert.equal(location.hash, '#/posts?edit=new')
+  } finally {
+    await act(async () => root.unmount())
+    unsubscribe()
+    router.dispose()
+    client.clear()
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  }
+})

@@ -3,9 +3,14 @@ import './support/scratchRuntime'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import axios from 'axios'
+import { closeUserSettingsDb, getUserSettingsDb, initializeUserSettingsDb } from '../src/database/userSettingsDb'
 import { ComfyUIServerModel } from '../src/models/ComfyUIServer'
 import { GenerationQueueModel } from '../src/models/GenerationQueue'
 import { WorkflowModel } from '../src/models/Workflow'
+import { ComfyUIService } from '../src/services/comfyuiService'
+import { enqueueGenerationJobs } from '../src/services/generation-queue/queueEnqueue'
 import { attemptQueueUpstreamCancellation } from '../src/services/generation-queue/queueUpstreamCancellation'
 import { GenerationQueueService } from '../src/services/generationQueueService'
 import { compensateComfySubmit } from '../src/services/generation-queue/queueOrphanReconciler'
@@ -146,5 +151,126 @@ test('ordinary and compensating cancellation preserve endpoint priority and safe
     } finally {
       postProcessing.delete(7)
     }
+  })
+})
+
+test('generation queue wakes from idle and drains outstanding ComfyUI requests', async (t) => {
+  initializeUserSettingsDb()
+  t.after(async () => {
+    await GenerationQueueService.stopAndDrain()
+    closeUserSettingsDb()
+  })
+  const serverId = ComfyUIServerModel.create({ name: 'mock', endpoint: 'http://127.0.0.1:1' })
+  const job = { service_type: 'comfyui', request_payload: {}, requested_server_id: serverId } as const
+  const busy = { is_idle: false, running_count: 1, pending_count: 0 }
+  const free = { ...busy, is_idle: true, running_count: 0 }
+  const claim = t.mock.method(GenerationQueueService, 'claimQueuedJobForDispatch', () => null)
+
+  await t.test('an empty minute keeps recovery checks and enqueue immediately probes a busy server', async (s) => {
+    s.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() })
+    const probe = s.mock.method(ComfyUIService.prototype, 'getQueueState', async () => busy)
+    GenerationQueueService.start()
+    await setImmediate()
+    const prepare = s.mock.method(getUserSettingsDb(), 'prepare')
+    for (let elapsed = 0; elapsed < 60_000; elapsed += 3000) {
+      s.mock.timers.tick(3000)
+      await setImmediate()
+    }
+    const reads = prepare.mock.calls.filter(({ arguments: [sql] }) => /FROM generation_queue_jobs\b/i.test(sql))
+    s.diagnostic(`idle queue SELECT preparations in 60 simulated seconds: ${reads.length}`)
+    assert.equal(probe.mock.callCount(), 0)
+    const [id] = enqueueGenerationJobs(job).jobIds
+    await setImmediate()
+    assert.equal(probe.mock.callCount(), 1, 'enqueue wakes dispatch without advancing the clock')
+    probe.mock.mockImplementation(async () => free)
+    s.mock.timers.tick(3000)
+    await setImmediate()
+    assert.deepEqual(claim.mock.calls.map((call) => call.arguments), [[id, serverId]])
+    assert.equal((await GenerationQueueService.requestCancellation(id))?.status, 'cancelled')
+    const missed = GenerationQueueModel.create(job)
+    s.mock.timers.tick(30_000)
+    await setImmediate()
+    assert.deepEqual(claim.mock.calls.at(-1)?.arguments, [missed, serverId], 'recover a job without an enqueue signal')
+    await GenerationQueueService.requestCancellation(missed)
+    await GenerationQueueService.stopAndDrain()
+    assert.equal(reads.length, 2, 'one existence check per 30 seconds')
+  })
+
+  for (const restart of [false, true]) {
+    await t.test(`a late free slot cannot claim work after ${restart ? 'restart' : 'stop'}`, async (s) => {
+      const response = Promise.withResolvers<void>()
+      const probe = s.mock.method(ComfyUIService.prototype, 'getQueueState', async () => busy)
+      probe.mock.mockImplementationOnce(() => response.promise.then(() => free))
+      claim.mock.resetCalls()
+      GenerationQueueService.start()
+      const [id] = enqueueGenerationJobs(job).jobIds
+      await setImmediate()
+      let drained = false
+      const draining = GenerationQueueService.stopAndDrain().then(() => { drained = true })
+      if (restart) GenerationQueueService.start()
+      await setImmediate()
+      const drainedBeforeProbe = drained
+      response.resolve()
+      await draining
+      await setImmediate()
+      await GenerationQueueService.requestCancellation(id)
+      await GenerationQueueService.stopAndDrain()
+      assert.equal(claim.mock.callCount(), 0, 'the old free-slot response must be discarded')
+      assert.equal(drainedBeforeProbe, false)
+      assert.equal(probe.mock.callCount(), restart ? 2 : 1, 'each startup checks occupancy')
+    })
+  }
+
+  await t.test('shutdown aborts both queue reads and cancellation posts, then startup rechecks the prompt', async (s) => {
+    const queued = GenerationQueueModel.create(job)
+    const orphan = GenerationQueueModel.create({
+      ...job, status: 'cancelled', assigned_server_id: serverId, provider_job_id: 'owned', provider_submit_state: 'orphan_suspected',
+    })
+    const original = axios.defaults.adapter
+    s.after(() => { axios.defaults.adapter = original })
+    const aborted: string[] = []
+    for (const delayed of ['get /queue', 'post /queue', 'post /interrupt', null]) {
+      axios.defaults.adapter = async (config) => {
+        const request = `${config.method} ${config.url}`
+        if (request === delayed) {
+          const signal = config.signal
+          if (!signal) throw new Error('missing shutdown signal')
+          return new Promise<never>((_, reject) => {
+            signal.addEventListener?.('abort', () => {
+              aborted.push(request)
+              reject(new Error('stopped'))
+            }, { once: true })
+          })
+        }
+        const queue = delayed === 'post /queue' ? 'queue_pending' : 'queue_running'
+        const data = { [queue]: [[1, 'owned', {}, {}, []]] }
+        return { config, data, headers: {}, status: 200, statusText: 'OK' }
+      }
+      GenerationQueueService.start()
+      await setImmediate()
+      await GenerationQueueService.stopAndDrain()
+      assert.equal(GenerationQueueModel.readCancelState(orphan)?.providerSubmitState, delayed ? 'orphan_suspected' : 'cancel_confirmed')
+      if (delayed === 'get /queue') await GenerationQueueService.requestCancellation(queued)
+    }
+    assert.deepEqual(aborted, ['get /queue', 'get /queue', 'post /queue', 'post /interrupt'])
+  })
+
+  await t.test('shutdown waits for the in-flight orphan cancellation to be saved', async (s) => {
+    const orphan = { ...job, status: 'cancelled', assigned_server_id: serverId, provider_submit_state: 'orphan_suspected' } as const
+    const [id, next] = GenerationQueueModel.createMany([orphan, orphan])
+    const response = Promise.withResolvers<{ deleted: boolean }>()
+    const cancel = s.mock.method(ComfyUIService.prototype, 'cancelPrompt', () => response.promise)
+    GenerationQueueService.start()
+    await setImmediate()
+    let drained = false
+    const draining = GenerationQueueService.stopAndDrain().then(() => { drained = true })
+    await setImmediate()
+    const drainedBeforeSave = drained
+    response.resolve({ deleted: true })
+    await draining
+    assert.equal(cancel.mock.callCount(), 1)
+    assert.equal(drainedBeforeSave, false)
+    assert.equal(GenerationQueueModel.readCancelState(id)?.providerSubmitState, 'cancel_confirmed')
+    assert.equal(GenerationQueueModel.readCancelState(next)?.providerSubmitState, 'orphan_suspected')
   })
 })

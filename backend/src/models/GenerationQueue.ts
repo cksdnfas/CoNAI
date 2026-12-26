@@ -594,6 +594,15 @@ export class GenerationQueueModel {
     `).iterate() as Iterable<GenerationQueueRoutingJobRecord & { total: number }>
   }
 
+  /** Running jobs include cancellations still waiting for their owner or the stale sweeper. */
+  static hasActiveJobs() {
+    return Boolean(getUserSettingsDb().prepare(`
+      SELECT 1 FROM generation_queue_jobs
+      WHERE status IN ('queued', 'dispatching', 'running')
+      LIMIT 1
+    `).get())
+  }
+
   /** Check whether a queued ComfyUI job exists without hydrating queue rows. */
   static hasQueuedComfyJob() {
     const db = getUserSettingsDb()

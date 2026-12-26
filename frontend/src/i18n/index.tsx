@@ -9,7 +9,7 @@ import {
   type PropsWithChildren,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { getRuntimeLanguageSettings } from '@/lib/api-settings'
+import { getRuntimeLanguageSettings, RUNTIME_LANGUAGE_SETTINGS_QUERY_KEY } from '@/lib/api-settings'
 import type { GeneralSettings } from '@conai/shared'
 import { authCatalog } from './resources/auth'
 import { shellCatalog } from './resources/shell'
@@ -221,7 +221,7 @@ export function I18nProvider({ children, catalog = DEFAULT_CATALOG }: PropsWithC
   const storedDefaultLanguage = useMemo(() => readStoredDefaultLanguage(), [])
   const [languageOverride, setLanguageOverrideState] = useState<AppLanguage | null>(() => readStoredValue(LANGUAGE_OVERRIDE_STORAGE_KEY))
   const settingsQuery = useQuery({
-    queryKey: ['runtime-language-settings'],
+    queryKey: RUNTIME_LANGUAGE_SETTINGS_QUERY_KEY,
     queryFn: getRuntimeLanguageSettings,
     retry: false,
     staleTime: 30_000,

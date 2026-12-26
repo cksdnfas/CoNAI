@@ -1,7 +1,6 @@
 import { db } from '../database/init';
 import { logger } from '../utils/logger';
 import { MetadataExtractor } from './metadata';
-import { settingsService } from './settingsService';
 import path from 'path';
 import { QueryCacheService } from './QueryCacheService';
 import { PromptCollectionService } from './promptCollectionService';

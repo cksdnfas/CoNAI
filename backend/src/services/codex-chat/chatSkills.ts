@@ -1,6 +1,6 @@
 import {
   CHAT_PROFILE_DEFAULTS, CHAT_SKILL_LIMITS, CHAT_SKILL_VERSIONS_KEPT, normalizeSkillSectionPath, rawTokenEstimate, skillSectionGroup, skillSectionPathKey,
-  type ChatSkillSectionChange, type ChatSkillSectionFields,
+  type ChatSkillSectionFields,
 } from '@conai/shared'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
 import { chatProfileOrderSql } from './chatProfileOrder'

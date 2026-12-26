@@ -274,7 +274,7 @@ ComfyUI 시드(`seed`·`noise_seed`, 그리고 입력 이름과 무관하게 `ro
 | Tool | 주요 인자와 결과 | 도구 범위 |
 | --- | --- | --- |
 | `list_workflow_schedules` | 선택 `workflow_id`. 예약의 상태·시점·다음 실행·입력값과 `revision`·`workflow_version`(최대 200개) | `read` |
-| `list_chat_routines` | 관리자 전용. 루틴의 대상 캐릭터·방, 일정, 활성 상태, 다음 실행, 마지막 결과, `revision` | `configure` |
+| `list_chat_routines` | 관리자 전용. 대상·일정·상태·실행 결과·지시 발췌·원문 기준 `revision`을 ID 오름차순 배열로 최대 50개 반환합니다. 인자 없이 시작해 50건이거나 출력이 잘리면 마지막으로 온전히 읽은 ID를 `after`에 넣으세요. 지시문 전체는 `id`만 지정하세요. | `configure` |
 | `propose_automation` | 채팅 전용. `workflow_schedule`(create·update·pause·resume·delete) 또는 `chat_routine`(create·update·toggle·delete·run_now, 관리자). 목록의 `revision`을 `expected_revision`으로 전달. 결과는 `proposalId` | `organize` |
 
 - 카드 적용 때 화면 작업 권한을 다시 확인하고, 조회 뒤 예약·워크플로·루틴이 바뀌었거나 이미 적용·무시한 카드면 409로 거절합니다. 그때는 다시 조회하고 새로 제안합니다.

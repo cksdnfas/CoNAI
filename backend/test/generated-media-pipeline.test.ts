@@ -122,8 +122,12 @@ test('generated previews precede enrichment and video copies preserve the origin
       assert.equal(state().status, 'processing');
       assert.equal(optimization.getPlaybackPath(hash), null);
       assert.deepEqual(fs.readFileSync(original), Buffer.alloc(128, 1));
+      events.length = 0;
       release();
       await waitFor(() => state().status === 'completed');
+      await waitFor(() => events.some((event) => event.name === 'media.changed'));
+      assert.deepEqual(events.filter((event) => event.name === 'media.changed').map((event) => event.payload),
+        [{ hashes: [hash], listChanged: true, playbackOnly: true }]);
       const playback = optimization.getPlaybackPath(hash);
       assert.ok(playback);
       assert.deepEqual(fs.readFileSync(playback), Buffer.alloc(32, 2));
@@ -141,6 +145,24 @@ test('generated previews precede enrichment and video copies preserve the origin
   };
   await t.test('optimization is detached, leased, and never replaces the generated original', () => checkOptimization('generated'));
   await t.test('upload optimization creates a playback copy and preserves the uploaded original', () => checkOptimization('upload'));
+
+  await t.test('a playback-only notice keeps the full refresh when mixed with a list change or too large to list', async () => {
+    const { MediaPostprocessVisibilityService: visibility } = await import('../src/services/mediaPostprocessVisibilityService');
+    const playback = { listChanged: true, playbackOnly: true };
+    const publish = async (notify: () => void) => {
+      events.length = 0;
+      notify();
+      await new Promise((resolve) => setImmediate(resolve));
+      return events.filter((event) => event.name === 'media.changed').map((event) => event.payload);
+    };
+    assert.deepEqual(await publish(() => {
+      visibility.notifyLibraryMediaChanged(['aa'], playback);
+      visibility.notifyLibraryMediaChanged(['bb'], { listChanged: true });
+      visibility.notifyLibraryMediaChanged(['cc'], playback);
+    }), [{ hashes: ['aa', 'bb', 'cc'], listChanged: true }]);
+    assert.deepEqual(await publish(() => visibility.notifyLibraryMediaChanged(Array.from({ length: 101 }, (_, index) => `h${index}`), playback)),
+      [{ hashes: [], listChanged: true }]);
+  });
 
   await t.test('an interrupted video job resumes and encoding failure never removes its original', async () => {
     const hash = 'c9'.repeat(32);

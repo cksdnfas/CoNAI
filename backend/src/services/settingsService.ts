@@ -19,7 +19,6 @@ import {
   VideoOptimizationSettings,
   TaggerModel,
   TaggerModelInfo,
-  SupportedLanguage,
 } from '@conai/shared';
 import { cleanupUnusedAppearanceFontFiles } from './appearanceFontAssetService';
 import { applyAppTimeZone } from './appTimeZone';
@@ -30,7 +29,6 @@ import {
   hasMissingSettingsFields,
   mergeLoadedSettingsWithDefaults,
   normalizeLlmSettings,
-  readRawSettingsFile,
   writeSettingsFile,
 } from './settingsServiceStorage';
 import {

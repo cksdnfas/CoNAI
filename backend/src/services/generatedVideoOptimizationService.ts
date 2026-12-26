@@ -213,7 +213,8 @@ export class GeneratedVideoOptimizationService {
       }
       QueryCacheService.invalidateMetadataCache(job.composite_hash);
       QueryCacheService.scheduleGalleryCacheInvalidation();
-      MediaPostprocessVisibilityService.notifyLibraryMediaChanged([job.composite_hash], { listChanged: true });
+      // listChanged stays set for clients that predate playbackOnly.
+      MediaPostprocessVisibilityService.notifyLibraryMediaChanged([job.composite_hash], { listChanged: true, playbackOnly: true });
       MediaPostprocessVisibilityService.publishLinkedGenerationHistoryEvents([job.composite_hash]);
     } catch (error) {
       await fs.promises.unlink(outputPath).catch(() => undefined);

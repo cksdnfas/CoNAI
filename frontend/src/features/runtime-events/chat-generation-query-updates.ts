@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query'
+import { hashKey, type QueryClient } from '@tanstack/react-query'
 import type { RuntimeStreamStatus } from './runtime-event-fallback'
 import { codexChatHistoryQueryKey, codexChatMediaQueryKey, codexChatThreadQueryKey } from '../codex-chat/codex-chat-context'
 
@@ -26,15 +26,23 @@ export function refreshChatGenerationQueries(queryClient: QueryClient, result: C
 }
 
 /** Initial requests also need cancellation: they may have read before the event. */
-export function refreshRuntimeQueryKeys(queryClient: QueryClient, keys: readonly (readonly unknown[])[]) {
-  const unique = new Map(keys.map(key => [JSON.stringify(key), key]))
-  return Promise.all([...unique.values()].map(async (queryKey) => {
-    const state = queryClient.getQueryState(queryKey)
-    // React Query normally reuses an initial in-flight request with no cached data. That request may have read
-    // the old status before this event: cancel it explicitly so the first render cannot miss the completion.
-    if (state?.fetchStatus === 'fetching' && state.data === undefined) {
-      await queryClient.cancelQueries({ queryKey, exact: true })
-    }
-    await queryClient.invalidateQueries({ queryKey, refetchType: 'active' })
-  }))
+export async function refreshRuntimeQueryKeys(queryClient: QueryClient, keys: readonly (readonly unknown[])[]) {
+  const unique = new Map(keys.map(key => [hashKey(key), key]))
+  // React Query normally reuses an initial in-flight request with no cached data. That request may have read
+  // the old status before this event: cancel it explicitly so the first render cannot miss the completion.
+  const initialReads = new Set([...unique].filter(([, key]) => {
+    const state = queryClient.getQueryState(key)
+    return state?.fetchStatus === 'fetching' && state.data === undefined
+  }).map(([hash]) => hash))
+  if (initialReads.size) {
+    await queryClient.cancelQueries({ predicate: ({ queryHash }) => initialReads.has(queryHash) })
+  }
+  // Look up each cached key's prefixes in one pass instead of scanning the whole cache once per refreshed key.
+  const roots = new Set(keys.map(key => key[0]))
+  const lengths = [...new Set(keys.map(key => key.length))]
+  await queryClient.invalidateQueries({
+    predicate: ({ queryKey }) => roots.has(queryKey[0])
+      && lengths.some(length => queryKey.length >= length && unique.has(hashKey(queryKey.slice(0, length)))),
+    refetchType: 'active',
+  })
 }

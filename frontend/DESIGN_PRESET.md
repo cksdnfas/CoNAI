@@ -198,7 +198,8 @@ Do not turn every observed combination into a new variant. Keep existing API def
 - Text, Heading, Badge and Chip allow content wrapping/truncation (`truncate`, `line-clamp-*`, `whitespace-*`,
   `break-*`) and tabular numerals. Content length is caller-owned; colour, weight and scale are not.
 - Button/IconButton and form controls allow wrapping/truncation, tabular numerals and the exact editor interaction
-  hooks `nodrag`, `nopan`, `nowheel`, `nokey`. Hooks change event routing, not appearance. They do not allow `font-*`,
+  hooks `nodrag`, `nopan` (`nowheel` and `nokey` stay internal to primitives and raw elements, allow-listed only in
+  `no-unknown-classes`). Hooks change event routing, not appearance. They do not allow `font-*`,
   fills, radii or padding. Contracts are last-match-wins, not additive.
 - Panel, Inset, PopoverContent, AnchoredPopup, TabsContent and Alert title/description allow only scale `gap-*` /
   `space-x-*` / `space-y-*` beyond layout. These containers host caller-owned child arrangements; surface and

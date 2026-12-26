@@ -36,6 +36,7 @@ import type {
 } from '../types/generationQueue'
 
 const DISPATCH_INTERVAL_MS = 3000
+const IDLE_DISPATCH_INTERVAL_MS = 30_000
 const COMFY_DISPATCH_CANDIDATE_OVERFETCH_PER_SLOT = 24
 const COMFY_DISPATCH_CANDIDATE_BATCH_LIMIT = 240
 const NAI_WORKER_KEY = 'novelai'
@@ -54,11 +55,9 @@ const COMFY_UNREACHABLE_BACKOFF_MS = 30_000
 const COMFY_EARLY_RELEASE_POSTPROCESS_LIMIT = 2
 
 export class GenerationQueueService {
-  private static started = false
-  private static dispatcherHandle: ReturnType<typeof setInterval> | null = null
+  private static lifecycle: AbortController | null = null
+  private static dispatcherHandle: ReturnType<typeof setTimeout> | null = null
   private static dispatchTickScheduled = false
-  private static dispatchTickRunning = false
-  private static dispatchTickPending = false
   private static activeWorkerKeys = new Set<string>()
   /** ComfyUI jobs that released their server slot early and are still saving outputs. */
   private static postProcessingJobIds = new Set<number>()
@@ -67,22 +66,20 @@ export class GenerationQueueService {
   private static serviceThrottle = new QueueServiceThrottle()
   private static comfyDispatchSkipStateByServerId = new Map<number, 'unreachable' | 'busy'>()
   private static comfyUnreachableUntilByServerId = new Map<number, number>()
-  private static comfyDispatchRunning = false
+  private static comfyDispatch: Promise<void> | null = null
   private static comfyDispatchPending = false
   private static orphanReconcileHandle: ReturnType<typeof setInterval> | null = null
+  private static orphanReconcile: Promise<unknown> | null = null
   private static orphanInputSweep: Promise<void> | null = null
 
   /** Start queue recovery hooks and dispatcher once per process. */
   static start() {
-    if (this.started) {
+    if (this.lifecycle) {
       return false
     }
 
     const recovery = this.recoverInterruptedJobs()
-    this.started = true
-    this.dispatcherHandle = setInterval(() => {
-      this.requestDispatch()
-    }, DISPATCH_INTERVAL_MS)
+    this.lifecycle = new AbortController()
     // Phase 2: 상류 orphan 정리. 이게 돌아야 orphan 프롬프트가 is_idle 판정을 막아 큐를 세우는 일이 풀린다.
     this.orphanReconcileHandle = setInterval(() => {
       this.runOrphanReconcile()
@@ -101,16 +98,15 @@ export class GenerationQueueService {
 
   /** Stop queue service lifecycle hooks. */
   static stop() {
-    if (!this.started) {
+    if (!this.lifecycle) {
       return false
     }
 
-    this.started = false
+    this.lifecycle.abort()
+    this.lifecycle = null
     this.dispatchTickScheduled = false
-    this.dispatchTickRunning = false
-    this.dispatchTickPending = false
     if (this.dispatcherHandle) {
-      clearInterval(this.dispatcherHandle)
+      clearTimeout(this.dispatcherHandle)
       this.dispatcherHandle = null
     }
     if (this.orphanReconcileHandle) {
@@ -133,7 +129,7 @@ export class GenerationQueueService {
   /** Stop accepting work, cancel owned workers, and keep the DB open until they settle. */
   static async stopAndDrain() {
     const stopped = this.stop()
-    await this.orphanInputSweep
+    await Promise.all([this.comfyDispatch, this.orphanReconcile, this.orphanInputSweep])
     // Early-released ComfyUI jobs left activeWorkerKeys but still write to the DB while saving outputs.
     while (this.activeWorkerKeys.size > 0 || this.postProcessingJobIds.size > 0) {
       await new Promise<void>((resolve) => setTimeout(resolve, 25))
@@ -163,48 +159,42 @@ export class GenerationQueueService {
   }
 
   private static runOrphanReconcile() {
-    void reconcileOrphanedProviderJobs().catch((error) => {
+    const signal = this.lifecycle?.signal
+    if (!signal || this.orphanReconcile) return
+    this.orphanReconcile = reconcileOrphanedProviderJobs(undefined, signal).catch((error) => {
       console.error('❌ Generation queue orphan reconcile failed:', error)
+    }).finally(() => {
+      this.orphanReconcile = null
+      // A restart during cancellation must not send a second request for the same prompt.
+      if (signal.aborted && this.lifecycle) this.runOrphanReconcile()
     })
   }
 
   /** Schedule one dispatcher pass without waiting for the next poll interval. */
   static requestDispatch() {
-    if (!this.started) {
-      return false
-    }
-
-    if (this.dispatchTickScheduled || this.dispatchTickRunning) {
-      this.dispatchTickPending = true
-      return false
-    }
+    const signal = this.lifecycle?.signal
+    if (!signal || this.dispatchTickScheduled) return false
 
     this.dispatchTickScheduled = true
     queueMicrotask(() => {
+      if (signal.aborted) return
       this.dispatchTickScheduled = false
-      this.runDispatchTick().catch((error) => {
+      let delay = DISPATCH_INTERVAL_MS
+      try {
+        if (this.activeWorkerKeys.size || this.postProcessingJobIds.size || GenerationQueueModel.hasActiveJobs()) {
+          this.dispatchTick()
+        } else {
+          delay = IDLE_DISPATCH_INTERVAL_MS
+        }
+      } catch (error) {
         console.error('❌ Generation queue dispatch tick failed:', error)
-      })
+      }
+      if (signal.aborted) return
+      if (this.dispatcherHandle) clearTimeout(this.dispatcherHandle)
+      this.dispatcherHandle = setTimeout(() => this.requestDispatch(), delay)
     })
 
     return true
-  }
-
-  private static async runDispatchTick() {
-    if (!this.started || this.dispatchTickRunning) {
-      return
-    }
-
-    this.dispatchTickRunning = true
-    try {
-      await this.dispatchTick()
-    } finally {
-      this.dispatchTickRunning = false
-      if (this.started && this.dispatchTickPending) {
-        this.dispatchTickPending = false
-        this.requestDispatch()
-      }
-    }
   }
 
   static attemptUpstreamCancellation(jobId: number, options?: QueueUpstreamCancellationOptions) {
@@ -244,21 +234,18 @@ export class GenerationQueueService {
     const flagged = GenerationQueueModel.findListRecordById(jobId) ?? latest
     // E4: "취소 요청 접수" 이벤트다. 확정(terminal)은 워커/스위퍼가 별도 E1 이벤트로 알린다.
     publishQueueJobEvent('queue.job.cancel-requested', flagged, { previousStatus: latest.status })
+    this.requestDispatch()
 
     if (TERMINAL_QUEUE_STATUSES.includes(flagged.status)) {
-      this.requestDispatch()
       return flagged
     }
 
     // CR-2: `queued` 는 claim 가드가 재클레임을 막아 주므로 라우트가 바로 확정해도 안전하다.
     if (flagged.status === 'queued') {
       try {
-        const updated = this.transitionJob(jobId, 'cancelled', {
+        return this.transitionJob(jobId, 'cancelled', {
           expectedCurrentStatuses: ['queued'],
         })
-
-        this.requestDispatch()
-        return updated
       } catch (transitionError) {
         // 플래그 세팅과 확정 사이에 다른 프로세스가 claim 했다면 워커 확정 경로로 넘어간다.
         console.warn(`⚠️ Queue job ${jobId} left the queued state before cancellation could be finalized:`, transitionError)
@@ -695,11 +682,7 @@ export class GenerationQueueService {
     return recoveryTransaction()
   }
 
-  private static async dispatchTick() {
-    if (!this.started) {
-      return
-    }
-
+  private static dispatchTick() {
     try {
       this.finalizeAbandonedCancellations()
     } catch (error) {
@@ -715,19 +698,20 @@ export class GenerationQueueService {
   }
 
   private static requestComfyDispatch() {
-    if (this.comfyDispatchRunning) {
+    const signal = this.lifecycle?.signal
+    if (!signal) return
+    if (this.comfyDispatch) {
       this.comfyDispatchPending = true
       return
     }
 
-    this.comfyDispatchRunning = true
-    void this.tryStartComfyWorkers()
+    this.comfyDispatch = this.tryStartComfyWorkers(signal)
       .catch((error) => {
         console.error('❌ ComfyUI queue dispatch failed:', error)
       })
       .finally(() => {
-        this.comfyDispatchRunning = false
-        if (this.started && this.comfyDispatchPending) {
+        this.comfyDispatch = null
+        if (this.comfyDispatchPending) {
           this.comfyDispatchPending = false
           this.requestComfyDispatch()
         }
@@ -808,9 +792,9 @@ export class GenerationQueueService {
     return this.getActiveWorkerCountForPrefix(`comfyui:${serverId}`)
   }
 
-  private static async tryStartComfyWorkers(): Promise<void> {
+  private static async tryStartComfyWorkers(signal: AbortSignal): Promise<void> {
     // No queued ComfyUI work: nothing to probe servers for.
-    if (!this.started || !GenerationQueueModel.hasQueuedComfyJob()) {
+    if (!GenerationQueueModel.hasQueuedComfyJob()) {
       return
     }
 
@@ -829,7 +813,8 @@ export class GenerationQueueService {
     const now = Date.now()
     const probeableServers = serversWithLocalCapacity.filter((server) => server.backend_type !== 'modal'
       && (this.comfyUnreachableUntilByServerId.get(server.id) ?? 0) <= now)
-    const runtimeStatuses = await getComfyUIServerRuntimeStatuses(probeableServers)
+    const runtimeStatuses = await getComfyUIServerRuntimeStatuses(probeableServers, signal)
+    if (signal.aborted) return
     const statusByServerId = new Map(runtimeStatuses.map((status) => [status.server_id, status]))
     const dispatchableServers: Array<{ server: ComfyUIServerRecord; availableSlots: number }> = []
 
@@ -883,6 +868,7 @@ export class GenerationQueueService {
       }
 
       await this.failJobIfActive(job.id, new Error(`No active linked ComfyUI server matches this job target for workflow ${job.workflow_id ?? 'unknown'}`))
+      if (signal.aborted) return
       failedJobIds.add(job.id)
     }
 
@@ -928,6 +914,7 @@ export class GenerationQueueService {
       }
 
       await this.failJobIfActive(job.id, new Error(`No active linked ComfyUI server matches this job target for workflow ${job.workflow_id ?? 'unknown'}`))
+      if (signal.aborted) return
       failedJobIds.add(job.id)
     }
 

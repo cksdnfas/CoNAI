@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button'
 import { ErrorState } from '@/components/ui/error-state'
 import { EmptyState } from '@/components/ui/empty-state'
 import { useSnackbar } from '@/components/ui/snackbar-context'
-import { reextractAllImageMetadata, updateFileNamingSettings, updateGenerationThrottleSettings, updateImageSaveSettings, updateMetadataSettings, updateThumbnailSettings, updateVideoOptimizationSettings, type MetadataReextractAllResult } from '@/lib/api-settings'
+import { reextractAllImageMetadata, RUNTIME_LANGUAGE_SETTINGS_QUERY_KEY, updateFileNamingSettings, updateGenerationThrottleSettings, updateImageSaveSettings, updateMetadataSettings, updateThumbnailSettings, updateVideoOptimizationSettings, type MetadataReextractAllResult } from '@/lib/api-settings'
 import { useRuntimeJobAction } from '@/lib/use-runtime-job'
 import { getAppSettings, SERVER_TIME_ZONE_QUERY_KEY, updateGeneralSettings } from '@/lib/api-settings-general'
 import { getPostsSettings, updatePostsSettings } from '@/lib/api-posts'
@@ -201,8 +201,7 @@ export function SettingsPage() {
   const syncSettingsCache = (nextSettings: AppSettingsRecord) => {
     queryClient.setQueryData(['app-settings'], nextSettings)
     queryClient.setQueryData(GLOBAL_APPEARANCE_QUERY_KEY, nextSettings.appearance)
-    queryClient.setQueryData(['runtime-appearance-settings'], nextSettings.appearance)
-    queryClient.setQueryData(['runtime-appearance'], nextSettings.appearance)
+    queryClient.setQueryData(RUNTIME_LANGUAGE_SETTINGS_QUERY_KEY, { general: { language: nextSettings.general.language } })
     queryClient.setQueryData(HEADER_NAVIGATION_QUERY_KEY, { items: nextSettings.general.headerNavigation, order: nextSettings.general.headerNavigationOrder })
     queryClient.setQueryData(['runtime-generation-history-settings'], {
       applyRatingSafetyToGenerationHistory: nextSettings.general.applyRatingSafetyToGenerationHistory,

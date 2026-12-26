@@ -16,7 +16,7 @@ import { useI18n } from '@/i18n'
 import { AuthRequestError, createGuestAccount, loginLocalAccount, type AuthMutationRecord } from '@/lib/api-auth'
 import { AuthPanel, AuthScreen, AuthScreenPlaceholder } from './auth-screen'
 import { LanguageSwitch } from './language-switch'
-import { AUTH_STATUS_QUERY_KEY, useAuthStatusQuery } from './use-auth-status-query'
+import { replaceAuthSession, useAuthStatusQuery } from './use-auth-status-query'
 
 /** Marks a guest signup whose account was created but whose follow-up sign-in failed. */
 class GuestSignInAfterCreateError extends Error {
@@ -69,9 +69,7 @@ export function LoginPage() {
   }
 
   const applyAuthenticatedSession = async (result: AuthMutationRecord, fallbackUsername: string) => {
-    await queryClient.cancelQueries()
-    queryClient.clear()
-    queryClient.setQueryData(AUTH_STATUS_QUERY_KEY, {
+    await replaceAuthSession(queryClient, {
       hasCredentials: true,
       authenticated: true,
       username: result.username ?? fallbackUsername,

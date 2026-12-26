@@ -1,9 +1,10 @@
-import type { ChatAttentionItem } from '@conai/shared'
+import type { ChatAttentionItem, ChatRoutineCursor, ChatRoutineSummary } from '@conai/shared'
 import { CHAT_ROUTINE_LIMITS, type ChatRoutine, type ChatRoutineInput, type ChatRoutineLastResult, type ChatRoutineScheduleType, type ChatRoutineStatus, type ChatRoutineTarget } from '@conai/shared'
 import { getUserSettingsDb } from '../../database/userSettingsDb'
 import { publishRuntimeEvent } from '../runtime-events/runtimeEventBus'
 import { resolveAutomationRunAs } from '../automationRunAs'
 import { AutomationSwitch } from '../automationSwitch'
+import { nativeEditRevision } from '../nativeEditRevision'
 import { DEFAULT_SCHEDULE_TIMEZONE, followingRunAt, initialRunAt, parseDailyTime, resolveScheduleTimezone } from '../scheduleTiming'
 import { ChatProfileStore } from './chatProfiles'
 import { ChatWakeBusyError, ensureAutomationRoom, forgetAutomationRoom, wakeChatRoom, wakeFailure } from './chatRoomWake'
@@ -33,6 +34,12 @@ function toRoutine(row: RoutineRow): ChatRoutine {
   }
 }
 
+/** Bind reviewed edits to the full settings, independent of run bookkeeping. */
+export function chatRoutineRevision(routine: ChatRoutine) {
+  const { name, accountId, target, profileId, threadId, message, scheduleType, runAt, intervalMinutes, dailyTime, timezone, chainLimit, maxRunCount, status } = routine
+  return nativeEditRevision({ name, accountId, target, profileId, threadId: target === 'room' ? threadId : null, message, scheduleType, runAt, intervalMinutes, dailyTime, timezone, chainLimit, maxRunCount, status })
+}
+
 const roomKey = (id: number) => `routine:${id}`
 function announceRoutine(routineId: number, threadsChanged: boolean) {
   // A null account on an account-scoped event reaches administrators only.
@@ -49,31 +56,57 @@ function patchRoutine(id: number, patch: RoutinePatch) {
   announceRoutine(id, patch.thread_id !== undefined || patch.status === 'completed' || patch.status === 'active')
 }
 
+const routinePageSize = 50
+const routineTargets = `
+  p.name AS profileName, t.title AS roomTitle, t.kind AS roomKind, t.profile_id AS roomProfileId
+  FROM chat_routines r
+  LEFT JOIN llm_chat_profiles p ON p.id = r.profile_id
+  LEFT JOIN codex_chat_threads t ON t.id = r.thread_id`
+
 export const ChatRoutineStore = {
   /** One account's routines; `'all'` lists everyone's (administrators). */
-  list(accountId: number | null | 'all', threadId?: number) {
+  list(accountId: number | null | 'all', threadId?: number, range?: { after?: number; id?: number }) {
     type Target = { profileName: string | null; roomTitle: string | null; roomKind: 'direct' | 'group' | null; roomProfileId: number | null }
     const rows = getUserSettingsDb().prepare(`
-      SELECT r.*, p.name AS profileName, t.title AS roomTitle, t.kind AS roomKind, t.profile_id AS roomProfileId
-      FROM chat_routines r
-      LEFT JOIN llm_chat_profiles p ON p.id = r.profile_id
-      LEFT JOIN codex_chat_threads t ON t.id = r.thread_id
+      SELECT r.*, ${routineTargets}
       WHERE ${accountId === 'all' ? '1' : 'r.account_id IS ?'} ${threadId === undefined ? '' : 'AND r.thread_id = ?'}
-      ORDER BY r.id
-    `).iterate(...(accountId === 'all' ? [] : [accountId]), ...(threadId === undefined ? [] : [threadId])) as Iterable<RoutineRow & Target>
+      ${range ? (range.id === undefined ? 'AND r.id > ?' : 'AND r.id = ?') : ''}
+      ORDER BY r.id ${range ? 'LIMIT ?' : ''}
+    `).iterate(...(accountId === 'all' ? [] : [accountId]), ...(threadId === undefined ? [] : [threadId]),
+      ...(range ? [range.id ?? range.after ?? 0, routinePageSize] : [])) as Iterable<RoutineRow & Target>
     return Array.from(rows, row => ({ ...toRoutine(row), profileName: row.profileName, roomTitle: row.roomTitle, roomKind: row.roomKind, roomProfileId: row.roomProfileId }))
+  },
+  page(cursor: ChatRoutineCursor, preview: boolean) {
+    const db = getUserSettingsDb()
+    const reverse = 'before' in cursor
+    const items = db.prepare(`
+      SELECT r.id, r.name, r.account_id AS accountId, r.target, r.profile_id AS profileId, r.thread_id AS threadId,
+        ${preview ? 'substr(r.message, 1, 121) AS messagePreview, semantic_text_hash(r.message) AS messageHash,' : ''}
+        r.schedule_type AS scheduleType, r.run_at AS runAt,
+        r.interval_minutes AS intervalMinutes, r.daily_time AS dailyTime, r.timezone, r.chain_limit AS chainLimit,
+        r.max_run_count AS maxRunCount, r.run_count AS runCount, r.status, r.stop_reason AS stopReason,
+        r.next_run_at AS nextRunAt, r.last_result AS lastResult, r.last_error AS lastError, r.updated_at AS updatedAt,
+        ${routineTargets}
+      WHERE r.id ${reverse ? '<' : '>'} ? ORDER BY r.id ${reverse ? 'DESC' : 'ASC'} LIMIT ?
+    `).all(reverse ? cursor.before : cursor.after, routinePageSize) as Omit<ChatRoutineSummary, 'running' | 'accountName'>[]
+    if (reverse) items.reverse()
+    // Separate scalar queries let SQLite use the count and both ends of the primary key.
+    const { total, first, last, active } = db.prepare(`
+      SELECT (SELECT count(*) FROM chat_routines) AS total, (SELECT min(id) FROM chat_routines) AS first,
+        (SELECT max(id) FROM chat_routines) AS last, EXISTS(SELECT 1 FROM chat_routines WHERE status = 'active') AS active
+    `).get() as { total: number; first: number | null; last: number | null; active: number }
+    const start = items[0]?.id
+    const end = items[items.length - 1]?.id
+    return { items, total, hasActive: !!active, previousBefore: first !== null && start > first ? start : null, nextAfter: last !== null && end < last ? end : null }
   },
   find(id: number) {
     const row = getUserSettingsDb().prepare('SELECT * FROM chat_routines WHERE id = ?').get(id) as RoutineRow | undefined
     return row ? toRoutine(row) : null
   },
   due(nowIso: string) {
-    // Snapshot timings before the poll advances them. Only fire() needs the instruction and target.
     return getUserSettingsDb().prepare(`
-      SELECT id, schedule_type AS scheduleType, interval_minutes AS intervalMinutes, daily_time AS dailyTime,
-        timezone, next_run_at AS nextRunAt
-      FROM chat_routines WHERE status = 'active' AND next_run_at <= ? ORDER BY next_run_at, id
-    `).all(nowIso) as Array<Pick<ChatRoutine, 'id' | 'scheduleType' | 'intervalMinutes' | 'dailyTime' | 'timezone' | 'nextRunAt'>>
+      SELECT id FROM chat_routines WHERE status = 'active' AND next_run_at <= ? ORDER BY next_run_at, id
+    `).pluck().all(nowIso) as number[]
   },
   /** Only the marker for rooms on the administrator's current chat page. */
   markedThreads(threadIds: number[]) {
@@ -199,17 +232,32 @@ let polling = false
 let stopped = false
 const running = new Map<number, { controller: AbortController; finished: Promise<ChatRoutine | null> }>()
 
-/**
- * Record one failed run. A scheduled one-time routine has no next turn: it stops at once for the person to check what
- * the run already did. Any other routine stops after FAIL_LIMIT failures in a row.
- */
+function atRunLimit(runCount: number, maxRunCount: number | null) {
+  return maxRunCount !== null && runCount >= maxRunCount
+}
+
+function requireRemainingRuns(runCount: number, maxRunCount: number | null) {
+  if (atRunLimit(runCount, maxRunCount)) throw new CodexChatError('최대 실행 횟수를 이미 채웠어. 횟수를 늘려서 저장해줘.')
+}
+
+function runLimitStop(error: string | null): RoutinePatch {
+  if (error !== null) return { status: 'error_stopped', stop_reason: `최대 실행 횟수를 채웠어. 마지막 실행 실패: ${error}`, next_run_at: null }
+  return { status: 'completed', stop_reason: '최대 실행 횟수를 채웠어.', next_run_at: null }
+}
+
 function recordFailure(routine: ChatRoutine, message: string, startedAt: string | undefined, manual: boolean) {
   const failStreak = ((getUserSettingsDb().prepare('SELECT fail_streak FROM chat_routines WHERE id = ?').get(routine.id) as { fail_streak: number } | undefined)?.fail_streak ?? 0) + 1
+  const runCount = routine.runCount + 1
   const onceFailed = routine.scheduleType === 'once' && !manual
-  const stopped = onceFailed || failStreak >= FAIL_LIMIT
+  let stop: RoutinePatch = {}
+  if (onceFailed || failStreak >= FAIL_LIMIT) {
+    const reason = onceFailed ? `한 번 실행할 루틴이 실패해서 멈췄어. 실제 결과를 확인한 뒤 다시 실행해줘: ${message}` : `${FAIL_LIMIT}번 연속 실패해서 멈췄어: ${message}`
+    stop = { status: 'error_stopped', stop_reason: reason, next_run_at: null }
+  } else if (routine.scheduleType !== 'once' && atRunLimit(runCount, routine.maxRunCount)) {
+    stop = runLimitStop(message)
+  }
   return ChatRoutineStore.update(routine.id, {
-    last_result: 'failed', last_run_at: startedAt, last_error: message, fail_streak: failStreak, run_count: routine.runCount + 1,
-    ...(stopped ? { status: 'error_stopped' as const, stop_reason: onceFailed ? `한 번 실행할 루틴이 실패해서 멈췄어. 실제 결과를 확인한 뒤 다시 실행해줘: ${message}` : `${FAIL_LIMIT}번 연속 실패해서 멈췄어: ${message}`, next_run_at: null } : {}),
+    last_result: 'failed', last_run_at: startedAt, last_error: message, fail_streak: failStreak, run_count: runCount, ...stop,
   })
 }
 
@@ -256,10 +304,14 @@ async function runRoutine(routine: ChatRoutine, manual: boolean, signal: AbortSi
   }
 
   const runCount = routine.runCount + 1
-  const finished = (routine.scheduleType === 'once' && !manual) || (routine.maxRunCount !== null && runCount >= routine.maxRunCount)
+  let stop: RoutinePatch = {}
+  if ((routine.scheduleType === 'once' && !manual) || atRunLimit(runCount, routine.maxRunCount)) {
+    stop = routine.scheduleType === 'once'
+      ? { status: 'completed', stop_reason: '한 번 실행하고 끝났어.', next_run_at: null }
+      : runLimitStop(null)
+  }
   return ChatRoutineStore.update(id, {
-    last_result: 'ok', last_run_at: startedAt, last_error: null, fail_streak: 0, run_count: runCount,
-    ...(finished ? { status: 'completed' as const, stop_reason: routine.scheduleType === 'once' ? '한 번 실행하고 끝났어.' : '최대 실행 횟수를 채웠어.', next_run_at: null } : {}),
+    last_result: 'ok', last_run_at: startedAt, last_error: null, fail_streak: 0, run_count: runCount, ...stop,
   })
 }
 
@@ -316,14 +368,10 @@ export const ChatRoutineRunner = {
     try {
       // The stop-everything switch: due routines wait until it is off again.
       if (AutomationSwitch.isPaused()) return
-      for (const routine of ChatRoutineStore.due(now.toISOString())) {
+      for (const id of ChatRoutineStore.due(now.toISOString())) {
         if (stopped) break
-        if (running.has(routine.id)) continue
-        // The next due time is taken before the wake starts, so a slow answer cannot make the routine fire again.
-        const next = followingRunAt(routine, routine.nextRunAt, now)
-        patchRoutine(routine.id, { next_run_at: next })
-        void ChatRoutineRunner.fire(routine.id)?.catch((error: unknown) => {
-          console.warn(`[chat-routine] routine ${routine.id} failed:`, error instanceof Error ? error.message : error)
+        void ChatRoutineRunner.fire(id, { pollTime: now })?.catch((error: unknown) => {
+          console.warn(`[chat-routine] routine ${id} failed:`, error instanceof Error ? error.message : error)
         })
       }
     } catch (error) {
@@ -334,14 +382,21 @@ export const ChatRoutineRunner = {
   },
 
   /**
-   * Claim the routine synchronously, so "run now" acknowledges only an admitted wake. Missing or already running:
-   * null. Otherwise its promise settles after the outcome is stored. A manual run does not consume a one-time schedule.
+   * Claim synchronously, returning null for a rejected run. A manual run does not consume a one-time schedule.
    */
-  fire(id: number, options: { manual?: boolean } = {}) {
+  fire(id: number, options: { manual?: boolean; pollTime?: Date } = {}) {
     if (stopped) throw new CodexChatError('서버가 종료 중이라 루틴을 실행할 수 없어.', 503)
     if (running.has(id)) return null
     const routine = ChatRoutineStore.find(id)
     if (!routine) return null
+    if (!options.manual) {
+      if (routine.scheduleType !== 'once' && atRunLimit(routine.runCount, routine.maxRunCount)) {
+        if (routine.status === 'active') patchRoutine(id, runLimitStop(routine.lastResult === 'failed' ? routine.lastError : null))
+        return null
+      }
+      // Advance only an admitted schedule, before the wake can start.
+      if (options.pollTime) patchRoutine(id, { next_run_at: followingRunAt(routine, routine.nextRunAt, options.pollTime) })
+    }
     const controller = new AbortController()
     const finished = Promise.resolve().then(() => runRoutine(routine, options.manual === true, controller.signal)).finally(() => running.delete(id))
     running.set(id, { controller, finished })
@@ -362,9 +417,13 @@ export function saveChatRoutine(id: number | null, body: Record<string, any> | u
   const existing = id === null ? null : ChatRoutineStore.find(id)
   if (id !== null && !existing) throw new CodexChatError('루틴을 찾을 수 없어.', 404)
   if (id !== null && ChatRoutineRunner.isRunning(id)) throw new CodexChatError('루틴이 실행 중이야. 끝나면 다시 저장해줘.', 409)
-  // The editors send no time zone: a save without one keeps the routine's own.
-  const values = normalizeChatRoutineInput(existing ? { ...body, timezone: body?.timezone ?? existing.timezone } : body ?? {}, accountId)
+  // Omitted settings keep the existing time zone and repeat limit. An explicit null clears the limit.
+  const values = normalizeChatRoutineInput(existing ? {
+    ...body, timezone: body?.timezone ?? existing.timezone,
+    maxRunCount: body?.maxRunCount === undefined && body?.scheduleType !== 'once' ? existing.maxRunCount : body?.maxRunCount,
+  } : body ?? {}, accountId)
   const active = existing && body?.active === undefined ? existing.status === 'active' : body?.active !== false
+  if (active && existing && values.schedule_type !== 'once') requireRemainingRuns(existing.runCount, values.max_run_count)
   const nextRunAt = active ? chatRoutineFirstRunAt({ scheduleType: values.schedule_type, runAt: values.run_at, intervalMinutes: values.interval_minutes, dailyTime: values.daily_time, timezone: values.timezone }) : null
   if (!existing) return ChatRoutineStore.create({ ...values, status: active ? 'active' : 'paused', next_run_at: nextRunAt, stop_reason: active ? null : '꺼진 채로 만들었어.' })
   // A dedicated room belongs to one character of one account; a different one gets a new room on the next run.
@@ -382,8 +441,7 @@ export function setChatRoutineActive(id: number, active: boolean) {
   if (!active) return ChatRoutineStore.update(id, { status: 'paused', stop_reason: '꺼 뒀어.', next_run_at: null })
   const routine = ChatRoutineStore.find(id)
   if (!routine) throw new CodexChatError('루틴을 찾을 수 없어.', 404)
-  // A routine at its run limit would stop again after one more run: the limit is raised first.
-  if (routine.maxRunCount !== null && routine.runCount >= routine.maxRunCount) throw new CodexChatError('최대 실행 횟수를 이미 채웠어. 횟수를 늘려서 저장해줘.')
+  requireRemainingRuns(routine.runCount, routine.maxRunCount)
   const nextRunAt = chatRoutineFirstRunAt(routine)
   if (!nextRunAt) throw new CodexChatError('다음 실행 시각이 없어. 시각을 고쳐서 저장해줘.')
   return ChatRoutineStore.update(id, { status: 'active', stop_reason: null, next_run_at: nextRunAt, fail_streak: 0 })

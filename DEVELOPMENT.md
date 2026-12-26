@@ -28,7 +28,7 @@
 
 표시 블록·스킬·프로필·프로필 수정·캐릭터 라이브러리·그림 스타일 제안 카드의 저장은 [`chatPersistentProposals.ts`](backend/src/services/codex-chat/chatPersistentProposals.ts)가 `POST /api/chat-proposals/:id/apply`에서 처리한다. 도메인 저장·프로필 연결·저장 표시를 `user.db` 트랜잭션 하나로 커밋한 뒤 알린다. 그림 스타일만 이미지 복사가 비동기라 저장 커밋 직후에 표시한다. 편집 창에서 고쳐 저장한 카드는 기존 `/saved`를 쓴다.
 
-[채팅 목록](backend/src/routes/codex-chat.routes.ts)은 각 방의 `(thread_id, id)` 인덱스 끝에서 미리보기 한 건을 읽는다. 자동화 종류는 응답할 방만 조회하고 기본 방과 보관함 유무는 계정 전체에서 확인한다. [루틴](backend/src/services/codex-chat/chatRoutines.ts)은 일정만 먼저 읽고 실행할 때 지시문을 가져온다. [예약 실행](backend/src/services/graphWorkflowScheduleService.ts)은 ID·리비전·예정 시각만 모으고 실행 직전에 활성 상태와 세 값을 다시 대조하면서 워크플로 버전과 직전 실행 상태를 읽는다.
+[채팅 목록](backend/src/routes/codex-chat.routes.ts)은 각 방의 `(thread_id, id)` 인덱스 끝에서 미리보기 한 건을 읽는다. 자동화 종류는 응답할 방만 조회하고 기본 방과 보관함 유무는 계정 전체에서 확인한다. [루틴](backend/src/services/codex-chat/chatRoutines.ts)은 예약 시각이 된 ID만 모은다. 러너는 반복 루틴의 남은 횟수를 확인한 뒤 다음 시각을 저장하고 방을 깨운다. 성공·실패 모두 횟수에 포함하며 한도에 도달하면 다음 시각을 지운다. [예약 실행](backend/src/services/graphWorkflowScheduleService.ts)은 ID·리비전·예정 시각만 모으고 실행 직전에 활성 상태와 세 값을 다시 대조하면서 워크플로 버전과 직전 실행 상태를 읽는다.
 
 작업 큐의 예약 건수와 [예약 미리보기](backend/src/models/GraphWorkflowSchedule.ts)는 [예약 목록과 같은 열람 범위](backend/src/routes/graph-workflows/schedule-routes.ts)를 쓴다. 미리보기는 활성 우선으로 정렬하고 한 쪽에 필요한 일정과 워크플로 이름·버전만 20개씩 반환한다. [서버 상태 노드](backend/src/services/graph-workflow-executor/system-runtime-operations.ts)는 태그가 없으면 대기·배정 건수만 센다. 태그가 있으면 취소 요청을 제외하고 워크플로·요청 서버·태그가 같은 작업을 묶어 기존 서버 배정 규칙을 적용한다.
 
@@ -36,13 +36,17 @@
 
 채팅 작업 테이블의 진행·대기·확인 필요 부분 인덱스는 처음 접근할 때 기존 DB에도 생성된다. 완료 이벤트는 대기 행의 숫자·문자열 작업 ID를 구분하며, 누락된 이벤트의 1분 주기 확인과 재시작 복구도 같은 대기 인덱스를 사용한다. 루틴 화면과 MCP의 대상 이름은 목록에서 함께 읽고 HTTP는 실행 계정 이름을 일괄 조회한다. 채팅 목록은 관리자에게만 현재 방들의 `has_routine` 표시를 더한다.
 
+[관리자 루틴 목록](backend/src/routes/chat-routines.routes.ts)의 `GET /api/chat-routines/page`는 기본 키 범위에서 50건만 읽는다. 앞쪽은 역순 조회 뒤 뒤집어 항상 ID 오름차순이다. 편집 시 `GET /api/chat-routines/:id`로 원문을 읽는다. [페이지 제안과 자동 승인](backend/src/services/codex-chat/chatPageNativeActions.ts)은 현재 쪽 밖의 ID도 [MCP 제안](backend/src/services/codex-chat/chatAutomationProposals.ts)과 같은 `chatRoutineRevision`으로 묶는다. 카드 확인 시점과 수정·멈춤·재개·실행·삭제 직전에 이 값을 대조한다. 지시문 전체를 포함하고 실행 횟수와 실행 기록은 제외한다.
+
 홈은 첫 쪽의 확정 총건수를 사용하고 미확정일 때만 따로 조회한다. 삭제와 숨김 그룹 추가는 `removeImagesFromPages`로 첫 쪽의 합계를 함께 줄인다. 미디어 선택기는 최근 20쪽의 표시 항목 수로 자동 조회를 제한한다.
 
 게시판 목록과 첨부 창은 `nextPostPage`를 공유한다. 검색 순서가 고정된 경우 서버가 현재 공개 상태를 확인하기 전에 자른 범위만큼 이동한다. `refreshPostSearchIndex`는 글과 댓글의 누락된 색인을 ID 순서로 200개씩 복구하고 트랜잭션 사이에 취소를 확인한다.
 
 채팅 연결 파일 목차는 `FileStoreService.childNames`로 공용 직계 항목의 이름을 순회해 폴더와 파일을 각각 최대 8개만 보관한다. 목차·목록·컨텍스트 화면은 `childCounts`로 하위 항목 수를 묶어 조회한다. 플러그인 검토 창은 요청 ID로 최신 대기 상태를 찾고, 검토 취소와 실행 중단은 [공용 연결 목록](docs/GUIDE/PLUGIN_DEVELOPMENT.md#현재-공용-연결-목록)의 규칙을 따른다.
 
-`runtimeEventBus.ts`는 각 동기 구독자의 예외를 따로 기록한다. 한 구독자의 실패가 뒤의 캐시 무효화·작업 완료·SSE 알림을 막지 않으며, 반환된 구독 해제 함수는 보호 래퍼까지 제거한다.
+`runtimeEventBus.ts`는 각 동기 구독자의 예외를 따로 기록한다. 한 구독자의 실패가 뒤의 캐시 무효화·작업 완료·SSE 알림을 막지 않으며, 반환된 구독 해제 함수는 보호 래퍼까지 제거한다. 화면의 로그인·로그아웃은 [`replaceAuthSession`](frontend/src/features/auth/use-auth-status-query.ts)으로 이전 계정의 캐시를 지우고 인증 상태를 교체해 새로고침 없이 SSE 갱신을 잇는다. 공개 API로 읽는 공용 테마·기본 언어는 구독을 유지한 채 다시 읽는다. 권한과 서버 계약은 그대로이며 회귀는 [`runtime-event-queries.test.ts`](frontend/test/runtime-event-queries.test.ts)에 있다.
+
+자동화 전체 멈춤은 [`automationSwitch.ts`](backend/src/services/automationSwitch.ts)가 DB에 저장한 뒤 값이 실제로 바뀐 때만 `automation.switch.changed`(`graph-schedule` 토픽, `{ paused }`)를 로그인한 모든 계정에 보낸다. 화면은 이벤트나 저장 응답의 값을 캐시에 쓰지 않는다. [`refreshAutomationSwitch`](frontend/src/lib/api-chat-routines.ts)가 진행 중인 조회를 취소하고 다시 읽으므로 응답 순서가 뒤바뀌어도 마지막 조회가 남는다. 스트림의 첫 연결 때도 한 번 다시 읽고 재연결은 공용 재동기화를 따른다.
 
 워크플로 편집·삭제와 예약 일시정지·삭제는 `graphWorkflowScheduleService.ts`에서 관련 DB 변경을 한 트랜잭션으로 묶는다. 큐 취소 알림과 실행 중인 노드의 중단 요청은 커밋 뒤에만 보낸다. 그래프 폴더 생성 API(`POST /api/graph-workflows/folders`)에 `assign_to: { workflow_id, expected_revision }`를 주면 폴더 생성과 기존 워크플로의 위치 변경도 함께 커밋된다. 이 필드를 생략한 기존 요청은 폴더만 만든다.
 
@@ -56,11 +60,13 @@
 
 그래프 산출물 보존 정리는 진행 중인 Promise를 공유해 중복 실행하지 않는다. 종료 시 그래프 실행 큐가 멈춘 뒤 `drainGraphWorkflowOutputRetention()`이 예약 타이머와 진행 중인 정리를 마치고 나서 임시 파일·DB를 닫는다. ComfyUI 모델 썸네일 캐시는 서버 ID뿐 아니라 접속 주소도 키에 포함해 주소 변경 후 이전 서버의 이미지·없음 캐시를 재사용하지 않는다.
 
-영상 최적화와 `applyToUpload`가 켜져 있으면 업로드 영상도 생성 영상과 같은 백그라운드 큐에서 원본을 보존한 채 재생본을 만들고, 저장을 마치면 `media.changed` SSE로 화면을 갱신한다. 종료 시 `GeneratedVideoOptimizationService.stopAndDrain()`으로 주기 타이머와 새 작업 인수를 멈추고 진행 중인 재생본 저장을 기다린다. 생성 큐 종료 후, 임시 파일·DB 정리 전에 호출한다. 진행 중인 FFmpeg는 AbortSignal로 중단하고 그 행을 `pending`으로 되돌린다(시도 횟수 환원, `lease_until = 0`). 대기·중단된 작업은 DB에 남아 다음 시작에 이어지며 원본은 변경하지 않는다.
+영상 최적화와 `applyToUpload`가 켜져 있으면 업로드 영상도 생성 영상과 같은 백그라운드 큐에서 원본을 보존한 채 재생본을 만들고, 저장을 마치면 `media.changed` SSE(`playbackOnly: true`)로 알린다. 화면은 [`applyPlaybackCopies`](frontend/src/features/images/image-list-cache.ts)로 불러온 목록의 재생 주소만 바꾸고 목록·건수는 다시 읽지 않는다. 종료 시 `GeneratedVideoOptimizationService.stopAndDrain()`으로 주기 타이머와 새 작업 인수를 멈추고 진행 중인 재생본 저장을 기다린다. 생성 큐 종료 후, 임시 파일·DB 정리 전에 호출한다. 진행 중인 FFmpeg는 AbortSignal로 중단하고 그 행을 `pending`으로 되돌린다(시도 횟수 환원, `lease_until = 0`). 대기·중단된 작업은 DB에 남아 다음 시작에 이어지며 원본은 변경하지 않는다.
 
 파일 감시기의 `stopWatcher()`는 오류 복구 타이머와 진행 중인 재시작 신호를 취소한다. 파일·백업 감시기는 `watcherLifecycleUtils.restartWatcherAfterDelay()`를 공유하고, `stopAll()`은 재시작 대기 중이라 감시기 레지스트리에서 잠시 빠진 폴더도 포함하므로 종료·비활성화 뒤 지연 재시작이 감시기를 다시 열지 않는다.
 
-생성 큐의 `GenerationQueueService.stopAndDrain()`은 실행 중인 작업뿐 아니라 ComfyUI 서버 슬롯을 먼저 반환한 작업의 후처리(출력 저장)까지 기다린다. 후처리 중인 작업을 취소하면 로컬 저장만 멈춘다.
+생성 큐는 등록·완료·취소 시 즉시 배정을 시도한다. `GenerationQueueModel.hasActiveJobs()`는 상태 인덱스로 대기·배정·실행 중인 작업 한 건만 찾는다. 활성 작업이 없으면 30초마다 다시 확인하고, 있으면 기존 3초 주기를 유지한다.
+
+`GenerationQueueService.stopAndDrain()`은 배정용 ComfyUI 점유 조회와 백그라운드 복구의 조회·취소 요청을 중단하고 늦은 응답으로 작업을 배정하지 않는다. 확인된 취소 결과는 저장하고 미확인 건은 기존 `orphan_suspected`·`cancel_sent` 상태로 두어 다음 기동 때 다시 확인한다. 요청 정리, 미참조 입력 정리, 워커 종료와 서버 슬롯을 먼저 반환한 작업의 출력 저장까지 기다린다. 후처리 중인 작업을 취소하면 로컬 저장만 멈춘다.
 
 런타임 작업 종료는 `RuntimeJobRunner.shutdownAndDrain()`을 사용한다. 기존 중단 상태 기록·AbortSignal 전파에 더해 이 프로세스의 핸들러가 마지막 진행률 쓰기와 정리를 마칠 때까지 기다린 뒤 DB를 닫는다. 외부 API 연결 확인의 Civitai/OpenAI 호환/Ollama HTTP 경로는 공통 상태 검사로 응답 본문을 즉시 해제하며 모델 생성 요청을 하지 않는다.
 

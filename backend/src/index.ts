@@ -181,28 +181,7 @@ async function startServer() {
     // 7-11. Runtime side-effect services
     await startRuntimeSideEffectServices(isSafeSmokeMode);
 
-    const extractHost = (value?: string | null): string | undefined => {
-      if (!value || value.trim().length === 0) {
-        return undefined;
-      }
-
-      const trimmed = value.trim();
-
-      try {
-        const url = trimmed.includes('://') ? new URL(trimmed) : new URL(`http://${trimmed}`);
-        return url.hostname;
-      } catch (error) {
-        return trimmed.split(':')[0];
-      }
-    };
-
     const bindHost = process.env.BIND_ADDRESS || process.env.HOST || '0.0.0.0';
-    const displayHost =
-      process.env.PUBLIC_HOST ||
-      process.env.BACKEND_HOST ||
-      extractHost(process.env.PUBLIC_BASE_URL) ||
-      extractHost(process.env.BACKEND_ORIGIN) ||
-      'localhost';
 
     const printBanner = async (protocol: 'http' | 'https', extraLines: string[] = []) => {
       const innerWidth = 70;

@@ -6,7 +6,7 @@ import { buildRuntimeStatusError, buildUnprobedModalRuntimeStatus } from './runt
 /**
  * Collect runtime occupancy status for multiple ComfyUI servers in parallel.
  */
-export async function getComfyUIServerRuntimeStatuses(servers: ComfyUIServerRecord[]): Promise<ComfyUIServerRuntimeStatus[]> {
+export async function getComfyUIServerRuntimeStatuses(servers: ComfyUIServerRecord[], signal?: AbortSignal): Promise<ComfyUIServerRuntimeStatus[]> {
   const results = await Promise.allSettled(
     servers.map(async (server) => {
       if (server.backend_type === 'modal') {
@@ -17,7 +17,7 @@ export async function getComfyUIServerRuntimeStatuses(servers: ComfyUIServerReco
         backendType: server.backend_type,
         capacity: server.capacity,
       });
-      return comfyService.getRuntimeStatus(server);
+      return comfyService.getRuntimeStatus(server, signal);
     })
   );
 

@@ -1,8 +1,7 @@
 import sharp, { type Sharp } from 'sharp';
 import path from 'path';
 import fs from 'fs';
-import { ImageMetadata, AITool, LoRAModel } from '../types/image';
-import { ImageSimilarityService } from './imageSimilarity';
+import { ImageMetadata } from '../types/image';
 import { settingsService } from './settingsService';
 import { MetadataExtractor } from './metadata';
 import { logger } from '../utils/logger';

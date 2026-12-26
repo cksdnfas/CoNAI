@@ -1,10 +1,11 @@
 import { useSettingsRevision } from './use-settings-revision'
 import { useEffect, useRef, useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { updateAppearanceSettings, uploadAppearanceFont } from '@/lib/api-settings-appearance'
 import { buildApiUrl } from '@/lib/api-client'
 import { APP_ICON_SRC } from '@/lib/app-metadata'
 import { DEFAULT_APPEARANCE_SETTINGS, applyAppearanceTheme, extractAppearanceTheme } from '@/lib/appearance'
+import { GLOBAL_APPEARANCE_QUERY_KEY } from '@/lib/use-global-appearance-settings'
 import { buildAppearancePackage, restoreAppearancePackage } from '@/lib/appearance-package'
 import type { AppIconSource, AppearanceTabProps } from './components/appearance-tab.types'
 import type { AppearancePresetSlot, AppearanceSettings } from '@conai/shared'
@@ -46,6 +47,7 @@ export function useAppearanceSettingsTab({
   notifyError,
 }: UseAppearanceSettingsTabOptions): { tabProps: AppearanceTabProps; draftSection: SettingsDraftSection } {
   const { t } = useI18n()
+  const queryClient = useQueryClient()
   const [appearanceDraft, setAppearanceDraft] = useState<AppearanceSettings | null>(null)
   const [isLoadingAppIcon, setIsLoadingAppIcon] = useState(false)
   const [appIconSource, setAppIconSource] = useState<AppIconSource | null>(null)
@@ -88,6 +90,12 @@ export function useAppearanceSettingsTab({
 
     applyAppearanceTheme(savedAppearance)
   }, [effectiveAppearanceDraft, importPreview, isActive, savedAppearance])
+
+  // Leaving or signing out drops an unsaved preview; ThemeProvider only reapplies when the shared settings change.
+  useEffect(() => () => {
+    const shared = queryClient.getQueryData<AppearanceSettings>(GLOBAL_APPEARANCE_QUERY_KEY)
+    if (shared) applyAppearanceTheme(shared)
+  }, [queryClient])
 
   const appearanceMutation = useMutation({
     mutationFn: (patch: Partial<AppearanceSettings>) => updateAppearanceSettings(patch, draftRevision()),
