@@ -1,7 +1,7 @@
 {
     "server": {
-        "starting": "ComfyUI Image Manager バックエンドを起動中...",
-        "started": "ComfyUI Image Manager - サーバー実行中！",
+        "starting": "CoNAI バックエンドを起動中...",
+        "started": "CoNAI - サーバー実行中！",
         "access_urls": "アクセスURL:",
         "local": "ローカル",
         "network": "ネットワーク",

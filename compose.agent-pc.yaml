@@ -1,17 +1,16 @@
 # Optional isolated Agent PC (opencue/agenticbrowser + Chromium + KasmVNC + Streamable HTTP MCP).
 #
-# Overlay with production CoNAI:
-#   docker compose -f compose.yaml -f compose.agent-pc.yaml up -d --build
+# Add to an existing CoNAI project (keep its project name and Compose files):
+#   docker compose -f compose.yaml -f compose.agent-pc.yaml up -d --build --no-deps agent-pc
 # Overlay with QA CoNAI:
 #   docker compose -f compose.qa.yaml -f compose.agent-pc.yaml up -d --build --no-deps agent-pc
 # Standalone:
 #   docker compose -f compose.agent-pc.yaml up -d --build
 #
-# In CoNAI (Settings -> AI Connections -> External MCP):
-#   Transport:  HTTP (Streamable HTTP)
-#   URL:        http://agent-pc:8080/mcp   (or http://127.0.0.1:18080/mcp if CoNAI runs on the host)
-#   Header:     Authorization: Bearer <AGENT_PC_MCP_TOKEN>
-#   KasmVNC UI: http://127.0.0.1:6080/     (HTTP Basic Auth: AGENT_PC_VNC_USER / AGENT_PC_VNC_PASSWORD)
+# Enable Agent PC in Extensions -> Plugins. In Agent PC, choose Save and connect.
+# Same Docker network: http://agent-pc:8080/mcp and http://agent-pc:6080
+# CoNAI on the host:   http://127.0.0.1:18080/mcp and http://127.0.0.1:6080
+# See docs/GUIDE/DOCKER.md for credentials, port overrides and upgrades.
 services:
   agent-pc:
     image: conai-agent-pc:latest

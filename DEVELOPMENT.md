@@ -94,6 +94,10 @@
 
 ## 선택 설치 확장
 
+루트 `npm run dev`는 `predev`에서 shared와 백엔드의 `build:bundled-plugins`를 실행한다. 통합·Docker 빌드도 같은 백엔드 빌드 명령을 사용한다. 공식 패키지는 첫 동기화 시 꺼진 상태로 설치하고 갱신 시 사용 설정과 데이터를 보존한다. [에이전트 PC 컨테이너](compose.agent-pc.yaml)는 별도로 배포한다.
+
+[에이전트 PC 설정](backend/src/services/agentPcService.ts)과 [파일 전송](backend/src/services/agentPcFiles.ts)은 외부 MCP ID와 HTTP 주소가 모두 일치할 때만 저장된 인증 정보를 재사용한다. 화면 주소 변경은 비밀번호 재입력이 필요하다. 연결 확인은 PC의 `/health` 서비스 이름·상태와 화면 응답을 구분한다. 연결 갱신을 기다리는 중 PC가 변경·삭제되면 409로 종료한다. 상세 계약과 검증은 [공용 연결 목록](docs/GUIDE/PLUGIN_DEVELOPMENT.md#현재-공용-연결-목록)에 있다.
+
 [플러그인 구조와 연결 지점](docs/DEV/plugins-and-extensions.md)을 참고한다. [Video Canvas](plugins/video-canvas/README.md#타임라인)는 생성 노드와 편집본이 같은 프로젝트를 쓰며 화면과 채팅이 같은 편집 규칙을 따른다. 공식 번들 `plugins/agent-pc`는 관리자 전용 `/api/agent-pc`(`agentPcService.ts`, `agentPcProxy.ts`)와 원격 화면 HTTP/WebSocket 프록시를 통해 격리 Docker 에이전트 PC를 연결한다(`backend/test/agent-pc-proxy.test.ts`).
 
 에이전트 PC의 [시작 스크립트](docker/agent-pc/entrypoint.sh)는 Openbox와 작업 표시줄, 선택한 자동 실행 스크립트를 일반 사용자로 실행한다. 브라우저는 첫 작업이나 화면에서 시작한다. [선택 VPN 구성](compose.agent-pc.vpn.yaml)을 적용하면 [VPN 스크립트](docker/agent-pc/vpn.sh)가 앱 시작 전에 외부 직결을 차단하고 OpenVPN 또는 WireGuard를 구성한다. [설치와 검증](docs/GUIDE/DOCKER.md#에이전트-pc-전용-vpn)을 참고한다. 기존 화면·MCP 계약은 동일하다.

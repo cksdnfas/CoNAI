@@ -1,7 +1,7 @@
 {
   "name": "conai",
-  "version": "26.12.17",
-  "description": "React-based image viewer and manager for ComfyUI",
+  "version": "26.12.26",
+  "description": "Self-hosted media library and AI workspace for image generation, chat, knowledge management and automation.",
   "private": true,
   "workspaces": [
     "frontend",
@@ -10,6 +10,7 @@
   ],
   "scripts": {
     "setup": "node scripts/setup.js",
+    "predev": "npm run build --prefix shared && npm run build:bundled-plugins --prefix backend",
     "dev": "concurrently --raw --kill-others \"npm run dev:shared\" \"npm run dev:backend\" \"npm run dev:frontend\"",
     "dev:shared": "cd shared && npm run watch",
     "dev:frontend": "cd frontend && npm run dev",

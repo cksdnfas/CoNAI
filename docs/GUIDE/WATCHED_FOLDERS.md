@@ -6,7 +6,7 @@
 
 | 목적 | 경로 |
 | --- | --- |
-| 감시 폴더 설정 | `/settings` → 감시 폴더 |
+| 감시 폴더 설정 | **설정 → 라이브러리 → 폴더** (`/settings?section=library&group=folders`) |
 | 감시폴더 그룹 보기 | `/groups?tab=folders` |
 | 홈 피드 | `/` |
 | 데이터 경로/백업 | [데이터 경로와 백업](./DATA_PATHS_AND_BACKUP.md) |

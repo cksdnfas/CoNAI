@@ -11,7 +11,7 @@ echo.
 where node >nul 2>nul
 if errorlevel 1 (
   echo [ERROR] Node.js is not installed or not in PATH.
-  echo Please install Node.js 20.19+ first.
+  echo Please install Node.js 22.13.0 or newer first.
   pause
   exit /b 1
 )
@@ -30,7 +30,7 @@ if "%NODE_MAJOR%"=="24" (
   echo.
 )
 
-echo [1/4] Checking .env...
+echo [1/3] Checking .env...
 if not exist ".env" (
   if exist ".env.example" (
     copy /Y ".env.example" ".env" >nul
@@ -43,17 +43,12 @@ if not exist ".env" (
 )
 
 echo.
-echo [2/4] Installing root dependencies...
-call npm install
+echo [2/3] Synchronizing workspace dependencies...
+call npm run ensure:deps
 if errorlevel 1 goto :fail
 
 echo.
-echo [3/4] Installing workspace dependencies...
-call npm run install:all
-if errorlevel 1 goto :fail
-
-echo.
-echo [4/4] Starting CoNAI dev-mode servers...
+echo [3/3] Starting CoNAI dev-mode servers...
 echo   - Backend:  http://localhost:1666
 for /f "tokens=2 delims==" %%a in ('findstr /b /c:"FRONTEND_URL=" ".env"') do set FRONTEND_URL=%%a
 if not defined FRONTEND_URL set FRONTEND_URL=http://localhost:1677

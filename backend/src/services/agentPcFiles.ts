@@ -17,9 +17,9 @@ import {
   describeAgentPcRefusal,
   getAgentPcInstance,
   loadAgentPcInstances,
+  agentPcMcpServer,
   type AgentPcInstanceConfig,
 } from './agentPcService';
-import { loadExternalMcpServers } from './externalMcp/externalMcpServers';
 import {
   FileStoreError,
   FileStoreService,
@@ -111,8 +111,7 @@ function mcpBaseUrlOf(mcpUrl: string): URL {
 }
 
 function mcpAuthHeaderOf(instance: AgentPcInstanceConfig): string | null {
-  const mcpId = instance.externalMcpId ?? instance.id;
-  const server = loadExternalMcpServers().find((entry) => entry.id === mcpId);
+  const server = agentPcMcpServer(instance);
   if (!server) return null;
   const key = Object.keys(server.headers).find((name) => name.toLowerCase() === 'authorization');
   return key ? server.headers[key] : null;

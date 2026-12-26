@@ -2,7 +2,7 @@
   "apiVersion": 1,
   "id": "video-canvas",
   "name": "Video Canvas",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "영상·이미지·오디오와 생성한 컷을 타임라인에서 편집하고, 자막과 겹친 화면, 디졸브, 음량과 속도를 반영해 MP4로 내보내. 생성 노드에서 DaSiWa Director 컷과 소재를 연결하고 이어 생성·테이크 비교·프레임 추출·업스케일을 지원해.",
   "server": { "entry": "server.mjs" },
   "capabilities": ["media.read", "media.pick", "media.save", "jobs"],

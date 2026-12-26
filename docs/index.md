@@ -1,19 +1,17 @@
 # CoNAI 기능 맵
 
-CoNAI는 이미지·영상·생성물 관리를 기반으로 지식을 축적하고 작업을 자동화하는 개인화 앱입니다. 공개 배포하며 혼자 또는 소수 사용자가 자기 환경에 맞춰 사용합니다. 기본 미디어 관리 기반 위에 채팅 어시스턴트를 웹 전체로 연결하는 작업을 진행 중입니다.
+CoNAI는 이미지·영상·오디오를 관리하고 AI로 콘텐츠를 만드는 자체 호스팅 앱입니다. 채팅에서 현재 화면의 작업을 요청하거나, 게시글과 파일을 지식으로 연결하고, 반복할 일을 루틴으로 예약할 수 있습니다.
 
-현재 안정 버전은 **26.12.17**입니다. [26.12.17 릴리즈 노트](./RELEASE-MD/RELEASE_26.12.17.md)와 [전체 릴리즈 문서](./RELEASE-MD/)에서 변경 이력을 확인할 수 있습니다.
+**26.12.26** · [변경 사항](./RELEASE-MD/RELEASE_26.12.26.md) · [업데이트 전 백업](./RELEASE-MD/RELEASE_26.12.26.md#업그레이드-전-확인) · [최신 공개 버전 다운로드](https://github.com/cksdnfas/CoNAI/releases/latest)
 
-## 한눈에 보는 핵심
+| 하고 싶은 일 | 시작할 곳 |
+| --- | --- |
+| 내 환경에서 실행하기 | [Windows와 Node.js](./GUIDE/INSTALLATION.md) · [Docker](./GUIDE/DOCKER.md) · [초기 설정](./GUIDE/INITIAL_SETUP.md) |
+| 에이전트에게 별도 PC 맡기기 | [PC 컨테이너 설치](./GUIDE/DOCKER.md#실행) · [공식 플러그인 연결과 사용](./GUIDE/PLUGINS.md#에이전트-pc) |
+| 미디어 관리와 생성 | [갤러리](./GUIDE/MEDIA_LIBRARY_BASICS.md) · [파일함](./GUIDE/FILES.md) · [오디오](./GUIDE/AUDIO.md) · [이미지 생성](./GUIDE/GENERATION_OVERVIEW.md) |
+| 작업 자동화 | [채팅과 루틴](./GUIDE/CHAT.md) · [워크플로우](./GUIDE/WORKFLOW_EDITOR.md) · [MCP](./GUIDE/MCP_GUIDE.md) |
 
-- 채팅과 어시스턴트: 페이지 연결·입력 카드·작업 제안, MCP 연동
-- 이미지 생성: NAI·Codex·ComfyUI에 이미지 API(OpenAI·Gemini 나노바나나) 추가, 한 생성 탭에서 전환
-- 라이브러리 검색: 프롬프트·모델·평가 탭, 단부루 사전 한국어 검색
-- 파일함: 오디오 라이브러리·전역 미니 플레이어, 파일·라이브러리 통합 휴지통
-- 워크플로우: 모듈 그래프 실행, 노드 워크플로 공용 페이지, 생성 로그
-- 플러그인과 권한: 공식 플러그인·공용 페이지, 권한 v3(페이지 접근 + 읽기·수정·삭제)
-- 지식 축적: 파일·게시글·참조 자료, 지식의 버전·근거·평가 관리
-- 사용자 커스텀: 테마·갤러리 표시 옵션, 저장 파일 이름 규칙, 앱 시간대
+[전체 사용자 가이드](./GUIDE/) · [버전별 릴리즈 노트](./RELEASE-MD/)
 
 <div class="feature-sections">
   <section class="feature-section">
@@ -26,6 +24,7 @@ CoNAI는 이미지·영상·생성물 관리를 기반으로 지식을 축적하
       <li>입력 카드와 답변 안 표시 카드</li>
       <li>모듈 그래프·이미지 API 생성 프리셋</li>
       <li>게시글·로어북 지식 참조</li>
+      <li>전용 채팅 프로필과 예약 루틴</li>
       <li>MCP 도구로 외부 에이전트 연동</li>
     </ul>
   </section>
@@ -63,7 +62,7 @@ CoNAI는 이미지·영상·생성물 관리를 기반으로 지식을 축적하
     <p class="section-note">태깅, 추출, 추정</p>
     <ul class="feature-list dense">
       <li>이미지 메타데이터 추출</li>
-      <li>자동 태깅으로 검색 정보 보강</li>
+      <li>Haruka Base·WD v3·PixAI 자동 태깅</li>
       <li>프롬프트와 생성 설정값 정리</li>
       <li>작가·스타일 추정 지원</li>
       <li>분석 결과를 라이브러리 검색에 반영</li>
@@ -90,7 +89,8 @@ CoNAI는 이미지·영상·생성물 관리를 기반으로 지식을 축적하
     <p class="section-note">보관, 재생, 복원</p>
     <ul class="feature-list dense">
       <li>공용 파일함과 프로젝트 작업 공간</li>
-      <li>폴더 마운트 오디오 라이브러리</li>
+      <li>같은 미디어의 프롬프트·태그·평점 공유</li>
+      <li>오디오 연결 폴더와 채택본 검수</li>
       <li>페이지를 옮겨도 이어지는 미니 플레이어</li>
       <li>파일·라이브러리 통합 휴지통</li>
       <li>함께 지운 파일 동반 복원</li>
@@ -115,7 +115,9 @@ CoNAI는 이미지·영상·생성물 관리를 기반으로 지식을 축적하
     <h2>플러그인과 권한</h2>
     <p class="section-note">확장, 공유, 접근</p>
     <ul class="feature-list dense">
-      <li>공식 플러그인(MOSS BBox Studio·Video Canvas·HyperFrames)</li>
+      <li>에이전트 PC의 원격 화면·파일 전송·루틴 관리</li>
+      <li>Video Canvas 타임라인과 HyperFrames 영상 제작</li>
+      <li>MOSS BBox Studio 영역별 프롬프트 편집</li>
       <li>플러그인 공용 페이지 공유</li>
       <li>권한 v3: 페이지 접근 + 읽기·수정·삭제</li>
       <li>채팅 봇 권한 = 계정 권한 ∩ 프로필 도구</li>
@@ -148,5 +150,3 @@ CoNAI는 이미지·영상·생성물 관리를 기반으로 지식을 축적하
     </ul>
   </section>
 </div>
-
-<!-- Pages deploy trigger: keep this comment so docs pushes retrigger deployment safely. -->

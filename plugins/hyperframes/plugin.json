@@ -1,5 +1,5 @@
 {
-  "apiVersion": 1, "id": "hyperframes", "name": "HyperFrames 영상 제작", "version": "1.6.0",
+  "apiVersion": 1, "id": "hyperframes", "name": "HyperFrames 영상 제작", "version": "1.6.1",
   "description": "내부 이미지·영상으로 영상을 만들고 AI와 수정해. 프로젝트 저장, 렌더링과 결과 라이브러리 연결을 지원해.",
   "server": { "entry": "server.mjs" },
   "capabilities": ["media.read", "media.save", "jobs"],

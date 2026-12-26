@@ -1,7 +1,7 @@
 {
   "server": {
-    "starting": "ComfyUI Image Manager Backend starting...",
-    "started": "ComfyUI Image Manager - Server Running!",
+    "starting": "CoNAI Backend starting...",
+    "started": "CoNAI - Server Running!",
     "access_urls": "Access URLs:",
     "local": "Local",
     "network": "Network",

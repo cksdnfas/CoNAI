@@ -1,7 +1,7 @@
 {
     "server": {
-        "starting": "ComfyUI Image Manager 后端启动中...",
-        "started": "ComfyUI Image Manager - 服务器运行中！",
+        "starting": "CoNAI 后端启动中...",
+        "started": "CoNAI - 服务器运行中！",
         "access_urls": "访问URL:",
         "local": "本地",
         "network": "网络",

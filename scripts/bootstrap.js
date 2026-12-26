@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * ComfyUI Image Manager - Bootstrap Script
+ * CoNAI - Bootstrap Script
  * Automatically installs missing dependencies for portable distribution
  */
 
@@ -40,7 +40,7 @@ const REQUIRED_MODULES = ['sharp', 'better-sqlite3', 'ffmpeg-static', 'ffprobe-s
 
 console.log('');
 console.log('========================================================================');
-console.log('  ComfyUI Image Manager - First Run Setup');
+console.log('  CoNAI - First Run Setup');
 console.log('========================================================================');
 console.log('');
 
@@ -86,7 +86,7 @@ function installDependencies() {
     // Create minimal package.json if it doesn't exist
     if (!fs.existsSync(PACKAGE_JSON)) {
       const packageJson = {
-        name: "comfyui-image-manager-portable",
+        name: "conai-portable",
         version: DEFAULT_APP_VERSION,
         private: true,
         dependencies: {

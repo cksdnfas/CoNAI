@@ -80,6 +80,10 @@ const serverTexts = [
   { ko: '에이전트 PC가 요청을 처리하지 못했어', en: 'The agent PC could not handle the request.' },
   { ko: '에이전트 PC를 찾을 수 없어.', en: 'This PC is no longer registered.' },
   { ko: '같은 ID의 에이전트 PC가 이미 있어.', en: 'This ID is taken. Enter another one.' },
+  { ko: '다른 외부 MCP 서버가 이 ID를 쓰고 있어.', en: 'Another external MCP server uses this ID. Choose another PC ID.' },
+  { ko: '화면 주소가 바뀌었어.', en: 'The screen address changed. Enter the password for the new address.' },
+  { ko: 'MCP 주소가 바뀌었어.', en: 'The MCP address changed. Turn on “Register or update external MCP server” and enter the token for the new address.' },
+  { ko: '연결 중에 PC 정보가 바뀌었어.', en: 'The PC changed while connecting. Reopen the page to check the saved details.' },
   { ko: '연결이 30초 안에 되지 않았어.', en: 'The PC did not connect within 30 seconds.' },
   { ko: '도구 목록을 30초 안에 받지 못했어.', en: 'The tool list did not arrive within 30 seconds.' },
   { ko: '연결이 끊겼어.', en: 'The connection was lost. The next call connects again.' },
@@ -538,8 +542,8 @@ function renderModelOptions() {
 
 const defaultName = t({ ko: '에이전트 PC', en: 'Agent PC' })
 const detailsTitle = t({ ko: 'PC 정보', en: 'PC details' })
-const keepsTokenText = t({ ko: '비우면 저장된 토큰 유지', en: 'Unchanged if left empty' })
-const keepsPasswordText = t({ ko: '비우면 저장된 비밀번호 유지', en: 'Unchanged if left empty' })
+const keepsTokenText = t({ ko: '같은 주소면 비워서 토큰 유지', en: 'Leave blank for the same address' })
+const keepsPasswordText = t({ ko: '같은 주소면 비워서 비밀번호 유지', en: 'Leave blank for the same address' })
 
 function fillSetupForm(pc, env = 'compose') {
   discardDraft()

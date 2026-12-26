@@ -128,7 +128,7 @@ services:
 
 ## 환경 변수
 
-컨테이너 환경 변수는 저장소의 `.env`가 아니라 `compose.yaml`의 `environment`(또는 배포 도구의 환경 변수 설정)에서 지정합니다.
+CoNAI 본체의 환경 변수는 `compose.yaml`의 `environment` 또는 배포 도구에서 지정합니다. 에이전트 PC는 `compose.agent-pc.yaml`에 선언한 변수만 셸이나 프로젝트 `.env`에서 읽습니다.
 
 | 변수 | 이미지 기본값 | 설명 |
 | --- | --- | --- |
@@ -166,20 +166,39 @@ Docker 컨테이너를 실행하는 플러그인을 쓸 때만 Persistent Storag
 
 ## 격리 에이전트 PC (EGO 브라우저 · 선택)
 
-채팅과 작업 루틴에서 격리된 Chromium(`opencue/agenticbrowser` 기반 EGO 브라우저)과 작업 폴더(`/data/workspace`)를 쓸 수 있는 선택 컨테이너입니다. `docker/agent-pc/`와 `compose.agent-pc.yaml`을 사용하며, 원격 화면은 **KasmVNC**(WebP/동적 품질 60fps 스트리밍·자동 리사이즈), 에이전트 통신은 Streamable HTTP MCP로 연결합니다.
+[에이전트 PC](./PLUGINS.md#에이전트-pc)는 앱에 포함된 공식 플러그인입니다. 관리자가 플러그인을 켠 뒤, 별도로 실행한 PC의 원격 화면(KasmVNC)과 도구(Streamable HTTP MCP)를 연결합니다. PC에는 EGO 브라우저(Chromium)와 작업 폴더 `/data/workspace`가 있습니다. CoNAI에 Docker 소켓을 연결하거나 두 포트를 인터넷에 공개할 필요가 없습니다.
 
 ### 실행
 
+CoNAI 저장소 최상위 폴더에서 **환경에 맞는 명령 하나만** 실행합니다. 기존 프로젝트는 이름(`-p`)과 사용 중인 Compose 파일을 유지합니다. 실행 중인 PC를 업데이트하면 세션이 끊길 수 있으니 작업을 먼저 저장하세요.
+
 ```bash
-# 운영 CoNAI와 함께 실행
+# 이미 Compose로 실행 중인 CoNAI에 PC만 추가하거나 업데이트
+docker compose -f compose.yaml -f compose.agent-pc.yaml up -d --build --no-deps agent-pc
+
+# 새로 설치할 때 CoNAI와 PC를 함께 실행
 docker compose -f compose.yaml -f compose.agent-pc.yaml up -d --build
 
-# 테스트 인스턴스(conai-qa)에 붙여서 실행
+# CoNAI는 Windows나 호스트에서 직접 실행하고 PC만 Docker로 실행
+docker compose -f compose.agent-pc.yaml up -d --build agent-pc
+
+# 기존 QA 인스턴스에 PC만 추가
 docker compose -f compose.qa.yaml -f compose.agent-pc.yaml up -d --build --no-deps agent-pc
 ```
 
-- **MCP 주소(컨테이너 내부)**: `http://agent-pc:8080/mcp` (호스트 루프백은 `http://127.0.0.1:18080/mcp`)
-- **네트워크 주의**: `compose.yaml`과 함께 띄우면 자동으로 같은 네트워크에 연결됩니다. 반대로 `compose.agent-pc.yaml`만 단독 실행하면 별도 네트워크(`conai_default`)가 생성되므로, Coolify 등 다른 Docker 네트워크에 있는 CoNAI와 연결할 때는 같은 네트워크에 `agent-pc` 별칭으로 붙여야 타임아웃이 나지 않습니다(`docker network connect --alias agent-pc coolify conai-agent-pc-1`, 컨테이너 재생성 시 재실행 필요; 영구 유지는 Coolify 배포 또는 `docker run --network coolify --network-alias agent-pc ...` 사용).
+**주소는 CoNAI 서버가 접속하는 위치를 기준으로 고릅니다.** 아래는 기본 포트를 쓸 때의 값입니다.
+
+| CoNAI 서버 위치 | MCP 주소 | KasmVNC 주소 |
+| --- | --- | --- |
+| PC와 같은 Compose 네트워크 또는 같은 Coolify 네트워크 | `http://agent-pc:8080/mcp` | `http://agent-pc:6080` |
+| PC 컨테이너를 띄운 호스트에서 직접 실행 | `http://127.0.0.1:18080/mcp` | `http://127.0.0.1:6080` |
+
+- 컨테이너 안에서 `127.0.0.1`은 그 컨테이너 자신입니다. 다른 프로젝트라면 두 서비스를 같은 네트워크에 두고 PC에 `agent-pc` 별칭을 지정하세요. 임시 연결 예시는 `docker network connect --alias agent-pc coolify conai-agent-pc-1`입니다. 실제 이름으로 바꾸고 컨테이너를 다시 만들 때 재연결합니다.
+- 같은 호스트에 운영용과 QA용 PC를 함께 띄우려면 프로젝트와 볼륨을 분리하고, 한쪽의 실행 환경에 `AGENT_PC_MCP_PORT=28080`, `AGENT_PC_VNC_PORT=26080`처럼 빈 호스트 포트를 지정하세요. Compose 내부 포트 `8080`과 `6080`은 그대로입니다.
+- 같은 Compose 옵션으로 `ps agent-pc`를 실행해 `healthy`를 확인한 뒤 [인증 정보](#인증과-보안)를 확인합니다. 이 상태는 MCP 서비스의 응답만 확인합니다. 화면 로그인과 토큰 인증은 플러그인에서 따로 확인하세요.
+
+### 데스크톱과 프로그램 추가
+
 - **화면 보기(KasmVNC)**: `http://127.0.0.1:6080/`에서 바탕화면 우클릭이나 아래 작업 표시줄로 EGO 브라우저, 파일 탐색기, 터미널(`Ctrl+Alt+T`), 편집기를 엽니다. 브라우저는 첫 브라우저 작업 때 시작합니다. 시작할 때부터 Spaces 패널을 열려면 `AGENT_PC_AUTO_OPEN_BROWSER=1`을 지정합니다.
 - **데이터 볼륨**: `conai-agent-pc-data` → `/data` (브라우저 프로필·로그인 쿠키·Task Space·`/data/workspace` 파일 보관, 호스트 폴더는 마운트하지 않음).
 - **리소스 기본값**: CPU `4`코어(`AGENT_PC_CPUS`), 메모리 `4g`(`AGENT_PC_MEM_LIMIT`), 공유 메모리 `/dev/shm` `1gb`(`AGENT_PC_SHM_SIZE`). 공유 메모리가 256MB 이상이면 Chromium이 `/dev/shm`을 직접 사용해 렌더링 지연을 줄입니다.
@@ -218,25 +237,25 @@ VPN 모드에서는 프로필 누락·연결 끊김 시 앱의 인터넷 직결�
 
 ### 인증과 보안
 
-- `AGENT_PC_MCP_TOKEN`(Bearer 토큰)과 KasmVNC 로그인 정보(`AGENT_PC_VNC_USER` 기본 `admin`, `AGENT_PC_VNC_PASSWORD` 길이 제한 없음)를 환경 변수로 지정합니다.
-- 비워 둔 채 시작하면 컨테이너가 최초 1회 랜덤 값을 `/data/secrets/mcp-token`, `/data/secrets/vnc-password`(`root` 전용 `0600`)에 생성합니다. KasmVNC에는 bcrypt 해시만 전달하며, 에이전트가 실행하는 브라우저·셸(`agent` 유저)과 환경 변수에서는 평문 비밀값을 읽지 못합니다.
+- 화면의 기본 사용자 이름은 `admin`입니다. `AGENT_PC_VNC_USER`로 바꿀 수 있습니다.
+- `AGENT_PC_MCP_TOKEN` 또는 `AGENT_PC_VNC_PASSWORD`를 비워 두면 첫 실행 때 해당 값을 PC의 `/data/secrets`에 만듭니다. 같은 볼륨으로 다시 실행하면 생성한 값을 재사용합니다.
+- 아래는 기본 Compose에 PC를 추가한 경우입니다. **처음 실행한 프로젝트 이름과 Compose 파일 조합**으로 조회합니다. 환경 변수로 직접 지정한 항목은 파일이 없거나 이전 값이 남아 있을 수 있으므로 지정한 값을 사용하세요.
 
 ```bash
 docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/secrets/mcp-token
 docker compose -f compose.yaml -f compose.agent-pc.yaml exec agent-pc cat /data/secrets/vnc-password
 ```
 
-- `AGENT_PC_ALLOW_NO_AUTH=true`는 루프백 전용 로컬 테스트에만 사용하세요.
+토큰과 비밀번호는 전용 입력란에만 넣으세요. 채팅, 스크린샷, 공개 로그와 Git에 남기지 마세요. 인증을 끄는 `AGENT_PC_ALLOW_NO_AUTH=true`는 다른 서비스도 접근하지 못하는 격리된 로컬 테스트에서만 사용합니다.
 
 ### CoNAI 연결 (권장: 공식 `에이전트 PC` 플러그인)
 
-1. 관리자가 **확장 → 플러그인**에서 **에이전트 PC**를 켜고 **확장 → 에이전트 PC**를 엽니다.
-2. **환경별 설치 방법** 또는 **도움말**에서 배포 환경을 고릅니다. **이 설정으로 PC 연결**을 누르면 기본 주소가 채워집니다. 이미 설치했다면 **연결 정보 입력**을 누릅니다.
-3. 같은 Docker 네트워크에서는 MCP 주소 `http://agent-pc:8080/mcp`와 KasmVNC 주소 `http://agent-pc:6080`을 씁니다. CoNAI가 호스트에서 직접 실행되면 각각 `http://127.0.0.1:18080/mcp`와 `http://127.0.0.1:6080`을 씁니다.
-4. MCP 토큰, 화면 사용자 이름과 비밀번호를 입력하고 **저장하고 연결**을 누릅니다. 외부 MCP와 전용 채팅 프로필, EGO 스킬은 선택한 항목만 연결합니다.
-5. **원격 화면**에서 PC를 조작합니다. KasmVNC 포트를 외부에 공개할 필요가 없습니다. [파일 전송과 루틴 사용법](./PLUGINS.md#에이전트-pc)을 참고하세요. 채팅 에이전트는 `agent_pc_pull_file`과 `agent_pc_push_file`로 파일을 주고받습니다.
+1. 관리자가 **확장 → 플러그인 → 공식**에서 **에이전트 PC**를 켜고 **확장 → 에이전트 PC**를 엽니다.
+2. **연결 정보 입력**을 눌러 위 표의 주소, MCP 토큰, 화면 사용자 이름과 비밀번호를 입력합니다. **도움말**에서 환경을 고르고 **이 설정으로 PC 연결**을 누르면 해당 환경의 기본 주소를 채운 새 PC 입력 화면이 열립니다.
+3. **외부 MCP 서버 등록·갱신**을 켜고 **저장하고 연결**을 누릅니다. **연결 상태**에서 화면 응답과 사용 가능한 도구 수를 확인하고 **원격 화면**에서 바탕화면을 엽니다. [채팅 프로필·파일 전송·루틴](./PLUGINS.md#처음-연결하기)도 같은 화면에서 설정합니다.
+4. 업데이트할 때는 기존 PC의 **연결 설정 → 저장하고 연결**로 새 도구를 반영합니다. 같은 주소라면 저장한 인증 정보를 다시 입력할 필요가 없습니다. 주소가 달라졌다면 해당 토큰이나 비밀번호를 다시 입력하세요.
 
-수동으로 외부 MCP만 등록하려면 **설정 → AI 연결 → 외부 MCP**에서 **ID**: `agentpc`, **방식**: `HTTP`, **주소**: `http://agent-pc:8080/mcp`, **헤더**: `Authorization` = `Bearer <MCP 토큰>`, **도구 범위**: `configure`, **호출 제한 시간**: `180`초로 저장합니다.
+외부 도구만 수동으로 등록할 때는 **설정 → AI 연결 → AI 연결·모델 슬롯 → 외부 MCP**에서 HTTP 방식과 위 표의 MCP 주소를 선택합니다. `Authorization` 헤더는 `Bearer <MCP 토큰>`, 도구 범위는 `configure`, 호출 제한 시간은 `180`초입니다. 수동 등록만으로 PC 화면과 전용 프로필이 생기지는 않습니다. CoNAI 자체의 외부 공개용 HTTP MCP는 켤 필요가 없습니다.
 
 ### Coolify로 단독 배포할 때 (선택)
 
@@ -267,7 +286,7 @@ docker compose -f compose.qa.yaml ps
 - 처음 관리자 계정은 위의 초기 설정 절차에서 `docker compose -f compose.qa.yaml exec conai`를 사용해 만듭니다. 로그인 후 **설정 → AI 연결**에서 Codex와 Claude Code 인증을 진행합니다. 로그인 진행 중에는 컨테이너를 교체하지 않습니다.
 - 코드 수정 후 같은 `up -d --build` 명령으로 업데이트합니다. 볼륨을 유지하면 인증과 테스트 자료도 남습니다. `down -v` 또는 볼륨 삭제는 사용하지 않습니다. 인증 취소·토큰 갱신 실패 시에는 다시 로그인해야 합니다.
 - 컨테이너에서 Windows 호스트의 API에 연결할 때는 `host.docker.internal`을 사용합니다. 다른 PC의 API는 해당 PC의 주소를 사용합니다. Pi와 직접 API 방식은 테스트 앱의 LLM 연결·모델을 별도로 지정합니다.
-- 문서 편집 확장은 호스트에서 `node scripts/build-plugin.mjs text-editor`로 만든 ZIP을 테스트 앱에 설치합니다. 개별 확장은 Docker 이미지에 자동 설치하지 않습니다.
+- 공식 플러그인은 앱에 포함됩니다. 별도 예제인 문서 편집 확장은 호스트에서 `node scripts/build-plugin.mjs text-editor`로 ZIP을 만든 뒤 설치합니다.
 
 테스트 컨테이너는 고정 호스트 이름 `conai-qa`를 사용합니다. 이는 컨테이너 교체 시 이름 변경으로 인한 중단 작업 판정 문제를 줄이기 위한 설정이며, 다른 호스트의 실행 종료를 자동으로 증명하거나 임의 잠금을 해제하는 기능은 아닙니다. 실제 모델 호출, 브라우저의 저장 승인·충돌 처리, 컨테이너 재생성 후 자료·인증 유지 여부는 각각 확인해야 합니다.
 
@@ -280,6 +299,6 @@ git pull
 docker compose up -d --build        # GPU는 -f compose.yaml -f compose.gpu.yaml 추가
 ```
 
-데이터는 볼륨에 남으므로 이미지를 다시 빌드해도 유지됩니다. 백업은 [데이터 경로와 백업](./DATA_PATHS_AND_BACKUP.md)을 참고하고, Docker에서는 `/app/data/user` 볼륨 전체를 백업 대상으로 잡습니다.
+기존 볼륨을 유지하세요. [데이터 백업](./DATA_PATHS_AND_BACKUP.md)에는 CoNAI의 `/app/data/user` 전체와 사용 중인 PC별 `/data` 볼륨을 포함합니다. CoNAI 이미지만 업데이트하면 PC 컨테이너는 그대로입니다. PC도 [설치 때 쓴 명령](#실행)으로 다시 빌드합니다.
 
 다음 문서: [초기 설정](./INITIAL_SETUP.md)

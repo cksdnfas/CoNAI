@@ -1,14 +1,15 @@
 # 릴리즈 노트
 
-버전별 변경 사항과 다음 작업 노트를 모아보는 섹션입니다.
+버전별 변경 사항과 업그레이드 전 확인할 내용을 정리했습니다.
 
 ## 빠르게 보기
 
-- [최신 안정 릴리즈 26.12.17](./RELEASE_26.12.17.md)
-- [GitHub Release 26.12.17](https://github.com/cksdnfas/CoNAI/releases/tag/26.12.17)
+- [26.12.26 변경 사항](./RELEASE_26.12.26.md) · [업그레이드 전 확인](./RELEASE_26.12.26.md#업그레이드-전-확인) · [26.12.26 다운로드](https://github.com/cksdnfas/CoNAI/releases/tag/26.12.26)
+- [GitHub에서 최신 공개 버전 다운로드](https://github.com/cksdnfas/CoNAI/releases/latest)
 
 ## 전체 문서
 
+- [26.12.26](./RELEASE_26.12.26.md)
 - [26.12.17](./RELEASE_26.12.17.md)
 - [26.11.22](./RELEASE_26.11.22.md)
 - [26.11.05](./RELEASE_26.11.05.md)

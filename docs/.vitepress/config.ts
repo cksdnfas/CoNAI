@@ -1,19 +1,38 @@
-const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1] ?? 'CoNAI'
-const base = process.env.GITHUB_ACTIONS ? `/${repoName}/` : '/'
+import { defineConfig } from 'vitepress'
 
-export default {
+const repo = process.env.GITHUB_REPOSITORY || 'cksdnfas/CoNAI'
+const repoName = repo.split('/')[1]
+const base = process.env.GITHUB_ACTIONS ? `/${repoName}/` : '/'
+const github = `https://github.com/${repo}`
+const source = `${github}/blob/${process.env.GITHUB_SHA || 'alphatest'}/`
+// VitePress decomposes Hangul in generated heading IDs.
+const pcGuide = '/GUIDE/PLUGINS#에이전트-pc'.normalize('NFD')
+
+export default defineConfig({
   lang: 'ko-KR',
   title: 'CoNAI Docs',
-  description: 'CoNAI 핵심 기능 문서',
+  description: 'CoNAI 설치와 업데이트, 미디어 관리, AI 생성·채팅, 에이전트 PC와 작업 자동화 가이드',
   base,
   lastUpdated: true,
   cleanUrls: true,
   // Local implementation plans are not part of the public documentation, even in local builds.
   srcExclude: ['Work_Plan/**', 'DEV/**'],
-  ignoreDeadLinks: true,
+  markdown: {
+    config(md) {
+      const normalize = md.normalizeLink
+      md.normalizeLink = url => {
+        if (/^RELEASE_(?:2\.1\.0a|3\.0\.[01])\.md$/.test(url)) {
+          return `${github}/blob/26.3.26/docs/RELEASE-MD/${url}`
+        }
+        const link = url.replace(/^\.\.\/\.\.\//, source).replace(/^\.\.\/DEV\//, `${source}docs/DEV/`)
+        return normalize(link.includes('://') ? link : link.replace(/#.*$/, hash => hash.normalize('NFD')))
+      }
+    },
+  },
   themeConfig: {
     nav: [
       { text: '가이드', link: '/GUIDE/' },
+      { text: '에이전트 PC', link: pcGuide },
       { text: '릴리즈 노트', link: '/RELEASE-MD/' },
     ],
     sidebar: [
@@ -30,6 +49,7 @@ export default {
           { text: '처음 시작하기', link: '/GUIDE/START_HERE' },
           { text: '설치와 실행', link: '/GUIDE/INSTALLATION' },
           { text: 'Docker로 실행', link: '/GUIDE/DOCKER' },
+          { text: '에이전트 PC 설치', link: '/GUIDE/DOCKER#실행'.normalize('NFD') },
           { text: '초기 설정', link: '/GUIDE/INITIAL_SETUP' },
           { text: '데이터 경로와 백업', link: '/GUIDE/DATA_PATHS_AND_BACKUP' },
           { text: '감시 폴더와 백업 소스', link: '/GUIDE/WATCHED_FOLDERS' },
@@ -48,7 +68,9 @@ export default {
           { text: '워크플로우 편집', link: '/GUIDE/WORKFLOW_EDITOR' },
           { text: '스프라이트와 원본 정규화', link: '/GUIDE/SPRITE' },
           { text: '파일함', link: '/GUIDE/FILES' },
-          { text: '선택 설치 확장', link: '/GUIDE/PLUGINS' },
+          { text: '오디오', link: '/GUIDE/AUDIO' },
+          { text: '플러그인 관리', link: '/GUIDE/PLUGINS' },
+          { text: '에이전트 PC 연결과 사용', link: pcGuide },
           { text: '플러그인 제작', link: '/GUIDE/PLUGIN_DEVELOPMENT' },
           { text: '게시판', link: '/GUIDE/POSTS' },
           { text: '설정 전체 지도', link: '/GUIDE/SETTINGS_OVERVIEW' },
@@ -60,15 +82,15 @@ export default {
       {
         text: '릴리즈 노트',
         items: [
-          { text: '최신 안정 릴리즈 · 26.12.17', link: '/RELEASE-MD/RELEASE_26.12.17' },
+          { text: '26.12.26 변경 사항', link: '/RELEASE-MD/RELEASE_26.12.26' },
           { text: '전체 릴리즈 보기', link: '/RELEASE-MD/' },
         ],
       },
     ],
-    socialLinks: [],
+    socialLinks: [{ icon: 'github', link: github }],
     search: {
       provider: 'local',
     },
     outline: false,
   },
-}
+})

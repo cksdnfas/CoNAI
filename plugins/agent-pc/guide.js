@@ -2,7 +2,7 @@ import { t } from './conai-plugin.js'
 
 const compose = 'docker compose -f compose.yaml -f compose.agent-pc.yaml'
 const build = 'docker build -t conai-agent-pc:latest ./docker/agent-pc'
-const run = 'docker run -d --name agent-pc --restart unless-stopped --init --shm-size=1g --cpus=4 --memory=4g --security-opt no-new-privileges:true -v conai-agent-pc-data:/data'
+const run = 'docker run -d --name agent-pc --restart unless-stopped --shm-size=1g --cpus=4 --memory=4g --security-opt no-new-privileges:true -v conai-agent-pc-data:/data'
 const image = 'conai-agent-pc:latest'
 const credentials = (exec) => [
   { label: t({ ko: 'MCP 토큰', en: 'MCP token' }), code: `${exec}cat /data/secrets/mcp-token` },
@@ -17,20 +17,21 @@ export const environments = {
     ...internal,
     steps: [
       {
-        title: t({ ko: '두 서비스를 함께 실행', en: 'Start both services together' }),
+        title: t({ ko: '실행 중인 CoNAI에 PC 추가', en: 'Add a PC to a running CoNAI project' }),
         text: t({
-          ko: 'CoNAI 저장소의 최상위 폴더에서 실행해. 이미 실행 중인 서비스는 변경 사항에 따라 다시 시작될 수 있어.',
-          en: 'Run this in the top folder of the CoNAI repository. Services that are already running may restart if something changed.',
+          ko: '저장소 최상위 폴더에서 기존 Compose 프로젝트 이름과 파일을 유지해. 아래 명령은 PC만 설치하거나 업데이트해. 업데이트 전에 PC에서 작업을 저장해.',
+          en: 'Run this in the repository root with the same Compose project name and files. This installs or updates only the PC. Save your work on the PC before updating.',
         }),
         commands: [
-          { label: t({ ko: 'CoNAI와 에이전트 PC', en: 'CoNAI and the agent PC' }), code: `${compose} up -d --build` },
+          { label: t({ ko: 'PC 설치·업데이트', en: 'Install or update the PC' }), code: `${compose} up -d --build --no-deps agent-pc` },
+          { label: t({ ko: '실행 상태 확인', en: 'Check service status' }), code: `${compose} ps agent-pc` },
         ],
       },
       {
         title: t({ ko: '인증 정보 확인', en: 'Look up the credentials' }),
         text: t({
-          ko: '자동으로 만든 값을 하나씩 확인해. 환경 변수로 지정했다면 그 값을 사용해.',
-          en: 'The values were created automatically. Show them one at a time. If you set your own in environment variables, use those.',
+          ko: '상태가 healthy가 되면 자동으로 만든 값을 하나씩 확인해. 화면 사용자는 기본 admin이야. 환경 변수로 지정한 항목은 파일 대신 설정한 값을 써.',
+          en: 'Once the PC is healthy, read the generated values one at a time. The default screen user is admin. For any value set in the environment, use that value instead of the file.',
         }),
         commands: credentials(`${compose} exec agent-pc `),
       },
@@ -42,7 +43,7 @@ export const environments = {
         en: 'If CoNAI runs in another project, connect both containers to the same network. Replace the network and container names in the example with your own. After you recreate a container, connect it again.',
       }),
       commands: [
-        { label: t({ ko: 'PC만 실행', en: 'Start only the PC' }), code: 'docker compose -f compose.agent-pc.yaml up -d --build' },
+        { label: t({ ko: 'PC만 실행', en: 'Start only the PC' }), code: 'docker compose -f compose.agent-pc.yaml up -d --build agent-pc' },
         { label: t({ ko: '네트워크 연결 예시', en: 'Network connection example' }), code: 'docker network connect --alias agent-pc coolify conai-agent-pc-1' },
         ...credentials('docker compose -f compose.agent-pc.yaml exec agent-pc '),
       ],

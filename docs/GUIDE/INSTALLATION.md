@@ -11,8 +11,6 @@
 | OS | Windows 권장 |
 | 디스크 | 이미지/비디오 저장 공간 충분히 확보 |
 
-권장 런타임은 Node.js 22 LTS입니다.
-
 Node.js 없이 컨테이너로 실행하려면 [Docker로 실행](./DOCKER.md)을 보세요.
 
 ## 설치
@@ -27,7 +25,11 @@ npm install
 
 ## `.env` 준비
 
-루트의 `.env.example`을 복사해 `.env`를 만듭니다.
+저장소 최상위 폴더에서 다음 명령을 실행하면 `.env.example`을 복사해 `.env`를 만듭니다. 기존 파일은 유지합니다.
+
+```bash
+npm run setup
+```
 
 주요 기본값:
 
@@ -40,6 +42,16 @@ RUNTIME_BASE_PATH=./user
 ```
 
 처음에는 로컬/내부망 기준으로 시작하고, 외부 공개가 필요할 때만 네트워크와 보안을 별도로 점검하세요.
+
+## 통합 실행
+
+```bash
+npm run start:built
+```
+
+처음 실행하거나 코드가 바뀌면 통합 빌드를 만듭니다. 브라우저에서 `http://localhost:1666`을 엽니다. API와 백그라운드 작업은 백엔드 프로세스 하나가 처리합니다.
+
+Windows의 `RUN_CoNAI.bat`은 기존 실행을 종료하고 의존성과 DB 상태를 정리한 뒤 통합 실행합니다. 진행 중인 작업을 먼저 마치세요. 같은 데이터 경로에서 개발 서버와 통합 서버를 동시에 실행하지 마세요.
 
 ## 개발 서버 실행
 
@@ -54,7 +66,7 @@ npm run dev
 | Backend | `http://localhost:1666` |
 | Frontend | `http://localhost:1677` |
 
-개발 서버는 shared, backend, frontend를 함께 실행합니다.
+루트의 `npm run dev`는 공용 패키지와 공식 플러그인을 먼저 빌드하고 shared, backend, frontend를 함께 실행합니다. Windows에서는 `RUN_CoNAI_DEV.bat`으로도 시작할 수 있습니다.
 
 ## 프로덕션 빌드
 
@@ -64,13 +76,19 @@ npm run build
 
 전체 빌드는 shared, backend, frontend 순서로 진행됩니다.
 
-## 프로덕션 실행
+## 빌드한 프론트엔드 미리보기
 
 ```bash
 npm run start
 ```
 
-프론트엔드 preview 서버와 백엔드 서버를 함께 실행합니다.
+프론트엔드 미리보기 서버와 백엔드를 함께 실행합니다. 미리보기 주소는 터미널 출력을 확인합니다.
+
+## 공식 플러그인 확인
+
+관리자로 **확장 → 플러그인 → 공식**을 엽니다. 에이전트 PC, MOSS BBox Studio, Video Canvas, HyperFrames는 앱이 처음 설치할 때 꺼져 있습니다. 사용할 항목만 켭니다.
+
+에이전트 PC에는 별도 Docker 환경이 필요합니다. CoNAI를 호스트에서 실행한다면 [PC만 설치](./DOCKER.md#실행)하고 [연결 설정](./PLUGINS.md#처음-연결하기)에 호스트에서 접근할 수 있는 주소를 넣으세요.
 
 ## 문서 사이트 실행
 
@@ -98,12 +116,10 @@ npm run docs:build
 
 ## 실행 후 확인
 
-1. 브라우저에서 `http://localhost:1677` 접속
-2. `/access`에서 접근 가능한 페이지 확인
-3. `/settings` → 보안에서 계정 상태 확인
-4. `/settings` → 감시 폴더에서 폴더 등록
-5. 전체 스캔 실행
-6. `/`에서 이미지 표시 확인
+1. 통합 실행은 `http://localhost:1666`, 개발 서버는 `http://localhost:1677`에 접속합니다.
+2. **설정 → 계정·권한**에서 계정을 확인합니다.
+3. 기존 폴더를 등록할 때는 **설정 → 라이브러리 → 폴더**에 추가합니다.
+4. **설정 → 유지보수**에서 전체 스캔을 실행하고 갤러리에서 이미지를 확인합니다.
 
 ## 자주 막히는 지점
 
